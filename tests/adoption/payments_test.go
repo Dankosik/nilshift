@@ -1,0 +1,47 @@
+//go:build integration
+
+package adoption_test
+
+import (
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"example.com/backend/tests/fixtures/adoptiontest"
+)
+
+func TestPaymentsStandaloneAdoption(t *testing.T) {
+	t.Parallel()
+	root, err := filepath.Abs("../..")
+	check(t, err)
+	dir, bin := t.TempDir(), t.TempDir()
+	for _, file := range []string{"LICENSE", "go.mod", "go.sum"} {
+		write(t, filepath.Join(dir, file), read(t, filepath.Join(root, file)))
+	}
+	for _, pkg := range []string{
+		"endpoint", "event", "httpclient", "outbox/record", "idempotency", "jobs", "pgapi", "internal/httpassembly", "proc",
+		"paymentstate", "paymentworker", "paymentjob", "paymentschema", "postgres", "regfile", "service", "secretfile",
+		"telemetry", "tlsroots", "web", "webhook/ingest/schema", "worker",
+	} {
+		path := filepath.Join("internal", "platform", pkg)
+		adoptiontest.CopyTreeSkipTests(t, filepath.Join(root, path), filepath.Join(dir, path), nil)
+	}
+	const app = "services/payments"
+	const source = "tests/integration/payments"
+	adoptiontest.CopyTreeSkip(t, filepath.Join(root, source), filepath.Join(dir, app), map[string]bool{"events": true, "integration": true, "stripe": true})
+	rewriteProduct(t, dir, pathRewrite{old: source, new: app})
+	run(t, dir, "go", "mod", "tidy")
+	adoptiontest.Product(t, dir, "github.com/nats-io/", "golang.org/x/oauth2")
+	assertNoTemplateReferences(t, dir)
+	adoptiontest.RunGoTest(t, dir, []string{"-mod=readonly", "-race", "-count=1", "./services/..."},
+		adoptiontest.RequiredTest{Package: "example.org/acme/services/payments/internal/app", Test: "TestMountedPaymentValidationGuards"})
+	const platform = "example.org/acme/internal/platform/"
+	withoutBroker := []string{"github.com/nats-io/", "github.com/stripe/stripe-go/"}
+	withoutMigration := slices.Concat(withoutBroker, []string{"github.com/pressly/goose/v3"})
+	verifyAdoptedCommands(t, dir, bin, []adoptedCommandSpec{
+		{name: "api", pkg: "./services/payments/cmd/api", forbidMods: withoutMigration, forbidPkgs: []string{platform + "paymentworker", platform + "jobs/migrate"}, forbidExactPkgs: []string{platform + "jobs"}},
+		{name: "worker", pkg: "./services/payments/cmd/worker", forbidMods: withoutMigration},
+		{name: "migrate", pkg: "./services/payments/cmd/migrate", reqMods: []string{"github.com/pressly/goose/v3"}, forbidMods: withoutBroker, forbidPkgs: []string{platform + "web"}},
+	})
+	assertMigrationPlan(t, filepath.Join(dir, app), filepath.Join(bin, "migrate"), []string{"app", "worker"}, true)
+}

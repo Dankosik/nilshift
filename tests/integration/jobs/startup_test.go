@@ -53,7 +53,7 @@ import (
 )
 
 const (
-	ordersRoot = "../../../examples/messaging/orders"
+	ordersRoot = "../../../tests/messaging/orders"
 	testQueue  = "startup_test"
 )
 
@@ -1252,7 +1252,7 @@ func (e *telemetryEnv) testEnabledExportRealOrdersJobs(t *testing.T) {
 	e.reset(t, "app.draft_request, app.order_draft, app.river_job, app.river_leader, app.river_queue")
 
 	bin := filepath.Join(t.TempDir(), "orders-jobs")
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "../../../examples/messaging/orders/cmd/orders-jobs")
+	build := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "../../../tests/messaging/orders/cmd/orders-jobs")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build orders-jobs failed: %v\n%s", err, out)
 	}

@@ -89,7 +89,7 @@ func TestMessagingProcesses(t *testing.T) {
 	}
 	sub, err := stream.Consumer(ctx, auditDurable)
 	check(t, err)
-	audit := l.start(t, "audit", nil, "-f", l.auditConfig(t, l.pg.Config("audit_worker"), broker.Subscriber))
+	audit := l.start(t, "subscriber", nil, "-f", l.auditConfig(t, l.pg.Config("audit_worker"), broker.Subscriber))
 	acknowledged(t, sub, 3)
 	audit.stop(t)
 	db := l.admin(t, "audit")

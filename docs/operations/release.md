@@ -81,15 +81,9 @@ Preserve schema history, decoders and evidence through backlog, retry, rollback,
 
 ### Invitation resends
 
-Local mail (`jobs`) serves one team per process. Omit `ResendDisabled` or use `false` to enable resends. Use `true` for closure. Empty, null, string or other non-boolean values block startup. Startup and readiness always require resend privileges. Readiness cannot confirm settings.
+Before enabling local mail, verify resend privileges on every replica. An authorized request with available quota must return `202` and queue one delivery. A quota refusal returns `429` and leaves the request key available.
 
-1. Roll compatible binaries with old YAML before updating settings. Old builds reject even `false`.
-2. Test authorized creators with available quota. Pilot A returns `202` with one delivery. Closed B returns `403` without receipt, quota, delivery or job. Retry B's unused key after enablement.
-3. Enabled replicas may still accept or return `429 rate_limited`. Closed replicas refuse before quota. Neither refusal consumes quota or keys. Verify all configurations, prevent old restarts and drain admitted requests before declaring closure.
-
-Both replicas [recover a committed request](../building-a-service.md#recover-a-write-by-key). Matching authorized replay returns original `202`, IDs and `Location`. Different invitations return `422`. Revocation of membership or access hides results and conflicts behind `403` even after initial receipt misses. Stop retries on `403` or `422`. Distinguish public `403 forbidden` internally by `resend_disabled`, `denied` or `replay_denied`.
-
-Closure preserves initial mail and [accepted deliveries](README.md#mail-acceptance-and-duplicate-risk). Restoring old image and settings reopens admission. Preserve policy on rollback. Keep compatible workers and repair forward for mandatory closure or incompatible writes. Ship final behavior before removing the field from configurations, then strict schema. Retain receipt, template and job readers through recovery.
+[Recover the same request](../building-a-service.md#recover-a-write-by-key) on another replica. Verify the original IDs and `Location` without a second delivery. Reusing the key for another invitation returns `422`. Revoked access must hide both results and conflicts behind `403`. Stop retries on either refusal. Preserve [accepted deliveries](README.md#mail-acceptance-and-duplicate-risk) through rollback.
 
 ## Deployment approval boundary
 

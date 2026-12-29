@@ -26,7 +26,7 @@ func testSupersededReport(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	queueReportAndReceipt(t, db)
-	_, err := db.Exec(ctx, "DELETE FROM app.river_job WHERE kind='mail_send_v1'; UPDATE app.river_job SET state='available'")
+	_, err := db.Exec(ctx, "DELETE FROM app.river_job WHERE kind='mail_send_v1'; UPDATE app.river_job SET state='available', scheduled_at=now()")
 	check(t, err)
 	var target exportworker.ExhaustedAttempt
 	check(t, db.QueryRow(ctx, "SELECT export_id,tenant_id,user_id,river_job_id FROM app.export_runs").
@@ -107,7 +107,7 @@ func testExhaustedReport(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool) {
 			approved_at timestamptz DEFAULT clock_timestamp(), PRIMARY KEY(export_id,attempt));
 		GRANT INSERT ON app.reviews TO reports_worker;
 		ALTER TABLE app.export_runs ADD CONSTRAINT publication_unavailable CHECK (status<>'succeeded');
-		UPDATE app.river_job SET state='available' WHERE kind='generate_export'`)
+		UPDATE app.river_job SET state='available', scheduled_at=now() WHERE kind='generate_export'`)
 	var target exportworker.ExhaustedAttempt
 	check(t, db.QueryRow(ctx, "SELECT export_id,tenant_id,user_id,river_job_id FROM app.export_runs").
 		Scan(&target.ExportID, &target.Owner.TenantID, &target.Owner.UserID, &target.JobID))

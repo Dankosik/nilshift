@@ -1,0 +1,106 @@
+openapi: 3.0.3
+info:
+  title: Invitations local mail extension
+  version: 1.0.0
+  description: Only the local mail API serves these operations alongside the common Invitations API.
+paths:
+  /v1/invitations/{id}/resends:
+    post:
+      operationId: resendInvitation
+      summary: Request another email for an existing invitation
+      description: |
+        Only the original creator with current read and create permissions can
+        resend while access remains active. Send no body or query, including a bare question mark.
+
+        The first resend is available immediately. The saved
+        slot timestamps for accepted resends of one invitation are at least
+        one minute apart. Replay does not move the slot. This interval does
+        not apply to delivery times.
+
+        Before sending, save the team, account, operation, invitation ID and key.
+        Use a fresh key only for a separate request for another email. A 429
+        rate_limited response creates no effect for this attempt. It cannot
+        rule out earlier acceptance. A refusal before receipt lookup tells
+        nothing about an earlier attempt with the same key.
+
+        After a lost reply or 500 outcome_unknown, recover only the original
+        command with the same identity and key. During recovery, 429 rate_limited,
+        503 unavailable and 409 idempotency_in_progress can delay the next check.
+        Use one retry owner, increasing delays with jitter and a total wait budget.
+        Replay returns the original 202, request_id, invitation_id and Location.
+
+        Retry only within a known recovery window while receipts remain intact.
+        The resend interval does not define this window. If the window is unknown
+        or expired, receipts may have been lost after restore, or the budget is
+        spent, stop and reconcile. Stop on 403 forbidden. On 422
+        idempotency_payload_mismatch, check the original intent. Reconcile
+        unrecognized or inconsistent status and problem codes without retrying.
+      security:
+        - bearerAuth:
+            - invitations.get
+            - invitations.create
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            x-go-type: uuid.UUID
+            x-go-type-import:
+              path: uuid
+        - $ref: '../../api/openapi.yaml#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          description: Email queued or acceptance replayed. Location identifies the original invitation.
+          headers:
+            Cache-Control:
+              $ref: '../../api/openapi.yaml#/components/headers/NoStore'
+            Location:
+              required: true
+              schema:
+                type: string
+                pattern: '^/v1/invitations/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [request_id, invitation_id]
+                properties:
+                  request_id:
+                    type: string
+                    format: uuid
+                  invitation_id:
+                    type: string
+                    format: uuid
+        '400':
+          $ref: '../../api/openapi.yaml#/components/responses/Problem'
+        '401':
+          $ref: '../../api/openapi.yaml#/components/responses/Unauthorized'
+        '403':
+          $ref: '../../api/openapi.yaml#/components/responses/Problem'
+        '404':
+          $ref: '../../api/openapi.yaml#/components/responses/Problem'
+        '405':
+          $ref: '../../api/openapi.yaml#/components/responses/MethodNotAllowed'
+        '409':
+          $ref: '../../api/openapi.yaml#/components/responses/Problem'
+        '422':
+          $ref: '../../api/openapi.yaml#/components/responses/Problem'
+        '429':
+          $ref: '../../api/openapi.yaml#/components/responses/Problem'
+        '500':
+          $ref: '../../api/openapi.yaml#/components/responses/Problem'
+        '503':
+          $ref: '../../api/openapi.yaml#/components/responses/Problem'
+        '504':
+          $ref: '../../api/openapi.yaml#/components/responses/Problem'
+        default:
+          $ref: '../../api/openapi.yaml#/components/responses/Problem'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: openIdConnect
+      openIdConnectUrl: https://issuer.example.invalid/.well-known/openid-configuration
+      description: Present a Bearer access token for this API. ID tokens and browser sessions grant no access.

@@ -29,11 +29,11 @@ const (
 func build(t *testing.T, name string) string {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), name)
-	root := "./examples/rpc/"
+	target := "./tests/contract/rpc/" + name + "/cmd/" + name
 	if name == "standalone" {
-		root = "./examples/"
+		target = "./examples/http/cmd/api"
 	}
-	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", bin, root+name+"/cmd/"+name)
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", bin, target)
 	cmd.Dir = "../.."
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build %s: %v\n%s", name, err, output)
@@ -97,7 +97,7 @@ func checkStandaloneBind(t *testing.T, bin string) {
 	cmd := exec.CommandContext(ctx, bin, "-f", file)
 	out, err := cmd.CombinedOutput()
 	exitErr, ok := errors.AsType[*exec.ExitError](err)
-	if ctx.Err() != nil || !ok || exitErr.ExitCode() != 1 || !bytes.Contains(out, []byte("standalone listen_failed")) ||
+	if ctx.Err() != nil || !ok || exitErr.ExitCode() != 1 || !bytes.Contains(out, []byte("shipping listen_failed")) ||
 		bytes.Contains(out, []byte(addr)) || bytes.Contains(out, []byte(marker)) {
 		t.Fatal("missing or unsafe standalone bind error")
 	}

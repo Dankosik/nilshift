@@ -385,7 +385,7 @@ func generateProtoRoot(ctx context.Context, rootDir, stage, tmplRel string, out 
 }
 
 func walkSources(rootDir, protoAPI string, visit fs.WalkDirFunc) error {
-	roots := []string{examplesDir, "tests/integration", platformDir}
+	roots := []string{examplesDir, "tests/integration", "tests/contract/rpc", "tests/authentication/confirm", platformDir}
 	if protoAPI != "" {
 		base := path.Dir(protoAPI)
 		roots = []string{path.Join(base, protoOutputDir), path.Join(base, "internal", protoOutputDir)}

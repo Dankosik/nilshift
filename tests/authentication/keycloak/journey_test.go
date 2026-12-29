@@ -22,10 +22,10 @@ import (
 	"github.com/cenkalti/backoff/v7"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	browserconfirm "example.com/backend/examples/browser-confirm"
 	identity "example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/browser"
 	"example.com/backend/internal/platform/service"
+	browserconfirm "example.com/backend/tests/authentication/confirm"
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
@@ -202,7 +202,7 @@ func TestKeycloak(t *testing.T) {
 	}
 	pool := pgtest.Pool(t, dsn)
 	const sql = "internal/platform/identity/browser/"
-	pgtest.Apply(t, pool, sql+"schema.sql", "examples/browser-confirm/schema/migrations/00001_browser_confirm.sql")
+	pgtest.Apply(t, pool, sql+"schema.sql", "tests/authentication/confirm/schema/migrations/00001_browser_confirm.sql")
 
 	cluster := &replicaCluster{}
 

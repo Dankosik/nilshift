@@ -24,8 +24,8 @@ import (
 	"google.golang.org/grpc/resolver/dns"
 	"google.golang.org/grpc/status"
 
-	"example.com/backend/examples/rpc/gen/ratesv1"
 	"example.com/backend/internal/platform/peer/rpcclient"
+	"example.com/backend/tests/contract/rpc/gen/ratesv1"
 	"example.com/backend/tests/fixtures/mtls"
 )
 

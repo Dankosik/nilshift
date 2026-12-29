@@ -49,7 +49,7 @@ Run `bash dev/codeql/check.sh` with Go, jq and CodeQL CLI bundle on PATH in a di
 Assign each invariant to the boundary making the promise. Keep tests only for plausible handwritten defects that would otherwise escape that layer.
 
 * **Platform packages** must pass untagged, Docker-free unit tests in product copies. Never import harnesses or cross-service flows. Only tests may import co-located test helpers in platform subtrees.
-* **Examples** verify platform contracts, wiring, schemas, grants and integration with minimal scenarios. Avoid duplicating package matrices or building exhaustive catalogues.
+* **Examples** demonstrate one user action and its observable guarantee. Keep the product decision visible. Reuse the same contract in deeper checks. Keep a separate test application only for failures that need its own process, privileges, storage history or deployment topology.
 * **Cross-boundary suites** verify processes, authentication, contracts and resilience. Exercise real processes end to end without database shortcuts.
 * **Adoption suites** verify source copying, module rewriting, regeneration and container boundaries.
 * **Assertions.** Pair every negative or refusal with a positive control. Test redaction with realistic canaries across errors, panics and unmatched routes.

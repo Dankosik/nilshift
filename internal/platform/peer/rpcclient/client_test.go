@@ -676,6 +676,48 @@ func localHealthClient(t *testing.T, intercept grpc.UnaryServerInterceptor) heal
 	return healthpb.NewHealthClient(conn)
 }
 
+func TestConcurrentReadDeadlines(t *testing.T) {
+	started := make(chan struct{})
+	expired := make(chan struct{})
+	client := localHealthClient(t, func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
+		if check, ok := req.(*healthpb.HealthCheckRequest); ok && check.GetService() == "optional" {
+			<-ctx.Done()
+			close(expired)
+			return nil, ctx.Err()
+		}
+		close(started)
+		select {
+		case <-expired:
+			return next(ctx, req)
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	})
+	parent, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	stage, finish := WithReserve(parent, budget.CallerReserve)
+	defer finish()
+	result := make(chan error, 1)
+	go func() {
+		_, err := Read(stage, client.Check, &healthpb.HealthCheckRequest{})
+		result <- err
+	}()
+	select {
+	case <-started:
+	case err := <-result:
+		t.Fatalf("required read finished before dispatch: %v", err)
+	}
+	short, stop := context.WithTimeout(stage, 120*time.Millisecond)
+	defer stop()
+	_, err := Read(short, client.Check, &healthpb.HealthCheckRequest{Service: "optional"})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("optional read: %v, want deadline exceeded", err)
+	}
+	if err := <-result; err != nil {
+		t.Fatalf("required read failed after optional timeout: %v", err)
+	}
+}
+
 func TestCompletedCallSurvivesCancellationAtFinish(t *testing.T) {
 	client := localHealthClient(t, func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
 		if check, ok := req.(*healthpb.HealthCheckRequest); ok && check.GetService() == "occupied" {

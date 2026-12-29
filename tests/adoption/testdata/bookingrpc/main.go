@@ -9,9 +9,9 @@ import (
 	"syscall"
 	"time"
 
-	"example.com/backend/examples/booking/jobs/producer"
-	bookingrpc "example.com/backend/examples/booking/rpc"
-	"example.com/backend/examples/booking/rpc/gen/bookingv1"
+	"example.com/backend/tests/integration/booking/jobs/producer"
+	bookingrpc "example.com/backend/tests/integration/booking/rpc"
+	"example.com/backend/tests/integration/booking/rpc/gen/bookingv1"
 	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/delegation"
 	"example.com/backend/internal/platform/identity/bearer"

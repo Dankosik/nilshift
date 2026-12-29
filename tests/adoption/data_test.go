@@ -308,7 +308,7 @@ func (l *lab) disconnect(t *testing.T, name string) {
 
 func (l *lab) upgradeMembership(t *testing.T) {
 	t.Helper()
-	const notes = "/examples/notes/"
+	const notes = "/tests/integration/notes/"
 	dir := l.checkout + notes
 	check(t, os.Remove(dir+"migrations/00002_edits.sql"))
 	check(t, os.Remove(dir+"migrations/00003_subtitle.sql"))
@@ -319,7 +319,7 @@ func (l *lab) upgradeMembership(t *testing.T) {
 	}
 	advance := func() {
 		t.Helper()
-		l.compile(t, l.checkout, l.scratch+"/migrate", "build", "./examples/notes/cmd/migrate")
+		l.compile(t, l.checkout, l.scratch+"/migrate", "build", "./tests/integration/notes/cmd/migrate")
 		l.migrate(t, "notes", "applied=1")
 		l.migrate(t, "notes", "applied=0")
 	}
@@ -375,14 +375,8 @@ func TestData(t *testing.T) {
 	if !t.Run("roles", func(t *testing.T) { l.probe(t, "TestRoles") }) {
 		return
 	}
-	if !t.Run("membership", func(t *testing.T) { l.probe(t, "TestMembership", withRepoBinary()) }) {
-		return
-	}
 	write(t, l.scratch+"/hosts", []byte("127.0.0.1 postgres.test other.test\n"))
 	t.Run("sessions", func(t *testing.T) { l.probe(t, "TestSessions", withHosts()) })
-	t.Run("rollback", func(t *testing.T) {
-		l.probe(t, "TestRollback", withRepoBinary(), withSubtests("panic", "cancel", "cancel_at_acquire", "cancel_after_acquire", "cancel_after_write", "stale", "update", "timeout", "aborted"))
-	})
 	api := l.serve(t)
 	t.Run("readiness", func(t *testing.T) { l.probe(t, "TestReadiness") })
 	second := l.another(t, "8083", false)

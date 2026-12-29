@@ -334,7 +334,7 @@ Treat unknown formats, corrupt records and broken bindings as `outcome_unknown`.
 
 For gradual rollout choose one source. Otherwise omit configuration.
 
-* Strict startup YAML for infrequent changes tolerating replica disagreement ([Invitations](operations/release.md#invitation-resends)). Default new features off.
+* Strict startup YAML for infrequent changes tolerating replica disagreement. Default new features off.
 * A PostgreSQL record locked by every writer through commit for strict closure. Update it to close admission.
 * Local SDK evaluation by team for managed segments or percentages. Limit snapshot age and allow replica disagreement.
 
@@ -352,12 +352,12 @@ For stable tenant and caller UUIDs and predictable results, use standard receipt
 
 | Intent | Decision | Effect |
 | --- | --- | --- |
-| Recover invitation or resend | Reauthorize the invitation. Compare original recipient for creation or invitation ID for resend | Replay the original response (201 for creation, 202 for resend) without consuming quota or queuing mail. Closing resends preserves replay |
+| Recover invitation or resend | Reauthorize the invitation. Compare original recipient for creation or invitation ID for resend | Replay the original response (201 for creation, 202 for resend) without consuming quota or queuing mail |
 | Request another email | Fresh key for local mail's bodyless resend | Commit receipt, slot, delivery and job together |
 | Repair failed send | Reconcile provider evidence within the delivery window | Preserve delivery ID and provider key |
 | Switch reservation transport | Match customer, office, room and key. Recheck room access | Reservation records the decision. Only the winning insert queues confirmation |
 
-Invitations checks membership in one configured team before binding. During resend verify the creator still has read, invite and invitation access. Disabled resends return 403 before quota. Otherwise allow one per invitation per minute starting immediately after creation. Occupied slots return 429. Neither refusal consumes keys. Acceptance timing is independent of retention and delivery.
+Invitations checks membership in one configured team before binding. For [resends](operations/release.md#invitation-resends), verify the creator still has read, invite and invitation access before checking quota. An occupied slot returns 429 and leaves the key available. Acceptance timing is independent of retention and delivery.
 
 For keyed requests without payloads use the bodyless adapter with generated routing and authorization. Validate resource IDs and map results once. Publish extensions only to clients of supporting binaries. Identical content cannot identify separate actions. Report lost commit replies as uncertain. Without keys reconcile before resubmission.
 

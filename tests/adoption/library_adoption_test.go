@@ -84,9 +84,9 @@ func prepareAdoptedStandalone(t *testing.T, root, name, module string, wholeLibr
 	}
 
 	serviceDir := filepath.Join(dir, standaloneProductApp)
-	check(t, os.CopyFS(serviceDir, os.DirFS(filepath.Join(root, "examples", "standalone"))))
+	check(t, os.CopyFS(serviceDir, os.DirFS(filepath.Join(root, "examples", "http"))))
 
-	rewriteProductModule(t, dir, module, pathRewrite{old: "examples/standalone/", new: standaloneProductApp + "/"})
+	rewriteProductModule(t, dir, module, pathRewrite{old: "examples/http/", new: standaloneProductApp + "/"})
 	regenerateOpenAPI(t, root, serviceDir)
 	assertNoTemplateReferences(t, dir)
 
@@ -120,11 +120,11 @@ func prepareAdoptedStandalone(t *testing.T, root, name, module string, wholeLibr
 		{Package: module + "/internal/platform/service", Test: "TestLoggerRedactsSecretsAndCorrelatesContext"},
 		{Package: module + "/internal/platform/service", Test: "TestLoadStrictnessPointersMapsAndSideEffectFree"},
 		{Package: module + "/internal/platform/telemetry/correlation", Test: "TestParseTraceparentMatchesOTelExtractor"},
+		{Package: module + "/internal/platform/tlsroots", Test: "TestLoadFileRejectsPartiallyDamagedBundle"},
 		{Package: module + "/internal/platform/web", Test: "TestDecodeRejectsUnsupportedRepresentation"},
 		{Package: module + "/internal/platform/web", Test: "TestLocalServer"},
 		{Package: module + "/internal/platform/web/webtest", Test: "TestLoseReply"},
-		{Package: module + "/" + standaloneProductApp + "/cmd/standalone", Test: "TestLoadsCheckedInConfig"},
-		{Package: module + "/" + standaloneProductApp + "/internal/handler", Test: "TestHTTPOperation"},
+		{Package: module + "/" + standaloneProductApp + "/cmd/api", Test: "TestShipping"},
 	}
 	if wholeLibrary {
 		required = append(required,
@@ -155,8 +155,8 @@ func prepareAdoptedStandalone(t *testing.T, root, name, module string, wholeLibr
 	testResult := adoptiontest.RunGoTestResult(t, dir, []string{"-mod=readonly", "-race", "-count=1", "./..."}, required...)
 
 	bin := filepath.Join(binDir, "standalone-"+name)
-	run(t, dir, "go", "build", "-mod=readonly", "-o", bin, "./"+standaloneProductApp+"/cmd/standalone")
-	deps := adoptiontest.Paths(strings.Fields(run(t, dir, "go", "list", "-mod=readonly", "-deps", "./"+standaloneProductApp+"/cmd/standalone")))
+	run(t, dir, "go", "build", "-mod=readonly", "-o", bin, "./"+standaloneProductApp+"/cmd/api")
+	deps := adoptiontest.Paths(strings.Fields(run(t, dir, "go", "list", "-mod=readonly", "-deps", "./"+standaloneProductApp+"/cmd/api")))
 	mods := adoptiontest.Binary(t, bin)
 
 	return &adoptedStandalone{
@@ -339,12 +339,12 @@ func verifyStandaloneProcess(t *testing.T, product *adoptedStandalone) {
 	missingCmd.Env = strippedStandaloneEnv(t)
 	out, err := missingCmd.CombinedOutput()
 	exitErr, ok := errors.AsType[*exec.ExitError](err)
-	if missingCtx.Err() != nil || !ok || exitErr.ExitCode() != 1 || string(out) != "standalone configuration_invalid component=config reason=unreadable\n" {
+	if missingCtx.Err() != nil || !ok || exitErr.ExitCode() != 1 || string(out) != "shipping configuration_invalid component=config reason=unreadable\n" {
 		t.Fatalf("%s with missing configuration got err=%v out=%q, want startup failure", product.name, err, out)
 	}
 
 	addr := freeLoopbackAddr(t)
-	cfgRel := filepath.Join(standaloneProductApp, "etc", "standalone.yaml")
+	cfgRel := filepath.Join(standaloneProductApp, "cmd", "api", "local.yaml")
 	write(t, filepath.Join(product.dir, cfgRel), marshalLocalYAML(t, addr))
 
 	proc := startHostProc(t, hostProcConfig{
@@ -355,15 +355,15 @@ func verifyStandaloneProcess(t *testing.T, product *adoptedStandalone) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addr+"/v1/double", strings.NewReader(`{"value":5}`))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addr+"/v1/shipping", strings.NewReader(`{"grams":1001}`))
 	check(t, err)
 	req.Header.Set("Content-Type", "application/json")
 	res := probe.Send(req, 8192)
-	var doubled struct {
-		Result int64 `json:"result"`
+	var quote struct {
+		Cents int64 `json:"cents"`
 	}
-	if res.Err != nil || res.Status != http.StatusOK || json.Unmarshal(res.Body, &doubled) != nil || doubled.Result != 10 {
-		t.Fatalf("POST /v1/double = status=%d body=%s err=%v, want 200 result=10", res.Status, res.Body, res.Err)
+	if res.Err != nil || res.Status != http.StatusOK || json.Unmarshal(res.Body, &quote) != nil || quote.Cents != 600 {
+		t.Fatalf("POST /v1/shipping = status=%d body=%s err=%v, want 200 cents=600", res.Status, res.Body, res.Err)
 	}
 
 	stopHostProc(t, proc, product.name+"-standalone")
@@ -383,7 +383,13 @@ func rewriteProductModule(t *testing.T, dir, module string, moves ...pathRewrite
 			return err
 		}
 		src := string(read(t, path))
-		if updated := paths.Replace(src); updated != src {
+		updated := paths.Replace(src)
+		if entry.Name() == "oapi-codegen.yaml" {
+			template, err := filepath.Rel(filepath.Dir(path), filepath.Join(dir, "dev", "generate", "bearer.tmpl"))
+			check(t, err)
+			updated = strings.ReplaceAll(updated, "../"+filepath.ToSlash(template), filepath.ToSlash(template))
+		}
+		if updated != src {
 			write(t, path, []byte(updated))
 		}
 		return nil

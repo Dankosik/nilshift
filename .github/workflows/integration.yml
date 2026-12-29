@@ -310,13 +310,13 @@ jobs:
           - adoption-2/5
           - adoption-3/5
           - adoption-4/5
-          - examples-invitations-0/2
-          - examples-invitations-1/2
-          - examples-messaging-audit
-          - examples-messaging-core
-          - examples-messaging-orders
-          - examples-payments
-          - examples-other
+          - integration-invitations-0/2
+          - integration-invitations-1/2
+          - integration-messaging-audit
+          - integration-messaging-core
+          - integration-messaging-orders
+          - integration-payments
+          - integration-other
           - tests-e2e-and-resilience
           - tests-and-platform
     steps:

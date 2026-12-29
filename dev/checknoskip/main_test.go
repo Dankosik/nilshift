@@ -201,15 +201,17 @@ func (holder) TestMethod(t *testing.T) {}
 func TestResolveShard(t *testing.T) {
 	const mod = "example.com/backend"
 	integPkgs := []string{
-		"examples/booking/integration",
-		"examples/browser-confirm/integration",
-		"examples/inventory/integration",
+		"examples/audit/integration",
 		"examples/invitations/integration",
-		"examples/messaging/audit/integration/consumer",
-		"examples/messaging/integration",
-		"examples/messaging/orders/integration/handler",
-		"examples/messaging/projection/integration",
-		"examples/payments/integration",
+		"tests/integration/booking/integration",
+		"tests/authentication/confirm/integration",
+		"tests/integration/inventory/integration",
+		"tests/integration/invitations/integration",
+		"tests/messaging/audit/consumer",
+		"tests/messaging/integration",
+		"tests/messaging/orders/integration/handler",
+		"tests/messaging/projection/integration",
+		"tests/integration/payments/integration",
 		"tests/adoption",
 		"tests/authentication",
 		"tests/e2e",
@@ -250,25 +252,25 @@ func TestResolveShard(t *testing.T) {
 		t.Fatalf("sharded adoption tests = %v, want %v", covered, adoptionTests)
 	}
 
-	inv0, err := resolveShard("examples-invitations-0/2", mod, integPkgs, listTests)
-	if err != nil || !slices.Equal(inv0.testArgs, []string{"-parallel=2", "-run", "^(TestInvitationEventMailDelivery)$", "./examples/invitations/integration"}) {
-		t.Fatalf("examples-invitations-0/2 = (%+v, %v)", inv0, err)
+	inv0, err := resolveShard("integration-invitations-0/2", mod, integPkgs, listTests)
+	if err != nil || !slices.Equal(inv0.testArgs, []string{"-parallel=2", "-run", "^(TestInvitationEventMailDelivery)$", "./tests/integration/invitations/integration"}) {
+		t.Fatalf("integration-invitations-0/2 = (%+v, %v)", inv0, err)
 	}
 
 	listed = nil
-	invitations, err := resolveShard("examples-invitations", mod, integPkgs, listTests)
-	if err != nil || !slices.Equal(invitations.testArgs, []string{"-parallel=2", "./examples/invitations/integration"}) {
-		t.Fatalf("examples-invitations = (%+v, %v)", invitations, err)
+	invitations, err := resolveShard("integration-invitations", mod, integPkgs, listTests)
+	if err != nil || !slices.Equal(invitations.testArgs, []string{"-parallel=2", "./tests/integration/invitations/integration"}) {
+		t.Fatalf("integration-invitations = (%+v, %v)", invitations, err)
 	}
 
-	other, err := resolveShard("examples-other", mod, integPkgs, listTests)
-	if err != nil || !slices.Equal(other.testArgs, []string{"-p=1", "-parallel=1", "./examples/booking/integration", "./examples/inventory/integration"}) {
-		t.Fatalf("examples-other = (%+v, %v)", other, err)
+	other, err := resolveShard("integration-other", mod, integPkgs, listTests)
+	if err != nil || !slices.Equal(other.testArgs, []string{"-p=1", "-parallel=1", "./examples/audit/integration", "./examples/invitations/integration", "./tests/integration/booking/integration", "./tests/integration/inventory/integration"}) {
+		t.Fatalf("integration-other = (%+v, %v)", other, err)
 	}
 
-	payments, err := resolveShard("examples-payments", mod, integPkgs, listTests)
-	if err != nil || !slices.Equal(payments.requiredPackages, []string{"examples/browser-confirm/integration", "examples/payments/integration"}) {
-		t.Fatalf("examples-payments = (%+v, %v)", payments, err)
+	payments, err := resolveShard("integration-payments", mod, integPkgs, listTests)
+	if err != nil || !slices.Equal(payments.requiredPackages, []string{"tests/authentication/confirm/integration", "tests/integration/payments/integration"}) {
+		t.Fatalf("integration-payments = (%+v, %v)", payments, err)
 	}
 
 	platform, err := resolveShard("tests-and-platform", mod, integPkgs, listTests)
@@ -284,7 +286,7 @@ func TestResolveShard(t *testing.T) {
 			t.Fatalf("resolveShard(%q) unexpectedly succeeded", bad)
 		}
 	}
-	if _, err := resolveShard("examples-payments", mod, nil, listTests); err == nil {
+	if _, err := resolveShard("integration-payments", mod, nil, listTests); err == nil {
 		t.Fatal("empty package shard unexpectedly succeeded")
 	}
 }
@@ -303,10 +305,11 @@ func TestRequiredPackagesForArgs(t *testing.T) {
 	wantUnit := []string{
 		"dev/checkboundaries",
 		"dev/checknoskip",
-		"examples/invitations/internal/svc",
+		"examples/http/cmd/api",
 		"internal/platform/jobs/jobstest",
 		"internal/platform/web",
 		"tests/contract",
+		"tests/integration/invitations/internal/svc",
 	}
 	if !slices.Equal(unit, wantUnit) {
 		t.Fatalf("unit required = %v, want %v", unit, wantUnit)

@@ -427,12 +427,8 @@ jobs:
               go run ./dev/checknoskip -- go test -race -count=1 "${front[@]}" ./internal/...
               ;;
             examples)
-              [[ "$(go list -f '{{if or .TestGoFiles .XTestGoFiles}}ok{{end}}' ./examples/invitations/internal/svc)" == "ok" ]]
-              front=()
-              if [[ -d ./examples/rpc/calculations/cmd/calculations ]]; then
-                front+=(./examples/rpc/calculations/cmd/calculations)
-              fi
-              go run ./dev/checknoskip -- go test -race -count=1 "${front[@]}" ./examples/...
+              [[ "$(go list -f '{{if or .TestGoFiles .XTestGoFiles}}ok{{end}}' ./examples/http/cmd/api)" == "ok" ]]
+              go run ./dev/checknoskip -- go test -race -count=1 ./examples/...
               ;;
             tests-and-dev)
               missing=$(comm -23 <(go list ./... | sort) <(go list ./internal/... ./examples/... ./tests/... ./dev/... | sort))

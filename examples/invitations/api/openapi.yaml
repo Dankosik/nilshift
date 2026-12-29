@@ -31,15 +31,10 @@ paths:
               $ref: '#/components/schemas/CreateInvitationRequest'
       responses:
         '201':
-          description: Invitation created or replayed. Read its current state at Location.
+          description: Invitation created or replayed.
           headers:
             Cache-Control:
               $ref: '#/components/headers/NoStore'
-            Location:
-              required: true
-              schema:
-                type: string
-                pattern: '^/v1/invitations/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
           content:
             application/json:
               schema:
@@ -62,53 +57,6 @@ paths:
           $ref: '#/components/responses/Problem'
         '422':
           $ref: '#/components/responses/Problem'
-        '500':
-          $ref: '#/components/responses/Problem'
-        '502':
-          $ref: '#/components/responses/Problem'
-        '503':
-          $ref: '#/components/responses/Problem'
-        '504':
-          $ref: '#/components/responses/Problem'
-        default:
-          $ref: '#/components/responses/Problem'
-  /v1/invitations/{id}:
-    get:
-      operationId: getInvitation
-      summary: Read an invitation by identifier
-      security:
-        - bearerAuth:
-            - invitations.get
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-            x-go-type: uuid.UUID
-            x-go-type-import:
-              path: uuid
-      responses:
-        '200':
-          description: Invitation details
-          headers:
-            Cache-Control:
-              $ref: '#/components/headers/NoStore'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Invitation'
-        '400':
-          $ref: '#/components/responses/Problem'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Problem'
-        '404':
-          $ref: '#/components/responses/Problem'
-        '405':
-          $ref: '#/components/responses/MethodNotAllowed'
         '500':
           $ref: '#/components/responses/Problem'
         '502':
@@ -191,6 +139,7 @@ components:
           type: string
           format: email
           x-go-type: '*string'
+          description: A mailbox at example.test.
     Created:
       type: object
       additionalProperties: false
@@ -201,20 +150,6 @@ components:
           type: string
           format: uuid
           x-go-type: string
-    Invitation:
-      type: object
-      additionalProperties: false
-      required:
-        - id
-        - email
-      properties:
-        id:
-          type: string
-          format: uuid
-          x-go-type: string
-        email:
-          type: string
-          format: email
     KnownProblemCode:
       type: string
       enum:

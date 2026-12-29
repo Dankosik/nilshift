@@ -8,8 +8,8 @@ import (
 	"time"
 	"uuid"
 
-	orders "example.com/backend/examples/messaging/orders/integration"
 	"example.com/backend/tests/fixtures/pgtest"
+	orders "example.com/backend/tests/messaging/orders/integration"
 )
 
 func TestOutboxCoverage(t *testing.T) {
@@ -38,7 +38,7 @@ func TestOutboxCoverage(t *testing.T) {
 		deny(t, reader, "SELECT intent FROM app.draft_request")
 	})
 	t.Run("payments", func(t *testing.T) {
-		c.Provision(t, "../../../examples/payments/events", "payments", "app,worker")
+		c.Provision(t, "../../../tests/integration/payments/events", "payments", "app,worker")
 		db := connect(t, c.AdminDSN("payments"))
 		reader := pgtest.DiagnosticReader(t, db, "outbox_payments.sql")
 		sql(t, db, `INSERT INTO app.payments(payment_id,tenant_id,principal_id,reservation_id,order_id,amount_minor,
@@ -78,7 +78,7 @@ func TestOutboxCoverage(t *testing.T) {
 		assertSQL(t, t.Context(), reader, unknown, nil)
 	})
 	t.Run("invitations", func(t *testing.T) {
-		c.Provision(t, "../../../examples/invitations/events", "invitations", "app,worker")
+		c.Provision(t, "../../../tests/integration/invitations/events", "invitations", "app,worker")
 		db := connect(t, c.AdminDSN("invitations"))
 		reader := pgtest.DiagnosticReader(t, db, "outbox_invitations.sql")
 		sql(t, db, `INSERT INTO app.river_job(queue,kind,max_attempts,args,metadata)

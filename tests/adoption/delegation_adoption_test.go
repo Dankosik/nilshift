@@ -27,26 +27,18 @@ func TestDelegationAdoption(t *testing.T) {
 		check(t, os.CopyFS(dir+"/internal/platform/"+pkg, os.DirFS(root+"/internal/platform/"+pkg)))
 	}
 	for _, tree := range []string{
-		"invitations/api",
-		"invitations/notice",
-		"invitations/internal/access",
-		"invitations/internal/svc",
-		"invitations/migrations",
-		"invitations/rpc",
 		"booking/api",
 		"booking/internal/access",
 		"booking/internal/svc",
 		"booking/schema/migrations",
 		"booking/rpc",
 	} {
-		check(t, os.CopyFS(dir+"/services/"+tree, os.DirFS(root+"/examples/"+tree)))
+		check(t, os.CopyFS(dir+"/services/"+tree, os.DirFS(root+"/tests/integration/"+tree)))
 	}
-	rewriteProduct(t, dir, pathRewrite{old: "example.com/backend/examples/", new: "example.org/acme/services/"})
-	for _, service := range []string{"invitations", "booking"} {
-		serviceDir := filepath.Join(dir, "services", service)
-		regenerateOpenAPI(t, root, serviceDir)
-		regenerateProto(t, filepath.Join(serviceDir, "rpc"), "api/proto", "gen")
-	}
+	rewriteProduct(t, dir, pathRewrite{old: "example.com/backend/tests/integration/", new: "example.org/acme/services/"})
+	serviceDir := filepath.Join(dir, "services", "booking")
+	regenerateOpenAPI(t, root, serviceDir)
+	regenerateProto(t, filepath.Join(serviceDir, "rpc"), "api/proto", "gen")
 	assertNoTemplateReferences(t, dir)
 	run(t, dir, "go", "mod", "tidy")
 
@@ -54,10 +46,10 @@ func TestDelegationAdoption(t *testing.T) {
 	run(t, dir, "go", "mod", "verify")
 
 	adoptiontest.RunGoTest(t, dir, []string{"-mod=readonly", "-race", "-count=1", "./..."},
-		adoptiontest.RequiredTest{Package: "example.org/acme/services/invitations/rpc", Test: "TestHandlerAndPortalValidation"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/services/invitations/rpc", Test: "TestHandlerAndPortalValidation/portal_create_and_get_roundtrip"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/services/booking/rpc", Test: "TestBookingRPCValidation"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/services/booking/rpc/portal", Test: "TestBookingPortalValidation"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/delegation/unary", Test: "TestReplyValidation"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/delegation/unary", Test: "TestRefusalsBeforeClient"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/delegation/unary", Test: "TestWriteRPCProblems"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/delegation", Test: "TestNewServerAndExchangerValidation"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/delegation", Test: "TestDelegationEndToEndOverMTLS"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/delegation/unary", Test: "TestPortalCommand"},
@@ -79,7 +71,7 @@ func TestDelegationAdoption(t *testing.T) {
 		"github.com/zeromicro/go-zero", "github.com/zeromicro/go-zero/", "k8s.io/", "go.etcd.io/etcd/")
 	dependencies("./internal/platform/identity/bearer").Reject(t,
 		browser, browser+"/", platform+"delegation", platform+"delegation/", platform+"peer", platform+"peer/")
-	dependencies("./internal/platform/peer", "./internal/platform/delegation", "./services/invitations/rpc/...", "./services/booking/rpc/...").Reject(t,
+	dependencies("./internal/platform/peer", "./internal/platform/delegation", "./services/booking/rpc/...").Reject(t,
 		"github.com/zeromicro/go-zero", "github.com/zeromicro/go-zero/", "k8s.io/client-go", "k8s.io/client-go/",
 		"k8s.io/api/", "k8s.io/apimachinery/", "go.etcd.io/etcd/", browser, browser+"/", "github.com/riverqueue/",
 		"github.com/nats-io/", "github.com/pressly/goose/", "example.org/acme/tests/fixtures", "example.org/acme/tests/fixtures/")

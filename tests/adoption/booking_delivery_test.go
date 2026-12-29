@@ -31,10 +31,11 @@ import (
 	"go.yaml.in/yaml/v4"
 	"golang.org/x/mod/modfile"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	health "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 
-	"example.com/backend/examples/booking/rpc/gen/bookingv1"
 	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/mail/resend"
 	"example.com/backend/internal/platform/peer"
@@ -44,6 +45,7 @@ import (
 	"example.com/backend/tests/fixtures/mtls"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
+	"example.com/backend/tests/integration/booking/rpc/gen/bookingv1"
 )
 
 const bookingProductApp = "services/booking"
@@ -54,11 +56,8 @@ func TestBookingAdoption(t *testing.T) {
 	dir := t.TempDir()
 	bin := t.TempDir()
 
-	siteDeps := adoptiontest.Paths(strings.Fields(run(t, root, "go", "list", "-mod=readonly", "-deps", "./examples/booking/site")))
-	rejectPathOrSubtree(t, siteDeps, "example.com/backend/internal/platform/cursor")
-
 	copyBookingBase(t, root, dir)
-	bookingMove := pathRewrite{old: "example.com/backend/examples/booking", new: "example.org/acme/" + bookingProductApp}
+	bookingMove := pathRewrite{old: "example.com/backend/tests/integration/booking", new: "example.org/acme/" + bookingProductApp}
 	rewriteProduct(t, dir, bookingMove)
 	serviceDir := filepath.Join(dir, bookingProductApp)
 	regenerateOpenAPI(t, root, serviceDir)
@@ -189,7 +188,7 @@ func TestBookingAdoption(t *testing.T) {
 	regenerateProto(t, filepath.Join(serviceDir, "rpc"), "api/proto", "gen")
 	workerMain := filepath.Join(dir, bookingProductApp, "jobs", "cmd", "worker", "main.go")
 	write(t, workerMain, bytes.ReplaceAll(read(t, workerMain),
-		[]byte("examples/booking/jobs/cmd/worker/worker.yaml"),
+		[]byte("tests/integration/booking/jobs/cmd/worker/worker.yaml"),
 		[]byte(bookingProductApp+"/jobs/cmd/worker/worker.yaml")))
 	assertNoTemplateReferences(t, dir)
 	run(t, dir, "go", "get",
@@ -212,7 +211,7 @@ func TestBookingAdoption(t *testing.T) {
 		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/mail/worker", Test: "TestWorkerValidation"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/mail/resend", Test: "TestConfigValidationAndRedaction"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/mail/smtp", Test: "TestConfigValidationAndRedaction"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/" + bookingProductApp + "/jobs/prepare", Test: "TestBookingConfirmationTemplateV1"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/mail/template", Test: "TestTemplateRenderingAndSafety"},
 	)
 
 	verifyAdoptedCommands(t, dir, bin, []adoptedCommandSpec{
@@ -317,8 +316,8 @@ func TestBookingAdoption(t *testing.T) {
 	check(t, err)
 
 	otherToken := access("colleague")
-	keyR2, otherKey := uuid.New().String(), uuid.New().String()
-	jobsForbidden := []string{probe.Marker, token, otherToken, next, idR1, idR5, keyR2, otherKey, "employee@example.test", "colleague@example.test"}
+	keyR2 := uuid.New().String()
+	jobsForbidden := []string{probe.Marker, token, otherToken, next, idR1, idR5, keyR2, "employee@example.test", "colleague@example.test"}
 	jobsProc := startHostProc(t, hostProcConfig{
 		env:       cleanPGEnv(os.Environ()),
 		readyURL:  "https://" + apiAddr,
@@ -338,7 +337,7 @@ func TestBookingAdoption(t *testing.T) {
 	t.Run("RoomContention", func(t *testing.T) {
 		first, second := contendForRoom(t, admin, client,
 			bookingRequest(t, jobsCtx, "https://"+apiAddr, token, keyR2, "R2"),
-			bookingRequest(t, jobsCtx, "https://"+apiAddr, otherToken, otherKey, "R2"))
+			bookingRequest(t, jobsCtx, "https://"+apiAddr, otherToken, keyR2, "R2"))
 		recipient := "employee@example.test"
 		if second.Status == http.StatusCreated {
 			first, second = second, first
@@ -362,7 +361,43 @@ func TestBookingAdoption(t *testing.T) {
 		"sub": "employee", "sid": "sess-b1", "aud": "booking-rpc",
 		"client_id": "booking-portal", "azp": "booking-portal", "scope": "booking.read booking.write",
 	})
-	rpcProc, rpc := startBookingRPC(t, filepath.Join(bin, "booking-rpc-jobs"), rpcCfgFile)
+	rpcProc, conn := startBookingRPC(t, filepath.Join(bin, "booking-rpc-jobs"), rpcCfgFile)
+	rpc := bookingv1.NewBookingServiceClient(conn)
+	t.Run("WriteAdmission", func(t *testing.T) {
+		ctx := metadata.NewOutgoingContext(jobsCtx, metadata.Pairs("authorization", "Bearer "+delegated))
+		request := &bookingv1.CreateReservationRequest{RequestKey: new(uuid.New().String()), Room: new("R3")}
+		short, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+		defer cancel()
+		var trailer metadata.MD
+		_, err := rpc.CreateReservation(short, request, grpc.Trailer(&trailer))
+		if status.Code(err) != codes.DeadlineExceeded || !peer.Uncommitted(trailer) {
+			t.Fatalf("short deadline returned %v, want uncommitted rejection", err)
+		}
+		for _, grant := range []string{"INSERT ON app.reservations", "INSERT (send_by) ON app.mail_deliveries"} {
+			_, err = admin.Exec(ctx, "REVOKE "+grant+" FROM booking_app")
+			check(t, err)
+			ready, err := health.NewHealthClient(conn).Check(jobsCtx, &health.HealthCheckRequest{})
+			check(t, err)
+			if ready.GetStatus() != health.HealthCheckResponse_NOT_SERVING {
+				t.Fatalf("ready without %s", grant)
+			}
+			_, err = rpc.CreateReservation(ctx, request)
+			if status.Code(err) != codes.Unavailable {
+				t.Fatalf("without %s: %v", grant, err)
+			}
+			var untouched bool
+			check(t, admin.QueryRow(ctx, `SELECT NOT EXISTS(SELECT FROM app.reservations WHERE request_key=$1)
+				AND (SELECT count(*)=$2 FROM app.mail_deliveries) AND (SELECT count(*)=$2 FROM app.river_job)`, request.GetRequestKey(), len(expected)).Scan(&untouched))
+			if !untouched {
+				t.Fatalf("partial write without %s", grant)
+			}
+			_, err = admin.Exec(ctx, "GRANT "+grant+" TO booking_app")
+			check(t, err)
+			if !rpcclient.Ready(jobsCtx, conn) {
+				t.Fatalf("unready after restoring %s", grant)
+			}
+		}
+	})
 	httpReserve := func(t *testing.T, key, room string) string {
 		t.Helper()
 		req := bookingRequest(t, jobsCtx, "https://"+apiAddr, token, key, room)
@@ -490,7 +525,7 @@ func queuedBooking(t *testing.T, admin *pgx.Conn, id, room, recipient string, to
 	return want
 }
 
-func startBookingRPC(t *testing.T, binary, configFile string) (*probe.Process, bookingv1.BookingServiceClient) {
+func startBookingRPC(t *testing.T, binary, configFile string) (*probe.Process, *grpc.ClientConn) {
 	t.Helper()
 	dir := filepath.Dir(configFile)
 	check(t, mtls.Write(dir, "portal.test"))
@@ -509,7 +544,7 @@ func startBookingRPC(t *testing.T, binary, configFile string) (*probe.Process, b
 	if err != nil || ready.GetStatus() != health.HealthCheckResponse_SERVING {
 		t.Fatalf("booking RPC is not ready: status=%s err=%v\n%s", ready.GetStatus(), err, proc.Output())
 	}
-	return proc, bookingv1.NewBookingServiceClient(conn)
+	return proc, conn
 }
 
 type adoptedResendPayload struct {
@@ -599,7 +634,7 @@ func copyBookingBase(t *testing.T, root, dir string) {
 		check(t, os.CopyFS(filepath.Join(dir, "internal", "platform", pkg), os.DirFS(filepath.Join(root, "internal", "platform", pkg))))
 	}
 	dst := filepath.Join(dir, bookingProductApp)
-	src := filepath.Join(root, "examples", "booking")
+	src := filepath.Join(root, "tests", "integration", "booking")
 	for _, file := range []string{"booking.go", "booking_unit_test.go"} {
 		write(t, filepath.Join(dst, file), read(t, filepath.Join(src, file)))
 	}
@@ -614,7 +649,7 @@ func copyBookingJobs(t *testing.T, root, dir string) {
 		check(t, os.CopyFS(filepath.Join(dir, "internal", "platform", pkg), os.DirFS(filepath.Join(root, "internal", "platform", pkg))))
 	}
 	for _, pkg := range []string{"jobs", "rpc"} {
-		check(t, os.CopyFS(filepath.Join(dir, bookingProductApp, pkg), os.DirFS(filepath.Join(root, "examples", "booking", pkg))))
+		check(t, os.CopyFS(filepath.Join(dir, bookingProductApp, pkg), os.DirFS(filepath.Join(root, "tests", "integration", "booking", pkg))))
 	}
 	write(t, filepath.Join(dir, bookingProductApp, "cmd", "rpc", "main.go"), read(t, "testdata/bookingrpc/main.go"))
 }

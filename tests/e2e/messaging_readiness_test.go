@@ -85,12 +85,12 @@ func TestMessagingReadiness(t *testing.T) {
 		cfg := l.auditConfig(t, l.pg.Config("audit_worker"), broker.Subscriber)
 		execSQL(t, db, "REVOKE INSERT ON app.inbox_quarantine FROM audit_worker")
 		restoreSQLOnCleanup(t, db, "GRANT INSERT ON app.inbox_quarantine TO audit_worker")
-		failed := l.start(t, "audit", nil, "-f", cfg)
+		failed := l.start(t, "subscriber", nil, "-f", cfg)
 		if failed.wait(t) == nil || strings.Contains(failed.output(t), "audit_ready") {
 			t.Fatal("subscriber accepted missing quarantine permission")
 		}
 		execSQL(t, db, "GRANT INSERT ON app.inbox_quarantine TO audit_worker")
-		audit := l.start(t, "audit", nil, "-f", cfg)
+		audit := l.start(t, "subscriber", nil, "-f", cfg)
 		audit.await(t, "audit_ready")
 		audit.stop(t)
 	})

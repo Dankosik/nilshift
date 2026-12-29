@@ -17,15 +17,15 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
-	orders "example.com/backend/examples/messaging/orders/integration"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/tests/fixtures/pgtest"
+	orders "example.com/backend/tests/messaging/orders/integration"
 )
 
 const (
-	shop     = "../../../examples/messaging"
+	shop     = "../../../tests/messaging"
 	oldEvent = "019b9523-d718-7871-9e50-8abedb47bcb7"
 )
 
