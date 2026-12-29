@@ -16,7 +16,8 @@ func TestAttachedTrustClosesWithScope(t *testing.T) {
 	issuer := bearertest.NewIssuer(t)
 	cfg := identity.BearerConfig{
 		TrustSource: issuer.TrustSource(t),
-		Profile:     identity.Profile{ClientID: "web", Audience: "orders"},
+		ClientID:    "web",
+		Audience:    "orders",
 	}
 	var auth trustassembly.Bearer
 	resources, err := proc.Assemble(func(life *proc.Scope) error {
