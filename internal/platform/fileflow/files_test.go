@@ -206,16 +206,20 @@ func TestUploadValidation(t *testing.T) {
 			t.Fatalf("miswired upload handler returned %d", w.Code)
 		}
 	}
-	for _, invalid := range []s3store.Object{
-		{Key: "", Size: 3, SHA256: obj.SHA256},
-		{Key: "acts/empty", Size: 0, SHA256: sha256.Sum256(nil)},
-		{Key: "acts/negative", Size: -1, SHA256: obj.SHA256},
+	for name, invalid := range map[string]fileflow.Target{
+		"missing key":   {Object: s3store.Object{Size: 3, SHA256: obj.SHA256}},
+		"empty file":    {Object: s3store.Object{Key: "acts/empty", SHA256: sha256.Sum256(nil)}},
+		"negative size": {Object: s3store.Object{Key: "acts/negative", Size: -1, SHA256: obj.SHA256}},
+		"invalid replay key": {
+			Object:          s3store.Object{Key: "acts/../key", Size: 3, SHA256: obj.SHA256},
+			AlreadyAccepted: true,
+		},
 	} {
 		var gotErr error
 		upload := fileflow.Upload(files, func(context.Context, string, string) (fileflow.Target, error) {
-			return fileflow.Target{Object: invalid}, nil
+			return invalid, nil
 		}, func(context.Context, string, string, fileflow.Observation) error {
-			t.Fatal("finalized invalid target")
+			t.Errorf("%s: finalized invalid target", name)
 			return nil
 		}, func(_ context.Context, w http.ResponseWriter, err error) {
 			gotErr = err
@@ -226,7 +230,7 @@ func TestUploadValidation(t *testing.T) {
 		w := httptest.NewRecorder()
 		upload(w, req, "owner", "a")
 		if !errors.Is(gotErr, fileflow.ErrStorage) || !errors.Is(gotErr, s3store.ErrInvalid) || w.Code != http.StatusServiceUnavailable {
-			t.Fatalf("invalid target %+v: err=%v code=%d", invalid, gotErr, w.Code)
+			t.Errorf("%s: err=%v code=%d", name, gotErr, w.Code)
 		}
 	}
 }
@@ -265,7 +269,8 @@ func TestUploadDecision(t *testing.T) {
 		{"changed key", accepted, otherKey, "abc", 0, false, 409},
 		{"changed size", pending, otherSize, "abc", 1, false, 409},
 		{"changed digest", pending, otherDigest, "abc", 1, false, 409},
-		{"mismatch", pending, pending, "xyz", 0, false, 422},
+		{"wrong digest", pending, pending, "xyz", 0, false, 422},
+		{"wrong length", otherSize, otherSize, "abc", 0, false, 422},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := puts.Load()

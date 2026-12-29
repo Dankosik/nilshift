@@ -67,24 +67,7 @@ func Register[T river.JobArgs](registry *jobs.Registry, queue string, pool *pgxp
 	w := *worker
 	w.pool = pool
 	registry.Require(func(ctx context.Context) error { return w.checkAccess(ctx, pool) })
-	jobs.Register(registry, queue, 1, river.WorkFunc(func(ctx context.Context, job *river.Job[T]) error {
-		report, err := w.run(ctx, 64, jobs.DefaultJobTimeout)
-		if errors.Is(err, context.DeadlineExceeded) {
-			err = errTimeout
-		}
-		outcome := "ok"
-		if err != nil {
-			outcome = err.Error()
-		}
-		var age slog.Attr
-		if w.store != nil && (err == nil || report != (Report{})) {
-			age = slog.Float64("oldest_due_seconds", report.OldestDueSeconds)
-		}
-		slog.InfoContext(ctx, "attachment cleanup",
-			"job_id", job.ID, "attempt", job.Attempt, "outcome", outcome, "deleting", w.store != nil,
-			"expired", report.Expired, "candidates", report.Candidates, "deleted", report.Deleted, age)
-		return err
-	}))
+	jobs.Register(registry, queue, 1, river.WorkFunc(w.runJob[T]))
 	jobs.RegisterPeriodic[T](registry, queue, time.Minute)
 	return nil
 }
@@ -131,6 +114,25 @@ type Expiry struct {
 type Report struct {
 	Expiry
 	Candidates, Deleted int
+}
+
+func (w *Worker) runJob[T river.JobArgs](ctx context.Context, job *river.Job[T]) error {
+	report, err := w.run(ctx, 64, jobs.DefaultJobTimeout)
+	if errors.Is(err, context.DeadlineExceeded) {
+		err = errTimeout
+	}
+	outcome := "ok"
+	if err != nil {
+		outcome = err.Error()
+	}
+	var age slog.Attr
+	if w.store != nil && (err == nil || report != (Report{})) {
+		age = slog.Float64("oldest_due_seconds", report.OldestDueSeconds)
+	}
+	slog.InfoContext(ctx, "attachment cleanup",
+		"job_id", job.ID, "attempt", job.Attempt, "outcome", outcome, "deleting", w.store != nil,
+		"expired", report.Expired, "candidates", report.Candidates, "deleted", report.Deleted, age)
+	return err
 }
 
 func (w *Worker) Run(ctx context.Context, limit int) (Report, error) {

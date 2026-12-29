@@ -125,8 +125,29 @@ func TestRejectInvalidReferenceBeforeNetwork(t *testing.T) {
 			t.Errorf("invalid reference not rejected: %v", err)
 		}
 	}
-	if obj, err := store.PutVerified(t.Context(), "", nil); obj != (s3store.Object{}) || !errors.Is(err, s3store.ErrInvalid) || calls.Load() != 0 {
-		t.Fatal("invalid input reached storage or returned an object")
+	if obj, err := store.PutVerified(t.Context(), "", nil); obj != (s3store.Object{}) || !errors.Is(err, s3store.ErrInvalid) {
+		t.Fatalf("invalid PUT key: %v", err)
+	}
+	if err := store.Delete(t.Context(), "."); !errors.Is(err, s3store.ErrInvalid) {
+		t.Fatalf("invalid DELETE key: %v", err)
+	}
+	if calls.Load() != 0 {
+		t.Fatal("invalid input reached storage")
+	}
+}
+
+func TestReadEmptyObject(t *testing.T) {
+	var calls atomic.Int32
+	store := openStore(t, config(t, func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	obj := s3store.Object{Key: "empty", SHA256: sha256.Sum256(nil)}
+	if body, err := store.ReadVerified(t.Context(), obj, 0); body != nil || !errors.Is(err, s3store.ErrInvalid) || calls.Load() != 0 {
+		t.Fatalf("zero limit: calls=%d err=%v", calls.Load(), err)
+	}
+	if body, err := store.ReadVerified(t.Context(), obj, 1); err != nil || len(body) != 0 || calls.Load() != 1 {
+		t.Fatalf("empty object: calls=%d err=%v", calls.Load(), err)
 	}
 }
 

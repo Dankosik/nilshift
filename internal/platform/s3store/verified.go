@@ -38,7 +38,11 @@ func (Object) String() string       { return "[redacted]" }
 func (Object) GoString() string     { return "s3store.Object{[redacted]}" }
 func (Object) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
-func validKey(key string) bool {
+func (o Object) MatchesContent(body []byte) bool {
+	return int64(len(body)) == o.Size && sha256.Sum256(body) == o.SHA256
+}
+
+func ValidKey(key string) bool {
 	return strict.CleanBounded(key, 1024) && fs.ValidPath(key) && key != "."
 }
 
@@ -46,7 +50,7 @@ func (s *Store) PutVerified(ctx context.Context, key string, body []byte) (Objec
 	if s == nil || s.sdk == nil {
 		return Object{}, ErrConfig
 	}
-	if !validKey(key) {
+	if !ValidKey(key) {
 		return Object{}, fmt.Errorf("s3 put: %w", ErrInvalid)
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
@@ -86,7 +90,7 @@ func (s *Store) ReadVerified(ctx context.Context, obj Object, maxBytes int64) ([
 	if s == nil || s.sdk == nil {
 		return nil, ErrConfig
 	}
-	if !validKey(obj.Key) || maxBytes <= 0 || obj.Size < 0 || obj.Size > maxBytes || obj.Size >= math.MaxInt {
+	if !ValidKey(obj.Key) || maxBytes <= 0 || obj.Size < 0 || obj.Size > maxBytes || obj.Size >= math.MaxInt {
 		return nil, fmt.Errorf("s3 read: %w", ErrInvalid)
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
@@ -112,7 +116,7 @@ func (s *Store) readAndVerify(ctx context.Context, obj Object) ([]byte, error) {
 	if err != nil {
 		return nil, Classify(ctx, err)
 	}
-	if int64(len(body)) != obj.Size || sha256.Sum256(body) != obj.SHA256 {
+	if !obj.MatchesContent(body) {
 		return nil, ErrIntegrity
 	}
 	if err := ctx.Err(); err != nil {
@@ -125,7 +129,7 @@ func (s *Store) Delete(ctx context.Context, key string) error {
 	if s == nil || s.sdk == nil {
 		return ErrConfig
 	}
-	if !validKey(key) {
+	if !ValidKey(key) {
 		return ErrInvalid
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
