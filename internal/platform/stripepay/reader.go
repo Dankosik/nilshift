@@ -25,15 +25,11 @@ func NewReader(ctx context.Context, source stripehook.Source, readKeyFile string
 	if err != nil {
 		return nil, err
 	}
-	return openReader(ctx, key, source.AccountID, transport)
-}
-
-func openReader(ctx context.Context, key stripeclient.Key, accountID string, transport http.RoundTripper) (*Reader, error) {
-	client, err := key.Open(ctx, accountID, transport)
+	client, err := key.Open(ctx, source.AccountID, transport)
 	if err != nil {
 		return nil, err
 	}
-	return &Reader{client: client, accountID: accountID}, nil
+	return &Reader{client: client, accountID: source.AccountID}, nil
 }
 
 func (r *Reader) AccountID() string { return r.accountID }
@@ -49,12 +45,13 @@ func (r *Reader) Retrieve(ctx context.Context, b Binding) (payworker.ChargeResul
 	if err != nil {
 		return payworker.ChargeResult{}, err
 	}
-	return observe(b, intent), nil
+	result, _ := observe(b, intent)
+	return result, nil
 }
 
 var chargeID = regexp.MustCompile(`^ch_[a-zA-Z0-9_]+$`)
 
-func observe(b Binding, intent *stripe.PaymentIntent) payworker.ChargeResult {
+func observe(b Binding, intent *stripe.PaymentIntent) (result payworker.ChargeResult, requiresAction bool) {
 	var proof struct {
 		Object   string                     `json:"object"`
 		ID       string                     `json:"id"`
@@ -70,29 +67,31 @@ func observe(b Binding, intent *stripe.PaymentIntent) payworker.ChargeResult {
 	if intent == nil || intent.LastResponse == nil || intent.LastResponse.StatusCode != http.StatusOK ||
 		json.Unmarshal(intent.LastResponse.RawJSON, &proof) != nil || proof.Object == "" || proof.ID == "" ||
 		proof.LiveMode == nil || proof.Amount == nil || proof.Currency == "" {
-		return insufficient
+		return insufficient, false
 	}
 	if proof.Object != "payment_intent" || proof.ID != b.IntentID || *proof.LiveMode != b.LiveMode ||
 		*proof.Amount != b.AmountMinor || proof.Currency != strings.ToLower(b.Currency) {
-		return conflict
+		return conflict, false
 	}
 	var status payworker.ChargeStatus
 	switch proof.Status {
+	case stripe.PaymentIntentStatusRequiresAction:
+		return insufficient, true
 	case stripe.PaymentIntentStatusSucceeded:
 		if proof.Received == nil {
-			return insufficient
+			return insufficient, false
 		}
 		if *proof.Received != b.AmountMinor {
-			return conflict
+			return conflict, false
 		}
 		status = payworker.StatusSucceeded
 	case stripe.PaymentIntentStatusProcessing:
 		status = payworker.StatusProcessing
 	default:
-		return insufficient
+		return insufficient, false
 	}
 	if !chargeID.MatchString(proof.Charge) || !payworker.ValidProviderProof("stripe", proof.Charge) {
-		return insufficient
+		return insufficient, false
 	}
-	return payworker.ChargeResult{Status: status, ProviderName: "stripe", ProviderChargeID: proof.Charge}
+	return payworker.ChargeResult{Status: status, ProviderName: "stripe", ProviderChargeID: proof.Charge}, false
 }

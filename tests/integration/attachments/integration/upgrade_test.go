@@ -6,6 +6,8 @@ import (
 	"crypto/rand"
 	"encoding/json/v2"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -67,14 +69,31 @@ func TestUpgradeObjects(t *testing.T) {
 	to := cleanupConfig(t, db, bucket).S3
 	check(t, os.WriteFile(to.AccessKeyIDFile, []byte(bucket.API.AccessKeyID), 0o600))
 	check(t, os.WriteFile(to.SecretAccessKeyFile, []byte(bucket.API.SecretAccessKey), 0o600))
-	data, err := json.Marshal(map[string]s3store.Config{"Source": from, "Destination": to})
-	check(t, err)
 	path := dir + "/transfer.yaml"
-	check(t, os.WriteFile(path, data, 0o600))
-	for range 2 {
+	copyFrom := func(src s3store.Config) ([]byte, error) {
+		data, err := json.Marshal(map[string]s3store.Config{"Source": src, "Destination": to})
+		check(t, err)
+		check(t, os.WriteFile(path, data, 0o600))
 		cmd := cluster.Migration(t, "..", "attachments")
 		cmd.Args = append(cmd.Args, "--copy-objects", path)
-		if out, err := cmd.CombinedOutput(); err != nil {
+		return cmd.CombinedOutput()
+	}
+	missing := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte("<Error><Code>NoSuchVersion</Code><Message>private</Message></Error>"))
+	}))
+	t.Cleanup(missing.Close)
+	src := cleanupHTTPConfig(t, db, missing).S3
+	src.Bucket = source
+	if out, err := copyFrom(src); err == nil || string(out) != "attachment_copy_failed read: object not found\n" {
+		t.Fatalf("missing source version: %v %s", err, out)
+	}
+	missing.Close()
+	if out, err := copyFrom(src); err == nil || string(out) != "attachment_copy_failed read: storage unavailable\n" {
+		t.Fatalf("unavailable source: %v %s", err, out)
+	}
+	for range 2 {
+		if out, err := copyFrom(from); err != nil {
 			t.Fatalf("copy: %v %s", err, out)
 		}
 		file.expect(t, bucket, true)

@@ -2,6 +2,7 @@ package cleanup
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -31,6 +32,7 @@ func Prepare(_ context.Context, c filecleanup.Config, scope *proc.Scope) (jobs.A
 	}
 	return func(_ context.Context, pool *pgxpool.Pool, _ *proc.Scope) (*jobs.Registry, error) {
 		registry := jobs.NewRegistry()
+		registry.SetStopBudget(jobs.DefaultJobTimeout, jobs.DefaultJobTimeout+2*time.Second)
 		return registry, filecleanup.Register[args](registry, "attachments", pool, w)
 	}, nil
 }

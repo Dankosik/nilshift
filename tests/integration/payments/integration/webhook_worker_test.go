@@ -236,4 +236,9 @@ func (f *webhookFlow) exhausted(t *testing.T) {
 		AND count(*) FILTER(WHERE e.blocked_reason='status_unconfirmed' AND e.reference=$2)=1
 		AND NOT EXISTS(TABLE app.payment_facts)
 		FROM app.webhook_events e JOIN app.river_job j ON j.id=e.river_job_id`, unavailable, insufficient)
+	var inquiries int
+	check(t, f.db.QueryRow(t.Context(), `SELECT count(*) FROM app.payments WHERE payment_id IN ($1,$2) AND inquiry_count=1`, unavailable, insufficient).Scan(&inquiries))
+	if inquiries != 2 {
+		t.Errorf("only %d of 2 unsuccessful bound inquiries recorded", inquiries)
+	}
 }

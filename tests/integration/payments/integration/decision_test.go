@@ -55,6 +55,45 @@ func TestPaymentDecisions(t *testing.T) {
 					assertIncompleteSettlement(t, db, pool, &payworker.SettlementRecorder{}, jobs.ErrRegistry)
 				})
 			}
+			t.Run("interrupted_provider_calls", func(t *testing.T) {
+				id, jobID := seedDispatched(t, db)
+				_, err := db.Exec(ctx, "UPDATE app.payments SET status='pending', dispatch_count=0, uncertain_since=NULL WHERE payment_id=$1", id)
+				check(t, err)
+				gw := newStubGateway()
+				worker := payworker.Worker{Pool: pool, Gateway: gw, Recorder: onSettled}
+				job := &river.Job[payenqueue.Args]{JobRow: &rivertype.JobRow{ID: jobID}, Args: payenqueue.Args{PaymentID: id}}
+				for _, step := range []string{"charge", "inquiry", "reconcile"} {
+					call, cancel := context.WithCancelCause(ctx)
+					gw.chargeFn = func(payworker.ChargeRequest) (payworker.ChargeResult, error) {
+						cancel(errors.New("stopping"))
+						return payworker.ChargeResult{}, context.Cause(call)
+					}
+					gw.statusFn = func(context.Context, payworker.Inquiry) (payworker.ChargeResult, bool, error) {
+						cancel(errors.New("stopping"))
+						return payworker.ChargeResult{}, false, call.Err()
+					}
+					var got error
+					if step == "reconcile" {
+						target := &river.Job[payenqueue.ReconcileArgs]{Args: payenqueue.ReconcileArgs{PaymentID: id}}
+						got = payworker.Reconcile(call, pool, target, onSettled, func(ctx context.Context, q payworker.Inquiry) (payworker.Observation[string], bool, error) {
+							_, _, err := gw.Status(ctx, q)
+							return payworker.Observation[string]{}, false, err
+						}, func(context.Context, pgx.Tx, string) error {
+							t.Fatal("verified an interrupted inquiry")
+							return nil
+						})
+					} else {
+						got = worker.Work(call, job)
+					}
+					cancel(nil)
+					if !errors.Is(got, context.Canceled) {
+						t.Errorf("%s interruption: %v", step, got)
+					}
+				}
+				if charges, inquiries := gw.counts(id); charges != 1 || inquiries != 2 {
+					t.Fatalf("charges=%d inquiries=%d", charges, inquiries)
+				}
+			})
 			t.Run("settlement_survives_interrupted_job_completion", func(t *testing.T) {
 				id, jobID := seedDispatched(t, db)
 				gw := newStubGateway()
@@ -73,6 +112,26 @@ func TestPaymentDecisions(t *testing.T) {
 					JOIN app.river_job j ON j.id=p.river_job_id WHERE p.payment_id=$1`, id, wantPublications).Scan(&settled))
 				if charges, inquiries := gw.counts(id); !settled || charges != 0 || inquiries != 1 {
 					t.Fatalf("settled=%t charges=%d inquiries=%d", settled, charges, inquiries)
+				}
+			})
+			t.Run("review_during_failed_inquiry", func(t *testing.T) {
+				id, jobID := seedDispatched(t, db)
+				gw := newStubGateway()
+				gw.statusFn = func(ctx context.Context, q payworker.Inquiry) (payworker.ChargeResult, bool, error) {
+					_, err := db.Exec(ctx, "UPDATE app.payments SET last_error_code='payment_review' WHERE payment_id=$1", q.PaymentID)
+					check(t, err)
+					return payworker.ChargeResult{}, false, errors.New("provider unavailable")
+				}
+				worker := payworker.Worker{Pool: pool, Gateway: gw, Recorder: onSettled}
+				job := &river.Job[payenqueue.Args]{JobRow: &rivertype.JobRow{ID: jobID + 1}, Args: payenqueue.Args{PaymentID: id}}
+				if err := worker.Work(ctx, job); !errors.Is(err, payworker.ErrUnconfirmed) {
+					t.Fatalf("failed inquiry returned %v", err)
+				}
+				var recorded bool
+				check(t, db.QueryRow(ctx, `SELECT inquiry_count=1 AND last_error_code='payment_review' AND river_job_id=$2
+					FROM app.payments WHERE payment_id=$1`, id, jobID).Scan(&recorded))
+				if !recorded {
+					t.Fatal("late inquiry lost its count or displaced the review")
 				}
 			})
 			for _, winner := range []string{payworker.EvidenceProviderDirect, payworker.EvidenceProviderInquiry} {

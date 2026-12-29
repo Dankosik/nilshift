@@ -134,17 +134,30 @@ func stoppedRiver(t *testing.T, db database, s *seaweed.Server, cfg filecleanup.
 	}
 	proxy := s.Proxy(t, nil)
 	cfg.S3.Endpoint, cfg.S3.CAFile = proxy.Endpoint, proxy.CAFile
-	raw, err := json.Marshal(cfg)
-	check(t, err)
 	path := t.TempDir() + "/worker.yaml"
-	check(t, os.WriteFile(path, raw, 0o600))
+	configure := func(c filecleanup.Config) {
+		raw, err := json.Marshal(c)
+		check(t, err)
+		check(t, os.WriteFile(path, raw, 0o600))
+	}
 	start := func() *probe.Process { return probe.StartProcess(t, probe.ProcessConfig{}, bin, "-f", path) }
+	v := uploadObject(t, s, key)
+	v.seed(t, db, "verified", true)
+	preview := cfg
+	preview.DeleteObjects = false
+	configure(preview)
+	viewer := start()
+	pgtest.AwaitSQLWhileRunning(t, db.admin, viewer, 15*time.Second, 25*time.Millisecond,
+		"SELECT EXISTS(SELECT FROM app.river_job WHERE kind='attachment_reconcile_v1' AND state='completed')")
+	check(t, viewer.Stop())
+	if logs := viewer.Output(); !strings.Contains(logs, "attachment cleanup") || strings.Contains(logs, "oldest_due_seconds") {
+		t.Fatal("missing preview or reported unmeasured backlog age")
+	}
+	configure(cfg)
 	var pending int64
 	check(t, db.admin.QueryRow(t.Context(), `INSERT INTO app.river_job (kind,queue,args,max_attempts)
         VALUES('attachment_reconcile_v1','attachments','{}',5) RETURNING id`).Scan(&pending))
 	db.exec(t, "ALTER ROLE attachments_worker NOLOGIN")
-	v := uploadObject(t, s, key)
-	v.seed(t, db, "verified", true)
 	stopped := start()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -201,8 +214,8 @@ func expectCleanupProgress(t *testing.T, logs string, jobID int64, attempt int, 
 		}
 		if json.Unmarshal([]byte(line), &event) == nil && event.Message == "attachment cleanup" &&
 			event.JobID == jobID && event.Attempt == attempt && event.Outcome == outcome {
-			if !event.Deleting {
-				t.Fatal("missing cleanup mode")
+			if !event.Deleting || !strings.Contains(line, "oldest_due_seconds") {
+				t.Fatal("missing cleanup mode or measured backlog age")
 			}
 			matches++
 		}
@@ -281,6 +294,7 @@ func TestAttachmentCleanup(t *testing.T) {
 	due.expect(t, bucket, true)
 	pgtest.AwaitSQL(t, db.admin, time.Second, time.Millisecond, "SELECT state='verified' AND next_cleanup_at IS NULL FROM app.attachment_upload WHERE object_key=$1", due.key)
 	cfg.DeleteObjects = true
+	cfg.S3.RequestTimeoutMillis = 9999
 	var dropped atomic.Bool
 	proxy := bucket.Proxy(t, func(res *http.Response) error {
 		if res.Request.Method != http.MethodDelete || res.Request.URL.Query().Has("versionId") {
@@ -364,7 +378,7 @@ func TestCleanupClaims(t *testing.T) {
 	report, err := b.Run(ctx, 2)
 	close(release)
 	check(t, <-done)
-	if !errors.Is(err, filecleanup.ErrDeleteUnknown) || report.Deleted != 1 || report.Candidates != 2 || report.OldestDueSeconds < 3600 {
+	if !errors.Is(err, filecleanup.ErrDeleteDenied) || report.Deleted != 1 || report.Candidates != 2 || report.OldestDueSeconds < 3600 {
 		t.Fatalf("failure blocked the next key: %+v %v", report, err)
 	}
 	var ok bool
