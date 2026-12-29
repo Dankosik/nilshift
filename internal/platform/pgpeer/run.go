@@ -105,10 +105,21 @@ func RunServer(ctx context.Context, opts ServerOptions, readinessCheck Check, re
 	if opts.Open == nil || readinessCheck == nil || register == nil || build == nil {
 		return configerr.ErrAssembly
 	}
+	var p process
+	server, err := p.assemble(ctx, opts, readinessCheck, register, build)
+	if err == nil {
+		err = server.Serve(ctx)
+		if errors.Is(err, peer.ErrDrainTimeout) {
+			return err
+		}
+	}
+	return proc.ServerResult(err, p.cleanup(ctx), peer.ErrServe)
+}
+
+func (p *process) assemble(ctx context.Context, opts ServerOptions, readinessCheck Check, register Register, build BuildServer) (*peer.Server, error) {
 	startup, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	var p process
 	mount := func(g *grpc.Server) { register(g, p.pool) }
 	ready := peer.WithReadiness(func(ctx context.Context) bool {
 		return p.resources.CheckAccess(ctx) == nil &&
@@ -137,21 +148,15 @@ func RunServer(ctx context.Context, opts ServerOptions, readinessCheck Check, re
 		if err := p.open(startup, opts); err != nil {
 			return err
 		}
+		if err := startup.Err(); err != nil {
+			return err
+		}
 		return readinessCheck(startup, p.pool)
 	})
 	if err == nil {
 		err = p.resources.CheckStartupAccess(startup)
 	}
-	err = proc.CheckStartup(startup, err)
-	cancel()
-
-	if err == nil {
-		err = server.Serve(ctx)
-		if errors.Is(err, peer.ErrDrainTimeout) {
-			return err
-		}
-	}
-	return proc.ServerResult(err, p.cleanup(ctx), peer.ErrServe)
+	return server, proc.CheckStartup(startup, err)
 }
 
 func (p *process) open(ctx context.Context, opts ServerOptions) error {

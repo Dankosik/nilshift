@@ -283,6 +283,39 @@ func TestLocalMaterialBeforeDatabase(t *testing.T) {
 	}
 }
 
+func TestCanceledPreflightSkipsReadinessAndReleasesPool(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	dir := peertest.WriteStandardPKI(t, time.Now(), "worker.test")
+	cfg := pgpeer.Config{
+		Postgres: postgrestest.WriteFixture(t, "db-password").Config("orders", "orders_app"),
+		RPC: peerapi.Config{
+			Server:       service.Server{ListenOn: "127.0.0.1:8801", TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 2, ShutdownWaitMillis: 4000},
+			AllowedPeers: []string{"worker.test"},
+			TLS:          peertest.TLSFiles(dir, "server"),
+		},
+	}
+	var pool *pgxpool.Pool
+	opts := pgpeer.Options{
+		Name:     "orders",
+		Database: pgpeer.Application(postgres.DefaultWriteBudget()),
+		Methods:  peerapi.Allow(),
+		Preflight: func(_ context.Context, p *pgxpool.Pool) error {
+			pool = p
+			t.Cleanup(p.Close)
+			cancel()
+			return nil
+		},
+	}
+	err := pgpeer.Run(ctx, cfg, opts, func(ctx context.Context, _ *pgxpool.Pool) error {
+		t.Errorf("started readiness after preflight cancellation: %v", ctx.Err())
+		return nil
+	}, func(*grpc.Server, *pgxpool.Pool) { t.Error("registered server after cancellation") })
+	if !errors.Is(err, context.Canceled) || pool == nil || !postgrestest.IsClosedPool(t.Context(), pool) {
+		t.Fatalf("canceled startup: err=%v pool=%p", err, pool)
+	}
+}
+
 func TestRequiredCheckPanicReleasesPool(t *testing.T) {
 	opts := pgpeer.ServerOptions{
 		Name: "orders", Open: postgres.NewPool,
