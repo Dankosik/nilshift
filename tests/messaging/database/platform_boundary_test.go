@@ -42,7 +42,7 @@ func (followUp) Kind() string { return "follow_up_v1" }
 
 func TestPublicationDecisions(t *testing.T) {
 	pg := pgtest.Start(t)
-	pg.Provision(t, fixture+"/orders", "orders", "app,worker")
+	pg.Provision(t, fixture+"/orders")
 	pg.Prepare(t, "forwarder", "worker")
 	_, err := migrate.Run(t.Context(), migrate.Options{
 		Owner: "forwarder", Roles: []string{"worker"}, Config: pg.Config("forwarder_migrator"),

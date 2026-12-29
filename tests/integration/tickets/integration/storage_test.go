@@ -22,7 +22,7 @@ import (
 
 func TestTickets(t *testing.T) {
 	db := pgtest.Start(t)
-	db.Provision(t, "..", "tickets", "app,worker")
+	db.Provision(t, "..")
 	admin := tickettest.Connect(t, db.AdminDSN("tickets"))
 	resetRuns := func(t *testing.T) {
 		t.Helper()

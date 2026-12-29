@@ -261,12 +261,18 @@ func openDB(t *testing.T, cluster *pgtest.Cluster) *testDB {
 
 func provisionDelivery(t *testing.T, cluster *pgtest.Cluster, variant string) {
 	t.Helper()
-	cluster.Provision(t, variant, "invitations", "app,worker")
+	sender := cluster.Provision(t, variant)
+	if sender.App.User != "invitations_app" || sender.Worker.User != "invitations_worker" || sender.Webhook.User != "" {
+		t.Fatal("unexpected invitation sender roles")
+	}
 }
 
 func provisionMailDB(t *testing.T, cluster *pgtest.Cluster) {
 	t.Helper()
-	cluster.Provision(t, "../events/mail", "mail", "worker")
+	receiver := cluster.Provision(t, "../events/mail")
+	if receiver.Worker.User != "mail_worker" || receiver.App.User != "" || receiver.Webhook.User != "" {
+		t.Fatal("unexpected mail subscriber roles")
+	}
 }
 
 func openProducer[T any](t *testing.T, pool *pgxpool.Pool, attach func(*proc.Scope, *pgxpool.Pool) (func(context.Context, pgx.Tx, T) error, error)) func(context.Context, pgx.Tx, T) error {
