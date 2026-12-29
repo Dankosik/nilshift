@@ -131,7 +131,7 @@ func TestWorkerRoles(t *testing.T) {
 	sql(t, owner, "REVOKE TEMP ON DATABASE orders FROM orders_migrator")
 	migration(t, c.Migration(t, fixture+"/orders", "orders"), "migration_failed stage=goose version=1 sqlstate=42704")
 	assert(t, owner, "SELECT to_regclass('app.order_draft') IS NULL")
-	c.Provision(t, "../../../examples/audit", "audit", "worker")
+	c.Provision(t, "../../../examples/audit")
 	auditAdmin := connect(t, c.AdminDSN("audit"))
 	sql(t, auditAdmin, "GRANT pg_monitor TO audit_worker")
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -188,7 +188,7 @@ func TestWorkerRoles(t *testing.T) {
 	if !started {
 		t.Fatal("worker did not launch after restoring access")
 	}
-	c.Provision(t, fixture+"/projection", "snapshots", "worker")
+	c.Provision(t, fixture+"/projection")
 	projection := connect(t, c.DSN("snapshots_worker"))
 	assert(t, projection, "SELECT to_regrole('snapshots_app') IS NULL AND to_regclass('app.river_job') IS NULL AND has_column_privilege('app.projection','revision','UPDATE')")
 }
@@ -557,7 +557,7 @@ func TestOperationSingleConnection(t *testing.T) {
 
 func TestPoolCheckTargetPerConnectionAndTimeouts(t *testing.T) {
 	c := pgtest.Start(t)
-	c.Provision(t, fixture+"/orders", "orders", "app,worker")
+	c.Provision(t, fixture+"/orders")
 	owner := connect(t, c.AdminDSN("orders"))
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -732,7 +732,7 @@ func (task) Kind() string { return "test_task" }
 
 func TestRiverPrivileges(t *testing.T) {
 	c := pgtest.Start(t)
-	c.Provision(t, fixture+"/orders", "orders", "app,worker")
+	c.Provision(t, fixture+"/orders")
 	api := openPool(t, c, "orders_app")
 	workers := openPool(t, c, "orders_worker")
 	client, err := river.NewClient(riverpgxv5.New(api), &river.Config{Schema: "app"})
