@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"maps"
 	"math"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -177,19 +176,13 @@ func (r *Registry) newProcess(ctx context.Context, pool *pgxpool.Pool) (*riverPr
 	if len(r.queues) == 0 {
 		return nil, registryError("missing_queue_worker")
 	}
-	softStop, totalDrain := r.stopBudget()
-	if softStop <= 0 || totalDrain <= softStop || totalDrain-softStop < r.drainReserve {
-		return nil, registryError("invalid_stop_budget")
+	softStop, totalDrain, err := r.stopBudget()
+	if err != nil {
+		return nil, err
 	}
-	workers := river.NewWorkers()
-	for _, kind := range slices.Sorted(maps.Keys(r.kinds)) {
-		b := r.kinds[kind]
-		if _, polled := r.queues[b.queue]; polled && !b.local {
-			return nil, registryError("missing_queue_handler")
-		}
-		if err := b.add(workers); err != nil {
-			return nil, err
-		}
+	workers, err := r.workers()
+	if err != nil {
+		return nil, err
 	}
 	periodic, err := r.periodicJobs(ctx)
 	if err != nil {

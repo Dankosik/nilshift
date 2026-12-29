@@ -287,6 +287,31 @@ func TestStartupTimeoutKeepsPreparationFailure(t *testing.T) {
 	})
 }
 
+func TestExpiredStartupBudgetRefusesPreparation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pool := postgrestest.UnreachablePool(t)
+		ctx := worker.WithStartupBudget(t.Context(), time.Second)
+		startup, cancel := worker.StartupContext(ctx)
+		defer cancel()
+		<-startup.Done()
+
+		err := worker.RunManaged(ctx, worker.Options{}, func(context.Context, *proc.Scope) (worker.Assemble, error) {
+			t.Error("prepared resources after the startup deadline")
+			return nil, nil
+		})
+		if !errors.Is(err, worker.ErrStartupTimeout) || errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("managed startup = %v", err)
+		}
+		err = worker.RunWithPool(ctx, pool, func(context.Context, *pgxpool.Pool, *proc.Scope) (worker.Launch, error) {
+			t.Error("assembled worker after the startup deadline")
+			return nil, nil
+		})
+		if !errors.Is(err, context.DeadlineExceeded) || postgrestest.IsClosedPool(ctx, pool) {
+			t.Errorf("borrowed startup = %v", err)
+		}
+	})
+}
+
 func TestBorrowedLaunchSharesStartupBudget(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		pool := postgrestest.UnreachablePool(t)

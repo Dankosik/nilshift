@@ -94,6 +94,7 @@ func (c Command[C]) Run(ctx context.Context, cfg C) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	ctx = worker.WithStartupBudget(ctx, c.StartupTimeout)
 	if err := service.ValidateConfig(&cfg); err != nil {
 		return worker.ConfigError(err)
 	}

@@ -210,6 +210,9 @@ func runProcess(ctx context.Context, opts Options, borrowed *pgxpool.Pool, prepa
 	var p process
 	var run Launch
 	resources, err := proc.Assemble(func(life *proc.Scope) error {
+		if err := startup.Err(); err != nil {
+			return err
+		}
 		assemble, err := prepare(startup, life)
 		if err != nil {
 			return err

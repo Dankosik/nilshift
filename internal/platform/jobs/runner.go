@@ -13,11 +13,6 @@ import (
 	"example.com/backend/internal/platform/worker"
 )
 
-const (
-	softStopTimeout = time.Second
-	drainTimeout    = 3 * time.Second
-)
-
 type Assemble func(context.Context, *pgxpool.Pool, *proc.Scope) (*Registry, error)
 
 func Prepared(prepare func(context.Context, *proc.Scope) (Assemble, error)) Assemble {
@@ -160,7 +155,7 @@ func (p riverProcess) serve(ctx, startup context.Context, started func(), signal
 	shutdown := func(pending <-chan error, cause error) error {
 		readinessDrained := signal.Close()
 		cancel()
-		return p.drain(pending, readinessDrained, cause)
+		return proc.StartupResult(cause, p.drain(pending, readinessDrained))
 	}
 	startResult := make(chan error, 1)
 	go func() {
@@ -193,30 +188,28 @@ func (p riverProcess) serve(ctx, startup context.Context, started func(), signal
 	return shutdown(nil, nil)
 }
 
-func (p riverProcess) drain(pendingStart <-chan error, readinessDrained <-chan struct{}, startupErr error) error {
-	drainFailure := proc.StartupResult(startupErr, ErrDrainTimeout)
-	timer := time.NewTimer(p.totalDrain)
-	defer timer.Stop()
+func (p riverProcess) drain(pendingStart <-chan error, readinessDrained <-chan struct{}) error {
+	timeout := time.After(p.totalDrain)
+	var startErr error
 	if pendingStart != nil {
 		select {
-		case err := <-pendingStart:
-			if err != nil {
-				return startupErr
-			}
-		case <-timer.C:
-			return drainFailure
+		case startErr = <-pendingStart:
+		case <-timeout:
+			return ErrDrainTimeout
+		}
+	}
+	if startErr == nil {
+		select {
+		case <-p.client.Stopped():
+		case <-timeout:
+			return ErrDrainTimeout
 		}
 	}
 	select {
-	case <-p.client.Stopped():
-	case <-timer.C:
-		return drainFailure
-	}
-	select {
 	case <-readinessDrained:
-		return startupErr
-	case <-timer.C:
-		return drainFailure
+		return nil
+	case <-timeout:
+		return ErrDrainTimeout
 	}
 }
 

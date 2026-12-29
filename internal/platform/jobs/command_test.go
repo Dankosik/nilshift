@@ -192,6 +192,28 @@ func TestCommandReportsPreparationDeadline(t *testing.T) {
 	})
 }
 
+func TestCommandSharesStartupBudgetWithDiagnostics(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cmd := Command[Config]{
+			Owner:          "orders",
+			StartupTimeout: time.Second,
+			RunWithDiagnostics: func(ctx context.Context, _ Config, run func(context.Context, worker.BeforeIntake) error) error {
+				<-time.After(250 * time.Millisecond)
+				return run(ctx, nil)
+			},
+			Prepare: func(startup context.Context, _ Config, _ *proc.Scope) (Assemble, error) {
+				<-startup.Done()
+				return nil, startup.Err()
+			},
+		}
+		start := time.Now()
+		err := cmd.Run(t.Context(), Config{})
+		if elapsed := time.Since(start); elapsed != time.Second || !errors.Is(err, worker.ErrStartupTimeout) {
+			t.Fatalf("startup took %v, error %v", elapsed, err)
+		}
+	})
+}
+
 func TestCommandValidatesBeforeDiagnosticsAndPreparation(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "jobs.yaml")
 	prepared := errors.New("prepared")

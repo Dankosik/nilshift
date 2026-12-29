@@ -20,7 +20,7 @@ func Local[C any](config func(C) *service.LocalConfig) func(context.Context, C, 
 	}
 }
 
-func RunLocal(ctx context.Context, cfg *service.LocalConfig, run func(context.Context, worker.BeforeIntake) error) error {
+func RunLocal(ctx context.Context, cfg *service.LocalConfig, run func(context.Context, worker.BeforeIntake) error) (runErr error) {
 	if run == nil {
 		return configerr.ErrAssembly
 	}
@@ -33,8 +33,14 @@ func RunLocal(ctx context.Context, cfg *service.LocalConfig, run func(context.Co
 	}
 	serverConfig := web.LocalServer(local)
 	life, stop := context.WithCancelCause(ctx)
-	defer stop(nil)
 	var done <-chan error
+	defer func() {
+		stop(nil)
+		if done != nil {
+			runErr = errors.Join(runErr, <-done)
+		}
+	}()
+
 	bind := func(startup context.Context, ready func(context.Context) bool) error {
 		if ready == nil || done != nil {
 			return configerr.ErrAssembly
@@ -46,10 +52,5 @@ func RunLocal(ctx context.Context, cfg *service.LocalConfig, run func(context.Co
 		_, done, err = server.Start(life, startup, stop)
 		return err
 	}
-	err := run(life, bind)
-	if done == nil {
-		return err
-	}
-	stop(nil)
-	return errors.Join(err, <-done)
+	return run(life, bind)
 }
