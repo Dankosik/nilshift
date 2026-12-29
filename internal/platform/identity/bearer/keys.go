@@ -47,13 +47,15 @@ func parseAllowedAlgs(in []string) ([]jose.SignatureAlgorithm, error) {
 }
 
 func (t *Trust) fetchKeys(ctx context.Context, endpoint string) (map[string]jose.JSONWebKey, error) {
+	ctx, cancel := context.WithTimeout(ctx, t.cfg.Timeout)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, http.NoBody)
 	if err != nil {
 		return nil, ErrUnavailable
 	}
-	resp, err := t.boundedClient().Do(req)
+	resp, err := t.httpClient(0, t.cfg.MaxBytes).Do(req)
 	if err != nil {
-		return nil, jwksFetchError(err)
+		return nil, jwksFetchError(ctx, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
@@ -61,14 +63,14 @@ func (t *Trust) fetchKeys(ctx context.Context, endpoint string) (map[string]jose
 		return nil, ErrUnavailable
 	}
 	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, jwksFetchError(err)
+	if err != nil || ctx.Err() != nil {
+		return nil, jwksFetchError(ctx, err)
 	}
 	return parseJWKS(body, t.allowedAlgs)
 }
 
-func jwksFetchError(err error) error {
-	if errors.Is(err, context.DeadlineExceeded) {
+func jwksFetchError(ctx context.Context, err error) error {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
 		return fmt.Errorf("%w: %w", ErrUnavailable, context.DeadlineExceeded)
 	}
 	return ErrUnavailable
