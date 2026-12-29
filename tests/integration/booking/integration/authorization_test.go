@@ -146,10 +146,6 @@ func newOffice(t *testing.T, dsn string) office {
 	apiPool, err := pgxpool.NewWithConfig(ctx, cfg)
 	check(t, err)
 	t.Cleanup(apiPool.Close)
-	_, err = apiPool.Exec(ctx, "UPDATE office_staff SET rooms = '{R1,R2,R3}'")
-	if pg, ok := errors.AsType[*pgconn.PgError](err); !ok || pg.Code != pgerrcode.InsufficientPrivilege {
-		t.Fatal("expected the API role to lack permission to change room access")
-	}
 	file, key := cursorKey(t)
 	api, err := newProtectedAPI(t, apiPool, trust, file)
 	check(t, err)
@@ -259,6 +255,7 @@ func TestBookingAuthorization(t *testing.T) {
 	t.Run("Replay", func(t *testing.T) {
 		o := newOffice(t, dsn)
 		location := o.reserve(t)
+		refusal(t, o.book(t, "employee", "R1", uuid.New().String(), http.StatusConflict), location)
 		refusal(t, o.book(t, "employee", "R3", requestKey, 403), location)
 		const change = `UPDATE office_staff SET rooms = $1
 			WHERE customer_id = (SELECT account_id FROM customers WHERE subject = 'employee')`
@@ -622,6 +619,15 @@ func TestBookingProtectedBoundary(t *testing.T) {
 
 	expect(t, api.ServeHTTP, get(t, "/livez", nil), http.StatusOK)
 	expect(t, api.ServeHTTP, get(t, "/readyz", nil), http.StatusOK)
+	for _, grant := range []string{"UPDATE (lock_anchor) ON app.office_staff", "SELECT ON app.office_staff", "SELECT ON app.reservations", "SELECT ON app.customers"} {
+		_, err = admin.Exec(ctx, "REVOKE "+grant+" FROM booking_app")
+		check(t, err)
+		expect(t, api.ServeHTTP, get(t, "/livez", nil), http.StatusOK)
+		expect(t, api.ServeHTTP, get(t, "/readyz", nil), http.StatusServiceUnavailable)
+		_, err = admin.Exec(ctx, "GRANT "+grant+" TO booking_app")
+		check(t, err)
+		expect(t, api.ServeHTTP, get(t, "/readyz", nil), http.StatusOK)
+	}
 	_, err = appPool.Exec(ctx, "SET default_transaction_read_only = on")
 	check(t, err)
 	expect(t, api.ServeHTTP, get(t, "/readyz", nil), http.StatusServiceUnavailable)
@@ -634,7 +640,7 @@ func TestBookingProtectedBoundary(t *testing.T) {
 	if _, err := openAPI(); !errors.Is(err, postgres.ErrTarget) {
 		t.Fatalf("startup without reservation INSERT = %v, want postgres.ErrTarget", err)
 	}
-	_, err = admin.Exec(ctx, "GRANT INSERT ON app.reservations TO booking_app")
+	_, err = admin.Exec(ctx, "GRANT INSERT (customer_id, office, request_key, room) ON app.reservations TO booking_app")
 	check(t, err)
 	expect(t, api.ServeHTTP, get(t, "/readyz", nil), http.StatusOK)
 

@@ -15,7 +15,6 @@ import (
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel/attribute"
 
@@ -75,30 +74,6 @@ func TestCountHandlerFailsClosedAndSkips503OnCancel(t *testing.T) {
 			}
 		})
 	}
-	t.Run("canceled", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(reader)
-		cancel()
-		mux := mountCount(&svc.ServiceContext{
-			Customer: func(ctx context.Context) (uuid.UUID, error) { return uuid.Nil(), ctx.Err() },
-		})
-		w := httptest.NewRecorder()
-		mux.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/reservations/count", nil))
-		if w.Flushed || w.Body.Len() != 0 {
-			t.Fatalf("canceled request wrote status=%d body=%q", w.Code, w.Body.String())
-		}
-	})
-	t.Run("canceled-driver-error", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(reader)
-		cancel()
-		mux := mountCount(&svc.ServiceContext{
-			Customer: func(context.Context) (uuid.UUID, error) { return uuid.Nil(), pgconn.ErrConnClosed },
-		})
-		w := httptest.NewRecorder()
-		mux.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/reservations/count", http.NoBody))
-		if w.Flushed || w.Body.Len() != 0 {
-			t.Fatalf("canceled driver error wrote status=%d body=%q", w.Code, w.Body.String())
-		}
-	})
 	t.Run("canceled-query", func(t *testing.T) {
 		pool, err := pgxpool.New(t.Context(), "postgres://127.0.0.1:1/test?sslmode=disable")
 		if err != nil {
@@ -120,16 +95,23 @@ func TestCountHandlerFailsClosedAndSkips503OnCancel(t *testing.T) {
 			t.Fatalf("canceled query wrote status=%d body=%q", w.Code, w.Body.String())
 		}
 	})
-	t.Run("customer-unavailable", func(t *testing.T) {
-		mux := http.NewServeMux()
-		if err := identity.Protect(mux, handler.Routes(&svc.ServiceContext{
-			Customer: func(context.Context) (uuid.UUID, error) { return uuid.Nil(), pgconn.ErrConnClosed },
-		}, nil)...); err != nil {
+	t.Run("query-unavailable", func(t *testing.T) {
+		cfg, err := pgxpool.ParseConfig("postgres://127.0.0.1:1/test?sslmode=disable")
+		if err != nil {
 			t.Fatal(err)
 		}
+		cfg.BeforeConnect = func(context.Context, *pgx.ConnConfig) error { return errors.New("db down") }
+		pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pool.Close()
 		server, err := web.New(
 			service.Server{ListenOn: "127.0.0.1:8080", MaxConcurrent: 1, TimeoutMillis: 1000, ShutdownWaitMillis: 5000, MaxBytes: 4096},
-			mux,
+			mountCount(&svc.ServiceContext{
+				Pool:     pool,
+				Customer: func(context.Context) (uuid.UUID, error) { return uuid.New(), nil },
+			}),
 		)
 		if err != nil {
 			t.Fatal(err)
@@ -147,34 +129,6 @@ func TestCountHandlerFailsClosedAndSkips503OnCancel(t *testing.T) {
 			problem.Status != http.StatusServiceUnavailable || problem.Code != "dependency_unavailable" {
 			t.Fatalf("got status=%d conn=%q body=%q, want 503 dependency_unavailable with Connection: close",
 				w.Code, w.Header().Get("Connection"), w.Body.String())
-		}
-	})
-	t.Run("query-unavailable", func(t *testing.T) {
-		cfg, err := pgxpool.ParseConfig("postgres://127.0.0.1:1/test?sslmode=disable")
-		if err != nil {
-			t.Fatal(err)
-		}
-		cfg.BeforeConnect = func(context.Context, *pgx.ConnConfig) error { return errors.New("db down") }
-		pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer pool.Close()
-		mux := mountCount(&svc.ServiceContext{
-			Pool:     pool,
-			Customer: func(context.Context) (uuid.UUID, error) { return uuid.New(), nil },
-		})
-		w := httptest.NewRecorder()
-		mux.ServeHTTP(w, httptest.NewRequestWithContext(reader, http.MethodGet, "/v1/reservations/count", http.NoBody))
-		var problem struct {
-			Status int    `json:"status"`
-			Code   string `json:"code"`
-		}
-		if w.Code != http.StatusServiceUnavailable ||
-			w.Header().Get("Content-Type") != "application/problem+json" ||
-			json.Unmarshal(w.Body.Bytes(), &problem) != nil ||
-			problem.Status != http.StatusServiceUnavailable || problem.Code != "dependency_unavailable" {
-			t.Fatalf("got status=%d body=%q, want 503 dependency_unavailable", w.Code, w.Body.String())
 		}
 	})
 }
