@@ -492,7 +492,7 @@ func TestAccessRefusalAtStartupDeadline(t *testing.T) {
 	}
 	canceled, stop := context.WithCancel(t.Context())
 	stop()
-	for _, raw := range []error{postgres.ErrTarget, &pgconn.PgError{Code: pgerrcode.InsufficientPrivilege}} {
+	for _, raw := range []error{postgres.ErrTarget, &pgconn.PgError{Code: pgerrcode.InsufficientPrivilege}, &pgconn.PgError{Code: pgerrcode.UndefinedColumn}} {
 		if got := classifyAccessError(t.Context(), startup, raw); !errors.Is(got, ErrAccess) || !errors.Is(got, errStartup) || errors.Is(got, context.DeadlineExceeded) {
 			t.Fatalf("classifyAccessError(%v) at startup deadline = %v, want ErrAccess+errStartup", raw, got)
 		}

@@ -533,6 +533,7 @@ func TestRequiredCheckNormalizesTableAccessErrors(t *testing.T) {
 	}{
 		{"target", postgres.ErrTarget},
 		{"insufficient_privilege", permErr},
+		{"missing_table", &pgconn.PgError{Code: pgerrcode.UndefinedTable}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := jobs.NewRegistry()

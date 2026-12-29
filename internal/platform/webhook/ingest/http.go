@@ -67,11 +67,8 @@ func New[T any](ctx context.Context, pool *pgxpool.Pool, maxBytes int64, commitR
 	if err != nil {
 		return nil, err
 	}
-	db := postgres.Operation{
-		Pool:           pool,
-		CommitReserve:  commitReserve,
-		AcquireTimeout: postgres.DefaultWriteBudget().AcquireTimeout,
-	}
+	db := postgres.DefaultWriteBudget().Operation(postgres.Observer{Pool: pool})
+	db.CommitReserve = commitReserve
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		outcome := "transport"
