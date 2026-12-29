@@ -12,6 +12,7 @@ import (
 	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/web"
@@ -34,7 +35,6 @@ type Options struct {
 
 type Settings interface {
 	base() Config
-	Validate() error
 }
 
 func (c Config) base() Config { return c }
@@ -92,8 +92,8 @@ func Run[C Settings](ctx context.Context, opts Options, c C, mount Mount[C]) err
 }
 
 func RunPrepared[C Settings](ctx context.Context, opts Options, c C, prepareBeforePool Prepare[C]) error {
-	if err := c.Validate(); err != nil {
-		return configerr.Validation(err)
+	if err := service.ValidateConfig(&c); err != nil {
+		return err
 	}
 	return runPrepared(ctx, opts, c, prepareBeforePool)
 }

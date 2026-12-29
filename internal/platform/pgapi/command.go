@@ -5,8 +5,6 @@ import (
 	"errors"
 	"os"
 
-	"github.com/jackc/pgx/v5/pgconn"
-
 	"example.com/backend/internal/platform/internal/httpassembly"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
@@ -41,18 +39,11 @@ func startupCause(err error) string {
 	if errors.Is(err, postgres.ErrTarget) {
 		return postgres.ErrTarget.Error()
 	}
-	if pgconn.Timeout(err) && !errors.Is(err, context.Canceled) {
+	if postgres.IsConnectionTimeout(err) && !errors.Is(err, context.Canceled) {
 		return "postgres_timeout"
 	}
 	if diagnostic, ok := httpassembly.StartupCause(err); ok {
 		return diagnostic
 	}
-	switch kind, _ := postgres.Classify(context.Background(), err); kind {
-	case postgres.Timeout:
-		return "postgres_timeout"
-	case postgres.Unavailable:
-		return "postgres_unavailable"
-	default:
-		return "unexpected_error"
-	}
+	return postgres.StartupCause(err)
 }

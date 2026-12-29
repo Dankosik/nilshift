@@ -87,7 +87,7 @@ Workers retain finalized jobs. Keep publication originals and acknowledgements. 
 
 A [portal](architecture/delegated-portals.md) publishes only selected operations over protected HTTP with managed peers. RPC-only owners check method permissions. Dedicated sources can use [read access to a single projection](operations/reader.md). Use [service-to-service RPC](#call-another-service-as-a-workload) for workloads and the [delegated profile](#delegate-one-unary-rpc-on-behalf-of-a-user) for users. A [browser application](#sign-in-with-a-browser-session) protects all product routes. Size command bodies independently of provider logout.
 
-Prepare local material before connecting. Assign one owner per resource. On direct open immediately register cleanup, then required access checks. Managed HTTPS and PostgreSQL runners check dependencies before listening and on readiness. Use each check's context because startup ends before serving.
+Prepare local material before connecting. Assign one owner per resource. Build a fresh server for each launch attempt and give process-wide telemetry one owner. On direct open immediately register cleanup, then required access checks. Managed HTTPS and PostgreSQL runners check dependencies before listening and on readiness. Use each check's context because startup ends before serving.
 
 Runners stop admission, drain handlers and await autonomous work before closing clients and pools. Never defer client cleanup outside the runner. Exit on drain failure.
 
@@ -116,7 +116,7 @@ For PostgreSQL combine receipt and database error handling with the domain fallb
 
 ### Extend a process configuration
 
-Embed the profile inline in root YAML. River includes PostgreSQL and optional telemetry. Custom schemas may declare settings explicitly and omit telemetry. Prepare credentials before opening pools. Use ordinary assembly for registrations needing only pool and validated settings.
+Embed the profile by value inline in root YAML. River includes PostgreSQL and optional telemetry. Custom schemas may declare settings explicitly and omit telemetry. Prepare credentials before opening pools. Use ordinary assembly for registrations needing only pool and validated settings.
 
 Strict decoding checks shape. Only the root validator runs, including inherited validators. Override it for product rules and validate nested settings there. Runners enforce infrastructure requirements independently. Avoid I/O. Use fixed component, field and reason labels. Test success and rejection before client creation, including typed launches.
 
@@ -221,7 +221,7 @@ Check only operations each binary promises. Invitation creation can omit resend-
 | Release | Full schema and grants. Reuse single-role declarations at runtime. Reject missing or excess grants including other roles and `PUBLIC` |
 | Startup | Schema before access. Verify result types, validated constraints and conflict targets. Plan complex writes without execution |
 | Startup and readiness | Actual projections, locks and effective column rights. Use boolean SQL with writable primary checks for commands or primary read checks for authoritative reads. Skip historical queue scans |
-| Dedicated reader | Declare one view. Verify restricted grants and exercise projection without rows. Require all additional access checks |
+| Dedicated reader | Use the HTTP profile that declares one view. Direct server builders cannot select the reader role. The profile verifies restricted grants. Exercise the projection without rows and supply any additional access checks |
 | Receipts | Wrap access and optional schema checks once per pool. Startup verifies layout, constraints, immediate uniqueness and insert plan. Both phases check writability, insert grants and replay query. Export commands already cover shared pools |
 | Recovery | Business records proving outcomes need no receipts. For write outages require only lookup, necessary reads and current authorization |
 

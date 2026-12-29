@@ -96,7 +96,7 @@ func CanInviteEmail(email string) bool {
 				cfg: buildConfig("127.0.0.1:8444", func(c *invitationsYAMLConfig) {
 					c.Postgres.CAFile = "/config/issuer.crt"
 				}),
-				cause: "postgres_unavailable",
+				cause: "postgres_trust_failed",
 			},
 		} {
 			bad := i.startApp(t, v2Bin, "v2_bad.yaml", tc.cfg)

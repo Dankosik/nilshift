@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/cenkalti/backoff/v7"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/examples/invitations/internal/app"
@@ -30,6 +31,7 @@ import (
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/pgapi"
+	"example.com/backend/internal/platform/pgpeer"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/proc"
@@ -308,6 +310,60 @@ func TestRunClosesPoolOnBindFailure(t *testing.T) {
 			assertClosed(t)
 		})
 	}
+	t.Run("sessionDeadline", func(t *testing.T) {
+		gate := db.Cluster.Gate(t, "invitations_app")
+		defer gate.Drop()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		cfg := gate.Config
+		cfg.StatementTimeoutMillis = 1000
+		base, err := postgres.NewPool(ctx, "invitations", cfg)
+		check(t, err)
+		settings := base.Config()
+		base.Close()
+		verify := settings.AfterConnect
+		settings.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+			gate.Hold()
+			return verify(ctx, conn)
+		}
+		pool, err := pgxpool.NewWithConfig(ctx, settings)
+		check(t, err)
+		defer pool.Close()
+		observer := postgres.Observer{Pool: pool}
+		conn, err := observer.Acquire(ctx, 3*time.Second, time.Second)
+		if conn != nil {
+			conn.Release()
+			t.Fatal("acquired a session without receiving its verification result")
+		}
+		gate.Wait(t)
+		_, httpCause := pgapi.Failure(err)
+		_, rpcCause := pgpeer.Failure(err)
+		if ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) || httpCause != "postgres_timeout" || rpcCause != "postgres_timeout" {
+			t.Fatalf("session deadline: HTTP=%s RPC=%s err=%T parent=%v", httpCause, rpcCause, err, ctx.Err())
+		}
+	})
+	t.Run("queryStartupDeadline", func(t *testing.T) {
+		gate := db.Cluster.Gate(t, "invitations_app")
+		startup, stop := context.WithTimeout(t.Context(), 5*time.Second)
+		defer stop()
+		pool, err := postgres.NewPool(startup, "invitations", gate.Config)
+		check(t, err)
+		defer pool.Close()
+		conn, err := pool.Acquire(startup)
+		check(t, err)
+		defer conn.Release()
+		defer gate.Drop()
+		gate.Hold()
+		ctx, cancel := context.WithTimeout(startup, 500*time.Millisecond)
+		defer cancel()
+		_, err = conn.Exec(ctx, "SELECT 1")
+		gate.Wait(t)
+		_, httpCause := pgapi.Failure(err)
+		_, rpcCause := pgpeer.Failure(err)
+		if !errors.Is(err, context.DeadlineExceeded) || httpCause != "startup_timeout" || rpcCause != "startup_timeout" {
+			t.Fatalf("query deadline: HTTP=%s RPC=%s err=%T", httpCause, rpcCause, err)
+		}
+	})
 	bin := buildBinary(t, dir, "api", "../cmd/api")
 	t.Run("identityConfigVsProviderOutage", func(t *testing.T) {
 		badPEM := dir + "/bad_issuer.pem"
@@ -467,11 +523,11 @@ func TestRunClosesPoolOnBindFailure(t *testing.T) {
 		refuse(cfg, "configuration_invalid component=postgres field=User reason=conflict")
 		cfg = c
 		cfg.Postgres.CAFile = c.Identity.CAFile
-		refuse(cfg, "postgres_unavailable")
+		refuse(cfg, "postgres_trust_failed")
 		cfg = c
 		cfg.Postgres.PasswordFile = dir + "/wrong"
 		check(t, os.WriteFile(cfg.Postgres.PasswordFile, probe.Password(), 0o600))
-		refuse(cfg, "postgres_unavailable")
+		refuse(cfg, "postgres_authentication_failed")
 		execSQL := func(sql string) {
 			t.Helper()
 			_, err := db.Admin.Exec(t.Context(), sql)
@@ -490,7 +546,7 @@ func TestRunClosesPoolOnBindFailure(t *testing.T) {
 		execSQL("REVOKE CREATE ON SCHEMA app FROM invitations_app")
 		execSQL("REVOKE CONNECT ON DATABASE invitations FROM invitations_app")
 		defer execRestore("GRANT CONNECT ON DATABASE invitations TO invitations_app")
-		refuse(c, "postgres_unavailable")
+		refuse(c, "postgres_access_denied")
 		execSQL("GRANT CONNECT ON DATABASE invitations TO invitations_app")
 		execSQL("ALTER TABLE app.invitations ALTER COLUMN email DROP NOT NULL")
 		defer execRestore("ALTER TABLE app.invitations ALTER COLUMN email SET NOT NULL")
@@ -505,7 +561,7 @@ func TestRunClosesPoolOnBindFailure(t *testing.T) {
 		}()
 		_, err = tx.Exec(t.Context(), "LOCK TABLE app.team_members IN ACCESS EXCLUSIVE MODE")
 		check(t, err)
-		refuse(c, "postgres_unavailable")
+		refuse(c, "postgres_lock_unavailable")
 	})
 }
 

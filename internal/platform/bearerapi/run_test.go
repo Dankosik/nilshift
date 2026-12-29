@@ -34,7 +34,7 @@ type commandConfig struct {
 	bearerapi.Config `yaml:",inline"`
 }
 
-func (commandConfig) Validate() error {
+func (*commandConfig) Validate() error {
 	_, err := os.Stdout.WriteString("validated\n")
 	return err
 }

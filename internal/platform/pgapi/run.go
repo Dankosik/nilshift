@@ -51,6 +51,13 @@ func Run(ctx context.Context, opts Options, build BuildServer) error {
 }
 
 func RunPrepared(ctx context.Context, opts Options, prepareBeforePool func(life *proc.Scope) (BuildServer, error)) error {
+	if opts.Role == Reader {
+		return ErrConfig.Field("Role", configerr.Unsupported)
+	}
+	return runPrepared(ctx, opts, prepareBeforePool)
+}
+
+func runPrepared(ctx context.Context, opts Options, prepareBeforePool func(life *proc.Scope) (BuildServer, error)) error {
 	if prepareBeforePool == nil || opts.StartupTimeout <= 0 {
 		return configerr.ErrAssembly
 	}
