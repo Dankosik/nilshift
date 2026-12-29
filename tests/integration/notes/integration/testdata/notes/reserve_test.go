@@ -131,11 +131,11 @@ func (e *previewEnv) editWhileChecking(t *testing.T, ctx context.Context, id int
 	acquired := e.reader.Stat().AcquireCount()
 	var ready bool
 	var leases int32
-	e.trace.afterUpdate = func() {
+	e.trace.setAfterUpdate(func() {
 		e.trace.setAfterSelect(func() { leases = e.reader.Stat().AcquiredConns() })
 		ready = service.Ready(ctx)
-	}
-	defer func() { e.trace.afterUpdate = nil }()
+	})
+	defer e.trace.setAfterUpdate(nil)
 	edit := notes.Edit{ID: id, Expected: 1, Op: [16]byte{byte(id)}, Title: "after"}
 	result, err := e.notes.Rename(ctx, alice, edit)
 	if err != nil || result != (notes.EditResult{Revision: 2, Changed: true}) {

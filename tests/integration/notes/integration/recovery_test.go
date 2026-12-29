@@ -7,12 +7,12 @@ import (
 	"testing"
 )
 
-func TestPriorReceipt(t *testing.T) {
-	s := newSite(t)
+func (s *site) priorReceipt(t *testing.T) {
 	prior, err := os.ReadFile("testdata/prior.sql")
 	check(t, err)
 	s.exec(t, string(prior))
 	p := s.serve(t)
+	t.Cleanup(func() { check(t, p.Stop()) })
 	rename := call{
 		method: "POST", path: "/v2/notes/80/rename", key: `"00000050-4c17-41d9-bc14-c391a1c99901"`,
 		body: `{"expected":"7","title":"prior"}`, token: s.issuer.Access(t, "alice", "session", "notes-api"),

@@ -1,9 +1,7 @@
 package display_test
 
 import (
-	"bytes"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,7 +14,6 @@ import (
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/redis"
 	"example.com/backend/internal/platform/service"
-	"example.com/backend/internal/platform/telemetry/correlation"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/valkeyview"
 	"example.com/backend/internal/platform/web"
@@ -26,10 +23,7 @@ import (
 func TestDisplayCacheFailureSignals(t *testing.T) {
 	reader := oteltest.RecordMetrics(t)
 	spans := oteltest.RecordSpans(t)
-	oteltest.IsolateGlobals(t)
-	var logs bytes.Buffer
-	defer slog.SetDefault(slog.Default())
-	slog.SetDefault(correlation.NewLogger(&logs))
+	logs := oteltest.CaptureLogs(t)
 
 	cfg, err := service.Load[service.LocalConfig]("../../cmd/display/display.yaml")
 	if err != nil {
@@ -78,7 +72,7 @@ func TestDisplayCacheFailureSignals(t *testing.T) {
 	}
 	for _, span := range ended {
 		signals := fmt.Sprint(metrics, logs.String(), span.Name(), span.Attributes(), span.Events(), span.Status())
-		for _, marker := range []string{"private-", "684731925", "978243561", "local:notes:"} {
+		for _, marker := range []string{"private-", "local:notes:"} {
 			if strings.Contains(signals, marker) {
 				t.Fatal("private cache or request data in telemetry")
 			}

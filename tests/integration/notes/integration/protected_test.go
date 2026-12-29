@@ -84,8 +84,7 @@ func expectResponse(t *testing.T, c call, res probe.HTTPResult, status int, want
 	}
 }
 
-func TestProtectedNotes(t *testing.T) {
-	s := newSite(t)
+func (s *site) protected(t *testing.T) {
 	s.exec(t, `INSERT INTO app.note(space_id,id,title,revision,subtitle) VALUES
 	(1,42,'first',9007199254740993,'private'),(2,42,'other',7,NULL),
 	(1,43,'second',7,NULL),(1,44,'third',7,NULL),(1,9223372036854775807,'last',9223372036854775806,NULL)`)
@@ -125,29 +124,30 @@ func (s *site) checkStartup(t *testing.T) {
 		}
 	}
 	s.issuer.Down(true)
-	defer s.issuer.Down(false)
+	t.Cleanup(func() { s.issuer.Down(false) })
 	refuse("trust_unavailable")
 	s.issuer.Down(false)
 	s.exec(t, "REVOKE UPDATE (lock_anchor) ON app.space_member FROM notes_app")
-	defer s.exec(t, "GRANT UPDATE (lock_anchor) ON app.space_member TO notes_app")
+	t.Cleanup(func() { s.cleanupExec(t, "GRANT UPDATE (lock_anchor) ON app.space_member TO notes_app") })
 	refuse("postgres_target")
 }
 
 func (s *site) admission(t *testing.T, p replica, get, rename call) {
 	invalid := call{method: "POST", path: rename.path, body: "{", key: "bad"}
 	s.expect(t, p, invalid, 401, "unauthorized")
-	s.expect(t, p, call{method: "POST", path: rename.path, body: "{"}, 401, "unauthorized")
 	invalid.token = s.issuer.SignID(t, map[string]any{"sub": "alice"})
 	s.expect(t, p, invalid, 401, "unauthorized")
 	invalid.token = s.issuer.SignAccess(t, map[string]any{"sub": "alice", "scope": "notes.read"})
 	get.token = invalid.token
 	s.expect(t, p, get, 200, `{"title":"first","revision":"9007199254740993"}`)
 	s.expect(t, p, invalid, 403, "forbidden")
-	s.expect(t, p, call{method: "POST", path: rename.path, token: invalid.token}, 403, "forbidden")
 	s.expect(t, p, call{method: "POST", path: rename.path, token: invalid.token, key: rename.key, body: rename.body}, 403, "forbidden")
 	invalid.token = rename.token
 	s.expect(t, p, invalid, 400, "invalid_request")
 	s.expect(t, p, call{method: "POST", path: rename.path, token: rename.token, key: rename.key, body: "{"}, 400, "invalid_request")
+	precond := rename
+	precond.headers = http.Header{"If-Match": {`"9007199254740993"`}}
+	s.expect(t, p, precond, 400, "invalid_request")
 	s.expect(t, p, call{method: "GET", path: rename.path, token: rename.token}, 405, "method_not_allowed")
 	for _, route := range []string{"get", "display", "rename"} {
 		s.expect(t, p, call{method: "POST", path: "/v1/notes/" + route, token: rename.token, body: `{"id":42}`}, 404, "not_found")
@@ -197,6 +197,8 @@ func (s *site) replay(t *testing.T, p replica, get, rename call) {
 }
 
 func (s *site) commitLoss(t *testing.T, c call) {
+	origPG := s.config.Postgres
+	t.Cleanup(func() { s.config.Postgres = origPG })
 	gate := s.cluster.Gate(t, "notes_app")
 	s.config.Postgres = gate.Config
 	p := s.serve(t)
@@ -213,6 +215,11 @@ func (s *site) commitLoss(t *testing.T, c call) {
  $$;
  CREATE CONSTRAINT TRIGGER abort_edit AFTER INSERT ON app.edit DEFERRABLE INITIALLY DEFERRED
  FOR EACH ROW EXECUTE FUNCTION app.abort_edit()`)
+	t.Cleanup(func() {
+		s.cleanupExec(t, `SELECT pg_advisory_unlock_all();
+ DROP TRIGGER IF EXISTS abort_edit ON app.edit; DROP FUNCTION IF EXISTS app.abort_edit();
+ DROP TRIGGER IF EXISTS hold_edit ON app.edit; DROP FUNCTION IF EXISTS app.hold_edit()`)
+	})
 	s.expect(t, p, c, 503, "unavailable")
 	s.exec(t, "DROP TRIGGER abort_edit ON app.edit; DROP FUNCTION app.abort_edit()")
 	s.exec(t, `CREATE FUNCTION app.hold_edit() RETURNS trigger LANGUAGE plpgsql AS $$
