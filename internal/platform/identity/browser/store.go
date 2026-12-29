@@ -2,9 +2,9 @@ package browser
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"uuid"
 
@@ -16,6 +16,7 @@ import (
 )
 
 const (
+	attemptIssuer  = "urn:nilshift:browser-login"
 	pruneBatch     = 1000
 	sessionExpiry  = `LEAST(idle_until, absolute_until)`
 	expiredSession = sessionExpiry + ` <= statement_timestamp()`
@@ -60,29 +61,41 @@ func sidLock(issuer, clientID, sid string) int64 {
 }
 
 func (s *Server) createSession(ctx context.Context, attempt authState, account uuid.UUID, principal identity.Principal) (string, error) {
-	cookie := rand.Text()
+	hash := cookieHash(attempt.Session)
 	err := s.withSID(ctx, principal, func(tx pgx.Tx) error {
+		key := hex.EncodeToString(hash)
+		if err := s.lockAttempt(ctx, tx, key); err != nil {
+			return err
+		}
 		tag, err := tx.Exec(ctx, `INSERT INTO identity_sessions (cookie_hash, account_id, issuer, client_id, subject, sid, idle_until, absolute_until)
 			SELECT $1, $2, $3, $4, $5, $6, statement_timestamp()+$7::interval, statement_timestamp()+$8::interval
 			WHERE NOT EXISTS (SELECT FROM identity_session_revocations
-				WHERE issuer=$3 AND client_id=$4 AND sid=$6 AND expires_at > statement_timestamp())`,
-			cookieHash(cookie), account, principal.Issuer, s.settings.ClientID, principal.Subject, principal.SID, s.settings.IdleTTL, s.settings.AbsoluteTTL)
+				WHERE client_id=$4 AND expires_at > statement_timestamp()
+				AND ((issuer=$3 AND sid=$6) OR (issuer=$9 AND sid=$10)))`,
+			hash, account, principal.Issuer, s.settings.ClientID, principal.Subject, principal.SID,
+			s.settings.IdleTTL, s.settings.AbsoluteTTL, attemptIssuer, key)
 		if err != nil {
 			return err
 		}
-		if tag.RowsAffected() == 0 || attempt.expired(s.trust.Now()) {
+		if tag.RowsAffected() == 0 {
 			return ErrForbidden
 		}
 		if len(attempt.PreviousSessionCookieHash) != 0 {
 			_, err = tx.Exec(ctx, `DELETE FROM identity_sessions WHERE cookie_hash=$1 AND issuer=$2 AND client_id=$3`,
 				attempt.PreviousSessionCookieHash, principal.Issuer, s.settings.ClientID)
+			if err != nil {
+				return err
+			}
 		}
-		return err
+		if attempt.expired(s.trust.Now()) {
+			return ErrForbidden
+		}
+		return nil
 	})
 	if err != nil {
 		return "", err
 	}
-	return cookie, nil
+	return attempt.Session, nil
 }
 
 func (s *Server) loadSession(ctx context.Context, cookie string, mode idleDeadlineMode) (sessionRow, error) {
@@ -108,6 +121,38 @@ func (s *Server) loadSession(ctx context.Context, cookie string, mode idleDeadli
 		return sessionRow{}, dbErr(ctx)
 	}
 	return row, nil
+}
+
+func (s *Server) lockAttempt(ctx context.Context, tx pgx.Tx, key string) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, sidLock(attemptIssuer, s.settings.ClientID, key))
+	return err
+}
+
+func (s *Server) cancelLogin(ctx context.Context, attempt authState, cookie string) error {
+	hash := cookieHash(attempt.Session)
+	key := hex.EncodeToString(hash)
+	var current []byte
+	if cookie != "" {
+		current = cookieHash(cookie)
+	}
+	err := postgres.TransactWithWriteTimeouts(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := s.lockAttempt(ctx, tx, key); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `WITH canceled AS (
+			INSERT INTO identity_session_revocations (issuer, client_id, sid, expires_at)
+			VALUES ($1, $2, $3, statement_timestamp()+$4::interval+$5::interval)
+			ON CONFLICT DO NOTHING
+		)
+		DELETE FROM identity_sessions WHERE issuer=$6 AND client_id=$2 AND cookie_hash IN ($7, $8)`,
+			attemptIssuer, s.settings.ClientID, key, s.settings.AttemptTTL, 2*s.trust.ClockSkew(),
+			s.trust.Issuer(), hash, current)
+		return err
+	})
+	if err != nil {
+		return dbErr(ctx)
+	}
+	return nil
 }
 
 func (s *Server) deleteSession(ctx context.Context, cookie string) error {

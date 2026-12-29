@@ -266,6 +266,54 @@ func (s authSuite) logoutDuringInsert(t *testing.T, previousSID string) {
 	}
 }
 
+func (s authSuite) testAttemptExpiresDuringReplacement(t *testing.T) {
+	f := s.setup(t)
+	old := f.login(t, "previous")
+	_, finish := f.blockedCallback(t, old, "SELECT FROM identity_sessions WHERE sid='previous' FOR UPDATE")
+	f.idp.Advance(f.cfg.AttemptTTL)
+	finish()
+	checkSession(t, f.replica(t), old)
+}
+
+func (s authSuite) testPendingLoginCancellation(t *testing.T) {
+	t.Run("committed_before_cookie_delivery", func(t *testing.T) {
+		f := s.setup(t)
+		location, binding := begin(t, f.api)
+		cb := f.idp.Authorize(t, location, "employee", "pending")
+		response := expect(t, f.api, get(cb, binding), http.StatusSeeOther)
+		expect(t, f.replica(t), post(logout, binding, ""), http.StatusNoContent)
+		expect(t, f.api, get(session, cookie(t, response, http.SameSiteStrictMode)), http.StatusUnauthorized)
+	})
+	for _, path := range []string{logout, sso, "/auth/login"} {
+		t.Run(path, func(t *testing.T) {
+			f := s.setup(t)
+			peer := f.replica(t)
+			old := f.login(t, "previous")
+			binding, finish := f.blockedCallback(t, old, "LOCK TABLE employees IN ACCESS EXCLUSIVE MODE")
+			if path == "/auth/login" {
+				location, current := begin(t, peer, old, binding)
+				finish()
+				checkSession(t, peer, old)
+				cb := f.idp.Authorize(t, location, "employee", "current")
+				w := expect(t, peer, get(cb, current), http.StatusSeeOther)
+				checkSession(t, f.api, cookie(t, w, http.SameSiteStrictMode))
+				expect(t, peer, get(session, old), http.StatusUnauthorized)
+				return
+			}
+			r := post(path, old, "")
+			r.AddCookie(binding)
+			want := http.StatusNoContent
+			if path == sso {
+				want = http.StatusSeeOther
+			}
+			expect(t, peer, r, want)
+			finish()
+			expect(t, peer, get(session, old), http.StatusUnauthorized)
+			f.count(t, "SELECT count(*) FROM identity_sessions", 0)
+		})
+	}
+}
+
 func (s authSuite) testBackchannelBeforeSessionInsert(t *testing.T) {
 	t.Run("revoked", func(t *testing.T) {
 		s.lateCallback(t, func(f *fixture, peer http.Handler) {
@@ -283,6 +331,15 @@ func (s authSuite) lateCallback(t *testing.T, whileBlocked func(*fixture, http.H
 	f := s.setup(t)
 	peer := f.replica(t)
 	other := f.login(t, "device-b")
+	_, finish := f.blockedCallback(t, other, "LOCK TABLE employees IN ACCESS EXCLUSIVE MODE")
+	whileBlocked(f, peer)
+	finish()
+	checkSession(t, peer, other)
+	checkSession(t, peer, f.login(t, "device-c"))
+}
+
+func (f *fixture) blockedCallback(t *testing.T, other *http.Cookie, lock string) (*http.Cookie, func()) {
+	t.Helper()
 	location, binding := begin(t, f.api, other)
 	callback := f.idp.Authorize(t, location, "employee", "device-a")
 	tx, err := f.pool.Begin(t.Context())
@@ -298,28 +355,24 @@ func (s authSuite) lateCallback(t *testing.T, whileBlocked func(*fixture, http.H
 		}
 		wg.Wait()
 	})
-	defer release()
-	if _, err := tx.Exec(t.Context(), "LOCK TABLE employees IN ACCESS EXCLUSIVE MODE"); err != nil {
+	t.Cleanup(release)
+	if _, err := tx.Exec(t.Context(), lock); err != nil {
 		t.Fatal(err)
 	}
 	var result *httptest.ResponseRecorder
 	wg.Go(func() {
 		result = send(f.api, get(callback, other, binding))
 	})
-	awaitLockWaiters(t, f.pool, "callback account lookup", 1, `SELECT count(*) FROM pg_locks
-		WHERE relation='employees'::regclass AND mode='AccessShareLock' AND NOT granted`)
-	whileBlocked(f, peer)
-	release()
-	if result.Code == http.StatusSeeOther {
-		late := cookie(t, result, http.SameSiteStrictMode)
-		t.Fatalf("late callback issued a session, peer returned %d", send(peer, get(session, late)).Code)
+	awaitLockWaiters(t, tx, "callback", 1, `SELECT count(*) FROM pg_locks
+		WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`)
+	return binding, func() {
+		t.Helper()
+		release()
+		if result.Code != http.StatusForbidden || len(result.Result().Cookies()) != 0 {
+			t.Fatalf("late callback returned %d, want 403 without cookie changes", result.Code)
+		}
+		f.count(t, "SELECT count(*) FROM identity_sessions WHERE sid='device-a'", 0)
 	}
-	if result.Code != http.StatusForbidden {
-		t.Fatalf("late callback returned %d, want 403", result.Code)
-	}
-	f.count(t, "SELECT count(*) FROM identity_sessions WHERE sid='device-a'", 0)
-	checkSession(t, peer, other)
-	checkSession(t, peer, f.login(t, "device-c"))
 }
 
 func (s authSuite) testBackchannelBodyTimeoutReturns408(t *testing.T) {
