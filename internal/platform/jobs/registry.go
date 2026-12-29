@@ -8,6 +8,8 @@ import (
 
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
+
+	"example.com/backend/internal/platform/jobs/enqueue"
 )
 
 type binding struct {
@@ -49,18 +51,19 @@ type WorkerValidator interface {
 }
 
 type Registry struct {
-	Connect      func(context.Context) error
-	required     []func(context.Context) error
-	Ready        func(context.Context) bool
-	periodic     []*river.PeriodicJob
-	queues       map[string]river.QueueConfig
-	kinds        map[string]binding
-	checks       []func(context.Context) error
-	invalid      error
-	budgetSet    bool
-	drainReserve time.Duration
-	softStop     time.Duration
-	totalDrain   time.Duration
+	Connect       func(context.Context) error
+	required      []func(context.Context) error
+	Ready         func(context.Context) bool
+	periodic      []*river.PeriodicJob
+	queues        map[string]river.QueueConfig
+	kinds         map[string]binding
+	checks        []func(context.Context) error
+	invalid       error
+	guardAttempts bool
+	budgetSet     bool
+	drainReserve  time.Duration
+	softStop      time.Duration
+	totalDrain    time.Duration
 }
 
 func (r *Registry) fail(reason string) {
@@ -96,7 +99,7 @@ func RegisterPeriodic[T river.JobArgs](r *Registry, queue string, every time.Dur
 	}
 	r.checks = append(r.checks, func(ctx context.Context) error {
 		local, known := r.kinds[args.Kind()]
-		if !known || queue == "" || every < time.Second || local.decoder != reflect.TypeFor[T]() || local.queue != queue {
+		if !known || !enqueue.ValidQueue(queue) || every < time.Second || local.decoder != reflect.TypeFor[T]() || local.queue != queue {
 			return registryError("invalid_periodic_binding")
 		}
 		jobArgs, opts := construct()
@@ -108,6 +111,10 @@ func RegisterPeriodic[T river.JobArgs](r *Registry, queue string, every time.Dur
 
 func NewRegistry() *Registry {
 	return &Registry{queues: make(map[string]river.QueueConfig)}
+}
+
+func (r *Registry) RequireAttemptGuard() {
+	r.guardAttempts = true
 }
 
 func (r *Registry) RequireDrainReserve(reserve time.Duration) {

@@ -50,6 +50,8 @@ func TestAttachCommandValidationAndInvalidFilter(t *testing.T) {
 	var sealed *proc.Scope
 	res, err := proc.Assemble(func(life *proc.Scope) error {
 		sealed = life
+		badQueue := valid
+		badQueue.Profile.Queue = "reports.daily"
 		for _, tc := range []struct {
 			name string
 			db   postgres.Operation
@@ -61,6 +63,7 @@ func TestAttachCommandValidationAndInvalidFilter(t *testing.T) {
 			{"missing_equal", db, exportjob.Command[filter]{Profile: profile, Operation: valid.Operation, LockAccess: lockAccess, AuthorizeReplay: authorizeReplay}},
 			{"invalid_budget", postgres.WriteBudget{}.Operation(postgres.Observer{Pool: pool}), valid},
 			{"missing_pool", postgres.DefaultWriteBudget().Operation(postgres.Observer{}), valid},
+			{"invalid_queue", db, badQueue},
 			{"invalid_profile", db, exportjob.Command[filter]{Operation: valid.Operation, Equal: valid.Equal, LockAccess: lockAccess, AuthorizeReplay: authorizeReplay}},
 		} {
 			if fn, err := exportjob.AttachCommand(life, tc.db, tc.cmd); fn != nil || !errors.Is(err, proc.ErrRegistration) {

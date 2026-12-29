@@ -6,7 +6,9 @@ Each PostgreSQL export produces one small reproducible file from the winning sna
 
 * **Consistent report.** Use the supplied read-only repeatable-read transaction for data and access. First statement sets snapshot and time. Retry takes a new snapshot. Publish separately in a short transaction.
 * **Acceptance-time view.** Capture values, membership and order or a stable revision at acceptance. Reuse on every attempt. Timestamps and mutable IDs cannot reconstruct values.
-* **Other sources.** Writers ensure consistency, report source time and restart interrupted attempts without irreversible effects.
+* **Other sources.** Writers ensure consistency and restart interrupted attempts without irreversible effects.
+
+Report when the publishing attempt read the snapshot, between run creation and publication. A retained revision can be older. Keep its original date or revision in the product data when it matters to the reader.
 
 ## Assemble a service
 
@@ -21,6 +23,8 @@ Each PostgreSQL export produces one small reproducible file from the winning sna
 ## Release and recovery
 
 Install schema and grants first. Test previous writer and new worker on shared rows before leader changes. Preserve queue, kinds, argument shape and one schedule during overlap. Require downtime for incompatible readers. Roll back only to binaries understanding all retained inputs and decisions.
+
+The shared export migration check verifies columns, defaults, keys, index names and runtime access. Verify the constraints on stored input, state transitions and cleanup separately after repairs or restores. Migration history alone cannot detect a changed table constraint.
 
 Compute files outside publication transactions. Lock the current River attempt, check permission and commit decision with queue completion. Stopped or superseded attempts cannot publish even finished files. Check both records on the primary after uncertain commits.
 

@@ -8,6 +8,7 @@ import (
 	"github.com/riverqueue/river"
 
 	"example.com/backend/internal/platform/idempotency"
+	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service/strict"
 )
@@ -23,7 +24,7 @@ type Profile[T any] struct {
 }
 
 func (p Profile[T]) Valid() bool {
-	return p.Queue != "" && p.IntentVersion > 0 && p.MaxResultBytes > 0 && p.MaxResultBytes <= 1<<20 &&
+	return enqueue.ValidQueue(p.Queue) && p.IntentVersion > 0 && p.MaxResultBytes > 0 && p.MaxResultBytes <= 1<<20 &&
 		p.ResultTTL > 0 && p.ResultTTL%time.Microsecond == 0 && p.Validate != nil
 }
 
