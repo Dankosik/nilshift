@@ -27,11 +27,11 @@ func (e Errors) TransactionError(ctx context.Context, err error) error {
 	if command.IsOutcomeUnknown(err) {
 		return OutcomeUnknown()
 	}
-	if interrupted := ctx.Err(); interrupted != nil {
-		if interrupted == context.DeadlineExceeded && errors.Is(err, postgres.ErrCommitAborted) {
+	if cause := ctx.Err(); cause != nil {
+		if errors.Is(cause, context.DeadlineExceeded) {
 			peer.MarkUncommitted(ctx)
 		}
-		return status.FromContextError(interrupted).Err()
+		return status.FromContextError(cause).Err()
 	}
 	peer.MarkUncommitted(ctx)
 	return e.classify(ctx, err)

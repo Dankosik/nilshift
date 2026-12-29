@@ -42,7 +42,7 @@ func Service(c Config, methods Methods, register func(*grpc.Server), opts ...pee
 		if !ok {
 			return nil, rpctls.ErrConfig.Field("AllowedPeers", configerr.Invalid)
 		}
-		access[name] = granted
+		access[name] = slices.Clone(granted)
 	}
 	return peer.NewServiceServer(c.Server, c.TLS, access, register, opts...)
 }

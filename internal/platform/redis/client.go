@@ -43,11 +43,13 @@ func NewClient(cfg Config) (*goredis.Client, error) {
 	}
 	roots, err := tlsroots.Load(cfg.CAFile)
 	if err != nil {
-		return nil, ErrConfig.File("CAFile", err, tlsroots.ErrInvalid)
+		issue := ErrConfig.Field("CAFile", configerr.FileReason(err, tlsroots.ErrInvalid))
+		return nil, fmt.Errorf("%w: %w", issue, err)
 	}
 	password, err := secretfile.Read(cfg.PasswordFile)
 	if err != nil {
-		return nil, ErrConfig.File("PasswordFile", err, secretfile.ErrInvalid)
+		issue := ErrConfig.Field("PasswordFile", configerr.FileReason(err, secretfile.ErrInvalid))
+		return nil, fmt.Errorf("%w: %w", issue, err)
 	}
 
 	logging.Disable()

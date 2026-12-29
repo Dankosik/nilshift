@@ -731,7 +731,7 @@ func (s *delegationSuite) testS03dLostCommitReplyAndReplicaReplayAfterRevocation
 			t.Fatal("replica logs exposed a private value")
 		}
 	}
-	if !strings.Contains(inv2Logs, `"msg":"rpc"`) || !strings.Contains(inv2Logs, `"code":"PermissionDenied"`) || !strings.Contains(inv2Logs, `"code":"FailedPrecondition"`) || !strings.Contains(inv2Logs, `"code":"Unavailable"`) {
+	if !strings.Contains(inv2Logs, `"msg":"rpc"`) || !strings.Contains(inv2Logs, `"handler_code":"PermissionDenied"`) || !strings.Contains(inv2Logs, `"handler_code":"FailedPrecondition"`) || !strings.Contains(inv2Logs, `"handler_code":"Unavailable"`) {
 		t.Fatalf("missing expected RPC outcomes in inv2 logs:\n%s", inv2Logs)
 	}
 }

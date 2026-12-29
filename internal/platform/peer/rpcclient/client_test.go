@@ -676,6 +676,42 @@ func localHealthClient(t *testing.T, intercept grpc.UnaryServerInterceptor) heal
 	return healthpb.NewHealthClient(conn)
 }
 
+func TestCompletedCallSurvivesCancellationAtFinish(t *testing.T) {
+	client := localHealthClient(t, func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
+		if check, ok := req.(*healthpb.HealthCheckRequest); ok && check.GetService() == "occupied" {
+			return nil, status.Error(codes.AlreadyExists, "private")
+		}
+		if check, ok := req.(*healthpb.HealthCheckRequest); ok && check.GetService() == "canceled" {
+			return nil, status.Error(codes.Canceled, "private")
+		}
+		return next(ctx, req)
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	_, err := client.Check(ctx, &healthpb.HealthCheckRequest{Service: "occupied"}, grpc.OnFinish(func(error) { cancel() }))
+	if ctx.Err() == nil || status.Code(err) != codes.AlreadyExists || strings.Contains(err.Error(), "private") {
+		t.Errorf("completed rejection = %v, caller = %v", err, ctx.Err())
+	}
+
+	read, stop := context.WithCancel(t.Context())
+	defer stop()
+	reply, err := Read(read, func(ctx context.Context, req *healthpb.HealthCheckRequest, opts ...grpc.CallOption) (*healthpb.HealthCheckResponse, error) {
+		return client.Check(ctx, req, append(opts, grpc.OnFinish(func(error) { stop() }))...)
+	}, &healthpb.HealthCheckRequest{})
+	if read.Err() == nil || err != nil || reply.GetStatus() != healthpb.HealthCheckResponse_SERVING {
+		t.Errorf("completed read = %v, %v, caller = %v", reply, err, read.Err())
+	}
+
+	timed, expire := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer expire()
+	_, err = Read(timed, func(ctx context.Context, req *healthpb.HealthCheckRequest, opts ...grpc.CallOption) (*healthpb.HealthCheckResponse, error) {
+		return client.Check(ctx, req, append(opts, grpc.OnFinish(func(error) { <-ctx.Done() }))...)
+	}, &healthpb.HealthCheckRequest{Service: "canceled"})
+	if !errors.Is(timed.Err(), context.DeadlineExceeded) || status.Code(err) != codes.Canceled {
+		t.Errorf("owner cancellation = %v, caller = %v", err, timed.Err())
+	}
+}
+
 func TestClientRejectsOversizedServerHeaders(t *testing.T) {
 	client := localHealthClient(t, func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (any, error) {
 		_ = grpc.SetHeader(ctx, metadata.Pairs("x-pad", strings.Repeat("a", 10<<10)))
@@ -683,60 +719,6 @@ func TestClientRejectsOversizedServerHeaders(t *testing.T) {
 	})
 	if _, err := client.Check(t.Context(), &healthpb.HealthCheckRequest{}); err == nil {
 		t.Fatal("client accepted >8 KiB response headers")
-	}
-}
-
-func TestClientKeepsTerminalResultWhenCallerCancels(t *testing.T) {
-	discardLogs(t)
-	client := localHealthClient(t, func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (any, error) {
-		if req.(*healthpb.HealthCheckRequest).GetService() == "denied" {
-			return nil, status.Error(codes.PermissionDenied, "private authorization reason")
-		}
-		return handle(ctx, req)
-	})
-	for _, tc := range []struct {
-		name    string
-		service string
-		code    codes.Code
-	}{
-		{name: "success", code: codes.OK},
-		{name: "peer_error", service: "denied", code: codes.PermissionDenied},
-	} {
-		for _, read := range []bool{false, true} {
-			name := tc.name
-			if read {
-				name += "_read"
-			}
-			t.Run(name, func(t *testing.T) {
-				ctx, cancel := context.WithCancel(t.Context())
-				defer cancel()
-				invoke := func(ctx context.Context, req *healthpb.HealthCheckRequest, opts ...grpc.CallOption) (*healthpb.HealthCheckResponse, error) {
-					return client.Check(ctx, req, append(opts, grpc.OnFinish(func(err error) {
-						if got := status.Code(err); got != tc.code {
-							t.Errorf("terminal RPC code = %v, want %v", got, tc.code)
-						}
-						cancel()
-					}))...)
-				}
-				req := &healthpb.HealthCheckRequest{Service: tc.service}
-				var reply *healthpb.HealthCheckResponse
-				var err error
-				if read {
-					reply, err = Read(ctx, invoke, req)
-				} else {
-					reply, err = invoke(ctx, req)
-				}
-				if !errors.Is(ctx.Err(), context.Canceled) || status.Code(err) != tc.code {
-					t.Fatalf("canceled caller got (%v, %v), want %v", reply, err, tc.code)
-				}
-				if tc.code == codes.OK && reply.GetStatus() != healthpb.HealthCheckResponse_SERVING {
-					t.Fatalf("got %v, want SERVING", reply)
-				}
-				if tc.code != codes.OK && (reply != nil || status.Convert(err).Message() != tc.code.String()) {
-					t.Fatalf("got (%v, %v), want nil reply and sanitized status", reply, err)
-				}
-			})
-		}
 	}
 }
 
