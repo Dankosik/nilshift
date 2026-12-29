@@ -47,6 +47,10 @@ func TestResendDeliveryAccess(t *testing.T) {
 	if _, err := migrate.Run(t.Context(), opts); !errors.Is(err, migrate.ErrPostconditions) {
 		t.Errorf("missing authorization timestamp default accepted: %v", err)
 	}
+	s.exec(t, "ALTER TABLE app.resend_attempts ALTER COLUMN authorized_at SET DEFAULT clock_timestamp() + interval '1 day'")
+	if _, err := migrate.Run(t.Context(), opts); !errors.Is(err, migrate.ErrPostconditions) {
+		t.Errorf("extended authorization window accepted: %v", err)
+	}
 	s.exec(t, "ALTER TABLE app.resend_attempts ALTER COLUMN authorized_at SET DEFAULT clock_timestamp()")
 	s.exec(t, "REVOKE INSERT ON app.mail_delivered FROM invitations_worker")
 	if _, err := migrate.Run(t.Context(), opts); !errors.Is(err, migrate.ErrPostconditions) {
