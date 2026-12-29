@@ -262,7 +262,7 @@ func (s Subscriber) execute(ctx context.Context, env execEnv) int {
 	if err := s.validate(); err != nil {
 		return s.fail(env.stderr, err)
 	}
-	cfg, err := worker.LoadConfig[Config](ctx, s.ServiceName, env.defaultConfig, env.args)
+	cfg, err := worker.LoadConfig[Config](ctx, env.defaultConfig, env.args)
 	if err != nil {
 		return s.fail(env.stderr, err)
 	}

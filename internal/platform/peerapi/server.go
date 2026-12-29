@@ -3,8 +3,6 @@ package peerapi
 import (
 	"context"
 	"errors"
-	"fmt"
-	"os"
 	"slices"
 
 	"google.golang.org/grpc"
@@ -66,9 +64,7 @@ func run[C any](name, file string, build func(C) (*peer.Server, error)) {
 			return err
 		}
 		return server.Serve(ctx)
-	}, func(err error) {
-		fmt.Fprintln(os.Stderr, name, failure(err))
-	})
+	}, failure)
 }
 
 func failure(err error) string {

@@ -34,7 +34,7 @@ func isolateTelemetry(t *testing.T) {
 }
 
 func TestLoadConfigRejectsWrongTypeAsAssembly(t *testing.T) {
-	cfg, err := worker.LoadConfig[*struct{}](t.Context(), "orders", "worker.yaml", nil)
+	cfg, err := worker.LoadConfig[*struct{}](t.Context(), "worker.yaml", nil)
 	if cfg != nil || !errors.Is(err, configerr.ErrAssembly) || errors.Is(err, configerr.ErrInvalid) {
 		t.Fatalf("invalid worker settings type: got %v, %v", cfg, err)
 	}
@@ -325,12 +325,12 @@ func TestBorrowedPoolKeepsAssemblyFailureOnCancel(t *testing.T) {
 
 func TestStartupAccessPanicRefusesLaunchAndClosesResources(t *testing.T) {
 	pool := postgrestest.UnreachablePool(t)
-	var closed bool
+	released := 0
 	err := worker.RunWithPool(t.Context(), pool, func(_ context.Context, _ *pgxpool.Pool, life *proc.Scope) (worker.Launch, error) {
-		if err := life.OwnClose(func() { closed = true }); err != nil {
+		if err := life.OwnClose(func() { released++ }); err != nil {
 			return nil, err
 		}
-		if err := life.Require(func(context.Context) error { panic("access check failed") }); err != nil {
+		if err := life.Require(func(context.Context) error { panic("private-canary") }); err != nil {
 			return nil, err
 		}
 		return func(context.Context, func()) error {
@@ -339,8 +339,8 @@ func TestStartupAccessPanicRefusesLaunchAndClosesResources(t *testing.T) {
 		}, nil
 	})
 	poolClosed := postgrestest.IsClosedPool(t.Context(), pool)
-	if !errors.Is(err, proc.ErrAssembly) || !closed || poolClosed {
-		t.Fatalf("startup = %v, resources closed = %t, borrowed pool closed = %t", err, closed, poolClosed)
+	if !errors.Is(err, proc.ErrAssembly) || err.Error() != "assembly_failed" || released != 1 || poolClosed {
+		t.Fatalf("startup = %v, releases = %d, borrowed pool closed = %t", err, released, poolClosed)
 	}
 }
 

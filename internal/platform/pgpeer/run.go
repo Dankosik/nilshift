@@ -131,6 +131,9 @@ func RunServer(ctx context.Context, opts ServerOptions, readinessCheck Check, re
 		if buildErr != nil {
 			return buildErr
 		}
+		if server == nil {
+			return configerr.ErrAssembly
+		}
 		if err := p.open(startup, opts); err != nil {
 			return err
 		}

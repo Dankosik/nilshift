@@ -18,60 +18,23 @@ var (
 	errCleanupCanceled = errors.New("cleanup_canceled")
 )
 
-type StartupError struct{ Primary, Cleanup error }
-
-func (*StartupError) Error() string     { return "startup and cleanup failed" }
-func (e *StartupError) Unwrap() []error { return []error{e.Primary, e.Cleanup} }
-
-func CheckStartup(ctx context.Context, err error) error {
-	cause := ctx.Err()
-	if err == nil {
-		return cause
-	}
-	if cause == nil || errors.Is(err, cause) {
-		return err
-	}
-	return errors.Join(err, cause)
-}
-
-func StartupResult(primary, cleanup error) error {
-	if primary == nil {
-		return cleanup
-	}
-	if cleanup == nil {
-		return primary
-	}
-	return &StartupError{Primary: primary, Cleanup: cleanup}
-}
-
-func ServerResult(primary, cleanup, serveErr error) error {
-	if errors.Is(primary, serveErr) {
-		return errors.Join(primary, cleanup)
-	}
-	return StartupResult(primary, cleanup)
-}
-
-func ShutdownCause(err, drainTimeout error) error {
-	for _, cause := range []error{drainTimeout, ErrDrain, ErrCleanupTimeout, errCleanupCanceled, ErrCleanup} {
-		if errors.Is(err, cause) {
-			return cause
-		}
-	}
-	return nil
-}
-
 type Scope struct {
 	resources *Resources
 }
 
+type steps []func(context.Context) error
+
 type Resources struct {
-	mu              sync.Mutex
-	sealed          bool
-	checks          []func(context.Context) error
-	drains, cleanup []func(context.Context) error
-	stopping        chan struct{}
-	stop, close     sync.Once
-	err             error
+	mu      sync.Mutex
+	sealed  bool
+	checks  steps
+	drains  steps
+	cleanup steps
+
+	stopping chan struct{}
+	stop     sync.Once
+	close    sync.Once
+	closeErr error
 }
 
 func Assemble(build func(*Scope) error) (resources *Resources, err error) {
@@ -90,7 +53,7 @@ func Assemble(build func(*Scope) error) (resources *Resources, err error) {
 	return resources, build(&Scope{resources: resources})
 }
 
-func (s *Scope) register(step func(context.Context) error, list func(*Resources) *[]func(context.Context) error) error {
+func (s *Scope) register(step func(context.Context) error, list func(*Resources) *steps) error {
 	if s == nil || s.resources == nil || step == nil {
 		return ErrRegistration
 	}
@@ -100,17 +63,21 @@ func (s *Scope) register(step func(context.Context) error, list func(*Resources)
 	if r.sealed {
 		return ErrRegistration
 	}
-	steps := list(r)
-	*steps = append(*steps, step)
+	dst := list(r)
+	*dst = append(*dst, step)
 	return nil
 }
 
 func (s *Scope) Require(check func(context.Context) error) error {
-	return s.register(check, func(r *Resources) *[]func(context.Context) error { return &r.checks })
+	return s.register(check, func(r *Resources) *steps { return &r.checks })
+}
+
+func (s *Scope) OnDrain(wait func(context.Context) error) error {
+	return s.register(wait, func(r *Resources) *steps { return &r.drains })
 }
 
 func (s *Scope) OnClose(release func(context.Context) error) error {
-	return s.register(release, func(r *Resources) *[]func(context.Context) error { return &r.cleanup })
+	return s.register(release, func(r *Resources) *steps { return &r.cleanup })
 }
 
 func (s *Scope) OwnClose(release func()) error {
@@ -135,10 +102,6 @@ func (s *Scope) OwnCloser(c io.Closer) error {
 		return errors.Join(err, c.Close())
 	}
 	return nil
-}
-
-func (s *Scope) OnDrain(wait func(context.Context) error) error {
-	return s.register(wait, func(r *Resources) *[]func(context.Context) error { return &r.drains })
 }
 
 func (s *Scope) Stopping() <-chan struct{} {
@@ -193,9 +156,9 @@ func (r *Resources) accessErr(ctx context.Context) error {
 func (r *Resources) Close(ctx context.Context) error {
 	r.Stop()
 	r.close.Do(func() {
-		r.err = r.shutdown(ctx)
+		r.closeErr = r.shutdown(ctx)
 	})
-	return r.err
+	return r.closeErr
 }
 
 func CleanupContext(parent context.Context, shutdownDeadline time.Time, maxWait time.Duration) (context.Context, context.CancelFunc) {
@@ -216,13 +179,13 @@ func cleanupInterrupted(err error) bool {
 
 func (r *Resources) shutdown(ctx context.Context) error {
 	for _, wait := range r.drains {
-		if err := run(ctx, wait); err != nil {
+		if err := runStep(ctx, wait); err != nil {
 			return errors.Join(ErrDrain, err)
 		}
 	}
 	var result error
 	for _, release := range slices.Backward(r.cleanup) {
-		if err := run(ctx, release); err != nil {
+		if err := runStep(ctx, release); err != nil {
 			result = errors.Join(result, ErrCleanup, err)
 			if cleanupInterrupted(err) {
 				break
@@ -232,36 +195,37 @@ func (r *Resources) shutdown(ctx context.Context) error {
 	return result
 }
 
-func run(ctx context.Context, step func(context.Context) error) error {
-	deadline, timed := ctx.Deadline()
-	interruption := func() error {
-		err := ctx.Err()
-		if errors.Is(err, context.Canceled) {
-			return errors.Join(errCleanupCanceled, context.Canceled)
-		}
-		if err != nil || timed && !time.Now().Before(deadline) {
-			return ErrCleanupTimeout
-		}
-		return nil
-	}
-	if err := interruption(); err != nil {
+func runStep(ctx context.Context, step func(context.Context) error) error {
+	if err := cleanupContextErr(ctx); err != nil {
 		return err
 	}
 	done := make(chan error, 1)
 	go func() {
-		if err := interruption(); err != nil {
-			done <- err
-			return
+		err := cleanupContextErr(ctx)
+		if err == nil {
+			err = step(ctx)
 		}
-		done <- step(ctx)
+		done <- err
 	}()
 	select {
 	case <-ctx.Done():
-		return interruption()
+		return cleanupContextErr(ctx)
 	case err := <-done:
-		if cause := interruption(); cause != nil {
+		if cause := cleanupContextErr(ctx); cause != nil {
 			return errors.Join(cause, err)
 		}
 		return err
 	}
+}
+
+func cleanupContextErr(ctx context.Context) error {
+	err := ctx.Err()
+	if errors.Is(err, context.Canceled) {
+		return errors.Join(errCleanupCanceled, context.Canceled)
+	}
+	deadline, timed := ctx.Deadline()
+	if err != nil || timed && !time.Now().Before(deadline) {
+		return ErrCleanupTimeout
+	}
+	return nil
 }

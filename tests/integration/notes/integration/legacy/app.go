@@ -4,36 +4,19 @@ package legacy
 
 import (
 	"context"
-	"fmt"
-	"log/slog"
 	"net/http"
-	"os"
-	"os/signal"
-	"syscall"
 
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
 )
 
-func Main(file string, allowed func() bool) {
-	slog.SetDefault(service.NewLogger(os.Stdout))
-	if err := run(file, allowed); err != nil {
-		fmt.Fprintln(os.Stderr, "notes", service.LocalStartupReason(err, web.ErrListen))
-		os.Exit(1)
-	}
-}
-
-func run(file string, allowed func() bool) (err error) {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	c, err := service.Load[Config](file)
-	if err != nil {
-		return err
-	}
-
-	s := ServiceContext{Config: c, allowed: allowed}
-	return s.run(ctx)
+func Main(allowed func() bool) {
+	service.RunConfigured("notes", "", func(ctx context.Context, c Config) error {
+		s := ServiceContext{Config: c, allowed: allowed}
+		return s.run(ctx)
+	}, func(err error) string {
+		return service.LocalStartupReason(err, web.ErrListen)
+	})
 }
 
 func (s *ServiceContext) server() (*web.Server, error) {

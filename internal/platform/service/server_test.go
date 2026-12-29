@@ -32,6 +32,30 @@ func TestServerValidate(t *testing.T) {
 			t.Errorf("accepted %s", name)
 		}
 	}
+	c.ShutdownWaitMillis = 2000
+	if err := c.Validate(); err == nil || err.Error() != "configuration_invalid component=server field=TimeoutMillis reason=conflict" {
+		t.Errorf("shutdown budget leaves no request time: %v", err)
+	}
+}
+
+func TestCallerMustLeaveRoomForShutdown(t *testing.T) {
+	server := Server{
+		ListenOn: "0.0.0.0:443", MaxConcurrent: 1, MaxBytes: 512,
+		ShutdownWaitMillis: time.Duration(math.MaxInt64).Milliseconds(),
+		TimeoutMillis:      (time.Duration(math.MaxInt64) - 2*time.Second).Milliseconds(),
+	}
+	peer := Peer{Target: "peer.internal:443", TimeoutMillis: 100}
+	if err := server.Validate(); err != nil {
+		t.Fatalf("largest representable shutdown budget: %v", err)
+	}
+	caller := server.Caller()
+	if err := peer.ValidateCaller(caller); err != nil {
+		t.Fatalf("valid server rejected as caller: %v", err)
+	}
+	caller.TimeoutMillis++
+	if peer.ValidateCaller(caller) == nil {
+		t.Error("accepted a caller whose shutdown budget would overflow")
+	}
 }
 
 func TestPeerValidateCaller(t *testing.T) {

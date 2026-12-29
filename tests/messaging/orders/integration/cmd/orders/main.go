@@ -5,12 +5,9 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
-	"os/signal"
-	"syscall"
 
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service"
@@ -33,25 +30,12 @@ func (c config) Validate() error {
 }
 
 func main() {
-	slog.SetDefault(service.NewLogger(os.Stdout))
-	file, err := service.ParseConfigFlag("orders", "tests/messaging/orders/etc/orders.yaml", os.Args[1:])
-	if err == nil {
-		err = run(file)
-	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "orders", service.LocalStartupReason(err, web.ErrListen))
-		os.Exit(1)
-	}
+	service.RunConfigured("orders", "tests/messaging/orders/etc/orders.yaml", run, func(err error) string {
+		return service.LocalStartupReason(err, web.ErrListen)
+	})
 }
 
-func run(file string) (err error) {
-	runCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	c, err := service.Load[config](file)
-	if err != nil {
-		return err
-	}
+func run(runCtx context.Context, c config) (err error) {
 	orderSvc, err := svc.New(runCtx, c.LocalConfig, c.Peers.Catalog, c.Postgres)
 	if err != nil {
 		return err

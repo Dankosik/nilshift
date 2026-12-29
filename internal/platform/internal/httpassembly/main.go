@@ -3,8 +3,6 @@ package httpassembly
 import (
 	"context"
 	"errors"
-	"fmt"
-	"os"
 
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
@@ -13,9 +11,7 @@ import (
 )
 
 func Command[C any](name, defaultFile string, run func(context.Context, C) error) {
-	service.RunConfigured(name, defaultFile, run, func(err error) {
-		fmt.Fprintln(os.Stderr, name, Failure(err))
-	})
+	service.RunConfigured(name, defaultFile, run, Failure)
 }
 
 func Failure(err error) string {

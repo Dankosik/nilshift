@@ -316,11 +316,20 @@ func TestServerBuildBeforePool(t *testing.T) {
 	}
 	check := func(context.Context, *pgxpool.Pool) error { t.Fatal("checked without pool"); return nil }
 	register := func(*grpc.Server, *pgxpool.Pool) { t.Fatal("registered without pool") }
-	err := pgpeer.RunServer(t.Context(), opts, check, register, func(*proc.Scope, func(*grpc.Server), ...peer.ServerOption) (*peer.Server, error) {
-		return nil, pgpeer.ErrTrust
-	})
-	if !errors.Is(err, pgpeer.ErrTrust) {
-		t.Fatalf("startup = %v", err)
+	for _, tc := range []struct{ buildErr, want error }{
+		{pgpeer.ErrTrust, pgpeer.ErrTrust},
+		{nil, configerr.ErrAssembly},
+	} {
+		released := false
+		err := pgpeer.RunServer(t.Context(), opts, check, register, func(life *proc.Scope, _ func(*grpc.Server), _ ...peer.ServerOption) (*peer.Server, error) {
+			if err := life.OwnClose(func() { released = true }); err != nil {
+				return nil, err
+			}
+			return nil, tc.buildErr
+		})
+		if !errors.Is(err, tc.want) || !released {
+			t.Errorf("build error %v: startup = %v, released = %t", tc.buildErr, err, released)
+		}
 	}
 }
 
