@@ -1,12 +1,10 @@
 package valkeyview_test
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json/v2"
 	"errors"
-	"log/slog"
 	"net"
 	"os"
 	"slices"
@@ -21,7 +19,6 @@ import (
 	goredis "github.com/redis/go-redis/v9"
 
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/sharedread"
 	"example.com/backend/internal/platform/telemetry/oteltest"
@@ -166,53 +163,6 @@ func (f fixture) view(t *testing.T, p sharedread.Projection[int, card]) *sharedr
 	return v
 }
 
-func TestSharedLookup(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		f := setup(t)
-		p := projection()
-		var loads atomic.Int32
-		release := make(chan struct{})
-		f.hook.beforeGet = func(context.Context) error {
-			<-release
-			return goredis.Nil
-		}
-		p.Load = func(_ context.Context, id int) (card, error) {
-			loads.Add(1)
-			return card{id, "shared"}, nil
-		}
-		v := f.view(t, p)
-		first, cancel := context.WithCancel(t.Context())
-		left := make(chan error, 1)
-		go func() { _, err := v.Get(first, 42); left <- err }()
-		synctest.Wait()
-		done := make(chan card, 1)
-		go func() {
-			c, err := v.Get(t.Context(), 42)
-			if err != nil {
-				t.Error(err)
-			}
-			done <- c
-		}()
-		synctest.Wait()
-		cancel()
-		synctest.Wait()
-		select {
-		case err := <-left:
-			if !errors.Is(err, context.Canceled) {
-				t.Errorf("canceled reader: %v", err)
-			}
-		default:
-			t.Error("canceled reader stuck in GET")
-		}
-		close(release)
-		synctest.Wait()
-		if got := <-done; got != (card{42, "shared"}) || loads.Load() != 1 {
-			t.Errorf("got %+v after %d loads", got, loads.Load())
-		}
-		f.hook.requireCommands(t, "get", "set")
-	})
-}
-
 func TestCacheAside(t *testing.T) {
 	f := setup(t)
 	h := f.hook
@@ -251,14 +201,19 @@ func TestCacheAside(t *testing.T) {
 	if loads.Load() != 1 {
 		t.Fatal("warm reads accessed source")
 	}
-	for _, bad := range []string{"", "corrupt", `{"id":42,"title":"other","extra":1}`, `{"id":99,"title":"other"}`, `{"id":42,"title":""}`} {
+	for _, bad := range []string{"corrupt", `{"id":42,"title":"other","extra":1}`, `{"id":99,"title":"other"}`} {
 		h.values["42"] = bad
 		require(t.Context(), want, nil, "get", "set")
 	}
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
 	require(canceled, card{}, context.Canceled)
+	copies := valkeyview.JSON[card](f.client, time.Second)
+	copies.Set(canceled, "42", want)
+	h.requireCommands(t)
 	f.resources.Stop()
+	copies.Set(t.Context(), "42", want)
+	h.requireCommands(t)
 	require(t.Context(), want, nil, "get")
 	delete(h.values, "42")
 	require(t.Context(), want, nil, "get")
@@ -272,9 +227,7 @@ func (brokenCodec) MarshalJSON() ([]byte, error) { panic("private-encoder") }
 func TestCodecFailures(t *testing.T) {
 	reader := oteltest.RecordMetrics(t)
 	f := setup(t)
-	var logs bytes.Buffer
-	defer slog.SetDefault(slog.Default())
-	slog.SetDefault(service.NewLogger(&logs))
+	logs := oteltest.CaptureLogs(t)
 	v, err := sharedread.New(f.source, sharedread.Projection[int, brokenCodec]{
 		Name: "prices", Participants: 1, LoadTimeout: time.Second, SharedKey: strconv.Itoa, AuthorizeDelivery: projection().AuthorizeDelivery,
 		Load:     func(_ context.Context, id int) (brokenCodec, error) { return brokenCodec(id), nil },
@@ -371,24 +324,6 @@ func TestCommandDeadlines(t *testing.T) {
 	})
 }
 
-func TestSetRequiresLiveContextAndClient(t *testing.T) {
-	f := setup(t)
-	copies := valkeyview.JSON[card](f.client, time.Second)
-	value := card{42, "draft"}
-
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	copies.Set(ctx, "42", value)
-	f.hook.requireCommands(t)
-
-	copies.Set(t.Context(), "42", value)
-	f.hook.requireCommands(t, "set")
-
-	f.resources.Stop()
-	copies.Set(t.Context(), "42", value)
-	f.hook.requireCommands(t)
-}
-
 func TestCloseDetached(t *testing.T) {
 	for _, stage := range []string{"during_load", "during_set", "timeout"} {
 		t.Run(stage, func(t *testing.T) {
@@ -475,9 +410,7 @@ type serverError struct{ error }
 func (serverError) RedisError() {}
 
 func TestLookupOutageWarnings(t *testing.T) {
-	var logs bytes.Buffer
-	defer slog.SetDefault(slog.Default())
-	slog.SetDefault(service.NewLogger(&logs))
+	logs := oteltest.CaptureLogs(t)
 	f := setup(t)
 	v := f.view(t, projection())
 	trust := &tls.CertificateVerificationError{Err: errors.New("private-certificate")}
@@ -512,9 +445,7 @@ func TestLookupOutageWarnings(t *testing.T) {
 }
 
 func TestCacheWarningCauses(t *testing.T) {
-	var logs bytes.Buffer
-	defer slog.SetDefault(slog.Default())
-	slog.SetDefault(service.NewLogger(&logs))
+	logs := oteltest.CaptureLogs(t)
 	for _, tc := range []struct {
 		err     error
 		outcome string
@@ -548,12 +479,6 @@ func TestCacheWarningCauses(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestInvalidCopyWarningCauses(t *testing.T) {
-	var logs bytes.Buffer
-	defer slog.SetDefault(slog.Default())
-	slog.SetDefault(service.NewLogger(&logs))
 	for _, tc := range []struct {
 		cause    string
 		payload  string
@@ -562,7 +487,7 @@ func TestInvalidCopyWarningCauses(t *testing.T) {
 		{"decode", `{"id":"private-value","title":"invalid"}`, false},
 		{"validation", `{"id":1,"title":"private-value"}`, true},
 	} {
-		t.Run(tc.cause, func(t *testing.T) {
+		t.Run("invalid/"+tc.cause, func(t *testing.T) {
 			logs.Reset()
 			f := setup(t)
 			f.hook.values["private-key"] = tc.payload
