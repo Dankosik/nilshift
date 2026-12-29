@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	netmail "net/mail"
 	"os"
 	"path/filepath"
@@ -45,6 +46,11 @@ func TestConfigValidationAndRedaction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New(valid) = %v", err)
 	}
+	boundary := valid
+	boundary.From = "a@" + strings.Repeat(strings.Repeat("a", 63)+".", 3) + strings.Repeat("a", 22) + ".test"
+	if _, err := smtp.New(boundary); err != nil {
+		t.Fatalf("sender with a 256-byte queue Message-ID rejected: %v", err)
+	}
 	for _, host := range []string{"unix-relay.internal", "2001:db8::1"} {
 		relay := valid
 		relay.Host = host
@@ -76,6 +82,10 @@ func TestConfigValidationAndRedaction(t *testing.T) {
 		{"username_without_password", "PasswordFile", func(c *smtp.Config) { c.PasswordFile = "" }},
 		{"password_without_username", "Username", func(c *smtp.Config) { c.Username = "" }},
 		{"invalid_from", "From", func(c *smtp.Config) { c.From = "not-valid" }},
+		{"invalid_idna", "From", func(c *smtp.Config) { c.From = "ops@bücher_.example" }},
+		{"unusable_message_id", "From", func(c *smtp.Config) {
+			c.From = "a@" + strings.Repeat(strings.Repeat("a", 63)+".", 3) + strings.Repeat("a", 23) + ".test"
+		}},
 		{"crlf_reply_to", "ReplyTo", func(c *smtp.Config) { c.ReplyTo = "a@b.test\r\nBcc: evil@x.test" }},
 		{"timeout_too_small", "RequestTimeoutMillis", func(c *smtp.Config) { c.RequestTimeoutMillis = 50 }},
 		{"timeout_too_large", "RequestTimeoutMillis", func(c *smtp.Config) { c.RequestTimeoutMillis = 9000 }},
@@ -148,6 +158,130 @@ func TestSendSTARTTLSImplicitTLSNoDowngradeAndErrors(t *testing.T) {
 		})
 	})
 
+	t.Run("relay_authentication_failure", func(t *testing.T) {
+		srv := smtptest.Start(t, smtptest.ImplicitTLSAuth, "")
+		cfg := smtp.Config{Host: "127.0.0.1", Port: srv.Port, ImplicitTLS: true, CAFile: srv.CAFile, From: "sender@example.test"}
+		for _, user := range []string{"", "mailer"} {
+			if user != "" {
+				cfg.Username = user
+				cfg.PasswordFile = filepath.Join(t.TempDir(), "password")
+				if err := os.WriteFile(cfg.PasswordFile, []byte("old-password"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			client, err := smtp.New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = client.Send(t.Context(), sample)
+			if !errors.Is(err, mail.ErrRetryable) || !errors.Is(err, smtp.ErrAuthentication) ||
+				strings.Contains(err.Error(), "canary") || len(srv.Messages()) != 0 {
+				t.Errorf("authentication failure with credentials=%t: %v", user != "", err)
+			}
+		}
+	})
+
+	t.Run("international_sender_domain_keeps_message_id", func(t *testing.T) {
+		srv := smtptest.Start(t, smtptest.ImplicitTLS, "")
+		client, err := smtp.New(smtp.Config{
+			Host: "127.0.0.1", Port: srv.Port, ImplicitTLS: true, CAFile: srv.CAFile, From: "ops@bücher.example",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		receipt, err := client.Send(t.Context(), sample)
+		want := sample.DeliveryID + "@xn--bcher-kva.example"
+		if err != nil || receipt.MessageID != want || len(srv.Messages()) != 1 {
+			t.Fatalf("international sender: message ID %q, err=%v", receipt.MessageID, err)
+		}
+		message, err := netmail.ReadMessage(strings.NewReader(srv.Messages()[0]))
+		if err != nil || message.Header.Get("Message-ID") != "<"+want+">" {
+			t.Fatalf("wire ID differs from receipt: %v", err)
+		}
+		msg := sample
+		for _, invalid := range []string{"order-é", "order:123", "order..123"} {
+			msg.DeliveryID = invalid
+			if _, err := client.Send(t.Context(), msg); !errors.Is(err, mail.ErrPermanent) || len(srv.Messages()) != 1 {
+				t.Fatalf("invalid ID %q reached relay or returned %v", invalid, err)
+			}
+		}
+		msg.DeliveryID = "order.123"
+		if receipt, err := client.Send(t.Context(), msg); err != nil || receipt.MessageID != "order.123@xn--bcher-kva.example" {
+			t.Fatalf("dotted ID returned %q, %v", receipt.MessageID, err)
+		}
+	})
+
+	t.Run("international_mailboxes_require_smtputf8", func(t *testing.T) {
+		for _, mode := range []smtptest.Mode{smtptest.ImplicitTLS, smtptest.ImplicitTLSUTF8} {
+			srv := smtptest.Start(t, mode, "")
+			client, err := smtp.New(smtp.Config{
+				Host: "127.0.0.1", Port: srv.Port, ImplicitTLS: true, CAFile: srv.CAFile, From: "sender@example.test",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			msg := sample
+			msg.To = "élise@example.test"
+			_, err = client.Send(t.Context(), msg)
+			if mode == smtptest.ImplicitTLS {
+				if !errors.Is(err, mail.ErrPermanent) || len(srv.Messages()) != 0 {
+					t.Fatalf("without SMTPUTF8: err=%v, accepted=%d", err, len(srv.Messages()))
+				}
+			} else if err != nil || len(srv.Messages()) != 1 {
+				t.Fatalf("with SMTPUTF8: err=%v, accepted=%d", err, len(srv.Messages()))
+			}
+		}
+	})
+
+	t.Run("cancel_during_greeting", func(t *testing.T) {
+		ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		addr, ok := ln.Addr().(*net.TCPAddr)
+		if !ok {
+			t.Fatal("expected TCP listener")
+		}
+		client, err := smtp.New(smtp.Config{Host: "127.0.0.1", Port: addr.Port, From: "sender@example.test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			_, err := client.Send(ctx, sample)
+			done <- err
+		}()
+		conn, err := ln.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if _, err := conn.Write([]byte("220 ready\r\n")); err != nil {
+			t.Fatal(err)
+		}
+		var buf [256]byte
+		if _, err := conn.Read(buf[:]); err != nil {
+			t.Fatal(err)
+		}
+		cancel()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) || errors.Is(err, mail.ErrRetryable) {
+				t.Fatalf("cancel before submission: %v", err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("cancelled send stayed blocked on EHLO")
+		}
+		expired, stop := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+		defer stop()
+		if _, err := client.Send(expired, sample); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expired send: %v", err)
+		}
+	})
+
 	t.Run("cancel_while_waiting_for_acceptance", func(t *testing.T) {
 		srv := smtptest.Start(t, smtptest.STARTTLS, "")
 		client, err := smtp.New(smtp.Config{
@@ -174,7 +308,7 @@ func TestSendSTARTTLSImplicitTLSNoDowngradeAndErrors(t *testing.T) {
 		cancel()
 		select {
 		case err := <-done:
-			if !errors.Is(err, context.Canceled) {
+			if !errors.Is(err, context.Canceled) || !errors.Is(err, mail.ErrRetryable) {
 				t.Fatalf("canceled send returned %v", err)
 			}
 		case <-time.After(time.Second):
@@ -191,7 +325,7 @@ func TestSendSTARTTLSImplicitTLSNoDowngradeAndErrors(t *testing.T) {
 			t.Fatal(err)
 		}
 		srv.DropNextReply()
-		if _, err := client.Send(t.Context(), sample); !errors.Is(err, mail.ErrRetryable) {
+		if _, err := client.Send(t.Context(), sample); !errors.Is(err, mail.ErrRetryable) || errors.Is(err, context.Canceled) {
 			t.Fatalf("unconfirmed DATA returned %v", err)
 		}
 		receipt, err := client.Send(t.Context(), sample)

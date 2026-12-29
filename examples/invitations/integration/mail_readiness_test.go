@@ -26,6 +26,7 @@ import (
 type heldSend struct {
 	started chan struct{}
 	release chan struct{}
+	failure error
 }
 
 func (s heldSend) Send(ctx context.Context, m mail.Message) (mail.Receipt, error) {
@@ -36,6 +37,9 @@ func (s heldSend) Send(ctx context.Context, m mail.Message) (mail.Receipt, error
 	}
 	select {
 	case <-s.release:
+		if s.failure != nil {
+			return mail.Receipt{}, s.failure
+		}
 		return mail.Receipt{Provider: "stub", MessageID: m.DeliveryID}, nil
 	case <-ctx.Done():
 		return mail.Receipt{}, ctx.Err()
@@ -51,7 +55,7 @@ func TestMailDiagnosticsLostDuringDispatch(t *testing.T) {
 	addr := freeAddress(t)
 	cfg := service.LocalConfig{Profile: "local", ListenOn: addr, MaxConcurrent: 4, TimeoutMillis: 500, MaxBytes: 4096}
 	active := s.createInvitation(t, uuid.New().String(), "drain@example.test")
-	sender := heldSend{make(chan struct{}, 1), make(chan struct{})}
+	sender := heldSend{started: make(chan struct{}, 1), release: make(chan struct{})}
 	release := sync.OnceFunc(func() { close(sender.release) })
 	defer release()
 	var listener net.Listener

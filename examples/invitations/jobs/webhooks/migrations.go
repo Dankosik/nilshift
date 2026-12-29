@@ -2,6 +2,7 @@ package webhooks
 
 import (
 	"embed"
+	"fmt"
 	"testing/fstest"
 
 	"example.com/backend/examples/invitations"
@@ -14,17 +15,21 @@ import (
 var files embed.FS
 
 func Migrations() migrate.Options {
+	return trackingMigrations(16)
+}
+
+func RetainedTrackingMigrations() migrate.Options {
+	return trackingMigrations(11)
+}
+
+func trackingMigrations(first int) migrate.Options {
 	tracking := fstest.MapFS{}
-	for previous, current := range map[string]string{
-		"00006_delivery.sql":         "00011_delivery.sql",
-		"00007_webhooks.sql":         "00012_webhooks.sql",
-		"00008_webhook_recovery.sql": "00013_webhook_recovery.sql",
-		"00009_request_witness.sql":  "00014_request_witness.sql",
-	} {
-		data, err := files.ReadFile("migrations/" + previous)
+	for i, name := range []string{"delivery", "webhooks", "webhook_recovery", "request_witness"} {
+		data, err := files.ReadFile(fmt.Sprintf("migrations/%05d_%s.sql", 6+i, name))
 		if err != nil {
 			return migrate.Options{}
 		}
+		current := fmt.Sprintf("%05d_%s.sql", first+i, name)
 		tracking[current] = &fstest.MapFile{Data: data}
 	}
 	return migrate.WithReceiptVerification(schema.AppProducer("invitations", invitations.Migrations(), jobs.Migrations(), tracking))
