@@ -63,6 +63,17 @@ var sourceErrors = otelmetric.Bind(bearerScopeName, func(meter metric.Meter) (me
 	return meter.Int64Counter("auth_source_errors_total")
 })
 
+func AuthSourceFailure(err error) AuthSourceReason {
+	switch {
+	case errors.Is(err, errSourceTimeout):
+		return AuthSourceTimeout
+	case errors.Is(err, ErrUnavailable):
+		return AuthSourceUnavailable
+	default:
+		return ""
+	}
+}
+
 func RecordAuthSourceError(ctx context.Context, reason AuthSourceReason) {
 	if reason != AuthSourceUnavailable && reason != AuthSourceTimeout {
 		return
@@ -153,7 +164,6 @@ func bearer(trust *Trust, profile Profile, scope string) (func(http.Handler) htt
 			ctx := r.Context()
 			slog.LogAttrs(ctx, slog.LevelInfo, "bearer authentication", slog.String("outcome", auth.outcome))
 			trace.SpanFromContext(ctx).AddEvent("bearer authentication", trace.WithAttributes(attribute.String("outcome", auth.outcome)))
-			RecordAuthSourceError(ctx, AuthSourceReason(auth.outcome))
 			w.Header().Set("Cache-Control", "no-store")
 			if auth.status == http.StatusOK {
 				ctx = context.WithValue(ctx, subjectKey{}, auth.subject)
@@ -175,6 +185,7 @@ func bearer(trust *Trust, profile Profile, scope string) (func(http.Handler) htt
 				}
 				w.Header().Set("WWW-Authenticate", challenge)
 			case http.StatusServiceUnavailable:
+				RecordAuthSourceError(ctx, AuthSourceReason(auth.outcome))
 				web.DependencyUnavailable(w)
 				return
 			}
@@ -229,13 +240,9 @@ func authenticateBearer(r *http.Request, trust *Trust, profile Profile, scope st
 	case r.Context().Err() == context.Canceled && errors.Is(err, context.Canceled):
 		return bearerAuth{}, false
 	case errors.Is(err, context.DeadlineExceeded):
-		outcome := "request_timeout"
-		if errors.Is(err, ErrUnavailable) {
-			outcome = string(AuthSourceTimeout)
-		}
-		return bearerAuth{outcome: outcome, status: http.StatusGatewayTimeout}, true
+		return bearerAuth{outcome: "request_timeout", status: http.StatusGatewayTimeout}, true
 	case errors.Is(err, ErrUnavailable):
-		return bearerAuth{outcome: string(AuthSourceUnavailable), status: http.StatusServiceUnavailable}, true
+		return bearerAuth{outcome: string(AuthSourceFailure(err)), status: http.StatusServiceUnavailable}, true
 	case errors.Is(err, ErrExpired):
 		return bearerAuth{outcome: "expired", status: http.StatusUnauthorized, invalidToken: true}, true
 	case err != nil:

@@ -537,6 +537,9 @@ func TestDelegationEndToEndOverMTLS(t *testing.T) {
 		if _, err := portalClient.Check(unknownCtx, &health.HealthCheckRequest{}, grpc.Trailer(&trailer)); status.Code(err) != codes.DeadlineExceeded || !peer.Uncommitted(trailer) {
 			t.Fatalf("receiver JWKS source timeout returned %v trailer=%v, want DeadlineExceeded+uncommitted", err, trailer)
 		}
+		if err := serverTrust.Ready(t.Context()); err != nil {
+			t.Fatalf("warm keys unavailable after refresh timeout: %v", err)
+		}
 		points := oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, reader), "auth_source_errors_total")
 		if len(points) != 1 || points[0].Value != 1 {
 			t.Fatal("expected one authentication source error")

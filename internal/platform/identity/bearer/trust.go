@@ -1,7 +1,6 @@
 package identity
 
 import (
-	"cmp"
 	"context"
 	"crypto/x509"
 	"errors"
@@ -37,6 +36,7 @@ var (
 	ErrInvalid     = errors.New("invalid identity token")
 	ErrExpired     = fmt.Errorf("expired: %w", ErrInvalid)
 
+	errSourceTimeout   = fmt.Errorf("timeout: %w", ErrUnavailable)
 	errClockSkew       = fmt.Errorf(clockSkewRangeMessage, maxClockSkew, ErrConfig.Field("ClockSkew", configerr.OutOfRange))
 	errClockSkewMillis = fmt.Errorf(clockSkewRangeMessage, maxClockSkew, ErrConfig.Field("ClockSkewMillis", configerr.OutOfRange))
 )
@@ -174,7 +174,7 @@ func NewTrust(cfg Config) (*Trust, error) {
 	return &Trust{
 		cfg:         cfg,
 		allowedAlgs: algs,
-		transport:   newTrustTransport(cfg.Roots),
+		transport:   newTrustTransport(cfg.Roots, cfg.Timeout),
 		ctx:         ctx,
 		cancel:      cancel,
 	}, nil
@@ -271,8 +271,11 @@ func (t *Trust) snapshot(ctx context.Context) keySnapshot {
 	if !now.Before(t.validUntil) {
 		keys = nil
 	}
-	if t.refreshErr != nil || len(keys) == 0 {
-		return keySnapshot{keys: keys, refreshErr: cmp.Or(t.refreshErr, ErrUnavailable)}
+	if t.refreshErr != nil {
+		return keySnapshot{keys: keys, refreshErr: t.refreshErr}
+	}
+	if len(keys) == 0 {
+		return keySnapshot{keys: keys, refreshErr: ErrUnavailable}
 	}
 	return keySnapshot{keys: keys}
 }

@@ -9,7 +9,6 @@ import (
 	"encoding/base64"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -55,7 +54,7 @@ func (t *Trust) fetchKeys(ctx context.Context, endpoint string) (map[string]jose
 	}
 	resp, err := t.httpClient(0, t.cfg.MaxBytes).Do(req)
 	if err != nil {
-		return nil, jwksFetchError(ctx, err)
+		return nil, fetchError(ctx, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
@@ -64,16 +63,9 @@ func (t *Trust) fetchKeys(ctx context.Context, endpoint string) (map[string]jose
 	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil || ctx.Err() != nil {
-		return nil, jwksFetchError(ctx, err)
+		return nil, fetchError(ctx, err)
 	}
 	return parseJWKS(body, t.allowedAlgs)
-}
-
-func jwksFetchError(ctx context.Context, err error) error {
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
-		return fmt.Errorf("%w: %w", ErrUnavailable, context.DeadlineExceeded)
-	}
-	return ErrUnavailable
 }
 
 type rawJWKS struct {

@@ -152,14 +152,15 @@ func (s *Server) UnaryServerInterceptor() grpc.UnaryServerInterceptor {
 			case ctx.Err() != nil && errors.Is(err, context.Canceled):
 				return nil, status.Error(codes.Canceled, "canceled")
 			case errors.Is(err, context.DeadlineExceeded):
-				if errors.Is(err, identity.ErrUnavailable) {
-					recordAuthSourceError(ctx, identity.AuthSourceTimeout, peerDNS, info.FullMethod)
-				}
 				peer.MarkUncommitted(ctx)
 				return nil, status.Error(codes.DeadlineExceeded, "deadline exceeded")
 			case errors.Is(err, identity.ErrUnavailable):
-				recordAuthSourceError(ctx, identity.AuthSourceUnavailable, peerDNS, info.FullMethod)
+				reason := identity.AuthSourceFailure(err)
+				recordAuthSourceError(ctx, reason, peerDNS, info.FullMethod)
 				peer.MarkUncommitted(ctx)
+				if reason == identity.AuthSourceTimeout {
+					return nil, status.Error(codes.DeadlineExceeded, "deadline exceeded")
+				}
 				return nil, status.Error(codes.Unavailable, "unavailable")
 			default:
 				return nil, status.Error(codes.Unauthenticated, "unauthorized")

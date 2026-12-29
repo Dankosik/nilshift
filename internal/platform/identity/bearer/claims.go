@@ -3,8 +3,7 @@ package identity
 import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
-	"strconv"
-	"strings"
+	"math/big"
 	"time"
 
 	"github.com/go-jose/go-jose/v4/jwt"
@@ -48,16 +47,16 @@ func timeClaim(raw jsontext.Value) (time.Time, bool) {
 	if raw.Kind() != '0' {
 		return time.Time{}, false
 	}
-	seconds := string(raw)
-	if strings.ContainsAny(seconds, "eE") {
-		n, err := strconv.ParseFloat(seconds, 64)
-		if err != nil {
-			return time.Time{}, false
-		}
-		seconds = strconv.FormatFloat(n, 'f', -1, 64)
+	seconds, ok := new(big.Rat).SetString(string(raw))
+	if !ok {
+		return time.Time{}, false
 	}
-	offset, err := time.ParseDuration(seconds + "s")
-	return time.Unix(0, int64(offset)), err == nil
+	ns := new(big.Int).Mul(seconds.Num(), big.NewInt(int64(time.Second)))
+	ns.Quo(ns, seconds.Denom())
+	if !ns.IsInt64() {
+		return time.Time{}, false
+	}
+	return time.Unix(0, ns.Int64()), true
 }
 
 func evaluateClaimTimes(claims *tokenClaims, now time.Time, skew time.Duration) (time.Time, error) {
