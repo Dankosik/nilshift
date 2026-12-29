@@ -59,6 +59,17 @@ func (e safeTokenError) Error() string { return string(e) }
 
 var reasonPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
+func guardAttempt(ctx context.Context, job *rivertype.JobRow, next func(context.Context) error) error {
+	if job.AttemptedAt == nil {
+		return ErrAttempt
+	}
+	marker := [2]int64{int64(job.Attempt), job.AttemptedAt.UnixMicro()}
+	if err := river.MetadataSet(ctx, "nilshift_attempt", marker); err != nil {
+		return err
+	}
+	return next(ctx)
+}
+
 func attemptMiddleware() rivertype.Plugin {
 	return river.WorkerMiddlewareFunc(func(ctx context.Context, job *rivertype.JobRow, next func(context.Context) error) (err error) {
 		start := time.Now()
@@ -168,7 +179,7 @@ func classifyFailure(ctx context.Context, err error) attemptResult {
 		case remote && isControlSignal(err, rivertype.ErrJobCancelledRemotely),
 			validSnooze && isControlSignal(err, snooze):
 			return cancelledAttempt(errRemoteCancel)
-		case cancel == nil && interrupted(ctx, err):
+		case cancel == nil && Interrupted(ctx, err):
 			if remote {
 				return cancelledAttempt(errRemoteCancel)
 			}
@@ -183,7 +194,7 @@ func classifyFailure(ctx context.Context, err error) attemptResult {
 	return attemptWithError(outcomeFailed, reason)
 }
 
-func interrupted(ctx context.Context, err error) bool {
+func Interrupted(ctx context.Context, err error) bool {
 	if ctx.Err() != context.Canceled {
 		return false
 	}

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -175,6 +176,7 @@ func TestRegisterAndBindValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	reg := jobs.NewRegistry()
+	reg.SetStopBudget(11*time.Second, 14*time.Second)
 	if err := filecleanup.Register[cleanupArgs](reg, "files", pool, checkedWorker); err != nil {
 		t.Fatalf("valid Register failed: %v", err)
 	}

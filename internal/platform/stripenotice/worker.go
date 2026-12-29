@@ -50,31 +50,25 @@ func (w worker) work(ctx context.Context, job *river.Job[ingest.Args]) error {
 	}
 	binding, err := stripepay.Lookup(ctx, w.pool, w.source, notice.PaymentIntentID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return w.retryOrBlock(ctx, job, "binding_missing", "")
+		if job.Attempt < job.MaxAttempts {
+			return payworker.ErrUnconfirmed
+		}
+		return w.block(ctx, job, "binding_missing", "")
 	}
 	if err != nil {
 		return err
 	}
 	result, err := w.reader.Retrieve(ctx, binding)
+	reason := "status_unconfirmed"
 	if errors.Is(err, stripeclient.ErrUnavailable) {
-		return w.retryOrBlock(ctx, job, "status_unavailable", binding.PaymentID)
-	}
-	if err != nil {
+		reason = "status_unavailable"
+		result = payworker.ChargeResult{Status: payworker.StatusInsufficient}
+	} else if err != nil {
 		return err
 	}
-	if result.Status == payworker.StatusInsufficient {
-		return w.retryOrBlock(ctx, job, "status_unconfirmed", binding.PaymentID)
-	}
 	return ingest.RunAttempt(ctx, w.pool, job, func(tx pgx.Tx) (ingest.Decision, error) {
-		return w.apply(ctx, tx, job, notice, binding, result)
+		return w.apply(ctx, tx, job, notice, binding, result, reason)
 	})
-}
-
-func (w worker) retryOrBlock(ctx context.Context, job *river.Job[ingest.Args], reason, reference string) error {
-	if job.Attempt < job.MaxAttempts {
-		return payworker.ErrUnconfirmed
-	}
-	return w.block(ctx, job, reason, reference)
 }
 
 func (w worker) block(ctx context.Context, job *river.Job[ingest.Args], reason, reference string) error {
@@ -83,7 +77,7 @@ func (w worker) block(ctx context.Context, job *river.Job[ingest.Args], reason, 
 	})
 }
 
-func (w worker) apply(ctx context.Context, tx pgx.Tx, job *river.Job[ingest.Args], n stripe.Notice, b stripepay.Binding, result payworker.ChargeResult) (ingest.Decision, error) {
+func (w worker) apply(ctx context.Context, tx pgx.Tx, job *river.Job[ingest.Args], n stripe.Notice, b stripepay.Binding, result payworker.ChargeResult, reason string) (ingest.Decision, error) {
 	current, err := stripepay.Lookup(ctx, tx, w.source, n.PaymentIntentID)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && current != b) {
 		return ingest.Blocked("binding_changed", b.PaymentID), nil
@@ -118,12 +112,12 @@ func (w worker) apply(ctx context.Context, tx pgx.Tx, job *river.Job[ingest.Args
 		if n.Type == stripe.EventProcessing {
 			receiptOutcome = payworker.DecisionStale
 		}
-	case payworker.DecisionApplied:
-		if awaitingSuccess(n, result) {
+	case payworker.DecisionInsufficient, payworker.DecisionApplied:
+		if d.Kind == payworker.DecisionInsufficient || awaitingSuccess(n, result) {
 			if job.Attempt < job.MaxAttempts {
 				return ingest.RetryAfterCommit(payworker.ErrUnconfirmed), nil
 			}
-			return ingest.Blocked("status_unconfirmed", b.PaymentID), nil
+			return ingest.Blocked(reason, b.PaymentID), nil
 		}
 	default:
 		return ingest.Decision{}, payworker.ErrUnconfirmed

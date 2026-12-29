@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"io"
+	"io/fs"
 	"math"
 	"net/http"
 	"strings"
@@ -60,6 +61,41 @@ func TestPutAndRead(t *testing.T) {
 	}
 }
 
+func TestErrorBodyLimitDoesNotLimitObjects(t *testing.T) {
+	data := strings.Repeat("a", 1<<20)
+	store := openStore(t, config(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut || r.Method == http.MethodDelete {
+			_, _ = io.WriteString(w, strings.Repeat(" ", 1<<20))
+			return
+		}
+		if r.URL.Path == "/private-bucket/large" {
+			_, _ = io.WriteString(w, data)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		if r.URL.Path == "/private-bucket/oversized" {
+			_, _ = io.WriteString(w, strings.Repeat(" ", 1<<20))
+		}
+		_, _ = io.WriteString(w, "<Error><Code>NoSuchKey</Code></Error>")
+	}))
+	obj := s3store.Object{Key: "large", Size: 1 << 20, SHA256: sha256.Sum256([]byte(data))}
+	if body, err := store.ReadVerified(t.Context(), obj, obj.Size); err != nil || string(body) != data {
+		t.Fatalf("large object: %v", err)
+	}
+	if _, err := store.PutVerified(t.Context(), "key", []byte("abc")); !errors.Is(err, s3store.ErrUnavailable) {
+		t.Errorf("oversized PUT response: %v", err)
+	}
+	if err := store.Delete(t.Context(), "key"); !errors.Is(err, s3store.ErrUnavailable) {
+		t.Errorf("oversized DELETE response: %v", err)
+	}
+	for key, want := range map[string]error{"missing": s3store.ErrNotFound, "oversized": s3store.ErrUnavailable} {
+		obj.Key = key
+		if body, err := store.ReadVerified(t.Context(), obj, obj.Size); body != nil || !errors.Is(err, want) {
+			t.Errorf("%s: got %v, want %v", key, err, want)
+		}
+	}
+}
+
 func TestRejectInvalidReferenceBeforeNetwork(t *testing.T) {
 	var calls atomic.Int32
 	store := openStore(t, config(t, func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
@@ -104,6 +140,16 @@ func TestRejectUnexpectedStorageResult(t *testing.T) {
 				t.Fatalf("invalid result: %v", err)
 			}
 		})
+	}
+}
+
+func TestDeleteDenied(t *testing.T) {
+	store := openStore(t, config(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, "<Error><Code>AccessDenied</Code><Message>secretCanary</Message></Error>")
+	}))
+	if err := store.Delete(t.Context(), reference().Key); !errors.Is(err, fs.ErrPermission) || strings.Contains(err.Error(), "secretCanary") {
+		t.Fatal("expected redacted permission denial")
 	}
 }
 

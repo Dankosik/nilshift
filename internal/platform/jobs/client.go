@@ -84,6 +84,12 @@ func checkWorkerAccess(ctx context.Context, pool *pgxpool.Pool, periodic bool) e
 }
 
 func (r *Registry) access(ctx context.Context, pool *pgxpool.Pool) error {
+	if r.guardAttempts {
+		if err := CheckAccess(ctx, pool, `SELECT EXISTS (SELECT FROM pg_trigger
+			WHERE tgrelid='app.river_job'::regclass AND tgname='job_attempt_guard' AND tgenabled IN ('O','A'))`); err != nil {
+			return err
+		}
+	}
 	for _, check := range r.required {
 		if err := check(ctx); err != nil {
 			if ctx.Err() != nil {
@@ -168,6 +174,10 @@ func (r *Registry) newProcess(pool *pgxpool.Pool) (*riverProcess, error) {
 			return nil, err
 		}
 	}
+	plugins := []rivertype.Plugin{enqueue.TracePlugin(), attemptMiddleware()}
+	if r.guardAttempts {
+		plugins = append(plugins, river.WorkerMiddlewareFunc(guardAttempt))
+	}
 	client, err := river.NewClient(riverpgxv5.New(pool), &river.Config{
 		Schema:                      "app",
 		Logger:                      slog.New(slog.DiscardHandler),
@@ -182,7 +192,7 @@ func (r *Registry) newProcess(pool *pgxpool.Pool) (*riverProcess, error) {
 		FetchOnlyKnownKinds:         true,
 		Workers:                     workers,
 		Queues:                      maps.Clone(r.queues),
-		Plugins:                     []rivertype.Plugin{enqueue.TracePlugin(), attemptMiddleware()},
+		Plugins:                     plugins,
 	})
 	if err != nil {
 		return nil, registryError("invalid_river_config")

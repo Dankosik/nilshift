@@ -145,6 +145,7 @@ func TestExportAndMail(t *testing.T) {
 				AND state='completed' AND attempt=1 FROM app.export_runs JOIN app.river_job ON id=river_job_id`)
 		})
 	}
+	t.Run("superseded", func(t *testing.T) { testSupersededReport(t, db, pool) })
 	t.Run("exhausted", func(t *testing.T) { testExhaustedReport(t, db, pool) })
 }
 
