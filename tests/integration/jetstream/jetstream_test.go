@@ -70,11 +70,14 @@ func TestDeliveryAndReconnect(t *testing.T) {
 	sub := open(t, s, broker.Subscriber)
 	second := open(t, s, broker.Secondary)
 	ctx := t.Context()
-	if _, err := broker.Publish(pub)(ctx, "WRONG", message("1")); !isRejection(err) {
+	if _, err := pub.Publish(ctx, "", message("no-destination")); !errors.Is(err, jetstream.ErrStream) {
+		t.Fatal("empty stream", err)
+	}
+	if _, err := pub.Publish(ctx, "WRONG", message("1")); !isRejection(err) {
 		t.Fatal("wrong stream", err)
 	}
 	for _, repeat := range []bool{false, true} {
-		ack, err := broker.Publish(pub)(ctx, stream, message("1"))
+		ack, err := pub.Publish(ctx, stream, message("1"))
 		if err != nil || ack.Stream != stream || ack.Sequence != 1 || ack.Duplicate != repeat {
 			t.Fatal("publish", ack, err)
 		}
@@ -104,7 +107,7 @@ func TestDeliveryAndReconnect(t *testing.T) {
 	defer pub.Conn.RemoveStatusListener(changed)
 	s.Stop(t)
 	waitStatus(t, changed, nats.RECONNECTING)
-	if _, err := broker.Publish(pub)(ctx, stream, message("offline")); !errors.Is(err, nats.ErrReconnectBufExceeded) {
+	if _, err := pub.Publish(ctx, stream, message("offline")); !errors.Is(err, nats.ErrReconnectBufExceeded) {
 		t.Fatal("offline publish", err)
 	}
 	previous := s.Config(broker.Publisher)
@@ -123,7 +126,7 @@ func TestDeliveryAndReconnect(t *testing.T) {
 	if err := failedOpen(t, ctx, previous); err == nil {
 		t.Fatal("server accepted expired trust after rotation")
 	}
-	ack, err := broker.Publish(pub)(ctx, stream, message("2"))
+	ack, err := pub.Publish(ctx, stream, message("2"))
 	if err != nil || ack.Sequence != 2 {
 		t.Fatal("reconnected", ack, err)
 	}
@@ -141,7 +144,7 @@ func TestDeliveryAndReconnect(t *testing.T) {
 		t.Fatal("retained history", err)
 	}
 	time.Sleep(time.Until(first.Time.Add(history.CachedInfo().Config.Duplicates)))
-	repeat, err := broker.Publish(pub)(ctx, stream, message("1"))
+	repeat, err := pub.Publish(ctx, stream, message("1"))
 	if err != nil || repeat.Sequence != 3 || repeat.Duplicate {
 		t.Fatal("repeat outside duplicate window", repeat, err)
 	}
@@ -226,7 +229,7 @@ func TestScopedIdentities(t *testing.T) {
 		}
 	}
 	pub := open(t, s, broker.Publisher)
-	if _, err := broker.Publish(pub)(ctx, "ORDERS", message("snapshot")); err != nil {
+	if _, err := pub.Publish(ctx, "ORDERS", message("snapshot")); err != nil {
 		t.Fatal(err)
 	}
 	approved := open(t, s, broker.Recovery)
@@ -254,17 +257,14 @@ func TestStreamCapacity(t *testing.T) {
 		t.Fatalf("effective stream limits: %+v", cfg)
 	}
 	for i := int64(1); i <= cfg.MaxMsgs; i++ {
-		ack, err := broker.Publish(pub)(ctx, stream, message(strconv.FormatInt(i, 10)))
+		ack, err := pub.Publish(ctx, stream, message(strconv.FormatInt(i, 10)))
 		if err != nil || ack.Sequence != uint64(i) {
 			t.Fatal("fill", i, err)
 		}
 	}
-	_, err = pub.JS.PublishMsg(ctx, message("over"), js.WithExpectStream(stream), js.WithRetryAttempts(0))
+	_, err = pub.Publish(ctx, stream, message("over"))
 	if status, ok := errors.AsType[*js.APIError](err); !ok || !strings.Contains(status.Description, "maximum messages exceeded") {
 		t.Fatal("expected capacity rejection", err)
-	}
-	if _, err := broker.Publish(pub)(ctx, stream, message("over")); err == nil {
-		t.Fatal("full stream", err)
 	}
 	history, err = open(t, s, broker.Recovery).JS.Stream(ctx, stream)
 	if err != nil {
@@ -372,7 +372,7 @@ func TestConsumerDrift(t *testing.T) {
 		t.Fatal(err)
 	}
 	pub := open(t, s, broker.Publisher)
-	if _, err := broker.Publish(pub)(ctx, stream, message("exhausted")); err != nil {
+	if _, err := pub.Publish(ctx, stream, message("exhausted")); err != nil {
 		t.Fatal(err)
 	}
 	for attempt := 1; attempt <= cfg.MaxDeliver; attempt++ {
@@ -418,8 +418,12 @@ func TestConsumerDrift(t *testing.T) {
 	if err := admin.JS.DeleteStream(ctx, stream); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := broker.Publish(pub)(ctx, stream, message("no-stream")); !errors.Is(err, js.ErrNoStreamResponse) {
+	before := pub.Conn.Stats().OutMsgs
+	if _, err := pub.Publish(ctx, stream, message("no-stream")); !errors.Is(err, js.ErrNoStreamResponse) {
 		t.Fatalf("publish with deleted stream = %v, want ErrNoStreamResponse", err)
+	}
+	if sent := pub.Conn.Stats().OutMsgs - before; sent != 1 {
+		t.Fatalf("publish with deleted stream sent %d requests, want one", sent)
 	}
 }
 
@@ -593,7 +597,7 @@ func TestReconnectAfterPublisherMappingRestored(t *testing.T) {
 	}
 	restart(string(original))
 	waitStatus(t, status, nats.CONNECTED)
-	if ack, err := broker.Publish(pub)(t.Context(), stream, message("restored")); err != nil || ack.Sequence != 1 {
+	if ack, err := pub.Publish(t.Context(), stream, message("restored")); err != nil || ack.Sequence != 1 {
 		t.Fatalf("publication after restoring publisher = %v, %v", ack, err)
 	}
 }
@@ -669,7 +673,7 @@ func TestOpenPausedBroker(t *testing.T) {
 		t.Fatalf("Open after broker resume failed: %v", err)
 	}
 	defer c.Conn.Close()
-	ack, err := broker.Publish(c)(t.Context(), stream, message("after-resume"))
+	ack, err := c.Publish(t.Context(), stream, message("after-resume"))
 	if err != nil || ack.Sequence == 0 {
 		t.Fatalf("publish after resume: ack=%v err=%v", ack, err)
 	}

@@ -52,7 +52,7 @@ func TestSupersededRelayCannotRescheduleAcknowledgedPublication(t *testing.T) {
 	denied := errors.New("access denied")
 	setup := relayworker.Relay()
 	setup.CheckAccess = func(context.Context, *pgxpool.Pool) error { return denied }
-	if err := jobs.Run(ctx, pool, setup.Registry(pool, broker.Publish(pub))); !errors.Is(err, denied) {
+	if err := jobs.Run(ctx, pool, setup.Registry(pool, pub.Publish)); !errors.Is(err, denied) {
 		t.Fatalf("CheckAccess error = %v, want %v", err, denied)
 	}
 	check((rehearsal.Store{Pool: app}).CheckReplay(ctx))
@@ -71,7 +71,7 @@ func TestSupersededRelayCannotRescheduleAcknowledgedPublication(t *testing.T) {
 				var ack *js.PubAck
 				var result error = js.ErrNoStreamResponse
 				if send {
-					ack, result = broker.Publish(pub)(work, stream, msg)
+					ack, result = pub.Publish(work, stream, msg)
 				}
 				close(active)
 				select {

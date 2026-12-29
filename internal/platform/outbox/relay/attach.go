@@ -77,7 +77,7 @@ func (s Setup) attach(_ context.Context, pool *pgxpool.Pool, c Config, life *pro
 	}
 	var client *jetstream.Client
 	r := s.Registry(pool, func(ctx context.Context, stream string, msg *nats.Msg) (*js.PubAck, error) {
-		return client.JS.PublishMsg(ctx, msg, js.WithExpectStream(stream), js.WithRetryAttempts(0))
+		return client.Publish(ctx, stream, msg)
 	})
 	if r.Connect != nil {
 		return nil, jobs.ErrRegistry

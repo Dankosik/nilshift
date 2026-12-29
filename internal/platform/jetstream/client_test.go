@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	js "github.com/nats-io/nats.go/jetstream"
 
 	"example.com/backend/internal/platform/regfile"
@@ -167,6 +168,12 @@ func TestMissingClient(t *testing.T) {
 	}
 	if _, err := nilClient.Bind(t.Context(), spec); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("nil client Bind got %v, want ErrUnavailable", err)
+	}
+	if _, err := c.Publish(t.Context(), spec.Stream, nats.NewMsg(spec.Subject)); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("zero client Publish got %v, want ErrUnavailable", err)
+	}
+	if _, err := nilClient.Publish(t.Context(), spec.Stream, nats.NewMsg(spec.Subject)); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("nil client Publish got %v, want ErrUnavailable", err)
 	}
 	if err := c.Drain(t.Context()); !errors.Is(err, ErrDrain) {
 		t.Fatalf("zero client Drain got %v, want ErrDrain", err)

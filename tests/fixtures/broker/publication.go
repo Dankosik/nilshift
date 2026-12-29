@@ -40,13 +40,10 @@ func Send(ctx context.Context, c *jetstream.Client, stream string, m event.Messa
 	if err != nil {
 		return nil, err
 	}
-	return c.JS.Publish(ctx, m.Subject, m.Data, js.WithMsgID(id.ID), js.WithExpectStream(stream), js.WithRetryAttempts(0))
-}
-
-func Publish(c *jetstream.Client) func(context.Context, string, *nats.Msg) (*js.PubAck, error) {
-	return func(ctx context.Context, stream string, m *nats.Msg) (*js.PubAck, error) {
-		return c.JS.PublishMsg(ctx, m, js.WithExpectStream(stream), js.WithRetryAttempts(0))
-	}
+	msg := nats.NewMsg(m.Subject)
+	msg.Data = m.Data
+	msg.Header.Set(js.MsgIDHeader, id.ID)
+	return c.Publish(ctx, stream, msg)
 }
 
 func RunRelay(ctx context.Context, pool *pgxpool.Pool, s relay.Setup, before worker.BeforeIntake, publish func(context.Context, string, *nats.Msg) (*js.PubAck, error)) error {

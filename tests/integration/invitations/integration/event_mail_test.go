@@ -278,7 +278,7 @@ func (s *eventMailSuite) deliveryIDFor(t *testing.T, invID string) string {
 func (s *eventMailSuite) runRelayUntil(t *testing.T, cond string, args ...any) {
 	t.Helper()
 	done, errFn, stopRun := startBackground(t, t.Context(), func(runCtx context.Context) error {
-		return broker.RunRelay(runCtx, s.invWorkerPool, relayworker.Relay(), nil, broker.Publish(s.publisher))
+		return broker.RunRelay(runCtx, s.invWorkerPool, relayworker.Relay(), nil, s.publisher.Publish)
 	})
 	awaitSQLOrDone(t, t.Context(), s.invAdmin, done, errFn, 15*time.Second, 25*time.Millisecond, cond, args...)
 	check(t, stopRun())
@@ -604,7 +604,7 @@ func (s *eventMailSuite) testHappyPathMatchAndUnlockedPrepare(t *testing.T) {
 			if time.Since(prev.Time) < stream.CachedInfo().Config.Duplicates {
 				return false
 			}
-			ack, err := broker.Publish(s.publisher)(ctx, contract.Stream, &nats.Msg{
+			ack, err := s.publisher.Publish(ctx, contract.Stream, &nats.Msg{
 				Subject: rawHappy.Subject, Header: rawHappy.Header, Data: data,
 			})
 			check(t, err)

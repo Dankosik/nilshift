@@ -497,7 +497,7 @@ func (s *eventMailRecoverySuite) createAndPublish(t *testing.T, recipient string
 	}))
 	_, eventID := invitationJob(t, s.invAdmin, invID)
 	done, errFn, stopRun := startBackground(t, ctx, func(runCtx context.Context) error {
-		return broker.RunRelay(runCtx, s.invWorkerPool, relayworker.Relay(), nil, broker.Publish(s.publisher))
+		return broker.RunRelay(runCtx, s.invWorkerPool, relayworker.Relay(), nil, s.publisher.Publish)
 	})
 	awaitSQLOrDone(t, ctx, s.invAdmin, done, errFn, 15*time.Second, 25*time.Millisecond, `SELECT state='completed'
 		AND (metadata->'publication'->>'sequence')::bigint > 0 FROM app.river_job WHERE args->>'event_id'=$1`, eventID)

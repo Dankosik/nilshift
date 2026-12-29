@@ -34,7 +34,7 @@ func TestStripeMaintenanceLeaders(t *testing.T) {
 	check(t, err)
 	t.Cleanup(publisher.Conn.Close)
 	runner := striperelay.Runner(outcome.Publication())
-	relaying := runner.Registry(f.worker, broker.Publish(publisher))
+	relaying := runner.Registry(f.worker, publisher.Publish)
 	for _, leader := range []*jobs.Registry{exec, notices, relaying} {
 		done, wait, stop := startBackground(t, ctx, func(ctx context.Context) error { return jobs.Run(ctx, f.worker, leader) })
 		awaitSQLOrDone(t, ctx, f.db, done, wait, 15*time.Second, 25*time.Millisecond, `SELECT EXISTS(
