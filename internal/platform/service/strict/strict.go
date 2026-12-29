@@ -34,14 +34,6 @@ func CleanBounded(s string, maxLen int) bool {
 	return s != "" && len(s) <= maxLen && strings.TrimSpace(s) == s && CleanText(s)
 }
 
-func CleanOptional(s string, maxLen int) bool {
-	return s == "" || (len(s) <= maxLen && CleanText(s))
-}
-
-func CleanOptionalTrimmed(s string, maxLen int) bool {
-	return s == "" || CleanBounded(s, maxLen)
-}
-
 func ValidBareEmail(addr string) bool {
 	if addr == "" || strings.TrimSpace(addr) != addr || !CleanText(addr) {
 		return false

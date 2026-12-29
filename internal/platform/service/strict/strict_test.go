@@ -37,18 +37,12 @@ func TestCleanHelpers(t *testing.T) {
 		t.Fatal("CleanText rejected valid text")
 	}
 	for _, bad := range []string{"bad\x00text", "bad\ntext", "bad\rtext", "bad\ttext", string([]byte{0xff})} {
-		if strict.CleanText(bad) || strict.CleanBounded(bad, 64) || strict.CleanOptional(bad, 64) || strict.CleanOptionalTrimmed(bad, 64) {
+		if strict.CleanText(bad) || strict.CleanBounded(bad, 64) {
 			t.Errorf("accepted control or invalid UTF-8 string %q", bad)
 		}
 	}
 	if !strict.CleanBounded("ok", 2) || strict.CleanBounded("too", 2) || strict.CleanBounded("", 2) || strict.CleanBounded(" ok", 4) || strict.CleanBounded("ok ", 4) {
 		t.Fatal("CleanBounded boundary checks failed")
-	}
-	if !strict.CleanOptional("", 4) || !strict.CleanOptional(" ok ", 4) || strict.CleanOptional("12345", 4) {
-		t.Fatal("CleanOptional boundary checks failed")
-	}
-	if !strict.CleanOptionalTrimmed("", 4) || !strict.CleanOptionalTrimmed("ok", 4) || strict.CleanOptionalTrimmed(" ok", 4) || strict.CleanOptionalTrimmed("12345", 4) {
-		t.Fatal("CleanOptionalTrimmed boundary checks failed")
 	}
 }
 
