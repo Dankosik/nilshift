@@ -10,6 +10,7 @@ import (
 	js "github.com/nats-io/nats.go/jetstream"
 	"github.com/riverqueue/river"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
 
 	"example.com/backend/internal/platform/outbox/record"
 	"example.com/backend/internal/platform/telemetry/correlation"
@@ -56,28 +57,35 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[outbox.PublishEvent]) 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	ctx, span := otel.Tracer("messaging").Start(ctx, "outbox.publish")
-	defer span.End()
-
-	msg := nats.NewMsg(pub.Subject)
-	msg.Data = job.Args.Data
-	msg.Header.Set(js.MsgIDHeader, pub.ID)
-	if parent := correlation.Traceparent(ctx); parent != "" {
-		msg.Header.Set("traceparent", parent)
-	}
-	ack, err := w.Publish(ctx, pub.Stream, msg)
+	ack, err := w.send(ctx, pub.Subject, job.Args)
 	if err != nil {
-		return publishError(err)
-	}
-	if ack == nil || ack.Stream != pub.Stream || ack.Sequence == 0 {
-		return ErrUnconfirmed
+		return err
 	}
 	return river.MetadataSet(ctx, "publication", confirmation{
 		Stream:    ack.Stream,
 		Sequence:  ack.Sequence,
 		Duplicate: ack.Duplicate,
 	})
+}
+
+func (w *Worker) send(ctx context.Context, subject string, event outbox.PublishEvent) (*js.PubAck, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	ctx, span := otel.Tracer("messaging").Start(ctx, "outbox.publish")
+	defer span.End()
+
+	msg := nats.NewMsg(subject)
+	msg.Data = event.Data
+	msg.Header.Set(js.MsgIDHeader, event.EventID)
+	if parent := correlation.Traceparent(ctx); parent != "" {
+		msg.Header.Set("traceparent", parent)
+	}
+
+	ack, err := w.Publish(ctx, event.Stream, msg)
+	if err != nil || ack == nil || ack.Stream != event.Stream || ack.Sequence == 0 {
+		reason := publishError(err)
+		span.SetStatus(codes.Error, reason.JobReason())
+		return nil, reason
+	}
+	return ack, nil
 }

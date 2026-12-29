@@ -14,12 +14,14 @@ import (
 	js "github.com/nats-io/nats.go/jetstream"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
+	"go.opentelemetry.io/otel/codes"
 
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/outbox/record"
 	"example.com/backend/internal/platform/outbox/relay"
 	"example.com/backend/internal/platform/postgres/postgrestest"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 )
 
 func TestRelayRefusesUnconfirmedOrUnauthorizedPublication(t *testing.T) {
@@ -100,6 +102,7 @@ func TestRelayRefusesUnconfirmedOrUnauthorizedPublication(t *testing.T) {
 		{name: "deadline", err: context.DeadlineExceeded, want: relay.ErrUnconfirmed, reason: "publication_unconfirmed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			recorder := oteltest.RecordSpans(t)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			job := &river.Job[outbox.PublishEvent]{JobRow: &rivertype.JobRow{ID: 2, Queue: outbox.Queue}, Args: pub}
@@ -138,6 +141,15 @@ func TestRelayRefusesUnconfirmedOrUnauthorizedPublication(t *testing.T) {
 			}
 			if !errors.Is(err, tc.want) || err.Error() != tc.reason || sends != count {
 				t.Fatalf("got %v after %d sends, want %v (%q) after %d", err, sends, tc.want, tc.reason, count)
+			}
+			spans := recorder.Ended()
+			if len(spans) != count {
+				t.Fatalf("got %d publication spans for %d sends", len(spans), count)
+			}
+			for _, span := range spans {
+				if got := span.Status(); got.Code != codes.Error || got.Description != tc.reason {
+					t.Fatalf("publish status = %v, want error %q", got, tc.reason)
+				}
 			}
 		})
 	}
