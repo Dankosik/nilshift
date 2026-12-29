@@ -317,20 +317,28 @@ func TestMultipartFormReachesServerThroughBearerAndActor(t *testing.T) {
 		t.Fatal(err)
 	}
 	policy := identity.AccessPolicy(func(_ context.Context, w http.ResponseWriter, err error) { web.Error(w, err) }, "create")
-	handler := auth(policy.Route().Protect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	uploads := http.NewServeMux()
+	uploads.HandleFunc("POST /files/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseMultipartForm(1024); err != nil {
 			t.Fatal(err)
 		}
 		w.WriteHeader(http.StatusNoContent)
-	})))
+	})
+	handler := auth(policy.Route().Protect(uploads))
 	const body = "--part\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\n\r\nabc\r\n--part--\r\n"
-	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(body))
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/files/private-id", strings.NewReader(body))
 	r.Header.Set("Content-Type", "multipart/form-data; boundary=part")
 	r.Header.Set("Authorization", "Bearer "+issuer.AccessToken(t, profile, "alice", "create"))
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, r)
 	if w.Code != http.StatusNoContent || r.MultipartForm == nil || len(r.MultipartForm.File["file"]) != 1 {
 		t.Fatalf("server cannot clean up the upload after HTTP %d", w.Code)
+	}
+	if r.Pattern != "POST /files/{id}" {
+		t.Errorf("server observed route %q", r.Pattern)
+	}
+	if _, ok := identity.Caller(r.Context()); ok {
+		t.Error("bearer identity escaped the protected handler")
 	}
 }
 

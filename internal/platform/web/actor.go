@@ -19,6 +19,17 @@ type grant[A any] struct {
 	actor  A
 }
 
+func ServeWithContext(ctx context.Context, next http.Handler, w http.ResponseWriter, r *http.Request) {
+	req := r.WithContext(ctx)
+	defer func() {
+		r.MultipartForm = req.MultipartForm
+		if r.Pattern == "" {
+			r.Pattern = req.Pattern
+		}
+	}()
+	next.ServeHTTP(w, req)
+}
+
 func (p *ActorPolicy[A]) Route() RoutePolicy {
 	if p == nil || p.Authorize == nil || p.Problem == nil {
 		return RoutePolicy{}
@@ -34,9 +45,7 @@ func (p *ActorPolicy[A]) protect(next http.Handler) http.Handler {
 			return
 		}
 		ctx := context.WithValue(r.Context(), grantKey{}, grant[A]{policy: p, actor: actor})
-		req := r.WithContext(ctx)
-		defer func() { r.MultipartForm = req.MultipartForm }()
-		next.ServeHTTP(w, req)
+		ServeWithContext(ctx, next, w, r)
 	})
 	if p.Authenticate != nil {
 		return p.Authenticate(h)
