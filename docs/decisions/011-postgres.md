@@ -26,6 +26,8 @@ Probe column access including filters and joins. Prefer the actual read with a z
 
 ## Rolling schema changes
 
+Keep the verified migration session until the owner closes it. Do not rotate it on age or inactivity. A lost session ends the run because its advisory lock cannot be transferred. Migration sessions inherit the server's idle-in-transaction limit unless the operator sets one explicitly.
+
 Keep exclusive table locks independent of row count where possible. Queued changes can block later reads before acquisition. Default migration waits are shorter than application waits to yield to traffic. Preserve that margin or request locks without waiting if retries are safe. Allow longer waits explicitly during maintenance. Limits apply per acquisition. PostgreSQL normally holds locks until transaction end.
 
 Expand atomically with grants in a short transaction. Preserve old reads and define precedence during overlap. Derive missing values on read when safe. Otherwise backfill in bounded, resumable, separately committed batches preserving concurrent changes. Revisit skipped rows and verify completeness after old writers drain. Contract only after readers, retries and rollback targets release old dependencies.

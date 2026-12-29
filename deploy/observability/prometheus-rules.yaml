@@ -208,15 +208,14 @@ groups:
           (sum by (job) (db_operations_total{db_phase="acquire", db_outcome="unavailable", db_cause="deadline"} unless max_over_time(db_operations_total{db_phase="acquire", db_outcome="unavailable", db_cause="deadline"}[1h] offset 5m)) > 0)
         for: 1m
         labels:
-          signal_class: capacity
+          signal_class: availability
           tuning_required: product
         annotations:
-          summary: "PostgreSQL pool acquire saturation in {{ $labels.job }}"
+          summary: "PostgreSQL connection acquisition canceled or timed out in {{ $labels.job }}"
           description: >-
-            Callers in {{ $labels.job }} timed out or canceled while waiting for a PostgreSQL
-            pool slot (distinct from SQL operation errors). Inspect db_pool_connections by
-            instance and db_pool_role (acquired vs constructing vs max) and empty-pool wait rate.
-            Tune threshold and for-duration to your product traffic.
+            Check caller cancellations and connection setup times. Compare acquired,
+            constructing and maximum connections by instance and role before diagnosing
+            pool saturation. Tune threshold and for-duration to your product traffic.
           runbook_section: "docs/operations/README.md#database-and-pool-failures"
 
       - alert: BackendDBOperationErrors
@@ -232,9 +231,9 @@ groups:
           summary: "PostgreSQL operation error in {{ $labels.job }} ({{ $labels.db_phase }}/{{ $labels.db_outcome }}/{{ $labels.db_cause }})"
           description: >-
             PostgreSQL operations in {{ $labels.job }} failed at phase {{ $labels.db_phase }}
-            with outcome {{ $labels.db_outcome }} and cause {{ $labels.db_cause }} (distinct from
-            pool acquire wait saturation). Check SQLSTATE cause, primary writability, and grants.
-            Tune threshold and for-duration to your product traffic.
+            with outcome {{ $labels.db_outcome }} and cause {{ $labels.db_cause }} (distinct
+            from connection acquisition failures). Check SQLSTATE cause, primary writability,
+            and grants. Tune threshold and for-duration to your product traffic.
           runbook_section: "docs/operations/README.md#database-and-pool-failures"
 
       - alert: BackendGoGCLimiterTriggered

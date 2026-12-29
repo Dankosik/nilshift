@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"log/slog"
 	"net"
 	"os"
 	"regexp"
@@ -35,6 +36,7 @@ type Client struct {
 	JS   js.JetStream
 
 	closed   chan struct{}
+	denied   atomic.Bool
 	draining atomic.Bool
 	failed   atomic.Bool
 }
@@ -43,10 +45,19 @@ const openTimeout = 3 * time.Second
 
 var (
 	ErrConfig      = configerr.New("jetstream")
+	ErrPermission  = errors.New("jetstream_access_denied")
 	ErrUnavailable = errors.New("jetstream_unavailable")
 	ErrDrain       = errors.New("jetstream_drain")
 	inbox          = regexp.MustCompile(`^_INBOX\.[a-zA-Z0-9_-]+$`)
 )
+
+func (c *Client) Ready() bool {
+	return c != nil && c.Conn != nil && c.Conn.IsConnected() && !c.permissionDenied()
+}
+
+func (c *Client) permissionDenied() bool {
+	return c.denied.Load() || errors.Is(c.Conn.LastError(), nats.ErrPermissionViolation)
+}
 
 func Open(parent context.Context, cfg Config) (*Client, error) {
 	return openWithDialer(parent, cfg, &net.Dialer{}, openTimeout)
@@ -76,9 +87,14 @@ func openWithDialer(parent context.Context, cfg Config, tcp *net.Dialer, timeout
 		nats.Timeout(timeout), nats.MaxReconnects(-1),
 		nats.ReconnectBufSize(-1), nats.DrainTimeout(timeout),
 		nats.DisconnectErrHandler(func(*nats.Conn, error) { cancelFlush() }),
+		nats.ReconnectHandler(func(*nats.Conn) { client.denied.Store(false) }),
 		nats.ClosedHandler(func(*nats.Conn) { close(client.closed) }),
 		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
-			if client.draining.Load() || errors.Is(err, nats.ErrPermissionViolation) {
+			if errors.Is(err, nats.ErrPermissionViolation) {
+				if !client.denied.Swap(true) {
+					slog.Error(ErrPermission.Error())
+				}
+			} else if client.draining.Load() {
 				client.failed.Store(true)
 			}
 		}),
@@ -94,8 +110,8 @@ func openWithDialer(parent context.Context, cfg Config, tcp *net.Dialer, timeout
 	if flushCtx.Err() != nil || !nc.IsConnected() {
 		return fail(openError(parent, ctx, ErrUnavailable))
 	}
-	if !verifyInboxPermission(flushCtx, nc) {
-		return fail(openError(parent, ctx, ErrUnavailable))
+	if err := verifyInboxPermission(flushCtx, nc); err != nil {
+		return fail(openError(parent, ctx, err))
 	}
 	client.Conn = nc
 	client.JS, err = js.New(nc)
@@ -111,18 +127,21 @@ func openWithDialer(parent context.Context, cfg Config, tcp *net.Dialer, timeout
 	return client, nil
 }
 
-func verifyInboxPermission(ctx context.Context, nc *nats.Conn) bool {
+func verifyInboxPermission(ctx context.Context, nc *nats.Conn) error {
 	sub, err := nc.SubscribeSync(nc.NewInbox() + ".*")
 	if err != nil {
-		return false
+		return err
 	}
 	if err := nc.FlushWithContext(ctx); err != nil {
-		return false
+		return err
 	}
-	if nc.LastError() != nil || !nc.IsConnected() {
-		return false
+	if err := nc.LastError(); err != nil {
+		return err
 	}
-	return sub.Unsubscribe() == nil
+	if !nc.IsConnected() {
+		return ErrUnavailable
+	}
+	return sub.Unsubscribe()
 }
 
 func openError(parent, startup context.Context, cause error) error {
@@ -131,6 +150,9 @@ func openError(parent, startup context.Context, cause error) error {
 	}
 	if err := parent.Err(); err != nil {
 		return err
+	}
+	if errors.Is(cause, nats.ErrPermissionViolation) {
+		return ErrPermission
 	}
 	if errors.Is(cause, ErrConfig) {
 		return cause
@@ -238,6 +260,8 @@ func (c *Client) Drain(ctx context.Context) error {
 		return ErrDrain
 	}
 	c.draining.Store(true)
+	disconnected := c.Conn.StatusChanged(nats.DISCONNECTED)
+	defer c.Conn.RemoveStatusListener(disconnected)
 	if err := c.Conn.Drain(); err != nil {
 		c.Conn.Close()
 		return ErrDrain
@@ -247,7 +271,7 @@ func (c *Client) Drain(ctx context.Context) error {
 		c.Conn.Close()
 		return ctx.Err()
 	case <-c.closed:
-		if c.failed.Load() {
+		if c.failed.Load() || len(disconnected) != 0 {
 			return ErrDrain
 		}
 		return nil
