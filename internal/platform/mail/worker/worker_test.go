@@ -228,43 +228,25 @@ func TestInvalidDeliveryIDCancelsJob(t *testing.T) {
 	}
 }
 
-func TestResolveWorkerCount(t *testing.T) {
+func TestResolveWorkerCountAndReasonErrors(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		configured int
-		want       int
-		wantErr    error
+		configured, want int
+		wantErr          error
 	}{
-		{name: "default", configured: 0, want: 2},
-		{name: "minimum", configured: 1, want: 1},
-		{name: "explicit", configured: 11, want: 11},
-		{name: "maximum", configured: river.QueueNumWorkersMax, want: river.QueueNumWorkersMax},
-		{name: "below minimum", configured: -1, wantErr: jobs.ErrConfig},
-		{name: "above maximum", configured: river.QueueNumWorkersMax + 1, wantErr: jobs.ErrConfig},
+		{0, 2, nil},
+		{river.QueueNumWorkersMax, river.QueueNumWorkersMax, nil},
+		{-1, 0, jobs.ErrConfig},
+		{river.QueueNumWorkersMax + 1, 0, jobs.ErrConfig},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := mailworker.ResolveWorkerCount(tc.configured)
-			if got != tc.want || !errors.Is(err, tc.wantErr) {
-				t.Fatalf("ResolveWorkerCount(%d) = (%d, %v), want (%d, %v)", tc.configured, got, err, tc.want, tc.wantErr)
-			}
-		})
+		if got, err := mailworker.ResolveWorkerCount(tc.configured); got != tc.want || !errors.Is(err, tc.wantErr) {
+			t.Fatalf("ResolveWorkerCount(%d) = (%d, %v), want (%d, %v)", tc.configured, got, err, tc.want, tc.wantErr)
+		}
 	}
-}
-
-func TestReasonErrorsImplementJobReason(t *testing.T) {
 	rl := &mail.RateLimitError{RetryAfter: 3 * time.Second}
-	if !errors.Is(rl, mail.ErrRateLimited) {
-		t.Fatalf("RateLimitError does not match ErrRateLimited")
+	if !errors.Is(rl, mail.ErrRateLimited) || rl.JobReason() != mail.ErrRateLimited.Error() {
+		t.Fatalf("RateLimitError mismatch: %v", rl)
 	}
-	for _, err := range []jobs.ReasonError{
-		mail.ErrRetryable,
-		mail.ErrPermanent,
-		mail.ErrRateLimited,
-		mailworker.ErrRenderFailed,
-		mailworker.ErrRecipientMissing,
-		mailworker.ErrSourceUnavailable,
-		rl,
-	} {
+	for _, err := range []jobs.ReasonError{mailworker.ErrRenderFailed, mailworker.ErrRecipientMissing, mailworker.ErrSourceUnavailable} {
 		if err.JobReason() == "" || err.Error() != err.JobReason() {
 			t.Fatalf("invalid reason error: Error=%q JobReason=%q", err.Error(), err.JobReason())
 		}

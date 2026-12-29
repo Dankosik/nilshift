@@ -1,6 +1,7 @@
 package reason_test
 
 import (
+	"errors"
 	"testing"
 
 	"example.com/backend/internal/platform/mail/internal/reason"
@@ -26,5 +27,8 @@ func TestJobReasonCodes(t *testing.T) {
 		if got := tc.err.JobReason(); got != tc.code {
 			t.Errorf("reason %d produced %q, want %q", tc.err, got, tc.code)
 		}
+	}
+	if !errors.Is(reason.ErrSMTPAuth, reason.ErrRetryable) || errors.Is(reason.ErrPermanent, reason.ErrRetryable) {
+		t.Fatal("unexpected retryable matching for SMTP auth / permanent errors")
 	}
 }
