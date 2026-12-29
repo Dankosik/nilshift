@@ -164,31 +164,36 @@ func StoppedBeforeDispatch(err error) bool {
 	return ok
 }
 
+func callContext(parent context.Context, timeout, reserve time.Duration) (context.Context, context.CancelFunc) {
+	if reserve == 0 || parent.Value(unreservedContextKey{}) != nil {
+		return context.WithTimeout(parent, timeout)
+	}
+	return budget.OperationContextWithReserve(parent, timeout, reserve)
+}
+
+func callerActive(parent context.Context, cause error) bool {
+	caller, reserved := parent.Value(unreservedContextKey{}).(context.Context)
+	if reserved && errors.Is(cause, errCallerReserve) {
+		return caller.Err() == nil
+	}
+	return parent.Err() == nil
+}
+
 func callBudget(peerName string, timeout, reserve time.Duration) grpc.UnaryClientInterceptor {
 	return func(parent context.Context, fullMethod string, req, reply any, conn *grpc.ClientConn, invoke grpc.UnaryInvoker, opts ...grpc.CallOption) error {
 		start := time.Now()
-		var ctx context.Context
-		var cancel context.CancelFunc
-		unreserved, reserved := parent.Value(unreservedContextKey{}).(context.Context)
-		if reserve == 0 || reserved {
-			ctx, cancel = context.WithTimeout(parent, timeout)
-		} else {
-			ctx, cancel = budget.OperationContextWithReserve(parent, timeout, reserve)
-		}
+		ctx, cancel := callContext(parent, timeout, reserve)
 		defer cancel()
 		if cause := ctx.Err(); cause != nil {
 			st := status.FromContextError(cause)
-			callerActive := parent.Err() == nil
-			if reserved && errors.Is(context.Cause(ctx), errCallerReserve) {
-				callerActive = unreserved.Err() == nil
-			}
 			outcome := rpcOutcome(st.Code())
-			if st.Code() == codes.DeadlineExceeded && callerActive {
+			if st.Code() == codes.DeadlineExceeded && callerActive(parent, context.Cause(ctx)) {
 				outcome = "budget_exhausted"
 			}
 			logClientCall(parent, peerName, fullMethod, st.Code(), outcome, time.Since(start), false)
 			return stoppedBeforeDispatchError{st.Err()}
 		}
+
 		err := rpcstatus.Public(invoke(ctx, fullMethod, req, reply, conn, opts...))
 		code := status.Code(err)
 		outcome := rpcOutcome(code)

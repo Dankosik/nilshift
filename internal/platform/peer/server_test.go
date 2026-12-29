@@ -46,7 +46,7 @@ import (
 func TestHandlerFailureSurvivesLateCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	serve := unaryServer(make(chan struct{}, 1), nil, nil)
+	serve := unaryServer(make(chan struct{}, 1), nil)
 	_, err := serve(ctx, nil, &grpc.UnaryServerInfo{FullMethod: "/example.Service/Write"}, func(context.Context, any) (any, error) {
 		cancel()
 		return nil, status.Error(codes.Internal, "outcome_unknown")
@@ -95,7 +95,7 @@ func TestRuntimeRejectsInvalidSettingsBeforeStartup(t *testing.T) {
 func TestServerReturnsAndLogsOnlyPublicStatus(t *testing.T) {
 	const private = "private-request"
 	logs := oteltest.CaptureLogs(t)
-	serve := unaryServer(make(chan struct{}, 1), nil, nil)
+	serve := unaryServer(make(chan struct{}, 1), nil)
 	info := &grpc.UnaryServerInfo{FullMethod: "/example.Service/Read"}
 	for _, tc := range []struct {
 		want   codes.Code
@@ -135,7 +135,7 @@ func TestServerHoldsCapacityUntilExpiredHandlerExits(t *testing.T) {
 	discardLogs(t)
 	synctest.Test(t, func(t *testing.T) {
 		var draining atomic.Bool
-		serve := unaryServer(make(chan struct{}, 1), draining.Load, nil)
+		serve := unaryServer(make(chan struct{}, 1), draining.Load)
 		info := &grpc.UnaryServerInfo{FullMethod: "/example.Service/Read"}
 		expired := make(chan struct{})
 		release := make(chan struct{})

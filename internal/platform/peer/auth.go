@@ -15,7 +15,6 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
-	"example.com/backend/internal/platform/peer/internal/rpcstatus"
 	"example.com/backend/internal/platform/peer/rpctls"
 	"example.com/backend/internal/platform/service/configerr"
 )
@@ -73,29 +72,26 @@ func (a ServiceAccess) allows(name, method string) bool {
 	return known && (method == health.Health_Check_FullMethodName || slices.Contains(methods, method))
 }
 
-func (a ServiceAccess) interceptor() grpc.UnaryServerInterceptor {
-	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (any, error) {
-		name, ok := Identity(ctx)
-		if !ok || !a.allows(name, info.FullMethod) {
-			return nil, status.Error(codes.PermissionDenied, "forbidden")
-		}
-		md, _ := metadata.FromIncomingContext(ctx)
-		if !AllowedMetadata(md, false) {
-			return nil, status.Error(codes.Unauthenticated, "unauthorized")
-		}
-		return handle(ctx, req)
+func (a ServiceAccess) authorize(ctx context.Context, req any, info *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (any, error) {
+	name, ok := Identity(ctx)
+	if !ok || !a.allows(name, info.FullMethod) {
+		return nil, status.Error(codes.PermissionDenied, "forbidden")
 	}
+	md, _ := metadata.FromIncomingContext(ctx)
+	if !AllowedMetadata(md, false) {
+		return nil, status.Error(codes.Unauthenticated, "unauthorized")
+	}
+	return handle(ctx, req)
 }
 
-func authenticatePeer(ctx context.Context, allowedPeers *rpctls.PeerSet) (context.Context, error) {
-	if allowedPeers == nil {
-		return ctx, nil
+func authenticatePeer(allowedPeers *rpctls.PeerSet) grpc.UnaryServerInterceptor {
+	return func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (any, error) {
+		id, ok := peerIdentity(ctx, allowedPeers)
+		if !ok {
+			return nil, status.Error(codes.PermissionDenied, "forbidden")
+		}
+		return handle(context.WithValue(ctx, identityKey{}, id), req)
 	}
-	id, ok := peerIdentity(ctx, allowedPeers)
-	if !ok {
-		return ctx, rpcstatus.Public(status.Error(codes.PermissionDenied, "forbidden"))
-	}
-	return context.WithValue(ctx, identityKey{}, id), nil
 }
 
 func peerIdentity(ctx context.Context, allowedPeers *rpctls.PeerSet) (string, bool) {
