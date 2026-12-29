@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -165,6 +166,16 @@ func TestClosedByDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	checkInterruptedRequests(t, auth, cfg.Origin)
+	checkRedaction(t, auth, cfg)
+	checkRoutes(t, auth)
+	if id, ok := browser.AccountID(t.Context()); ok || id != uuid.Nil() {
+		t.Fatalf("empty context AccountID = (%v, %v), want (nil, false)", id, ok)
+	}
+}
+
+func checkInterruptedRequests(t *testing.T, auth *browser.Server, origin string) {
+	t.Helper()
 	t.Run("direct_handler_interrupted", func(t *testing.T) {
 		deadline, stop := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 		defer stop()
@@ -183,7 +194,7 @@ func TestClosedByDefault(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				r := httptest.NewRequestWithContext(tc.ctx, tc.method, tc.path, strings.NewReader(tc.body))
 				r.AddCookie(&http.Cookie{Name: identity.SessionCookie, Value: "session"})
-				r.Header.Set("Origin", cfg.Origin)
+				r.Header.Set("Origin", origin)
 				w := httptest.NewRecorder()
 				auth.Handler(nil).ServeHTTP(w, r)
 				if w.Code != tc.want || w.Header().Get("Content-Type") != "application/problem+json" ||
@@ -196,6 +207,10 @@ func TestClosedByDefault(t *testing.T) {
 			})
 		}
 	})
+}
+
+func checkRedaction(t *testing.T, auth *browser.Server, cfg browser.Config) {
+	t.Helper()
 	wantBasic := base64.StdEncoding.EncodeToString([]byte(url.QueryEscape(cfg.ClientID) + ":" + url.QueryEscape(cfg.ClientSecret)))
 	formatted := fmt.Sprintf("%v %+v %#v %v %+v %#v", auth, auth, auth, *auth, *auth, *auth)
 	if strings.Contains(fmt.Sprintf("%v %+v %#v", cfg, cfg, cfg), cfg.ClientSecret) {
@@ -224,6 +239,10 @@ func TestClosedByDefault(t *testing.T) {
 		strings.Contains(logBuf.String(), wantBasic) {
 		t.Fatalf("browser slog redaction failed: %s", logBuf.String())
 	}
+}
+
+func checkRoutes(t *testing.T, auth *browser.Server) {
+	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /new", func(http.ResponseWriter, *http.Request) { t.Fatal("unprotected route") })
 	mux.HandleFunc("POST /mutate", func(http.ResponseWriter, *http.Request) {
@@ -243,146 +262,55 @@ func TestClosedByDefault(t *testing.T) {
 		}
 	}
 
+	const (
+		origin  = "https://accounts.example"
+		session = "__Host-session=sess-1"
+	)
 	for _, tc := range []struct {
-		name   string
-		method string
-		target string
-		edit   func(*http.Request)
-		want   int
+		name, method, target string
+		header               http.Header
+		want                 int
 	}{
-		{
-			name:   "head_does_not_start_login",
-			method: http.MethodHead,
-			target: "https://accounts.example/auth/login",
-			want:   http.StatusUnauthorized,
-		},
-		{
-			name:   "callback_wrong_host",
-			method: http.MethodGet,
-			target: "https://evil.example/auth/callback",
-			want:   http.StatusBadRequest,
-		},
-		{
-			name:   "signed_out_wrong_host",
-			method: http.MethodGet,
-			target: "https://evil.example/auth/signed-out",
-			want:   http.StatusBadRequest,
-		},
-		{
-			name:   "login_path_traversal",
-			method: http.MethodGet,
-			target: "https://accounts.example/a/../auth/login",
-			want:   http.StatusBadRequest,
-		},
-		{
-			name:   "login_percent_encoded_bypass",
-			method: http.MethodGet,
-			target: "https://accounts.example/%61uth/login",
-			want:   http.StatusBadRequest,
-		},
-		{
-			name:   "ambiguous_cookie_and_bearer",
-			method: http.MethodGet,
-			target: "https://accounts.example/new",
-			edit: func(r *http.Request) {
-				r.AddCookie(&http.Cookie{Name: identity.SessionCookie, Value: "sess-1"})
-				r.Header.Set("Authorization", "Bearer tok")
-			},
-			want: http.StatusUnauthorized,
-		},
-		{
-			name:   "duplicate_session_cookie",
-			method: http.MethodGet,
-			target: "https://accounts.example/new",
-			edit: func(r *http.Request) {
-				r.AddCookie(&http.Cookie{Name: identity.SessionCookie, Value: "sess-1"})
-				r.AddCookie(&http.Cookie{Name: identity.SessionCookie, Value: "sess-2"})
-			},
-			want: http.StatusUnauthorized,
-		},
-		{
-			name:   "post_missing_origin_and_fetch_site",
-			method: http.MethodPost,
-			target: "https://accounts.example/mutate",
-			edit: func(r *http.Request) {
-				r.AddCookie(&http.Cookie{Name: identity.SessionCookie, Value: "sess-1"})
-			},
-			want: http.StatusForbidden,
-		},
-		{
-			name:   "post_cross_origin",
-			method: http.MethodPost,
-			target: "https://accounts.example/mutate",
-			edit: func(r *http.Request) {
-				r.AddCookie(&http.Cookie{Name: identity.SessionCookie, Value: "sess-1"})
-				r.Header.Set("Origin", "https://evil.example")
-			},
-			want: http.StatusForbidden,
-		},
-		{
-			name:   "post_http_origin_downgrade",
-			method: http.MethodPost,
-			target: "https://accounts.example/mutate",
-			edit: func(r *http.Request) {
-				r.AddCookie(&http.Cookie{Name: identity.SessionCookie, Value: "sess-1"})
-				r.Header.Set("Origin", "http://accounts.example")
-			},
-			want: http.StatusForbidden,
-		},
-		{
-			name:   "post_cross_site_fetch_header",
-			method: http.MethodPost,
-			target: "https://accounts.example/mutate",
-			edit: func(r *http.Request) {
-				r.AddCookie(&http.Cookie{Name: identity.SessionCookie, Value: "sess-1"})
-				r.Header.Set("Origin", "https://accounts.example")
-				r.Header.Set("Sec-Fetch-Site", "cross-site")
-			},
-			want: http.StatusForbidden,
-		},
-		{
-			name:   "post_same_site_subdomain",
-			method: http.MethodPost,
-			target: "https://accounts.example/mutate",
-			edit: func(r *http.Request) {
-				r.AddCookie(&http.Cookie{Name: identity.SessionCookie, Value: "sess-1"})
-				r.Header.Set("Sec-Fetch-Site", "same-site")
-			},
-			want: http.StatusForbidden,
-		},
-		{
-			name:   "post_duplicate_origin",
-			method: http.MethodPost,
-			target: "https://accounts.example/mutate",
-			edit: func(r *http.Request) {
-				r.AddCookie(&http.Cookie{Name: identity.SessionCookie, Value: "sess-1"})
-				r.Header.Add("Origin", "https://accounts.example")
-				r.Header.Add("Origin", "https://accounts.example")
-			},
-			want: http.StatusForbidden,
-		},
-		{
-			name:   "logout_missing_origin_and_fetch_site",
-			method: http.MethodPost,
-			target: "https://accounts.example/auth/logout",
-			want:   http.StatusForbidden,
-		},
-		{
-			name:   "logout_sso_cross_site",
-			method: http.MethodPost,
-			target: "https://accounts.example/auth/logout/sso",
-			edit: func(r *http.Request) {
-				r.Header.Set("Origin", "https://accounts.example")
-				r.Header.Set("Sec-Fetch-Site", "cross-site")
-			},
-			want: http.StatusForbidden,
-		},
+		{"head_does_not_start_login", http.MethodHead, origin + "/auth/login", nil, http.StatusUnauthorized},
+		{"callback_wrong_host", http.MethodGet, "https://evil.example/auth/callback", nil, http.StatusBadRequest},
+		{"signed_out_wrong_host", http.MethodGet, "https://evil.example/auth/signed-out", nil, http.StatusBadRequest},
+		{"login_path_traversal", http.MethodGet, origin + "/a/../auth/login", nil, http.StatusBadRequest},
+		{"login_percent_encoded_bypass", http.MethodGet, origin + "/%61uth/login", nil, http.StatusBadRequest},
+		{"login_duplicate_authorization_cookie", http.MethodGet, origin + "/auth/login", http.Header{
+			"Cookie": {"__Host-authorization=first", "__Host-authorization=second"},
+		}, http.StatusBadRequest},
+		{"ambiguous_cookie_and_bearer", http.MethodGet, origin + "/new", http.Header{
+			"Cookie": {session}, "Authorization": {"Bearer tok"},
+		}, http.StatusUnauthorized},
+		{"duplicate_session_cookie", http.MethodGet, origin + "/new", http.Header{
+			"Cookie": {session + "; __Host-session=sess-2"},
+		}, http.StatusUnauthorized},
+		{"post_missing_origin_and_fetch_site", http.MethodPost, origin + "/mutate", http.Header{
+			"Cookie": {session},
+		}, http.StatusForbidden},
+		{"post_cross_origin", http.MethodPost, origin + "/mutate", http.Header{
+			"Cookie": {session}, "Origin": {"https://evil.example"},
+		}, http.StatusForbidden},
+		{"post_http_origin_downgrade", http.MethodPost, origin + "/mutate", http.Header{
+			"Cookie": {session}, "Origin": {"http://accounts.example"},
+		}, http.StatusForbidden},
+		{"post_cross_site_fetch_header", http.MethodPost, origin + "/mutate", http.Header{
+			"Cookie": {session}, "Origin": {origin}, "Sec-Fetch-Site": {"cross-site"},
+		}, http.StatusForbidden},
+		{"post_same_site_subdomain", http.MethodPost, origin + "/mutate", http.Header{
+			"Cookie": {session}, "Sec-Fetch-Site": {"same-site"},
+		}, http.StatusForbidden},
+		{"post_duplicate_origin", http.MethodPost, origin + "/mutate", http.Header{
+			"Cookie": {session}, "Origin": {origin, origin},
+		}, http.StatusForbidden},
+		{"logout_missing_origin_and_fetch_site", http.MethodPost, origin + "/auth/logout", nil, http.StatusForbidden},
+		{"logout_sso_cross_site", http.MethodPost, origin + "/auth/logout/sso", http.Header{
+			"Origin": {origin}, "Sec-Fetch-Site": {"cross-site"},
+		}, http.StatusForbidden},
 	} {
 		t.Run("routes/"+tc.name, func(t *testing.T) {
 			r := httptest.NewRequestWithContext(t.Context(), tc.method, tc.target, http.NoBody)
-			if tc.edit != nil {
-				tc.edit(r)
-			}
+			maps.Copy(r.Header, tc.header)
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, r)
 			if w.Code != tc.want {
@@ -392,9 +320,6 @@ func TestClosedByDefault(t *testing.T) {
 				t.Fatalf("%s missing security headers: %v", tc.name, w.Header())
 			}
 		})
-	}
-	if id, ok := browser.AccountID(t.Context()); ok || id != uuid.Nil() {
-		t.Fatalf("empty context AccountID = (%v, %v), want (nil, false)", id, ok)
 	}
 }
 

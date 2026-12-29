@@ -2,9 +2,11 @@ package browser
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"path"
 	"uuid"
 
@@ -89,6 +91,23 @@ func (s *Server) serveAuthRoute(w http.ResponseWriter, r *http.Request) bool {
 
 func (s *Server) atOrigin(r *http.Request) bool {
 	return "https://"+r.Host == s.settings.Origin && (r.URL.Scheme == "" || r.URL.Scheme == "https")
+}
+
+func (s *Server) providerReturn(r *http.Request, flow authFlow) (url.Values, *authState) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || query.Has("error") {
+		return nil, nil
+	}
+	state := one(query["state"])
+	value, err := stateCookie(r)
+	if err != nil || state == "" {
+		return nil, nil
+	}
+	attempt := s.unsealState(value, flow)
+	if attempt == nil || subtle.ConstantTimeCompare([]byte(state), []byte(attempt.State)) != 1 {
+		return nil, nil
+	}
+	return query, attempt
 }
 
 func (s *Server) sessionView(w http.ResponseWriter, r *http.Request) {
