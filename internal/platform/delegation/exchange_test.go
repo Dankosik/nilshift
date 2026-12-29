@@ -42,6 +42,18 @@ func (p *exchangeProvider) trust(t *testing.T) *identity.Trust {
 	})
 }
 
+func newTestExchanger(t *testing.T, trust *identity.Trust, timeout time.Duration) *delegation.Exchanger {
+	t.Helper()
+	ex, err := delegation.NewExchanger(t.Context(), trust, delegation.ExchangerConfig{
+		ClientID: "portal-api", ClientSecret: "secret", Timeout: timeout, MaxBytes: 4096,
+		Name: "invitations", Audience: "invitations-rpc",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ex
+}
+
 func (p *exchangeProvider) signSubject(t *testing.T, scope string, ttl int64) string {
 	t.Helper()
 	now := p.Clock.Load()
@@ -327,13 +339,7 @@ func testCanceledValidation(t *testing.T, cancelAtRead int32) {
 			return time.Unix(p.Clock.Load(), 0)
 		}
 	})
-	ex, err := delegation.NewExchanger(t.Context(), trust, delegation.ExchangerConfig{
-		ClientID: "portal-api", ClientSecret: "secret", Timeout: time.Second, MaxBytes: 4096,
-		Name: "invitations", Audience: "invitations-rpc",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	ex := newTestExchanger(t, trust, time.Second)
 	subject := p.authenticatedContext(t, trust, p.signSubject(t, "invitations.get", 60))
 	ctx, cancel := context.WithCancel(subject)
 	cancelExchange = cancel
@@ -357,13 +363,7 @@ func testCanceledValidation(t *testing.T, cancelAtRead int32) {
 func TestExchangeClassifiesHeadersWithoutWaitingForBody(t *testing.T) {
 	p := newExchangeProvider(t)
 	trust := p.trust(t)
-	ex, err := delegation.NewExchanger(t.Context(), trust, delegation.ExchangerConfig{
-		ClientID: "portal-api", ClientSecret: "secret", Timeout: 2 * time.Second, MaxBytes: 4096,
-		Name: "invitations", Audience: "invitations-rpc",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	ex := newTestExchanger(t, trust, 2*time.Second)
 	subject := p.authenticatedContext(t, trust, p.signSubject(t, "invitations.get", 60))
 	for _, tc := range []struct {
 		name   string
@@ -401,13 +401,7 @@ func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
 	reader := oteltest.RecordMetrics(t)
 	p := newExchangeProvider(t)
 	trust := p.trust(t)
-	ex, err := delegation.NewExchanger(t.Context(), trust, delegation.ExchangerConfig{
-		ClientID: "portal-api", ClientSecret: "secret", Timeout: 150 * time.Millisecond, MaxBytes: 4096,
-		Name: "invitations", Audience: "invitations-rpc",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	ex := newTestExchanger(t, trust, time.Second)
 	subjectRaw := p.signSubject(t, "openid invitations.get invitations.create", 60)
 	ctx := p.authenticatedContext(t, trust, subjectRaw)
 
@@ -526,6 +520,7 @@ func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
 		}
 	})
 
+	shortExchange := newTestExchanger(t, trust, 150*time.Millisecond)
 	t.Run("timeout", func(t *testing.T) {
 		release := make(chan struct{})
 		defer close(release)
@@ -535,7 +530,7 @@ func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
 			case <-release:
 			}
 		})
-		if _, err := ex.Exchange(ctx, "invitations.get"); !errors.Is(err, context.DeadlineExceeded) {
+		if _, err := shortExchange.Exchange(ctx, "invitations.get"); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("timeout = %v, want DeadlineExceeded", err)
 		}
 	})
@@ -567,7 +562,7 @@ func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
 			case <-release:
 			}
 		})
-		if _, err := ex.Exchange(ctx, "invitations.get"); !errors.Is(err, context.DeadlineExceeded) {
+		if _, err := shortExchange.Exchange(ctx, "invitations.get"); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("non-200 slow body timeout = %v, want DeadlineExceeded", err)
 		}
 	})

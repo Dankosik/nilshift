@@ -163,7 +163,7 @@ func (s *Server) UnaryServerInterceptor() grpc.UnaryServerInterceptor {
 
 func authenticationError(ctx context.Context, err error, peerDNS, method string) error {
 	switch {
-	case ctx.Err() != nil && errors.Is(err, context.Canceled):
+	case errors.Is(err, context.Canceled):
 		return status.Error(codes.Canceled, "canceled")
 	case errors.Is(err, context.DeadlineExceeded):
 		peer.MarkUncommitted(ctx)

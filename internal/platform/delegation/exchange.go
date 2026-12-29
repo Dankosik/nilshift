@@ -166,7 +166,7 @@ func (e *Exchanger) Exchange(ctx context.Context, scopes ...string) (Credentials
 	}
 	access, err := e.trust.DelegatedAccess(callCtx, rawToken, e.profile)
 	switch {
-	case errors.Is(err, context.Canceled) && ctx.Err() != nil:
+	case errors.Is(err, context.Canceled):
 		return Credentials{}, context.Canceled
 	case errors.Is(err, context.DeadlineExceeded):
 		e.recordExchange(ctx, "timeout")

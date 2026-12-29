@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -688,9 +689,18 @@ func TestReceiverAndExpirySnapshot(t *testing.T) {
 }
 
 func TestMountedCancellation(t *testing.T) {
-	f := setup(t, func(context.Context, string) error { return status.Error(codes.Canceled, "canceled") })
-	spans := oteltest.RecordSpans(t)
+	f := setup(t, func(_ context.Context, service string) error {
+		if service == "ready" {
+			return nil
+		}
+		return status.Error(codes.Canceled, "canceled")
+	})
 	target := f.open(t, nil)
+	if _, err := unary.Read(f.ctx, target, []string{"create"}, health.HealthClient.Check, &health.HealthCheckRequest{Service: "ready"}, serving); err != nil {
+		t.Fatal(err)
+	}
+	before := f.calls.Load()
+	spans := oteltest.RecordSpans(t)
 	mux := http.NewServeMux()
 	ctx, cancel := context.WithCancel(f.ctx)
 	defer cancel()
@@ -724,8 +734,8 @@ func TestMountedCancellation(t *testing.T) {
 	w = httptest.NewRecorder()
 	srv.ServeHTTP(w, httptest.NewRequestWithContext(f.ctx, http.MethodPost, "/deadline", nil))
 	assertProblem(t, w, 500, "outcome_unknown")
-	if f.calls.Load() != 2 {
-		t.Fatalf("expected two RPCs, got %d", f.calls.Load())
+	if calls := f.calls.Load() - before; calls != 2 {
+		t.Fatalf("expected two RPCs, got %d", calls)
 	}
 }
 
@@ -847,6 +857,13 @@ func TestOwnerReserveBeforeWriteDispatch(t *testing.T) {
 		ctx, cancel := context.WithTimeout(f.ctx, 350*time.Millisecond)
 		defer cancel()
 		attempt(t, ctx, 0, "before_exchange")
+	})
+	t.Run("only_reserves_remain", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), budget.CallerReserve+f.dest.MinWriteBudget)
+			defer cancel()
+			attempt(t, ctx, 0, "before_exchange")
+		})
 	})
 	t.Run("after_exchange", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(f.ctx, time.Second)
