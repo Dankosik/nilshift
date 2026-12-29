@@ -12,7 +12,7 @@ RUN test "$(go env GOVERSION)" = "go$(awk '$1 == "go" {print $2}' go.mod)" \
 COPY . .
 ARG TARGETOS
 ARG TARGETARCH
-ARG TARGET=./examples/standalone/cmd/standalone
+ARG TARGET=./examples/http/cmd/api
 RUN --network=none --mount=type=cache,target=/root/.cache/go-build,sharing=locked \
     GOPROXY=off CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" \
     go build -mod=readonly -pgo=off -trimpath -buildvcs=false -o /out/app "$TARGET" \

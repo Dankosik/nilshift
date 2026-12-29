@@ -18,11 +18,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	browserconfirm "example.com/backend/examples/browser-confirm"
 	identity "example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/browser"
 	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/service"
+	browserconfirm "example.com/backend/tests/authentication/confirm"
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
@@ -102,7 +102,7 @@ func (s authSuite) setupProvider(t *testing.T, idp *identitytest.Provider) *fixt
 	t.Helper()
 	pool := pgtest.Pool(t, s.dsn)
 	pgtest.Apply(t, pool, "internal/platform/identity/browser/schema.sql",
-		"examples/browser-confirm/schema/migrations/00001_browser_confirm.sql")
+		"tests/authentication/confirm/schema/migrations/00001_browser_confirm.sql")
 	f := &fixture{pool: pool, idp: idp, cfg: browser.Config{
 		Origin: origin, ClientID: "invitations-web", Audience: "invitations-api",
 		Scope: "invitations.write", ClientSecret: identitytest.Secret,

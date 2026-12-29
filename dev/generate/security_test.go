@@ -12,45 +12,45 @@ import (
 
 func TestPublishedOperations(t *testing.T) {
 	contracts := map[string][]string{
-		"booking": {
+		"examples/invitations": {
+			"createInvitation POST /v1/invitations invitations.get invitations.create",
+		},
+		"tests/integration/booking": {
 			"createReservation POST /v1/reservations booking.read booking.write",
 			"getReservation GET /v1/reservations/{id} booking.read",
 		},
-		"booking/internal/ownerapi": {
+		"tests/integration/booking/internal/ownerapi": {
 			"listReservations GET /v1/reservations booking.read",
 			"countReservations GET /v1/reservations/count booking.read",
 		},
-		"invitations": {
+		"tests/integration/invitations": {
 			"createInvitation POST /v1/invitations invitations.get invitations.create",
 			"getInvitation GET /v1/invitations/{id} invitations.get",
 		},
-		"invitations/jobs": {
+		"tests/integration/invitations/jobs": {
 			"resendInvitation POST /v1/invitations/{id}/resends invitations.get invitations.create",
 		},
-		"attachments": {
+		"tests/integration/attachments": {
 			"createUpload POST /v1/tickets/{ticketID}/uploads attachments.access uploads.write",
 			"getUpload GET /v1/uploads/{uploadID} attachments.access",
 			"putUploadContent PUT /v1/uploads/{uploadID}/content attachments.access uploads.write",
 			"confirmUpload POST /v1/uploads/{uploadID}/confirm attachments.access uploads.write",
 			"downloadAttachment GET /v1/tickets/{ticketID}/attachments/{attachmentID}/content attachments.access",
 		},
-		"notes": {
+		"tests/integration/notes": {
 			"getNote GET /v2/notes/{id} notes.read",
 			"renameNote POST /v2/notes/{id}/rename notes.read notes.write",
 		},
-		"tickets": {
-			"getTicket GET /v1/tickets/{ticketId} tickets.read",
-			"getAssignmentHistory GET /v1/tickets/{ticketId}/assignment-history tickets.history.read",
-			"reassignTicket POST /v1/tickets/{ticketId}/reassign tickets.reassign",
+		"tests/integration/tickets": {
 			"startTicketExport POST /v1/ticket-exports exports.read exports.create",
 			"getTicketExport GET /v1/ticket-exports/{id} exports.read",
 			"downloadTicketExport GET /v1/ticket-exports/{id}/file exports.read exports.download",
 		},
-		"browser-confirm": {"confirm POST /v1/confirm"},
+		"tests/authentication/confirm": {"confirm POST /v1/confirm"},
 	}
 	for service, want := range contracts {
 		t.Run(service, func(t *testing.T) {
-			data, err := os.ReadFile(filepath.Join("..", "..", "examples", service, "api", "openapi.yaml"))
+			data, err := os.ReadFile(filepath.Join("..", "..", service, "api", "openapi.yaml"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -70,7 +70,7 @@ func TestPublishedOperations(t *testing.T) {
 				t.Fatal(err)
 			}
 			name := "bearerAuth"
-			if service == "browser-confirm" {
+			if service == "tests/authentication/confirm" {
 				name = "browserSession"
 			}
 			scheme := doc.Components.Schemes[name]

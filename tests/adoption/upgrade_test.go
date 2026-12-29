@@ -125,16 +125,16 @@ func (l *lab) successor(t *testing.T) (*lab, delivery) {
 	n := *l
 	n.checkout = l.scratch + "/successor"
 	run(t, l.root, "git", "clone", "-q", "--no-local", l.checkout, n.checkout)
-	fixture := l.root + "/examples/notes"
+	fixture := l.root + "/tests/integration/notes"
 	verify, ok := strings.CutSuffix(strings.TrimSpace(string(read(t, fixture+"/verify.sql"))), ";")
 	if !ok {
 		t.Fatal("expected a terminated verification query")
 	}
-	write(t, n.checkout+"/examples/notes/verify.sql", []byte(verify+`
+	write(t, n.checkout+"/tests/integration/notes/verify.sql", []byte(verify+`
 AND has_column_privilege('notes_app','app.note','byline','SELECT')
 AND NOT has_column_privilege('notes_app','app.note','byline','UPDATE')
 AND pg_typeof((NULL::app.note).byline)='text'::regtype;`))
-	write(t, n.checkout+"/examples/notes/migrations/00005_byline.sql", []byte(`-- +goose Up
+	write(t, n.checkout+"/tests/integration/notes/migrations/00005_byline.sql", []byte(`-- +goose Up
 -- +goose StatementBegin
 CREATE FUNCTION app.byline_label() RETURNS text LANGUAGE plpgsql AS $label$
 BEGIN
@@ -152,13 +152,13 @@ END;
 $$;
 -- +goose StatementEnd
 `))
-	write(t, n.checkout+"/examples/notes/internal/notes/projection.go", read(t, fixture+"/integration/upgrade/projection.go.txt"))
+	write(t, n.checkout+"/tests/integration/notes/internal/notes/projection.go", read(t, fixture+"/integration/upgrade/projection.go.txt"))
 	revision := n.commit(t)
 	n.app = n.checkout + "/notes"
-	n.compile(t, n.checkout, n.app, "build", "-tags=integration", "./examples/notes/integration")
+	n.compile(t, n.checkout, n.app, "build", "-tags=integration", "./tests/integration/notes/integration")
 	digest := func(b []byte) string { return fmt.Sprintf("sha256:%x", sha256.Sum256(b)) }
 	d := delivery{path: l.scratch + "/release", revision: revision, image: digest(read(t, n.app)), runtime: l.runtime}
-	n.compile(t, n.checkout, d.path+"/migrate", "build", "./examples/notes/cmd/migrate")
+	n.compile(t, n.checkout, d.path+"/migrate", "build", "./tests/integration/notes/cmd/migrate")
 	return &n, d
 }
 
@@ -255,12 +255,12 @@ func (l *lab) upgrade(t *testing.T) {
 		}
 	}
 	next.scratch = t.TempDir()
-	next.configPath = next.checkout + "/examples/notes/integration/notes.yaml"
+	next.configPath = next.checkout + "/tests/integration/notes/integration/notes.yaml"
 	for _, dir := range []string{"notes_app", "valkey"} {
 		check(t, os.CopyFS(next.scratch+"/"+dir, os.DirFS(l.scratch+"/"+dir)))
 	}
 	previous := *l
-	previous.configPath = l.checkout + "/examples/notes/integration/notes.yaml"
+	previous.configPath = l.checkout + "/tests/integration/notes/integration/notes.yaml"
 	cache := previous.startCache(t)
 	write(t, next.scratch+"/notes_app/cache", read(t, previous.scratch+"/notes_app/cache"))
 	prior := previous.prepareReplica(t, "8085", false)
@@ -368,12 +368,12 @@ func (l *lab) upgrade(t *testing.T) {
 func (l *lab) rehearseFailures(t *testing.T, next *lab) {
 	rebuild := func() {
 		t.Helper()
-		l.compile(t, l.checkout, l.scratch+"/migrate", "build", "./examples/notes/cmd/migrate")
+		l.compile(t, l.checkout, l.scratch+"/migrate", "build", "./tests/integration/notes/cmd/migrate")
 	}
-	dir := l.checkout + "/examples/notes/migrations"
+	dir := l.checkout + "/tests/integration/notes/migrations"
 	file := filepath.Join(dir, "00005_byline.sql")
-	write(t, file, read(t, next.checkout+"/examples/notes/migrations/00005_byline.sql"))
-	write(t, l.checkout+"/examples/notes/verify.sql", read(t, next.checkout+"/examples/notes/verify.sql"))
+	write(t, file, read(t, next.checkout+"/tests/integration/notes/migrations/00005_byline.sql"))
+	write(t, l.checkout+"/tests/integration/notes/verify.sql", read(t, next.checkout+"/tests/integration/notes/verify.sql"))
 	rebuild()
 	l.migrate(t, "notes", "applied=0")
 	contents := read(t, file)

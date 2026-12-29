@@ -13,7 +13,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
-	"example.com/backend/examples/rpc/gen/ratesv1"
+	"example.com/backend/tests/contract/rpc/gen/ratesv1"
 )
 
 const (
@@ -32,7 +32,7 @@ func TestFoundation(t *testing.T) {
 	checkStandalone := func(t *testing.T) {
 		t.Helper()
 		awaitReady(t, standalone, 200)
-		send(request(t, standalone, "POST", "/v1/double", `{"value":5}`)).check(t, 200, `{"result":10}`)
+		send(request(t, standalone, "POST", "/v1/shipping", `{"grams":1001}`)).check(t, 200, `{"cents":600}`)
 	}
 	t.Run("standalone", checkStandalone)
 	rates := build(t, "rates")

@@ -16,7 +16,7 @@ import (
 func TestStandaloneCommand(t *testing.T) {
 	bin := build(t, "standalone")
 	dir := t.TempDir()
-	defaultFile := filepath.Join(dir, "examples", "standalone", "etc", "standalone.yaml")
+	defaultFile := filepath.Join(dir, "examples", "http", "cmd", "api", "local.yaml")
 	if err := os.MkdirAll(filepath.Dir(defaultFile), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestStandaloneCommand(t *testing.T) {
 			output, err := cmd.CombinedOutput()
 			exitErr, ok := errors.AsType[*exec.ExitError](err)
 			logs := string(output)
-			if ctx.Err() != nil || !ok || exitErr.ExitCode() != 1 || logs != "standalone configuration_invalid component=config "+tc.want+"\n" ||
+			if ctx.Err() != nil || !ok || exitErr.ExitCode() != 1 || logs != "shipping configuration_invalid component=config "+tc.want+"\n" ||
 				strings.Contains(logs, marker) || strings.Contains(logs, addr) || strings.Contains(logs, customAddr) {
 				t.Fatalf("expected a safe configuration refusal with exit status 1, got %v %q", err, logs)
 			}
@@ -80,9 +80,9 @@ func TestStandaloneCommand(t *testing.T) {
 func checkStandaloneHTTP(t *testing.T, addr string, maxBytes int) {
 	t.Helper()
 	awaitReady(t, addr, 200)
-	const input = `{"value":5}`
+	const input = `{"grams":1001}`
 	full := input + strings.Repeat(" ", maxBytes-len(input))
-	send(request(t, addr, "POST", "/v1/double", full)).check(t, 200, `{"result":10}`)
-	send(request(t, addr, "POST", "/v1/double", full+" ")).check(t, 413, "too_large")
-	send(request(t, addr, "POST", "/v1/double", `{}`)).check(t, 400, "invalid_request")
+	send(request(t, addr, "POST", "/v1/shipping", full)).check(t, 200, `{"cents":600}`)
+	send(request(t, addr, "POST", "/v1/shipping", full+" ")).check(t, 413, "too_large")
+	send(request(t, addr, "POST", "/v1/shipping", `{}`)).check(t, 400, "invalid_request")
 }

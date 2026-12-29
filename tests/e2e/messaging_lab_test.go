@@ -30,7 +30,7 @@ import (
 )
 
 const (
-	shopRoot       = "../../examples/messaging"
+	shopRoot       = "../../tests/messaging"
 	draftBody      = `{"productId":"00000000-0000-4000-8000-000000000001","quantity":1,"amountMinor":100,"currency":"USD","offerRevision":7}`
 	buyer          = "fixture-buyer"
 	auditName      = "audit.order_drafted"
@@ -113,13 +113,13 @@ func buildCommands(t *testing.T, packages ...string) string {
 
 func newLab(t *testing.T) *lab {
 	t.Helper()
-	bin := buildCommands(t, "../../examples/standalone/cmd/standalone", shopRoot+"/integration/cmd/catalog",
+	bin := buildCommands(t, "../../examples/http/cmd/api", shopRoot+"/integration/cmd/catalog",
 		shopRoot+"/orders/integration/cmd/orders", shopRoot+"/orders/integration/cmd/orders-worker",
-		shopRoot+"/audit/cmd/audit")
+		"../../examples/audit/cmd/subscriber")
 	l := &lab{bin: bin, calls: t.TempDir() + "/calls"}
 	l.pg = pgtest.Start(t)
 	l.pg.Provision(t, shopRoot+"/orders", "orders", "app,worker")
-	l.pg.Provision(t, shopRoot+"/audit", "audit", "worker")
+	l.pg.Provision(t, "../../examples/audit", "audit", "worker")
 	l.broker = broker.Start(t)
 	l.catalog = freeAddr(t)
 	l.peer = l.start(t, "catalog", map[string]string{"CATALOG_ADDR": l.catalog, "CATALOG_CALLS": l.calls})
@@ -306,7 +306,7 @@ func (l *lab) startStandalone(t *testing.T) string {
 	t.Helper()
 	addr := freeAddr(t)
 	path := config(t, map[string]any{"Profile": "local", "ListenOn": addr, "TimeoutMillis": 1000, "MaxBytes": 4096, "MaxConcurrent": 32})
-	p := l.start(t, "standalone", nil, "-f", path)
+	p := l.start(t, "api", nil, "-f", path)
 	p.listening(t, addr)
 	return addr
 }
@@ -361,7 +361,7 @@ func requestAs(ctx context.Context, address, key, body, token string) reply {
 }
 
 func standalone(ctx context.Context, address string) reply {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+address+"/v1/double", strings.NewReader(`{"value":5}`))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+address+"/v1/shipping", strings.NewReader(`{"grams":1001}`))
 	if err != nil {
 		return reply{err: err}
 	}

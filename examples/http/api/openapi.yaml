@@ -1,0 +1,82 @@
+openapi: 3.0.3
+info:
+  title: Shipping quotes
+  version: 1.0.0
+paths:
+  /v1/shipping:
+    post:
+      operationId: quote
+      summary: Quote shipping for one parcel
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Parcel'
+      responses:
+        '200':
+          description: Price in US cents
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Price'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '405':
+          $ref: '#/components/responses/Problem'
+        '408':
+          $ref: '#/components/responses/Problem'
+        '413':
+          $ref: '#/components/responses/Problem'
+        '415':
+          $ref: '#/components/responses/Problem'
+        '500':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
+components:
+  responses:
+    Problem:
+      description: RFC 9457 problem details
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+  schemas:
+    Problem:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+        - code
+        - title
+      properties:
+        status:
+          type: integer
+          format: int32
+        code:
+          type: string
+        title:
+          type: string
+    Parcel:
+      type: object
+      additionalProperties: false
+      required:
+        - grams
+      properties:
+        grams:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 30000
+    Price:
+      type: object
+      additionalProperties: false
+      required:
+        - cents
+      properties:
+        cents:
+          type: integer
+          format: int32

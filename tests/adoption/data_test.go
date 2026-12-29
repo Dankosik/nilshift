@@ -308,7 +308,7 @@ func (l *lab) disconnect(t *testing.T, name string) {
 
 func (l *lab) upgradeMembership(t *testing.T) {
 	t.Helper()
-	const notes = "/examples/notes/"
+	const notes = "/tests/integration/notes/"
 	dir := l.checkout + notes
 	check(t, os.Remove(dir+"migrations/00002_edits.sql"))
 	check(t, os.Remove(dir+"migrations/00003_subtitle.sql"))
@@ -319,7 +319,7 @@ func (l *lab) upgradeMembership(t *testing.T) {
 	}
 	advance := func() {
 		t.Helper()
-		l.compile(t, l.checkout, l.scratch+"/migrate", "build", "./examples/notes/cmd/migrate")
+		l.compile(t, l.checkout, l.scratch+"/migrate", "build", "./tests/integration/notes/cmd/migrate")
 		l.migrate(t, "notes", "applied=1")
 		l.migrate(t, "notes", "applied=0")
 	}

@@ -34,7 +34,6 @@ import (
 	health "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/metadata"
 
-	"example.com/backend/examples/booking/rpc/gen/bookingv1"
 	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/mail/resend"
 	"example.com/backend/internal/platform/peer"
@@ -44,6 +43,7 @@ import (
 	"example.com/backend/tests/fixtures/mtls"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
+	"example.com/backend/tests/integration/booking/rpc/gen/bookingv1"
 )
 
 const bookingProductApp = "services/booking"
@@ -54,11 +54,8 @@ func TestBookingAdoption(t *testing.T) {
 	dir := t.TempDir()
 	bin := t.TempDir()
 
-	siteDeps := adoptiontest.Paths(strings.Fields(run(t, root, "go", "list", "-mod=readonly", "-deps", "./examples/booking/site")))
-	rejectPathOrSubtree(t, siteDeps, "example.com/backend/internal/platform/cursor")
-
 	copyBookingBase(t, root, dir)
-	bookingMove := pathRewrite{old: "example.com/backend/examples/booking", new: "example.org/acme/" + bookingProductApp}
+	bookingMove := pathRewrite{old: "example.com/backend/tests/integration/booking", new: "example.org/acme/" + bookingProductApp}
 	rewriteProduct(t, dir, bookingMove)
 	serviceDir := filepath.Join(dir, bookingProductApp)
 	regenerateOpenAPI(t, root, serviceDir)
@@ -189,7 +186,7 @@ func TestBookingAdoption(t *testing.T) {
 	regenerateProto(t, filepath.Join(serviceDir, "rpc"), "api/proto", "gen")
 	workerMain := filepath.Join(dir, bookingProductApp, "jobs", "cmd", "worker", "main.go")
 	write(t, workerMain, bytes.ReplaceAll(read(t, workerMain),
-		[]byte("examples/booking/jobs/cmd/worker/worker.yaml"),
+		[]byte("tests/integration/booking/jobs/cmd/worker/worker.yaml"),
 		[]byte(bookingProductApp+"/jobs/cmd/worker/worker.yaml")))
 	assertNoTemplateReferences(t, dir)
 	run(t, dir, "go", "get",
@@ -599,7 +596,7 @@ func copyBookingBase(t *testing.T, root, dir string) {
 		check(t, os.CopyFS(filepath.Join(dir, "internal", "platform", pkg), os.DirFS(filepath.Join(root, "internal", "platform", pkg))))
 	}
 	dst := filepath.Join(dir, bookingProductApp)
-	src := filepath.Join(root, "examples", "booking")
+	src := filepath.Join(root, "tests", "integration", "booking")
 	for _, file := range []string{"booking.go", "booking_unit_test.go"} {
 		write(t, filepath.Join(dst, file), read(t, filepath.Join(src, file)))
 	}
@@ -614,7 +611,7 @@ func copyBookingJobs(t *testing.T, root, dir string) {
 		check(t, os.CopyFS(filepath.Join(dir, "internal", "platform", pkg), os.DirFS(filepath.Join(root, "internal", "platform", pkg))))
 	}
 	for _, pkg := range []string{"jobs", "rpc"} {
-		check(t, os.CopyFS(filepath.Join(dir, bookingProductApp, pkg), os.DirFS(filepath.Join(root, "examples", "booking", pkg))))
+		check(t, os.CopyFS(filepath.Join(dir, bookingProductApp, pkg), os.DirFS(filepath.Join(root, "tests", "integration", "booking", pkg))))
 	}
 	write(t, filepath.Join(dir, bookingProductApp, "cmd", "rpc", "main.go"), read(t, "testdata/bookingrpc/main.go"))
 }

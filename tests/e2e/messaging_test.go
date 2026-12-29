@@ -307,7 +307,7 @@ func TestMessagingDraftDelivery(t *testing.T) {
 	check(t, err)
 	release := barrier(t, db, "audit_entry", true)
 	gate := l.pg.Gate(t, "audit_worker")
-	audit := l.start(t, "audit", nil, "-f", l.auditConfig(t, gate.Config, broker.Subscriber))
+	audit := l.start(t, "subscriber", nil, "-f", l.auditConfig(t, gate.Config, broker.Subscriber))
 	blocked(t, db, "audit_worker", true)
 	gate.Hold()
 	release()
@@ -326,7 +326,7 @@ func TestMessagingDraftDelivery(t *testing.T) {
 		t.Fatal("delivery ACK preceded committed outcome reaching Audit")
 	}
 	gate.Drop()
-	resumed := l.start(t, "audit", nil, "-f", l.auditConfig(t, l.pg.Config("audit_worker"), broker.Subscriber))
+	resumed := l.start(t, "subscriber", nil, "-f", l.auditConfig(t, l.pg.Config("audit_worker"), broker.Subscriber))
 	resumed.await(t, "inbox_redelivery")
 	acknowledged(t, sub, seq)
 	entry := original(t, stream, seq, job)
@@ -339,7 +339,7 @@ func TestMessagingDraftDelivery(t *testing.T) {
 	acknowledged(t, sub, ack.Sequence)
 	resumed.stop(t)
 	assertSQL(t, observer, singleEffect, job.EventID, auditName)
-	second := l.start(t, "audit", nil, "-f", l.auditConfig(t, l.pg.Config("audit_worker"), broker.Secondary))
+	second := l.start(t, "subscriber", nil, "-f", l.auditConfig(t, l.pg.Config("audit_worker"), broker.Secondary))
 	peer, err := l.connect(t, broker.Provisioner).JS.Consumer(t.Context(), "ORDERS", "SECOND_ORDER_DRAFTED")
 	check(t, err)
 	acknowledged(t, peer, ack.Sequence)
@@ -349,5 +349,5 @@ func TestMessagingDraftDelivery(t *testing.T) {
    FROM app.audit_entry WHERE event_id=$1`, job.EventID)
 	l.broker.Stop(t)
 	l.pg.Stop(t)
-	standalone(t.Context(), l.startStandalone(t)).expect(t, 200, `"result":10`)
+	standalone(t.Context(), l.startStandalone(t)).expect(t, 200, `"cents":600`)
 }

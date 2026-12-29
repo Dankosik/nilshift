@@ -51,14 +51,14 @@ var (
 		"internal/platform/mail/smtpworker",
 	}
 	servingCommands = []string{
-		"examples/notes/cmd/notes",
-		"examples/notes/cmd/display",
-		"examples/standalone/cmd/standalone",
-		"examples/invitations/events/cmd/mail-source",
-		"examples/rpc/calculations/cmd/calculations",
-		"examples/rpc/catalog/cmd/catalog",
-		"examples/rpc/quotes/cmd/quotes",
-		"examples/rpc/rates/cmd/rates",
+		"tests/integration/shipments/cmd/owner",
+		"tests/integration/notes/cmd/notes",
+		"tests/integration/notes/cmd/display",
+		"tests/integration/invitations/events/cmd/mail-source",
+		"tests/contract/rpc/calculations/cmd/calculations",
+		"tests/contract/rpc/catalog/cmd/catalog",
+		"tests/contract/rpc/quotes/cmd/quotes",
+		"tests/contract/rpc/rates/cmd/rates",
 	}
 	backgroundSuffixes = []string{"/cmd/worker", "/cmd/relay", "/cmd/subscriber", "/cmd/reconcile", "/cmd/prune", "-worker", "-jobs"}
 	suiteTags          = strings.Split(suiteTagList, ",")
@@ -111,7 +111,7 @@ func checkTarget(ctx context.Context, modulePrefix string, target []string) erro
 		label = strings.Join(target, " ")
 	}
 	cmd := exec.CommandContext(ctx, "go", "list", "-tags="+suiteTagList, "-deps", "-test",
-		"-json=ImportPath,ForTest,Imports,Deps", "./internal/...", "./examples/...")
+		"-json=ImportPath,ForTest,Imports,Deps", "./...")
 	cmd.Env = append(os.Environ(), target...)
 	cmd.Stderr = os.Stderr
 	out, err := cmd.Output()
@@ -140,7 +140,7 @@ func checkPackage(modulePrefix string, pkg listedPackage) error {
 		name = pkg.ForTest
 	}
 	from, ok := strings.CutPrefix(name, modulePrefix)
-	if !ok || strings.HasSuffix(from, ".test") {
+	if !ok || strings.HasSuffix(from, ".test") || strings.HasPrefix(from, "dev/") {
 		return nil
 	}
 	if err := checkExampleImports(modulePrefix, pkg.ImportPath, from, pkg.Imports); err != nil {
@@ -155,31 +155,49 @@ func checkPackage(modulePrefix string, pkg listedPackage) error {
 	return checkRuntimeDeps(modulePrefix, name, from, pkg.Deps)
 }
 
+func serviceRoot(pkg string) (string, bool) {
+	for _, root := range []string{"examples/", "tests/integration/"} {
+		if rel, ok := strings.CutPrefix(pkg, root); ok {
+			name, _, _ := strings.Cut(rel, "/")
+			return root + name, strings.Contains(rel+"/", "/integration/")
+		}
+	}
+	for _, root := range []string{"tests/contract/rpc", "tests/authentication/confirm"} {
+		if matchesPrefix(pkg, root) {
+			return root, strings.Contains(pkg+"/", "/integration/")
+		}
+	}
+	if matchesPrefix(pkg, "tests/messaging/integration", "tests/messaging/orders", "tests/messaging/projection") {
+		return "tests/messaging", strings.Contains(pkg+"/", "/integration/")
+	}
+	return "", false
+}
+
 func checkExampleImports(modulePrefix, importPath, from string, imports []string) error {
-	example, ok := strings.CutPrefix(from, "examples/")
-	if !ok || strings.Contains(example+"/", "/integration/") {
+	owner, integration := serviceRoot(from)
+	if owner == "" || integration {
 		return nil
 	}
-	owner, _, _ := strings.Cut(example, "/")
 	for _, imp := range imports {
 		imported, _, _ := strings.Cut(imp, " [")
 		to, ok := strings.CutPrefix(imported, modulePrefix)
 		if !ok {
 			continue
 		}
-		if strings.Contains(to+"/", "/integration/") {
+		other, targetIntegration := serviceRoot(to)
+		if targetIntegration {
 			return fmt.Errorf("%s imports %s: example packages outside integration cannot import integration packages", importPath, imp)
 		}
-		otherExample, ok := strings.CutPrefix(to, "examples/")
-		if !ok {
+		if other == "" || owner == other {
 			continue
 		}
-		other, _, _ := strings.Cut(otherExample, "/")
-		if owner != other &&
-			!strings.HasPrefix(to, "examples/rpc/gen/") &&
-			!strings.HasPrefix(to, "examples/payments/events/gen/") {
-			return fmt.Errorf("%s imports %s: example packages cannot import another example's implementation", importPath, imp)
+		if owner == "tests/messaging" && matchesPrefix(to, "examples/audit/drafted", "examples/audit/gen", "tests/contract/rpc/gen") {
+			continue
 		}
+		if owner == "tests/integration/inventory" && strings.HasPrefix(to, "tests/integration/payments/events/gen/") {
+			continue
+		}
+		return fmt.Errorf("%s imports %s: example packages cannot import another example's implementation", importPath, imp)
 	}
 	return nil
 }
@@ -189,7 +207,8 @@ func checkCommandDeps(modulePrefix, name, from string, deps []string) error {
 		return nil
 	}
 	serving := isServingCommand(from)
-	if !strings.Contains(from, "/integration/") && !strings.HasSuffix(from, "/cmd/migrate") &&
+	_, integration := serviceRoot(from)
+	if !integration && !strings.HasSuffix(from, "/cmd/migrate") &&
 		!serving && !isBackgroundCommand(from) {
 		return fmt.Errorf("unclassified command %s", name)
 	}
@@ -201,10 +220,11 @@ func checkCommandDeps(modulePrefix, name, from string, deps []string) error {
 			continue
 		}
 		depRel, local := strings.CutPrefix(dep, modulePrefix)
-		if from == "examples/notes/cmd/notes" && matchesPrefix(dep, "github.com/redis/go-redis/v9") {
+		if from == "tests/integration/notes/cmd/notes" && matchesPrefix(dep, "github.com/redis/go-redis/v9") {
 			return fmt.Errorf("%s links %s: protected notes cannot use public display storage", name, dep)
 		}
-		exampleWorker := strings.HasPrefix(depRel, "examples/") && strings.Contains(depRel+"/", "/worker/")
+		owner, _ := serviceRoot(depRel)
+		exampleWorker := owner != "" && strings.Contains(depRel+"/", "/worker/")
 		if matchesPrefix(dep, "github.com/nats-io/nats.go") || (local && (exampleWorker || matchesPrefix(depRel, forbiddenLocalServingDeps...))) {
 			return fmt.Errorf("%s links %s: serving commands cannot link background dependencies", name, dep)
 		}
@@ -213,7 +233,8 @@ func checkCommandDeps(modulePrefix, name, from string, deps []string) error {
 }
 
 func checkRuntimeDeps(modulePrefix, name, from string, deps []string) error {
-	testSupport := isPlatformTestHelper(from) || strings.HasPrefix(from, "tests/")
+	owner, integration := serviceRoot(from)
+	testSupport := isPlatformTestHelper(from) || strings.HasPrefix(from, "tests/") && (owner == "" || integration)
 	brick := isBrick(from) && !testSupport
 	for _, dep := range deps {
 		if brick {
@@ -251,11 +272,11 @@ func checkOptionalDeps(modulePrefix, name, from, dep string) error {
 		if matchesPrefix(dep, "github.com/redis/go-redis", "github.com/jackc/pgx") {
 			return fmt.Errorf("%s links %s: shared reads cannot require storage drivers", name, dep)
 		}
-	case "examples/standalone/cmd/standalone":
+	case "examples/http/cmd/api":
 		if matchesPrefix(dep, "github.com/jackc/pgx", "google.golang.org/grpc", "go.opentelemetry.io/otel/exporters/otlp", sdk+"/metric") {
 			return fmt.Errorf("%s links %s: standalone must stay HTTP-only", name, dep)
 		}
-	case "examples/messaging/audit/cmd/audit":
+	case "examples/audit/cmd/subscriber":
 		if matchesPrefix(dep, "github.com/riverqueue") {
 			return fmt.Errorf("%s links %s: plain subscribers cannot require a job queue", name, dep)
 		}
@@ -296,9 +317,6 @@ func isServingCommand(from string) bool {
 }
 
 func isBackgroundCommand(from string) bool {
-	if from == "examples/messaging/audit/cmd/audit" {
-		return true
-	}
 	return slices.ContainsFunc(backgroundSuffixes, func(suffix string) bool {
 		return strings.HasSuffix(from, suffix)
 	})

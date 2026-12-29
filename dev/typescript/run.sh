@@ -14,7 +14,7 @@ fi
 
 cp dev/typescript/*.ts "$stage/"
 for service in invitations invitations/jobs payments tickets booking booking/internal/ownerapi attachments notes; do
-  spec="examples/$service/api/openapi.yaml"
+  spec="tests/integration/$service/api/openapi.yaml"
   types="$stage/${service//\//-}.d.ts"
   "$generate" "$spec" -o "$types"
   "$generate" "$spec" -o "$types" --check
@@ -25,5 +25,5 @@ node --test --test-timeout=30000 "$stage/edit.test.ts"
 export TYPESCRIPT_DIR="$stage"
 for service in invitations payments tickets booking notes; do
   go run ./dev/checknoskip -- go test -race -count=1 -tags=integration,typescript \
-    -run '^TestTypeScriptClient$' -timeout=3m "./examples/$service/integration"
+    -run '^TestTypeScriptClient$' -timeout=3m "./tests/integration/$service/integration"
 done

@@ -33,7 +33,7 @@ func TestInventoryAdoption(t *testing.T) {
 		check(t, os.CopyFS(filepath.Join(dir, "internal", "platform", pkg), os.DirFS(filepath.Join(root, "internal", "platform", pkg))))
 	}
 	dst := filepath.Join(dir, inventoryProductApp)
-	src := filepath.Join(root, "examples", "inventory")
+	src := filepath.Join(root, "tests", "integration", "inventory")
 	for _, file := range []string{"migrations.go", "verify.sql"} {
 		write(t, filepath.Join(dst, file), read(t, filepath.Join(src, file)))
 	}
@@ -41,7 +41,7 @@ func TestInventoryAdoption(t *testing.T) {
 		check(t, os.CopyFS(filepath.Join(dst, sub), os.DirFS(filepath.Join(src, sub))))
 	}
 	rewriteProduct(t, dir, pathRewrite{
-		old: "example.com/backend/examples/inventory",
+		old: "example.com/backend/tests/integration/inventory",
 		new: "example.org/acme/" + inventoryProductApp,
 	})
 
@@ -52,12 +52,10 @@ func TestInventoryAdoption(t *testing.T) {
 	adoptiontest.RunGoTest(t, dir, []string{"-mod=readonly", "-race", "-count=1", "./..."},
 		adoptiontest.RequiredTest{Package: "example.org/acme/" + inventoryProductApp + "/internal/stock", Test: "TestValidReasonRejectsTimeoutAndWrongOutcome"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/" + inventoryProductApp + "/internal/stock", Test: "TestStoreFailsClosedOnZeroValueAndInvalidInputs"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/" + inventoryProductApp + "/internal/handler", Test: "TestHandlersRejectUnauthorizedAndBadKeysBeforeBodyRead"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/" + inventoryProductApp + "/internal/handler", Test: "TestHandlersValidateStrictInputAndRejectTimeoutRelease"},
 	)
 
 	runtimeDeps := adoptiontest.Paths(strings.Fields(run(t, dir, "go", "list", "-mod=readonly", "-deps",
-		"./"+inventoryProductApp+"/internal/stock", "./"+inventoryProductApp+"/internal/handler")))
+		"./"+inventoryProductApp+"/internal/stock")))
 	runtimeDeps.Reject(t,
 		"github.com/pressly/goose/v3", "github.com/pressly/goose/v3/",
 		"github.com/riverqueue/",

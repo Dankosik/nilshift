@@ -1,12 +1,11 @@
 version: v2
 modules:
-  - path: examples/rpc/api/proto
-  - path: examples/messaging/api/events
-  - path: examples/invitations/events/api/events
-  - path: examples/invitations/rpc/api/proto
-  - path: examples/booking/rpc/api/proto
-  - path: examples/tickets/rpc/api/proto
-  - path: examples/payments/events/api/events
+  - path: tests/contract/rpc/api/proto
+  - path: examples/audit/api/events
+  - path: tests/integration/invitations/events/api/events
+  - path: tests/integration/invitations/rpc/api/proto
+  - path: tests/integration/booking/rpc/api/proto
+  - path: tests/integration/payments/events/api/events
   - path: tests/integration/loyalty/api
   - path: tests/integration/shipments/api/proto
   - path: internal/platform/event/api

@@ -28,10 +28,10 @@ func TestIndependentCapabilities(t *testing.T) {
 		{"internal/platform/sharedread", "github.com/redis/go-redis/v9", false},
 		{"internal/platform/sharedread", "github.com/jackc/pgx/v5/pgxpool", false},
 		{"internal/platform/valkeyview", "github.com/redis/go-redis/v9", true},
-		{"examples/standalone/cmd/standalone", "google.golang.org/grpc", false},
-		{"examples/standalone/cmd/standalone", "go.opentelemetry.io/otel/sdk/trace", true},
-		{"examples/standalone/cmd/standalone", "go.opentelemetry.io/otel/exporters/otlp/otlptrace", false},
-		{"examples/messaging/audit/cmd/audit", "github.com/riverqueue/river", false},
+		{"examples/http/cmd/api", "google.golang.org/grpc", false},
+		{"examples/http/cmd/api", "go.opentelemetry.io/otel/sdk/trace", true},
+		{"examples/http/cmd/api", "go.opentelemetry.io/otel/exporters/otlp/otlptrace", false},
+		{"examples/audit/cmd/subscriber", "github.com/riverqueue/river", false},
 	} {
 		err := checkPackage(testModulePrefix, listedPackage{ImportPath: testModulePrefix + tc.from, Deps: []string{tc.dep}})
 		if (err == nil) != tc.allowed {
@@ -248,15 +248,15 @@ func TestCheckPackageEnforcesPlatformTestHelperBoundary(t *testing.T) {
 			name: "example_cannot_cross_import_other_example",
 			pkg: listedPackage{
 				ImportPath: testModulePrefix + "examples/notes/internal/svc",
-				Imports:    []string{testModulePrefix + "examples/invitations"},
+				Imports:    []string{testModulePrefix + "tests/integration/invitations"},
 			},
-			wantErr: "examples/invitations",
+			wantErr: "tests/integration/invitations",
 		},
 		{
 			name: "example_may_import_shared_proto_gen",
 			pkg: listedPackage{
-				ImportPath: testModulePrefix + "examples/inventory/events/subscriber",
-				Imports:    []string{testModulePrefix + "examples/payments/events/gen/events/payments/v1"},
+				ImportPath: testModulePrefix + "tests/integration/inventory/events/subscriber",
+				Imports:    []string{testModulePrefix + "tests/integration/payments/events/gen/events/payments/v1"},
 			},
 		},
 		{
@@ -284,8 +284,8 @@ func TestCheckPackageEnforcesPlatformTestHelperBoundary(t *testing.T) {
 }
 
 func TestCheckCommandAndServingDepsPrefixBoundaries(t *testing.T) {
-	const serving = "examples/standalone/cmd/standalone"
-	const worker = "examples/payments/cmd/worker"
+	const serving = "examples/http/cmd/api"
+	const worker = "tests/integration/payments/cmd/worker"
 
 	for _, tc := range []struct {
 		name    string
@@ -296,21 +296,21 @@ func TestCheckCommandAndServingDepsPrefixBoundaries(t *testing.T) {
 		{"worker_exact_goose_rejected", worker, "github.com/pressly/goose", true},
 		{"worker_subpath_goose_rejected", worker, "github.com/pressly/goose/v3", true},
 		{"worker_goose_prefix_non_collision_allowed", worker, "github.com/pressly/goose-extra", false},
-		{"prune_goose_rejected", "examples/payments/cmd/prune", "github.com/pressly/goose/v3", true},
-		{"prune_jobs_allowed", "examples/payments/cmd/prune", testModulePrefix + "internal/platform/jobs", false},
+		{"prune_goose_rejected", "tests/integration/payments/cmd/prune", "github.com/pressly/goose/v3", true},
+		{"prune_jobs_allowed", "tests/integration/payments/cmd/prune", testModulePrefix + "internal/platform/jobs", false},
 		{"serving_exact_goose_rejected", serving, "github.com/pressly/goose", true},
 		{"serving_subpath_goose_rejected", serving, "github.com/pressly/goose/v3", true},
 		{"serving_goose_prefix_non_collision_allowed", serving, "github.com/pressly/goose-extra", false},
 		{"serving_exact_nats_rejected", serving, "github.com/nats-io/nats.go", true},
 		{"serving_subpath_nats_rejected", serving, "github.com/nats-io/nats.go/jetstream", true},
 		{"serving_nats_prefix_non_collision_allowed", serving, "github.com/nats-io/nats.go2", false},
-		{"serving_payments_worker_prefix_non_collision_allowed", serving, testModulePrefix + "examples/payments/worker_extra", false},
-		{"serving_exact_payments_worker_rejected", serving, testModulePrefix + "examples/payments/worker", true},
-		{"tickets_api_worker_rejected", "examples/tickets/cmd/api", testModulePrefix + "examples/tickets/worker", true},
+		{"serving_payments_worker_prefix_non_collision_allowed", serving, testModulePrefix + "tests/integration/payments/worker_extra", false},
+		{"serving_exact_payments_worker_rejected", serving, testModulePrefix + "tests/integration/payments/worker", true},
+		{"ticket_server_rejects_background_dependencies", "tests/integration/tickets/cmd/api", testModulePrefix + "tests/integration/tickets/worker", true},
 		{"serving_exact_resendworker_rejected", serving, testModulePrefix + "internal/platform/mail/resendworker", true},
 		{"serving_exact_smtpworker_rejected", serving, testModulePrefix + "internal/platform/mail/smtpworker", true},
-		{"protected_notes_excludes_display_store", "examples/notes/cmd/notes", "github.com/redis/go-redis/v9", true},
-		{"immutable_notes_can_cache", "examples/notes/cmd/display", "github.com/redis/go-redis/v9", false},
+		{"protected_notes_excludes_display_store", "tests/integration/notes/cmd/notes", "github.com/redis/go-redis/v9", true},
+		{"immutable_notes_can_cache", "tests/integration/notes/cmd/display", "github.com/redis/go-redis/v9", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := checkCommandDeps(testModulePrefix, testModulePrefix+tc.from, tc.from, []string{tc.dep})

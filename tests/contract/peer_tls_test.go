@@ -28,11 +28,11 @@ import (
 	grpcpeer "google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 
-	"example.com/backend/examples/rpc/gen/ratesv1"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
+	"example.com/backend/tests/contract/rpc/gen/ratesv1"
 	"example.com/backend/tests/fixtures/mtls"
 	"example.com/backend/tests/fixtures/probe"
 )

@@ -25,7 +25,7 @@ import (
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
-const fixture = "../../../examples/messaging"
+const fixture = "../../../tests/messaging"
 
 func check(t *testing.T, err error) {
 	t.Helper()
@@ -130,7 +130,7 @@ func TestWorkerRoles(t *testing.T) {
 	sql(t, owner, "REVOKE TEMP ON DATABASE orders FROM orders_migrator")
 	migration(t, c.Migration(t, fixture+"/orders", "orders"), "migration_failed stage=goose version=1 sqlstate=42704")
 	assert(t, owner, "SELECT to_regclass('app.order_draft') IS NULL")
-	c.Provision(t, fixture+"/audit", "audit", "worker")
+	c.Provision(t, "../../../examples/audit", "audit", "worker")
 	auditAdmin := connect(t, c.AdminDSN("audit"))
 	sql(t, auditAdmin, "GRANT pg_monitor TO audit_worker")
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -157,7 +157,7 @@ func TestWorkerRoles(t *testing.T) {
 		t.Fatalf("worker with migrations usage returned %v, want ErrTarget", err)
 	}
 	sql(t, auditAdmin, "REVOKE USAGE ON SCHEMA migrations FROM audit_worker")
-	migration(t, c.Migration(t, fixture+"/audit", "audit"), "applied=0")
+	migration(t, c.Migration(t, "../../../examples/audit", "audit"), "applied=0")
 	audit := connect(t, c.DSN("audit_worker"))
 	assert(t, audit, "SELECT session_user='audit_worker' AND to_regrole('audit_app') IS NULL")
 	for _, statement := range []string{"CREATE TABLE app.extra(v int)", "CREATE TEMP TABLE extra(v int)", "SELECT * FROM migrations.applied_checksums"} {

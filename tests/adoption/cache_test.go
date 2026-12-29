@@ -130,7 +130,7 @@ Telemetry:
 	beforeA, beforeB := instance(t, a), instance(t, b)
 	t.Run("display", func(t *testing.T) {
 		bin := l.scratch + "/display"
-		l.compile(t, l.checkout, bin, "build", "./examples/notes/cmd/display")
+		l.compile(t, l.checkout, bin, "build", "./tests/integration/notes/cmd/display")
 		cfg := readNotesConfig(t, l.configPath)
 		cfg.ListenOn = "127.0.0.1:8086"
 		cfg.Postgres = nil
@@ -284,10 +284,10 @@ func TestCacheAdoption(t *testing.T) {
 	}
 	for _, sub := range [][]string{{"cmd", "display"}, {"internal", "display"}, {"internal", "title"}} {
 		dst := append([]string{dir, "services", "notes"}, sub...)
-		src := append([]string{root, "examples", "notes"}, sub...)
+		src := append([]string{root, "tests", "integration", "notes"}, sub...)
 		check(t, os.CopyFS(filepath.Join(dst...), os.DirFS(filepath.Join(src...))))
 	}
-	rewriteProduct(t, dir, pathRewrite{old: "example.com/backend/examples/notes", new: "example.org/acme/services/notes"})
+	rewriteProduct(t, dir, pathRewrite{old: "example.com/backend/tests/integration/notes", new: "example.org/acme/services/notes"})
 
 	run(t, dir, "go", "mod", "tidy")
 	adoptiontest.Product(t, dir)

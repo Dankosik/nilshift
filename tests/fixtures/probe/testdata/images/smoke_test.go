@@ -113,15 +113,15 @@ func checkResult(t *testing.T, r probe.HTTPResult, status int, want string) {
 }
 
 func TestSmoke(t *testing.T) {
-	const path = "/v1/double"
+	const path = "/v1/shipping"
 	runSmokeHTTP(t, []smokePost{
-		{path: path, body: `{"value":5}`, status: 200, want: `{"result":10}`},
-		{path: path, body: `{"value":0}`, status: 200, want: `{"result":0}`},
-		{path: path, body: `{"value":-7}`, status: 200, want: `{"result":-14}`},
-		{path: path, body: `{"value":2,"value":3}`, status: 400, want: "invalid_request"},
-		{path: path, body: `{"value":2,"extra":"` + probe.Marker + `"}`, status: 400, want: "invalid_request"},
-		{path: path, body: `{"value":2}` + strings.Repeat(" ", 4096), status: 413, want: "too_large"},
-		{path: path, body: `{"value":2}`, media: "text/plain", status: 415, want: "unsupported_media_type"},
+		{path: path, body: `{"grams":1001}`, status: 200, want: `{"cents":600}`},
+		{path: path, body: `{"grams":1000}`, status: 200, want: `{"cents":500}`},
+		{path: path, body: `{"grams":0}`, status: 400, want: "invalid_request"},
+		{path: path, body: `{"grams":2,"grams":3}`, status: 400, want: "invalid_request"},
+		{path: path, body: `{"grams":2,"extra":"` + probe.Marker + `"}`, status: 400, want: "invalid_request"},
+		{path: path, body: `{"grams":2}` + strings.Repeat(" ", 4096), status: 413, want: "too_large"},
+		{path: path, body: `{"grams":2}`, media: "text/plain", status: 415, want: "unsupported_media_type"},
 	}, nil)
 }
 

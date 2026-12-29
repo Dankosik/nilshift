@@ -25,11 +25,11 @@ Keep [one shared copy of the platform](docs/decisions/003-distribution.md) under
 
 Start with `internal/platform` assembly for standard workflows, startup, readiness and shutdown. Use components directly for custom endpoints. Both expose Go handlers, contexts, transactions and clients.
 
-`examples` and `tests` verify integration. `build` and `deploy` cover containers, provisioning, diagnostics and observability.
+[Run three examples](examples/README.md) to quote shipping, retry an invitation after a lost reply and handle redelivery in a separate audit service. `tests` covers cross-service contracts, failure recovery and adoption. `build` and `deploy` cover containers, provisioning, diagnostics and observability.
 
 ## Verify the checkout
 
-Install the toolchain, then run `just tools` for generators. Run `just check` without Docker or `just test-integration` with disposable Docker dependencies. With mise shims, prefix integration commands with `mise exec --` to preserve pinned tools outside the checkout, e.g. `mise exec -- just test-integration-shard examples-other`.
+Install the toolchain, then run `just tools` for generators. Run `just check` without Docker or `just test-integration` with disposable Docker dependencies. With mise shims, prefix integration commands with `mise exec --` to preserve pinned tools outside the checkout, e.g. `mise exec -- just test-integration-shard integration-other`.
 
 ## Further reading
 

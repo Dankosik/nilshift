@@ -70,7 +70,7 @@ func TestRepositoryMigrationSourcesContract(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, base := range []string{"examples", "tests/fixtures", "internal/platform"} {
+	for _, base := range []string{"examples", "tests", "internal/platform"} {
 		var previous string
 		err := filepath.WalkDir(filepath.Join(root, base), func(path string, d fs.DirEntry, err error) error {
 			if err != nil {

@@ -19,12 +19,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 
-	"example.com/backend/examples/messaging/audit/integration"
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/pgtest"
+	"example.com/backend/tests/messaging/audit"
 )
 
 func requireSubscriber(t *testing.T, err error) {
@@ -59,7 +59,7 @@ func TestInboxCommitSignals(t *testing.T) {
 	)
 
 	owner := pgtest.Start(t)
-	owner.Provision(t, "../../examples/messaging/audit", "audit", "worker")
+	owner.Provision(t, "../../examples/audit", "audit", "worker")
 	pool, err := pgxpool.New(t.Context(), owner.DSN("audit_worker"))
 	requireSubscriber(t, err)
 	t.Cleanup(pool.Close)

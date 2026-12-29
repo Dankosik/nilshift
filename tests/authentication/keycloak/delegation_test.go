@@ -32,9 +32,6 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
-	bookingrpc "example.com/backend/examples/booking/rpc"
-	"example.com/backend/examples/booking/rpc/gen/bookingv1"
-	bookingportal "example.com/backend/examples/booking/rpc/portal"
 	"example.com/backend/internal/platform/bearerhttp"
 	"example.com/backend/internal/platform/delegation"
 	delegatedportal "example.com/backend/internal/platform/delegation/portal"
@@ -46,6 +43,9 @@ import (
 	"example.com/backend/tests/fixtures/mtls"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
+	bookingrpc "example.com/backend/tests/integration/booking/rpc"
+	"example.com/backend/tests/integration/booking/rpc/gen/bookingv1"
+	bookingportal "example.com/backend/tests/integration/booking/rpc/portal"
 )
 
 func kcFreeAddr(t *testing.T) string {
@@ -508,7 +508,7 @@ func TestKeycloakDelegation(t *testing.T) {
 	}
 	ctx := t.Context()
 	pool := pgtest.Pool(t, dsn)
-	pgtest.Apply(t, pool, "examples/booking/schema/migrations/00001_booking.sql")
+	pgtest.Apply(t, pool, "tests/integration/booking/schema/migrations/00001_booking.sql")
 	schema := pool.Config().ConnConfig.RuntimeParams["search_path"]
 
 	k := start(t, http.NotFoundHandler())

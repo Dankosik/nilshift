@@ -41,15 +41,15 @@ func TestInventoryPaymentsSagaAdoption(t *testing.T) {
 	for _, rel := range platformDirs {
 		adoptiontest.CopyTreeSkipTests(t, filepath.Join(root, "internal", "platform", rel), filepath.Join(dir, "internal", "platform", rel), nil)
 	}
-	adoptiontest.CopyTreeSkip(t, filepath.Join(root, "examples", "inventory"), filepath.Join(dir, "services", "inventory"), map[string]bool{
+	adoptiontest.CopyTreeSkip(t, filepath.Join(root, "tests", "integration", "inventory"), filepath.Join(dir, "services", "inventory"), map[string]bool{
 		"integration": true,
 	})
-	adoptiontest.CopyTreeSkip(t, filepath.Join(root, "examples", "payments"), filepath.Join(dir, "services", "payments"), map[string]bool{
+	adoptiontest.CopyTreeSkip(t, filepath.Join(root, "tests", "integration", "payments"), filepath.Join(dir, "services", "payments"), map[string]bool{
 		"integration": true,
 	})
 	rewriteProduct(t, dir,
-		pathRewrite{old: "example.com/backend/examples/inventory", new: "example.org/acme/services/inventory"},
-		pathRewrite{old: "example.com/backend/examples/payments", new: "example.org/acme/services/payments"},
+		pathRewrite{old: "example.com/backend/tests/integration/inventory", new: "example.org/acme/services/inventory"},
+		pathRewrite{old: "example.com/backend/tests/integration/payments", new: "example.org/acme/services/payments"},
 	)
 
 	paymentDir := filepath.Join(dir, "services", "payments")

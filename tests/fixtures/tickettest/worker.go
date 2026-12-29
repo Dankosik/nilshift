@@ -22,7 +22,7 @@ func StartWorker(t *testing.T, cfg postgres.Config) *probe.Process {
 	t.Helper()
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "tickets-worker")
-	if output, err := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "example.com/backend/examples/tickets/cmd/worker").CombinedOutput(); err != nil {
+	if output, err := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "example.com/backend/tests/integration/tickets/cmd/worker").CombinedOutput(); err != nil {
 		t.Fatalf("build tickets worker: %v: %s", err, output)
 	}
 	data, err := yaml.Marshal(jobs.Config{Postgres: cfg})

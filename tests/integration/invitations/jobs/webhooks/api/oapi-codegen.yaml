@@ -1,0 +1,15 @@
+package: api
+output: ../internal/api/api.gen.go
+generate:
+  std-http-server: true
+  models: true
+  embedded-spec: false
+output-options:
+  user-templates:
+    server-handler.tmpl: |
+      {{- range .}}
+      const {{.HandlerName}}Pattern = {{printf "%s %s" .Method (.Path | swaggerUriToStdHttpUri) | toGoString}}
+      {{- end}}
+  name-normalizer: ToCamelCaseWithInitialisms
+import-mapping:
+  ../../../api/openapi.yaml: example.com/backend/tests/integration/invitations/internal/api

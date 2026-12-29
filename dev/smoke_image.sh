@@ -47,7 +47,7 @@ run_probe() {
 
 embedded_files() {
   GOWORK=off GOENV=off GOFLAGS="" GOOS=linux CGO_ENABLED=0 \
-    go list -mod=readonly -f '{{if .EmbedFiles}}{{.ImportPath}} {{.EmbedFiles}}{{end}}' ./...
+    go list -mod=readonly -f '{{if .EmbedFiles}}{{.ImportPath}} {{.EmbedFiles}}{{end}}' ./internal/... ./examples/...
 }
 
 docker build --network=none --output "type=local,dest=$scratch/context" -f - . <<'EOF'
@@ -77,7 +77,7 @@ GOWORK=off GOENV=off GOFLAGS="" GOTOOLCHAIN=local GOOS=linux GOARCH="$arch" CGO_
   go test -c -o "$scratch/probe" ./tests/fixtures/probe/testdata/images
 
 app=$(docker run -d "${options[@]}" --network none \
-  --mount "type=bind,src=$PWD/examples/standalone/etc/standalone.yaml,dst=/config/service.yaml,readonly" \
+  --mount "type=bind,src=$PWD/examples/http/cmd/api/local.yaml,dst=/config/service.yaml,readonly" \
   "$standalone_image" -f /config/service.yaml)
 containers+=("$app")
 run_probe TestSmoke "$standalone_image" "$app" \
@@ -91,18 +91,18 @@ docker build --iidfile "$scratch/migrate.id" -f build/Dockerfile \
 migrate_image=$(<"$scratch/migrate.id")
 check_image "$migrate_image"
 plan=$(docker run --rm "${options[@]}" --network none "$migrate_image" --plan)
-[[ "$plan" == '{"owner":"invitations","roles":["app"],"files":["00001_invitation.sql","00002_authorization.sql"],"checks":["runtime_roles","Base.VerifySQL","receipts"]}' ]]
+[[ "$plan" == '{"owner":"invitations","roles":["app","worker"],"river":true,"files":["00001_invitations.sql","00002_river.sql"],"checks":["runtime_roles","Base.VerifySQL","river.app_producer","mail.app_producer","mail.schema","receipts"]}' ]]
 migrate_rc=0
 migrate_err=$(docker run --rm "${options[@]}" --network none "$migrate_image" 2>&1) || migrate_rc=$?
 [[ "$migrate_rc" -eq 1 && "$migrate_err" == postgres_config ]]
 
 docker build --iidfile "$scratch/rates.id" -f build/Dockerfile \
-  --build-arg TARGET=./examples/rpc/rates/cmd/rates .
+  --build-arg TARGET=./tests/contract/rpc/rates/cmd/rates .
 rates_image=$(<"$scratch/rates.id")
 check_image "$rates_image"
 
 docker build --iidfile "$scratch/quotes.id" -f build/Dockerfile \
-  --build-arg TARGET=./examples/rpc/quotes/cmd/quotes .
+  --build-arg TARGET=./tests/contract/rpc/quotes/cmd/quotes .
 quotes_image=$(<"$scratch/quotes.id")
 check_image "$quotes_image"
 
@@ -113,14 +113,14 @@ probe_quotes() {
 }
 
 quotes=$(docker run -d "${options[@]}" --network none \
-  --mount "type=bind,src=$PWD/examples/rpc/quotes/etc/quotes.yaml,dst=/config/quotes.yaml,readonly" \
+  --mount "type=bind,src=$PWD/tests/contract/rpc/quotes/etc/quotes.yaml,dst=/config/quotes.yaml,readonly" \
   "$quotes_image" -f /config/quotes.yaml)
 containers+=("$quotes")
 
 probe_quotes outage
 
 rates=$(docker run -d "${options[@]}" --network "container:$quotes" \
-  --mount "type=bind,src=$PWD/examples/rpc/rates/etc/rates.yaml,dst=/config/rates.yaml,readonly" \
+  --mount "type=bind,src=$PWD/tests/contract/rpc/rates/etc/rates.yaml,dst=/config/rates.yaml,readonly" \
   "$rates_image" -f /config/rates.yaml)
 containers+=("$rates")
 

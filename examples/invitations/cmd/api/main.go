@@ -1,10 +1,16 @@
 package main
 
 import (
-	"example.com/backend/examples/invitations/internal/app"
-	"example.com/backend/examples/invitations/internal/svc"
+	"time"
+
+	"example.com/backend/examples/invitations"
+	"example.com/backend/internal/platform/bearerapi"
+	"example.com/backend/internal/platform/postgres"
 )
 
 func main() {
-	app.Main(svc.NoDelivery)
+	bearerapi.Main(bearerapi.Options{
+		Owner: "invitations", ServiceName: "invitations", StartupTimeout: 3 * time.Second,
+		Writes: []postgres.WriteBudget{postgres.DefaultWriteBudget()},
+	}, invitations.Mount)
 }

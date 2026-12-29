@@ -44,8 +44,8 @@ var indexedShardSpecs = []indexedShardSpec{
 		},
 	},
 	{
-		prefix:   "examples-invitations-",
-		pkg:      "examples/invitations/integration",
+		prefix:   "integration-invitations-",
+		pkg:      "tests/integration/invitations/integration",
 		parallel: 2,
 		weights: map[string]int{
 			"TestEventMailQuarantineRedrive":                 3,
@@ -168,42 +168,45 @@ func packageShardSpec(shard string) (pred func(string) bool, flags []string, ok 
 	hasPrefix := func(p, prefix string) bool {
 		return p == prefix || strings.HasPrefix(p, prefix+"/")
 	}
-	isMessaging := func(p string) bool { return hasPrefix(p, "examples/messaging") }
-	isMessagingAudit := func(p string) bool { return hasPrefix(p, "examples/messaging/audit") }
+	isMessaging := func(p string) bool { return hasPrefix(p, "tests/messaging") && p != "tests/messaging/database" }
+	isMessagingAudit := func(p string) bool { return hasPrefix(p, "tests/messaging/audit") }
 	isMessagingCore := func(p string) bool {
-		return p == "examples/messaging/integration" || hasPrefix(p, "examples/messaging/projection")
+		return p == "tests/messaging/integration" || hasPrefix(p, "tests/messaging/projection")
 	}
-	isInvitations := func(p string) bool { return hasPrefix(p, "examples/invitations") }
+	isInvitations := func(p string) bool { return hasPrefix(p, "tests/integration/invitations") }
 	isPayments := func(p string) bool {
-		return hasPrefix(p, "examples/payments") || hasPrefix(p, "examples/browser-confirm")
+		return hasPrefix(p, "tests/integration/payments") || hasPrefix(p, "tests/authentication/confirm")
+	}
+	isServices := func(p string) bool {
+		rel, service := strings.CutPrefix(p, "tests/integration/")
+		return hasPrefix(p, "examples") || hasPrefix(p, "tests/contract/rpc") ||
+			service && strings.Contains(rel+"/", "/integration/") && !isInvitations(p) && !isPayments(p)
 	}
 	isE2EOrResilience := func(p string) bool {
 		return hasPrefix(p, "tests/e2e") || hasPrefix(p, "tests/resilience")
 	}
 
 	switch shard {
-	case "examples-messaging":
+	case "integration-messaging":
 		return isMessaging, []string{"-parallel=2"}, true
-	case "examples-messaging-audit":
+	case "integration-messaging-audit":
 		return isMessagingAudit, []string{"-parallel=2"}, true
-	case "examples-messaging-core":
+	case "integration-messaging-core":
 		return isMessagingCore, []string{"-parallel=2"}, true
-	case "examples-messaging-orders":
+	case "integration-messaging-orders":
 		return func(p string) bool { return isMessaging(p) && !isMessagingAudit(p) && !isMessagingCore(p) },
 			[]string{"-parallel=2"}, true
-	case "examples-invitations":
+	case "integration-invitations":
 		return isInvitations, []string{"-parallel=2"}, true
-	case "examples-payments":
+	case "integration-payments":
 		return isPayments, []string{"-parallel=2"}, true
-	case "examples-other":
-		return func(p string) bool {
-			return strings.HasPrefix(p, "examples/") && !isMessaging(p) && !isInvitations(p) && !isPayments(p)
-		}, []string{"-p=1", "-parallel=1"}, true
+	case "integration-other":
+		return isServices, []string{"-p=1", "-parallel=1"}, true
 	case "tests-e2e-and-resilience":
 		return isE2EOrResilience, []string{"-parallel=2"}, true
 	case "tests-and-platform":
 		return func(p string) bool {
-			return p != "tests/adoption" && !strings.HasPrefix(p, "examples/") && !isE2EOrResilience(p)
+			return p != "tests/adoption" && !isServices(p) && !isMessaging(p) && !isInvitations(p) && !isPayments(p) && !isE2EOrResilience(p)
 		}, []string{"-parallel=2"}, true
 	default:
 		return nil, nil, false
@@ -228,8 +231,11 @@ func requiredPackagesForArgs(args []string, module string, base map[string]liste
 			}
 		}
 		req["tests/contract"] = struct{}{}
-		req["examples/invitations/internal/svc"] = struct{}{}
+		req["examples/http/cmd/api"] = struct{}{}
+		req["tests/integration/invitations/internal/svc"] = struct{}{}
 		if hasBuildTag(args, "integration") {
+			req["examples/invitations/integration"] = struct{}{}
+			req["examples/audit/integration"] = struct{}{}
 			req["tests/adoption"] = struct{}{}
 			req["tests/authentication"] = struct{}{}
 			req["tests/e2e"] = struct{}{}

@@ -1,0 +1,25 @@
+package subscriber
+
+import (
+	"example.com/backend/internal/platform/inbox/runner"
+	"example.com/backend/internal/platform/inboxmail"
+	"example.com/backend/internal/platform/mail/enqueue"
+	"example.com/backend/tests/integration/invitations/events/contract"
+	"example.com/backend/tests/integration/invitations/jobs/intent"
+	"example.com/backend/tests/integration/invitations/notice"
+)
+
+const (
+	LogicalConsumer = "mail.invitation_created"
+	DefaultDurable  = "MAIL_INVITATION_CREATED"
+)
+
+func New() (inboxmail.Delivery, error) {
+	return inboxmail.New(LogicalConsumer, contract.DecodeCreated, func(inv contract.InvitationCreated) mailenqueue.Spec {
+		return intent.DeliverySpec(notice.Initial(inv.InvitationID), inv.OccurredAt)
+	})
+}
+
+func Runner() runner.Subscriber {
+	return inboxmail.Subscriber("mail", "mail-subscriber", contract.Stream, string(contract.Created), New)
+}

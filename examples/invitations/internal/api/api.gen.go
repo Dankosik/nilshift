@@ -9,8 +9,6 @@ import (
 	"fmt"
 	"net/http"
 
-	"uuid"
-
 	"github.com/oapi-codegen/runtime"
 )
 
@@ -79,18 +77,13 @@ func (e KnownProblemCode) Valid() bool {
 
 // CreateInvitationRequest defines model for CreateInvitationRequest.
 type CreateInvitationRequest struct {
+	// Email A mailbox at example.test.
 	Email *string `json:"email"`
 }
 
 // Created defines model for Created.
 type Created struct {
 	ID string `json:"id"`
-}
-
-// Invitation defines model for Invitation.
-type Invitation struct {
-	Email string `json:"email"`
-	ID    string `json:"id"`
 }
 
 // KnownProblemCode defines model for KnownProblemCode.
@@ -140,9 +133,6 @@ type ServerInterface interface {
 	// CreateInvitation Create a team invitation idempotently
 	// (POST /v1/invitations)
 	CreateInvitation(w http.ResponseWriter, r *http.Request, params CreateInvitationParams)
-	// GetInvitation Read an invitation by identifier
-	// (GET /v1/invitations/{id})
-	GetInvitation(w http.ResponseWriter, r *http.Request, id uuid.UUID)
 }
 
 // ServerInterfaceWrapper converts contexts to parameters.
@@ -190,32 +180,6 @@ func (siw *ServerInterfaceWrapper) CreateInvitation(w http.ResponseWriter, r *ht
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.CreateInvitation(w, r, params)
-	}))
-
-	for _, middleware := range siw.HandlerMiddlewares {
-		handler = middleware(handler)
-	}
-
-	handler.ServeHTTP(w, r)
-}
-
-// GetInvitation operation middleware
-func (siw *ServerInterfaceWrapper) GetInvitation(w http.ResponseWriter, r *http.Request) {
-
-	var err error
-	_ = err
-
-	// ------------- Path parameter "id" -------------
-	var id uuid.UUID
-
-	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
-	if err != nil {
-		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
-		return
-	}
-
-	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.GetInvitation(w, r, id)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -296,7 +260,6 @@ func (e *TooManyValuesForParamError) Error() string {
 
 const (
 	OperationCreateInvitation = "createInvitation"
-	OperationGetInvitation    = "getInvitation"
 )
 
 func Register(handler ServerInterface) func(func(string, string, []string, http.HandlerFunc), func(http.ResponseWriter, *http.Request, error)) {
@@ -306,6 +269,5 @@ func Register(handler ServerInterface) func(func(string, string, []string, http.
 	return func(handle func(string, string, []string, http.HandlerFunc), bindingError func(http.ResponseWriter, *http.Request, error)) {
 		w := ServerInterfaceWrapper{Handler: handler, ErrorHandlerFunc: bindingError}
 		handle("POST /v1/invitations", OperationCreateInvitation, []string{"invitations.get", "invitations.create"}, w.CreateInvitation)
-		handle("GET /v1/invitations/{id}", OperationGetInvitation, []string{"invitations.get"}, w.GetInvitation)
 	}
 }

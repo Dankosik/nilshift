@@ -543,8 +543,8 @@ func TestLocalMailPrivilegesUpgrade(t *testing.T) {
 		owner := tc.owner
 		t.Run(owner, func(t *testing.T) {
 			c.Prepare(t, owner, "app,worker")
-			base := "../../../examples/" + tc.base
-			jobs := "../../../examples/" + owner + "/jobs"
+			base := "../../../tests/integration/" + tc.base
+			jobs := "../../../tests/integration/" + owner + "/jobs"
 			const legacy = "00003_river.sql"
 			n, err := migrate.Run(t.Context(), migrate.Options{
 				Owner:  owner,

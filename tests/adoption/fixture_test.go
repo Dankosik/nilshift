@@ -65,20 +65,20 @@ func (l *lab) prepare(t *testing.T) {
 	for _, path := range []string{"go.mod", "go.sum", "deploy/postgres.sql", "deploy/valkey.conf"} {
 		write(t, l.checkout+"/"+path, read(t, l.root+"/"+path))
 	}
-	for _, dir := range []string{"internal/platform", "examples/notes"} {
+	for _, dir := range []string{"internal/platform", "tests/integration/notes"} {
 		check(t, os.CopyFS(l.checkout+"/"+dir, os.DirFS(l.root+"/"+dir)))
 	}
-	const notes = "/examples/notes"
+	const notes = "/tests/integration/notes"
 	run(t, l.checkout, "git", "init", "-q", "-b", "main")
 	l.commit(t)
 	l.app = l.scratch + "/notes"
-	l.compile(t, l.checkout, l.app, "build", "-tags=integration", "./examples/notes/integration")
-	l.compile(t, l.checkout, l.scratch+"/migrate", "build", "./examples/notes/cmd/migrate")
+	l.compile(t, l.checkout, l.app, "build", "-tags=integration", "./tests/integration/notes/integration")
+	l.compile(t, l.checkout, l.scratch+"/migrate", "build", "./tests/integration/notes/cmd/migrate")
 	check(t, os.CopyFS(l.checkout+notes+"/integration/legacy", os.DirFS(l.checkout+notes+"/integration/testdata/notes")))
 	cacheHooks := l.checkout + "/internal/platform/valkeyview/export_test.go"
 	probeHooks := l.checkout + "/internal/platform/valkeyview/probe.go"
 	check(t, os.Rename(cacheHooks, probeHooks))
-	l.compile(t, l.checkout, l.scratch+"/repository", "test", "-c", "-tags=integration", "./examples/notes/integration/legacy")
+	l.compile(t, l.checkout, l.scratch+"/repository", "test", "-c", "-tags=integration", "./tests/integration/notes/integration/legacy")
 	check(t, os.Rename(probeHooks, cacheHooks))
 	l.prepareCase(t)
 }
@@ -97,7 +97,7 @@ func (l *lab) configure(t *testing.T, c composition) {
 	t.Helper()
 	l.secrets(t, "notes", c)
 	write(t, l.scratch+"/notes_app/access", []byte("allow"))
-	l.configPath = l.checkout + "/examples/notes/integration/notes.yaml"
+	l.configPath = l.checkout + "/tests/integration/notes/integration/notes.yaml"
 	if c.Postgres && c.Cache {
 		return
 	}
