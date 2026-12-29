@@ -53,8 +53,10 @@ func exportedMetric(batch *colmetricspb.ExportMetricsServiceRequest, name string
 
 func TestRPCExportsOnDrain(t *testing.T) {
 	oteltest.IsolateGlobals(t)
+	var exports atomic.Int32
 	var traces, calls, poolMetrics atomic.Bool
 	collector := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		exports.Add(1)
 		data, err := io.ReadAll(r.Body)
 		if err != nil {
 			t.Error(err)
@@ -117,15 +119,22 @@ func TestRPCExportsOnDrain(t *testing.T) {
 	defer conn.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
-	run, stop := context.WithCancel(ctx)
-	done := make(chan error, 1)
-	go func() {
-		done <- pgpeer.RunServer(run, opts, func(context.Context, *pgxpool.Pool) error { return nil },
+	runServer := func(ctx context.Context, opts pgpeer.ServerOptions) error {
+		return pgpeer.RunServer(ctx, opts, func(context.Context, *pgxpool.Pool) error { return nil },
 			func(*grpc.Server, *pgxpool.Pool) {},
 			func(_ *proc.Scope, register func(*grpc.Server), options ...peer.ServerOption) (*peer.Server, error) {
 				return peer.NewTLSServer(cfg.RPC.Server, cfg.RPC.TLS, cfg.RPC.AllowedPeers, register, options...)
 			})
-	}()
+	}
+	invalid := opts
+	invalid.Postgres.PasswordFile = filepath.Join(dir, "missing")
+	if _, cause := pgpeer.Failure(runServer(ctx, invalid)); cause != "configuration_invalid component=postgres field=PasswordFile reason=unreadable" || exports.Load() != 0 {
+		t.Fatalf("invalid database credentials: cause=%q exports=%d", cause, exports.Load())
+	}
+
+	run, stop := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- runServer(run, opts) }()
 	_, callErr := health.NewHealthClient(conn).Check(ctx, &health.HealthCheckRequest{}, grpc.WaitForReady(true))
 	stop()
 	if err := <-done; err != nil || callErr != nil || !traces.Load() || !calls.Load() || !poolMetrics.Load() {

@@ -738,6 +738,26 @@ func TestServerLifecycleAndErrors(t *testing.T) {
 		}
 	})
 
+	t.Run("canceledRegistrationDoesNotListen", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		s, err := NewServer(service.LocalConfig{
+			Profile: "local", ListenOn: "127.0.0.1:8081",
+			TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 2,
+		}, func(*grpc.Server) { cancel() })
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = s.serve(ctx, func() (net.Listener, error) {
+			lis := listenLocal(t)
+			t.Errorf("opened %s after registration canceled startup", lis.Addr())
+			return lis, nil
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("startup = %v, want context.Canceled", err)
+		}
+	})
+
 	t.Run("startupInterrupted", func(t *testing.T) {
 		canceledCtx, cancel := context.WithCancel(t.Context())
 		cancel()

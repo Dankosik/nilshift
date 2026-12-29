@@ -115,8 +115,9 @@ func RunServer(ctx context.Context, opts ServerOptions, readinessCheck Check, re
 		if err != nil {
 			return err
 		}
+		var startTelemetry func(context.Context) (*telemetry.Handle, error)
 		if opts.Telemetry != nil && opts.Telemetry.Enabled {
-			tel, err = telemetry.Start(startup, opts.Name, *opts.Telemetry)
+			startTelemetry, err = telemetry.Prepare(opts.Name, *opts.Telemetry)
 			if err != nil {
 				return err
 			}
@@ -128,7 +129,11 @@ func RunServer(ctx context.Context, opts ServerOptions, readinessCheck Check, re
 		if pool == nil {
 			return configerr.ErrAssembly
 		}
-		if tel != nil {
+		if startTelemetry != nil {
+			tel, err = startTelemetry(startup)
+			if err != nil {
+				return err
+			}
 			stopMetrics = postgres.ObservePool(pool, poolRole(pool))
 		}
 		if err := opts.checkReader(startup, pool); err != nil {
