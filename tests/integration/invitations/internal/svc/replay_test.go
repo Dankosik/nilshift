@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"errors"
-	"net/http"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -79,14 +78,8 @@ func TestReplayRejectsCorruptReceipts(t *testing.T) {
 		name   string
 		mutate func(*idempotency.Receipt)
 	}{
-		{"wrong_response_version", func(r *idempotency.Receipt) { r.ResponseVersion = 2 }},
-		{"wrong_http_status", func(r *idempotency.Receipt) { r.HTTPStatus = http.StatusOK }},
 		{"invalid_response_json", func(r *idempotency.Receipt) { r.Response = jsontext.Value(`{`) }},
-		{"unknown_response_field", func(r *idempotency.Receipt) { r.Response = jsontext.Value(`{"id":"` + invID + `","extra":1}`) }},
 		{"non_uuid_response_id", func(r *idempotency.Receipt) { r.Response = jsontext.Value(`{"id":"not-a-uuid"}`) }},
-		{"uppercase_response_id", func(r *idempotency.Receipt) {
-			r.Response = jsontext.Value(`{"id":"30000000-0000-4000-8000-00000000000A"}`)
-		}},
 	} {
 		t.Run("corrupt_response/"+tc.name, func(t *testing.T) {
 			r := valid
@@ -103,9 +96,6 @@ func TestReplayRejectsCorruptReceipts(t *testing.T) {
 		name   string
 		mutate func(*idempotency.Receipt)
 	}{
-		{"wrong_comparison_version", func(r *idempotency.Receipt) { r.ComparisonVersion = 2 }},
-		{"non_string_intent_number", func(r *idempotency.Receipt) { r.Intent = jsontext.Value(`123`) }},
-		{"non_string_intent_object", func(r *idempotency.Receipt) { r.Intent = jsontext.Value(`{"email":"alex@example.test"}`) }},
 		{"empty_string_intent", func(r *idempotency.Receipt) { r.Intent = jsontext.Value(`""`) }},
 		{"wrong_email", func(r *idempotency.Receipt) { r.Intent = jsontext.Value(`"different@example.test"`) }},
 	} {

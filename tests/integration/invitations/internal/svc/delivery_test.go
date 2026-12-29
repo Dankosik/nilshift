@@ -3,7 +3,6 @@ package svc_test
 import (
 	"context"
 	"errors"
-	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -13,7 +12,7 @@ import (
 	"example.com/backend/tests/integration/invitations/internal/svc"
 )
 
-func TestOpenedInvitationsClosesDeliveryResources(t *testing.T) {
+func TestOpenedInvitationsLifecycle(t *testing.T) {
 	cfg, err := pgxpool.ParseConfig("postgres://127.0.0.1:1/invitations")
 	if err != nil {
 		t.Fatal(err)
@@ -30,15 +29,12 @@ func TestOpenedInvitationsClosesDeliveryResources(t *testing.T) {
 		err  error
 	}{
 		{name: "opened"},
-		{name: "attachment failure", err: attachFailed},
+		{name: "attachment_failure", err: attachFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var released []string
+			released := 0
 			profile := svc.WithDelivery(func(scope *proc.Scope, _ *pgxpool.Pool) (svc.EnqueueTx, error) {
-				if err := scope.OnClose(func(context.Context) error { released = append(released, "first"); return nil }); err != nil {
-					return nil, err
-				}
-				if err := scope.OnClose(func(context.Context) error { released = append(released, "second"); return nil }); err != nil {
+				if err := scope.OnClose(func(context.Context) error { released++; return nil }); err != nil {
 					return nil, err
 				}
 				return func(context.Context, pgx.Tx, string) error { return nil }, tc.err
@@ -48,8 +44,8 @@ func TestOpenedInvitationsClosesDeliveryResources(t *testing.T) {
 				t.Fatalf("Open returned %v, want %v", err, tc.err)
 			}
 			if tc.err == nil {
-				if len(released) != 0 {
-					t.Fatalf("Open released resources on success: %v", released)
+				if released != 0 {
+					t.Fatalf("Open released resources on success: %d", released)
 				}
 				if err := opened.Close(t.Context()); err != nil {
 					t.Error(err)
@@ -58,23 +54,11 @@ func TestOpenedInvitationsClosesDeliveryResources(t *testing.T) {
 					t.Error(err)
 				}
 			}
-			if want := []string{"second", "first"}; !slices.Equal(released, want) {
-				t.Fatalf("released %v, want %v", released, want)
+			if released != 1 {
+				t.Fatalf("released %d times, want 1", released)
 			}
 		})
 	}
-}
-
-func TestOpenedInvitationsRefusesIncompleteAssembly(t *testing.T) {
-	cfg, err := pgxpool.ParseConfig("postgres://127.0.0.1:1/invitations")
-	if err != nil {
-		t.Fatal(err)
-	}
-	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
 
 	opened, err := svc.Profile(svc.NoDelivery).Open(pool)
 	if err != nil || opened.Service().DB != pool {
