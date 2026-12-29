@@ -30,6 +30,7 @@ func RegisterLocal[T RoutedArgs](r *Registry, pool *pgxpool.Pool, maxWorkers int
 		r.fail("invalid_local_worker")
 		return
 	}
+	r.RequireAttemptGuard()
 	RegisterWorker(r, maxWorkers, river.WorkFunc(func(ctx context.Context, job *river.Job[T]) error {
 		return CompleteLocal(ctx, pool, job, apply, confirm)
 	}))

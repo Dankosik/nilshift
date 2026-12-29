@@ -117,6 +117,15 @@ func TestWorkersRegisterAndMaintain(t *testing.T) {
 		exportworker.Workers[string]{Profile: profile}.Maintain(other)
 		assertRegistryPassed(t, jobs.Run(t.Context(), pool, other))
 
+		malformed := jobs.NewRegistry()
+		jobs.Register(malformed, "other", 1, river.WorkFunc(func(context.Context, *river.Job[otherArgs]) error { return nil }))
+		badQueue := profile
+		badQueue.Queue = "reports.daily"
+		exportworker.Workers[string]{Profile: badQueue}.Maintain(malformed)
+		if err := malformed.Validate(); !errors.Is(err, jobs.ErrRegistry) {
+			t.Fatalf("malformed maintenance queue: %v", err)
+		}
+
 		wrongGen := jobs.NewRegistry()
 		jobs.Register(wrongGen, "other", 1, river.WorkFunc(func(context.Context, *river.Job[otherArgs]) error { return nil }))
 		jobs.DeclareKind[exportjob.GenerateArgs](wrongGen, "other_queue")
