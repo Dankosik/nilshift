@@ -85,6 +85,7 @@ func openWithDialer(parent context.Context, cfg Config, tcp *net.Dialer, timeout
 		nats.CustomInboxPrefix(cfg.InboxPrefix), nats.IgnoreDiscoveredServers(),
 		nats.SkipHostLookup(), nats.SetCustomDialer(dialer),
 		nats.Timeout(timeout), nats.MaxReconnects(-1),
+		nats.IgnoreAuthErrorAbort(),
 		nats.ReconnectBufSize(-1), nats.DrainTimeout(timeout),
 		nats.DisconnectErrHandler(func(*nats.Conn, error) { cancelFlush() }),
 		nats.ReconnectHandler(func(*nats.Conn) { client.denied.Store(false) }),

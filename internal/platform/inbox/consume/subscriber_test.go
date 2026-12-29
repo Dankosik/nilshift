@@ -12,6 +12,7 @@ import (
 	js "github.com/nats-io/nats.go/jetstream"
 
 	"example.com/backend/internal/platform/event"
+	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/service/configerr"
 )
 
@@ -185,6 +186,7 @@ func TestSubscriberClassifiesPullFailures(t *testing.T) {
 	}{
 		{"pull", nil, brokerErr, ErrPull},
 		{"fetch", &stagedIterator{err: brokerErr}, nil, ErrFetch},
+		{"deleted", &stagedIterator{err: js.ErrConsumerDeleted}, nil, jetstream.ErrConsumer},
 		{"metadata", &stagedIterator{msg: mismatchedMessage{}}, nil, ErrMetadataMismatch},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

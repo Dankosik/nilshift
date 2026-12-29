@@ -107,7 +107,7 @@ Verify authoritative state before repair. Never edit jobs manually or automatica
 | Signed delivery | Verify source and event identity. Distinguish [a receipt awaiting a decision](webhook-redrive.md) from [a missing notification](webhook-gaps.md) |
 | Stalled jobs | In the owning database, verify the River maintenance leader is active. Check overdue queue age and retained discarded or cancelled jobs. Separate pre-dispatch failure from later uncertainty |
 | Uncertain payment | Hold dependent state. Inquire by original gateway reference before retry or settlement |
-| Missing publication | Compare retained jobs, NATS stream history and inbox receipts independently. Confirm absence within surviving history before republishing original bytes and ID |
+| Missing publication | Compare retained jobs, NATS stream history and inbox receipts independently. A late report from an older relay without attempt protection can leave a rescued job eligible for retry alongside a valid publication acknowledgement. Confirm absence within surviving history before republishing original bytes and ID |
 | Subscriber failure | Separate processing and broker errors. Restore missing grants. After lost commit replies or ACKs check receipts and consumer position. Temporary failures, including serialization rollbacks, leave messages unacknowledged. Check ACK deadlines and delivery limits |
 | Quarantine | Monitor unresolved age. Check obligations and retained stream for missed or exhausted deliveries. Preserve bytes and coordinates. Investigate uncertainty on primary. Fix cause, authorize replay and verify subscriber decision and work before closure. Discard cannot prevent live delivery |
 

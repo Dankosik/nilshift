@@ -39,7 +39,7 @@ Share one plan per database profile. Register it before or after local handlers.
 * **Startup.** Validate settings and prepare credentials before PostgreSQL. Under one deadline check grants, assemble and start River. Relays check worker role before connecting to brokers. Keep startup context out of handlers.
 * **Ownership.** Register access checks and cleanup at assembly. Borrowers close their clients but leave pools to callers. Reject conflicting shutdown budgets. Include soft stop in drain and budget cleanup separately. On drain expiry keep dependencies until exit.
 * **Local writes.** Lock current attempt and commit short changes with job completion. After lost replies release the connection before checking both records. Inconclusive reads preserve uncertainty. Define separate ownership and reconciliation for long or external work.
-* **Recovered work.** River can report a result after a replacement claims the same job. Local job registration, exports and mail require a database guard that matches each worker report to the running attempt. Require the same guard when assembling custom local workers. Install it before upgrading workers and drain older workers before relying on recovery. Rolling back workers loses this protection.
+* **Recovered work.** River can report a result after a replacement claims the same job. Local job registration, exports, mail and outbox relays require a database guard that matches each worker report to the running attempt. Require the same guard when assembling custom local workers. Install it before upgrading workers and drain older workers before relying on recovery. Rolling back workers loses this protection.
 
 ## Scheduling and downtime
 
@@ -77,9 +77,9 @@ After provisioning or changes, inspect effective streams and durables as adminis
 
 Stop subscribers before changing delivery limits, filters or payload delivery settings. Bind them again before resuming traffic. Running subscribers retain the pull size and retry limit from startup.
 
-Use file-backed limits streams with publish ACKs. Require a finite maximum strictly below both pull and broker request caps. Allow metadata. Set storage, retention, discard, replication and retry limits from recovery requirements.
+Use file-backed limits streams with publish ACKs and no input subject transforms. Require a finite message maximum that leaves room for the subject and acknowledgement address under both pull and broker request caps. The configuration check reserves space for the subject, stream, durable and full-width delivery counters. Allow additional room for broker-specific routing metadata.
 
-Send the largest supported payload with full subject and headers as relay. Verify commits as each required subscriber. Retest retained messages after limit reductions. Configuration and connectivity alone cannot prove delivery.
+Set storage, retention, discard, replication and retry limits from recovery requirements. Send the largest supported payload with full subject and headers as relay. Verify commits as each required subscriber. Retest retained messages after limit reductions. Configuration and connectivity alone cannot prove delivery.
 
 ## Core delivery invariants
 
@@ -110,7 +110,7 @@ Expand schemas, then deploy subscribers and leaders reading both formats before 
 * **Redrive.** Lock open case, check original and reuse decoder and receipt election. Only winners apply effects. Verify identity, receipt and registered evidence (runnable pending mail or matching reservation decision) before atomic closure. Roll back on any error even in caller transactions.
 * **Discard.** Closes only manual replay. Guard permanent prohibitions in product state against live deliveries. Resolve divergent histories through [independent restore](../operations/restore.md) before replay.
 
-Use durable explicit-ACK consumers with full retained history, one matching filter and no inactivity expiry. Pull one complete message at a time. Set pull expiry to cover the subscriber’s wait. Bound fleet pending messages and deliveries. If using backoff, fit steps within the delivery limit, match the first to ACK wait and budget full processing on each attempt. Check deployment settings before changing durables on binding errors.
+Use durable explicit-ACK pull consumers with full retained history, one matching filter, no priority groups and no inactivity expiry. Pull one complete message at a time. Set pull expiry to cover the subscriber’s wait. Bound fleet pending messages and deliveries. If using backoff, fit steps within the delivery limit, match the first to ACK wait and budget full processing on each attempt. Check deployment settings before changing durables on binding errors.
 
 ## Capacity, retention, and lifecycle
 

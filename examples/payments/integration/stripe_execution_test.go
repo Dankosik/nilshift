@@ -150,7 +150,7 @@ func TestStripeProfile(t *testing.T) {
 			plan.Config = c.Config("paystripe_migrator")
 			steps := 8
 			if mode == "events" {
-				steps++
+				steps = 10
 			}
 			for _, want := range []int{steps, 0} {
 				if got, err := migrate.Run(ctx, plan); err != nil || got != want {

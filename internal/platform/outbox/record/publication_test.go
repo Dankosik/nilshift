@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -51,6 +52,9 @@ func TestRouteValidation(t *testing.T) {
 	route := outbox.Route[*wrapperspb.Int64Value]{Stream: "ORDERS", Contract: contract}
 	if !route.Valid() {
 		t.Fatal("rejected valid route")
+	}
+	if !outbox.ValidStream(strings.Repeat("a", 255)) || outbox.ValidStream(strings.Repeat("é", 128)) {
+		t.Fatal("stream name limit must be 255 bytes")
 	}
 	if (outbox.Route[*wrapperspb.Int64Value]{Stream: "bad.stream", Contract: contract}).Valid() {
 		t.Fatal("accepted invalid stream")
