@@ -57,6 +57,7 @@ func TestReserveLimitsConcurrentLoads(t *testing.T) {
 		reserve int32
 		want    int
 	}{
+		{0, 3},
 		{1, 2},
 		{4, 1},
 	} {

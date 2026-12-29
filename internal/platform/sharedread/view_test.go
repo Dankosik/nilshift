@@ -75,6 +75,11 @@ func TestConfiguration(t *testing.T) {
 	if !errors.Is(err, sharedread.ErrConfig) {
 		t.Fatal("empty capacity accepted")
 	}
+	for _, src := range []*sharedread.Source{new(sharedread.Source), nil} {
+		if v, err := sharedread.New(src, projection(), nil); v != nil || !errors.Is(err, sharedread.ErrConfig) {
+			t.Fatalf("uninitialized source (nil=%t): created view=%t, error=%v", src == nil, v != nil, err)
+		}
+	}
 	for _, bad := range []func(*sharedread.Projection[int, int]){
 		func(p *sharedread.Projection[int, int]) { p.Name = "" },
 		func(p *sharedread.Projection[int, int]) { p.Participants = 0 },
