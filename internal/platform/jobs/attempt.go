@@ -185,6 +185,13 @@ func isControlSignal(err, target error) bool {
 	return false
 }
 
+func remoteStop(err error) bool {
+	if cancel, ok := errors.AsType[*river.JobCancelError](err); ok {
+		return isControlSignal(cancel, rivertype.ErrJobCancelledRemotely)
+	}
+	return errors.Is(err, context.Canceled)
+}
+
 func classifyFailure(ctx context.Context, err error) attemptResult {
 	remote := isControlSignal(context.Cause(ctx), rivertype.ErrJobCancelledRemotely)
 	snooze, _ := errors.AsType[*river.JobSnoozeError](err)
@@ -196,12 +203,9 @@ func classifyFailure(ctx context.Context, err error) attemptResult {
 	reason := safeReason(err)
 	if reason == nil {
 		switch {
-		case remote && (isControlSignal(err, rivertype.ErrJobCancelledRemotely) || validSnooze):
+		case remote && (ctxerr.All(err, remoteStop) || validSnooze):
 			return cancelledAttempt(errRemoteCancel)
 		case cancel == nil && ctxerr.Canceled(ctx, err):
-			if remote {
-				return cancelledAttempt(errRemoteCancel)
-			}
 			return attemptResult{outcome: outcomeInterrupted, reason: context.Canceled.Error(), err: context.Canceled}
 		default:
 			reason = failureReason(ctx, err)

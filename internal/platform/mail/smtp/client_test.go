@@ -286,9 +286,19 @@ func TestCancelDuringEHLO(t *testing.T) {
 }
 
 func TestCancelWhileWaitingForAcceptance(t *testing.T) {
+	t.Run("recipient", func(t *testing.T) { checkCanceledSubmission(t, false) })
+	t.Run("data", func(t *testing.T) { checkCanceledSubmission(t, true) })
+}
+
+func checkCanceledSubmission(t *testing.T, submitted bool) {
+	t.Helper()
 	srv := smtptest.Start(t, smtptest.STARTTLS, "")
 	client := relayClient(t, srv, smtp.Config{From: "sender@example.test"})
-	received := srv.HoldNextReply()
+	hold := srv.HoldRecipient
+	if submitted {
+		hold = srv.HoldNextReply
+	}
+	received := hold()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
@@ -306,7 +316,7 @@ func TestCancelWhileWaitingForAcceptance(t *testing.T) {
 	cancel()
 	select {
 	case err := <-done:
-		if !errors.Is(err, context.Canceled) || !errors.Is(err, mail.ErrRetryable) {
+		if !errors.Is(err, context.Canceled) || errors.Is(err, mail.ErrRetryable) != submitted {
 			t.Fatalf("canceled send returned %v", err)
 		}
 	case <-time.After(time.Second):

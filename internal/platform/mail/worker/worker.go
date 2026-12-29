@@ -199,6 +199,11 @@ func (w *Worker) prepareRemote(ctx context.Context, job *river.Job[mailenqueue.A
 	if prep.IsReady() {
 		return &readyDelivery{deliveryRow: row, prepared: prep}, nil
 	}
+	if prep.kind == preparedRetry || prep.kind == preparedRenderFailed {
+		persist, stop := context.WithTimeout(context.WithoutCancel(ctx), persistTimeout)
+		defer stop()
+		return nil, w.finishPreparation(persist, job, prep)
+	}
 	return nil, w.finishPreparation(ctx, job, prep)
 }
 

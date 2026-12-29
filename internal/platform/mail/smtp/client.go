@@ -296,8 +296,11 @@ func classifyError(ctx context.Context, err error) error {
 		if sendErr.Reason == gomail.ErrSMTPDataClose && ctx.Err() == context.Canceled {
 			return errors.Join(mail.ErrRetryable, context.Canceled)
 		}
+		if ctx.Err() == context.Canceled && sendErr.ErrorCode() == 0 {
+			return context.Canceled
+		}
 	}
-	if ctxerr.Canceled(ctx, err) || (ctx.Err() == context.Canceled && errors.Is(err, net.ErrClosed)) {
+	if ctxerr.Canceled(ctx, err) {
 		return context.Canceled
 	}
 	return mail.ErrRetryable

@@ -33,13 +33,14 @@ const (
 )
 
 type Server struct {
-	Port     int
-	CAFile   string
-	rcptCode string
-	mu       sync.Mutex
-	received []string
-	dropNext bool
-	holdNext chan struct{}
+	Port          int
+	CAFile        string
+	rcptCode      string
+	mu            sync.Mutex
+	received      []string
+	dropNext      bool
+	holdNext      chan struct{}
+	holdRecipient chan struct{}
 }
 
 func Start(t *testing.T, mode Mode, rcptCode string) *Server {
@@ -83,6 +84,13 @@ func Start(t *testing.T, mode Mode, rcptCode string) *Server {
 		}
 	})
 	return s
+}
+
+func (s *Server) HoldRecipient() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.holdRecipient = make(chan struct{})
+	return s.holdRecipient
 }
 
 func (s *Server) HoldNextReply() <-chan struct{} {
@@ -147,6 +155,15 @@ func (s *Server) serve(conn net.Conn, mode Mode, tlsCfg *tls.Config) {
 			mode = ImplicitTLS
 			continue
 		case "RCPT":
+			s.mu.Lock()
+			hold := s.holdRecipient
+			s.holdRecipient = nil
+			s.mu.Unlock()
+			if hold != nil {
+				close(hold)
+				_, _ = wire.ReadLine()
+				return
+			}
 			if s.rcptCode != "" {
 				reply = s.rcptCode
 			}
