@@ -58,6 +58,14 @@ func isPlainHTTPError(status int, h http.Header) bool {
 		h.Get("X-Content-Type-Options") == "nosniff"
 }
 
+func (w *response) restoreEncoding() {
+	h := w.Header()
+	h.Del("Content-Encoding")
+	for _, encoding := range w.outerEncoding {
+		h.Add("Content-Encoding", encoding)
+	}
+}
+
 func (w *response) WriteHeader(status int) {
 	if w.status != 0 {
 		return
@@ -67,10 +75,7 @@ func (w *response) WriteHeader(status int) {
 		return
 	}
 	if isPlainHTTPError(status, w.Header()) {
-		w.Header().Del("Content-Encoding")
-		for _, encoding := range w.outerEncoding {
-			w.Header().Add("Content-Encoding", encoding)
-		}
+		w.restoreEncoding()
 		w.Header().Del("X-Content-Type-Options")
 		Problem(w, status)
 		w.discardBody = true

@@ -1368,6 +1368,31 @@ type gzipResponse struct {
 
 func (w gzipResponse) Write(p []byte) (int, error) { return w.body.Write(p) }
 
+type unwrappingGzipResponse struct{ gzipResponse }
+
+func (w unwrappingGzipResponse) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func TestInvalidProblemThroughUnwrappingCompressor(t *testing.T) {
+	serve := mounted(t, nil, func(mux *http.ServeMux) {
+		mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Encoding", "gzip")
+			w.Header().Set("X-Private", "secret")
+			body := gzip.NewWriter(w)
+			web.WriteProblem(unwrappingGzipResponse{gzipResponse{w, body}}, 422, "invalid", "truncated \xc3")
+			if err := body.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+	})
+	server := httptest.NewTestServer(t, serve)
+	server.Start()
+	resp := getHTTP(t, server, "/")
+	if !resp.uncompressed || resp.header.Get("X-Private") != "" {
+		t.Fatalf("unexpected fallback headers %v, uncompressed=%t", resp.header, resp.uncompressed)
+	}
+	checkProblemParts(t, resp.status, resp.header, resp.body, 500, "internal")
+}
+
 func compressed(t *testing.T, next http.Handler) http.Handler {
 	t.Helper()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

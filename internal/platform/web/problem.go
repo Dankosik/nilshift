@@ -87,11 +87,14 @@ func interruptedRequest(w http.ResponseWriter, err error) {
 }
 
 func resetHeaders(w http.ResponseWriter) {
-	h := w.Header()
-	encoding := h.Values("Content-Encoding")
 	if rw := observedResponse(w); rw != nil {
-		encoding = rw.outerEncoding
+		rw.restoreEncoding()
 	}
+	resetProblemHeaders(w.Header())
+}
+
+func resetProblemHeaders(h http.Header) {
+	encoding := h.Values("Content-Encoding")
 	noStore := h.Get("Cache-Control") == "no-store"
 	noReferrer := h.Get("Referrer-Policy") == "no-referrer"
 	clear(h)
@@ -112,7 +115,7 @@ func WriteProblem(w http.ResponseWriter, status int, code, title string) {
 		return
 	}
 	if status < 400 || status > 599 || code == "" || title == "" {
-		resetHeaders(w)
+		resetProblemHeaders(w.Header())
 		status = http.StatusInternalServerError
 		code, title = problemCodes[status], http.StatusText(status)
 	}
@@ -122,7 +125,8 @@ func WriteProblem(w http.ResponseWriter, status int, code, title string) {
 		Title  string `json:"title"`
 	}{Status: status, Code: code, Title: title})
 	if err != nil {
-		internalProblem(w)
+		resetProblemHeaders(w.Header())
+		Problem(w, http.StatusInternalServerError)
 		return
 	}
 	if status == http.StatusRequestTimeout {
