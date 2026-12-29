@@ -1598,6 +1598,33 @@ func TestReadJSONBodyBeforeParsing(t *testing.T) {
 	}
 }
 
+const multipartUpload = "--part\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\n\r\nabc\r\n--part--\r\n"
+
+func TestAbortPreservesOuterHandlersUpload(t *testing.T) {
+	r := httptest.NewRequest(http.MethodPost, "/upload", strings.NewReader(multipartUpload))
+	r.Header.Set("Content-Type", "multipart/form-data; boundary=part")
+	if err := r.ParseMultipartForm(1); err != nil {
+		t.Fatal(err)
+	}
+	defer r.MultipartForm.RemoveAll()
+	serve := mounted(t, nil, func(mux *http.ServeMux) {
+		mux.HandleFunc("POST /upload", func(http.ResponseWriter, *http.Request) {
+			panic(http.ErrAbortHandler)
+		})
+	})
+	defer func() {
+		if got, ok := recover().(error); !ok || !errors.Is(got, http.ErrAbortHandler) {
+			t.Fatalf("expected HTTP abort, got %v", got)
+		}
+		file, _, err := r.FormFile("file")
+		if err != nil {
+			t.Fatalf("outer handler lost its upload: %v", err)
+		}
+		_ = file.Close()
+	}()
+	serve.ServeHTTP(httptest.NewRecorder(), r)
+}
+
 func TestMultipartCleanupAfterHTTP1Response(t *testing.T) {
 	t.Run("success", func(t *testing.T) { testMultipartCleanup(t, false) })
 	t.Run("abort", func(t *testing.T) { testMultipartCleanup(t, true) })
@@ -1634,8 +1661,7 @@ func testMultipartCleanup(t *testing.T, abort bool) {
 	server := httptest.NewTestServer(t, handler)
 	web.ConfigureServerForTest(server.Config, c.Server())
 	server.Start()
-	const body = "--part\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\n\r\nabc\r\n--part--\r\n"
-	wire := fmt.Sprintf("POST /upload HTTP/1.1\r\nHost: local\r\nContent-Type: multipart/form-data; boundary=part\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+	wire := fmt.Sprintf("POST /upload HTTP/1.1\r\nHost: local\r\nContent-Type: multipart/form-data; boundary=part\r\nContent-Length: %d\r\n\r\n%s", len(multipartUpload), multipartUpload)
 	if abort {
 		conn := connect(t, server)
 		defer conn.Close()
