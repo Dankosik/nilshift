@@ -253,7 +253,7 @@ func (cfg Config) rootCAs() (*x509.CertPool, error) {
 }
 
 func (cfg Config) clientCertificate() (tls.Certificate, error) {
-	return tlskeypair.Load(cfg.CertFile, cfg.KeyFile, ErrConfig)
+	return tlskeypair.Load(cfg.CertFile, cfg.KeyFile, x509.ExtKeyUsageClientAuth, ErrConfig)
 }
 
 func (c *Client) Drain(ctx context.Context) error {

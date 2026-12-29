@@ -3,6 +3,8 @@ package identity
 import (
 	"context"
 	"strings"
+
+	"example.com/backend/internal/platform/service/strict"
 )
 
 func (t *Trust) Access(ctx context.Context, raw string, p Profile) (Access, error) {
@@ -39,11 +41,11 @@ func (t *Trust) DelegatedAccess(ctx context.Context, raw string, p DelegatedProf
 func (t *Trust) access(claims *tokenClaims, clientID string) (Access, error) {
 	now := t.cfg.Now()
 	sub := stringClaim(claims.Subject)
-	if !validName(sub) || !validName(stringClaim(claims.TokenID)) || stringClaim(claims.ClientID) != clientID {
+	if !strict.CleanTrimmed(sub) || !strict.CleanTrimmed(stringClaim(claims.TokenID)) || stringClaim(claims.ClientID) != clientID {
 		return Access{}, ErrInvalid
 	}
 	sid := stringClaim(claims.SessionID)
-	if claims.SessionID != nil && !validName(sid) {
+	if claims.SessionID != nil && !strict.CleanTrimmed(sid) {
 		return Access{}, ErrInvalid
 	}
 	if claims.AuthorizedParty != nil && stringClaim(claims.AuthorizedParty) != clientID {

@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/stripe/stripe-go/v87"
 
@@ -64,7 +63,7 @@ func loadKey(source stripehook.Source, file string, write bool) (Key, error) {
 
 func validTestKey(value string) bool {
 	token, ok := strings.CutPrefix(value, "rk_test_")
-	return ok && token != "" && strict.CleanText(token) && !strings.ContainsFunc(token, unicode.IsSpace)
+	return ok && strict.CleanToken(token)
 }
 
 type Client struct {

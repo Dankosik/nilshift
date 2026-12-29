@@ -6,6 +6,21 @@ import (
 	identity "example.com/backend/internal/platform/identity/bearer"
 )
 
+func TestProfileNames(t *testing.T) {
+	for _, name := range []string{"", " app", "app ", "a\nb", "a\xff"} {
+		if (identity.Profile{ClientID: name, Audience: "api"}).Validate() == nil ||
+			(identity.DelegatedProfile{DelegatorClientID: name, Audience: "api"}).Validate() == nil {
+			t.Errorf("accepted invalid identity %q", name)
+		}
+	}
+	if err := (identity.Profile{ClientID: "tenant app", Audience: "my api"}).Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if (identity.DelegatedProfile{DelegatorClientID: "tenant app", Audience: "api"}).Validate() == nil {
+		t.Fatal("accepted a space in a delegator token")
+	}
+}
+
 func TestAccessHasAllScopes(t *testing.T) {
 	t.Parallel()
 	access := identity.Access{Scope: "read write audit"}

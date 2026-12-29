@@ -19,6 +19,7 @@ import (
 
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/service/strict"
 )
 
 const (
@@ -90,7 +91,7 @@ func NewExchanger(ctx context.Context, trust *identity.Trust, cfg ExchangerConfi
 	if trust.Issuer() == "" {
 		return nil, fmt.Errorf("token exchange requires an initialized trust source: %w", configerr.ErrAssembly)
 	}
-	if !identity.ValidStrictName(cfg.ClientID) {
+	if !strict.CleanToken(cfg.ClientID) {
 		return nil, identity.ErrConfig.Field("ClientID", configerr.Invalid)
 	}
 	if strings.TrimSpace(cfg.ClientSecret) == "" {
@@ -202,7 +203,7 @@ func (e *Exchanger) authorizeSubject(ctx context.Context, scopes []string) (iden
 	case !ok || subject.Access.Issuer != e.trust.Issuer():
 		e.recordExchange(ctx, "missing_caller")
 		return identity.SubjectToken{}, ErrMissingSubject
-	case !identity.ValidStrictName(subject.Access.SID):
+	case !strict.CleanToken(subject.Access.SID):
 		e.recordExchange(ctx, "invalid_subject")
 		return identity.SubjectToken{}, identity.ErrInvalid
 	case e.Expired(subject.Access):

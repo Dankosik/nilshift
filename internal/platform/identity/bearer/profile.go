@@ -5,9 +5,9 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/service/strict"
 )
 
 type BearerConfig struct {
@@ -28,10 +28,10 @@ type Profile struct {
 }
 
 func (p Profile) Validate() error {
-	if !validName(p.ClientID) {
+	if !strict.CleanTrimmed(p.ClientID) {
 		return ErrConfig.Field("ClientID", configerr.Invalid)
 	}
-	if !validName(p.Audience) {
+	if !strict.CleanTrimmed(p.Audience) {
 		return ErrConfig.Field("Audience", configerr.Invalid)
 	}
 	return nil
@@ -43,23 +43,13 @@ type DelegatedProfile struct {
 }
 
 func (p DelegatedProfile) Validate() error {
-	if !ValidStrictName(p.DelegatorClientID) {
+	if !strict.CleanToken(p.DelegatorClientID) {
 		return ErrConfig.Field("DelegatorClientID", configerr.Invalid)
 	}
-	if !validName(p.Audience) {
+	if !strict.CleanTrimmed(p.Audience) {
 		return ErrConfig.Field("Audience", configerr.Invalid)
 	}
 	return nil
-}
-
-func validName(s string) bool {
-	return s != "" && strings.TrimSpace(s) == s && strings.IndexFunc(s, unicode.IsControl) == -1
-}
-
-func ValidStrictName(s string) bool {
-	return s != "" && !strings.ContainsFunc(s, func(r rune) bool {
-		return unicode.IsControl(r) || unicode.IsSpace(r)
-	})
 }
 
 type Access struct {
