@@ -107,6 +107,7 @@ func TestMailSourceReadOnlyPrimary(t *testing.T) {
 		t.Fatal("mail source did not reconnect")
 	}
 	for _, change := range []struct{ breakSQL, repairSQL string }{
+		{"GRANT CREATE ON SCHEMA app TO invitations_reader", "REVOKE CREATE ON SCHEMA app FROM invitations_reader"},
 		{"REVOKE SELECT ON app.invitation_mail_source FROM invitations_reader", "GRANT SELECT ON app.invitation_mail_source TO invitations_reader"},
 		{
 			`ALTER VIEW app.invitation_mail_source RENAME TO saved_source;

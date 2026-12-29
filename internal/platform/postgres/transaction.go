@@ -149,6 +149,9 @@ func write[T any](op, work context.Context, conn writeConn,
 			obs.emit(ctx, "rollback", rollbackElapsed, outcome, cause)
 		}
 	}()
+	if err := work.Err(); err != nil {
+		return result, err
+	}
 	tx, err = conn.BeginTx(work, opts)
 	if err != nil {
 		return result, err

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"regexp"
@@ -270,9 +271,14 @@ func NewMigrationPool(ctx context.Context, owner string, cfg Config) (*pgxpool.P
 	if err != nil {
 		return nil, err
 	}
+	pool.MaxConnLifetime = 0
+	pool.MaxConnIdleTime = math.MaxInt64
 	params := pool.ConnConfig.RuntimeParams
 	params["lock_timeout"] = formatPGMillis(timeouts.lockMillis)
 	params["statement_timeout"] = formatPGMillis(timeouts.statementMillis)
+	if cfg.IdleInTxTimeoutMillis != 0 {
+		params["idle_in_transaction_session_timeout"] = formatPGMillis(timeouts.idleInTxMillis)
+	}
 	var opened atomic.Bool
 	pool.BeforeConnect = func(context.Context, *pgx.ConnConfig) error {
 		if opened.Load() {
