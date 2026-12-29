@@ -25,11 +25,13 @@ import (
 func TestRelayRefusesUnconfirmedOrUnauthorizedPublication(t *testing.T) {
 	pool := postgrestest.ClosedPool(t)
 	binding := event.Subject("meters.reading.v1")
-	m, err := binding.Encode("019b9523-d718-7871-9e50-8abedb47bcb7", "meter", 1, time.Now(), []byte{8, 1})
+	const id = "019b9523-d718-7871-9e50-8abedb47bcb7"
+	o := event.Occurrence{Entity: "meter", Revision: 1, OccurredAt: time.Now()}
+	m, err := binding.Encode(id, o, []byte{8, 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	pub := outbox.PublishEvent{Stream: "METERS", EventID: "019b9523-d718-7871-9e50-8abedb47bcb7", Data: m.Data}
+	pub := outbox.PublishEvent{Stream: "METERS", EventID: id, Data: m.Data}
 	t.Run("interrupted authorization", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -79,6 +81,7 @@ func TestRelayRefusesUnconfirmedOrUnauthorizedPublication(t *testing.T) {
 		reason   string
 	}{
 		{name: "transient", refusal: errors.New("private marker"), want: relay.ErrRead, reason: "publication_read"},
+		{name: "read failure during cancellation", refusal: errors.New("private marker"), cancel: true, want: relay.ErrRead, reason: "publication_read"},
 		{name: "no evidence", refusal: fmt.Errorf("private marker: %w", pgx.ErrNoRows), terminal: true, want: relay.ErrMissing, reason: "publication_missing"},
 		{name: "mismatch", refusal: outbox.ErrInvalid, terminal: true, want: relay.ErrMismatch, reason: "publication_mismatch"},
 		{name: "invalid payload", refusal: event.ErrInvalid, terminal: true, want: relay.ErrMismatch, reason: "publication_mismatch"},
@@ -89,6 +92,7 @@ func TestRelayRefusesUnconfirmedOrUnauthorizedPublication(t *testing.T) {
 		{name: "zero sequence", ack: &js.PubAck{Stream: "METERS", Duplicate: true}, want: relay.ErrUnconfirmed, reason: "publication_unconfirmed"},
 		{name: "uncertain", ack: &js.PubAck{Stream: "METERS", Sequence: 1}, err: errors.New("private marker"), want: relay.ErrUnconfirmed, reason: "publication_unconfirmed"},
 		{name: "rejected", err: &js.APIError{Code: 400, ErrorCode: 10060}, want: relay.ErrRejected, reason: "publication_rejected"},
+		{name: "stream error", err: &js.APIError{Code: 500, ErrorCode: 10051}, want: relay.ErrUnconfirmed, reason: "publication_unconfirmed"},
 		{name: "payload exceeds broker limit", err: nats.ErrMaxPayload, want: relay.ErrRejected, reason: "publication_rejected"},
 		{name: "wrapped rejection", err: fmt.Errorf("private marker: %w", &js.APIError{Code: 400, ErrorCode: 10060}), want: relay.ErrRejected, reason: "publication_rejected"},
 		{name: "unavailable", err: js.ErrNoStreamResponse, want: relay.ErrUnavailable, reason: "publication_unavailable"},

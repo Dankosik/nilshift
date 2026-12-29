@@ -84,7 +84,8 @@ func exerciseRental(t *testing.T, events bool) {
 	gateway := rentalGateway{ready: make(chan struct{}, 1), resume: make(chan struct{})}
 	publication := payworker.Publication{Stream: "RENTALS", Encode: func(o payworker.Outcome) (event.Message, error) {
 		binding := event.Subject("rentals.paid.v1")
-		return binding.Encode(o.EventID, o.ReservationID, 1, o.DecidedAt, []byte(o.PaymentID))
+		occurrence := event.Occurrence{Entity: o.ReservationID, Revision: 1, OccurredAt: o.DecidedAt}
+		return binding.Encode(o.EventID, occurrence, []byte(o.PaymentID))
 	}}
 	_, err = db.Exec(ctx, `CREATE TABLE app.rental_ready(reservation_id uuid PRIMARY KEY,event_id uuid NOT NULL REFERENCES app.payment_facts(event_id));
 	GRANT INSERT ON app.rental_ready TO payments_worker`)

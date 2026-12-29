@@ -61,7 +61,8 @@ func TestIndependentDeliveryAdoption(t *testing.T) {
 	defer producer.Conn.Close()
 	move := event.Subject("shipments.moved.v1")
 	send := func(id string, at time.Time, revision, metres int64) uint64 {
-		msg, err := move.EncodeProto(id, "tenant-one/trip-12", revision, at, wrapperspb.Int64(metres))
+		o := event.Occurrence{Entity: "tenant-one/trip-12", Revision: revision, OccurredAt: at}
+		msg, err := move.EncodeProto(id, o, wrapperspb.Int64(metres))
 		check(t, err)
 		ack, err := broker.Send(t.Context(), producer, "SHIPMENTS", msg)
 		check(t, err)

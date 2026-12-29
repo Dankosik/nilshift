@@ -20,19 +20,24 @@ type stubTx struct{ pgx.Tx }
 
 func TestPublication(t *testing.T) {
 	const id = "019ff8c0-7248-795e-8260-53bec31e66a1"
-	m, err := event.Subject("orders.drafted.v1").Encode(id, "draft", 1, time.Now(), []byte("original"))
+	o := event.Occurrence{Entity: "draft", Revision: 1, OccurredAt: time.Now()}
+	m, err := event.Subject("orders.drafted.v1").Encode(id, o, []byte("original"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	job := outbox.PublishEvent{Stream: "ORDERS", EventID: id, Data: m.Data}
 	original := bytes.Clone(m.Data)
 	pub, err := job.Open(42)
-	if err != nil || pub.ID != id || pub.Subject != m.Subject || pub.Ref.Digest != sha256.Sum256(original) || pub.Ref.JobID != 42 || string(pub.Payload) != "original" {
+	want := outbox.PublicationRef{EventID: id, JobID: 42, Digest: sha256.Sum256(original)}
+	if err != nil || pub.ID != id || pub.Subject != m.Subject || pub.Ref != want || string(pub.Payload) != "original" {
 		t.Fatal(pub, err)
 	}
 	pub.Payload[0] = 'x'
 	if !bytes.Equal(job.Data, original) {
 		t.Fatal("verification mutated publication")
+	}
+	if _, err := job.Open(0); !errors.Is(err, outbox.ErrInvalid) {
+		t.Fatalf("publication without a job ID returned %v", err)
 	}
 	for _, bad := range []outbox.PublishEvent{
 		{Stream: "OTHER.*", EventID: id, Data: m.Data},

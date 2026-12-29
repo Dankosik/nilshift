@@ -40,7 +40,8 @@ import (
 func settlement() worker.SettlementPlan {
 	b := event.Subject("rental.settled.v1")
 	return worker.EventsSettlement(worker.Publication{Stream: "RENTALS", Encode: func(o worker.Outcome) (event.Message, error) {
-		return b.EncodeProto(o.EventID, o.ReservationID, 1, o.DecidedAt, &wrapperspb.StringValue{Value: string(o.Status)})
+		occurrence := event.Occurrence{Entity: o.ReservationID, Revision: 1, OccurredAt: o.DecidedAt}
+		return b.EncodeProto(o.EventID, occurrence, &wrapperspb.StringValue{Value: string(o.Status)})
 	}})
 }
 

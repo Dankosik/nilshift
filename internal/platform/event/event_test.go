@@ -18,7 +18,8 @@ func TestEvent(t *testing.T) {
 	const cause = "019ff8c0-725f-7c88-9a0f-1e886dd9ea31"
 	at := time.Date(2026, 12, 22, 10, 9, 8, 123456000, time.UTC)
 	data := []byte{10, 1, 65}
-	m, err := subject.EncodeCaused(id, "заказ", 2, at, data, cause)
+	o := event.Occurrence{Entity: "заказ", Revision: 2, OccurredAt: at, CausationID: cause}
+	m, err := subject.Encode(id, o, data)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,11 +53,11 @@ func TestEvent(t *testing.T) {
 		}
 	}
 	for _, s := range []event.Subject{"", "a.*", "a..b", "a.>", ".a", "a.", "a b"} {
-		if _, err := s.Encode(id, "1", 0, at, nil); !errors.Is(err, event.ErrInvalid) {
+		if _, err := s.Encode(id, o, nil); !errors.Is(err, event.ErrInvalid) {
 			t.Fatal(s, err)
 		}
 	}
-	if _, err := subject.EncodeProto(id, "1", 0, at, (*wrapperspb.StringValue)(nil)); !errors.Is(err, event.ErrInvalid) {
+	if _, err := subject.EncodeProto(id, o, (*wrapperspb.StringValue)(nil)); !errors.Is(err, event.ErrInvalid) {
 		t.Fatal(err)
 	}
 }

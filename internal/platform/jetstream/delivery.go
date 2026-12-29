@@ -5,19 +5,28 @@ import (
 	"errors"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	js "github.com/nats-io/nats.go/jetstream"
 
 	"example.com/backend/internal/platform/service/configerr"
 )
 
-const (
-	PullExpiry = time.Second
-)
+const PullExpiry = time.Second
 
 var (
 	ErrConsumer = errors.New("jetstream_consumer")
 	ErrStream   = errors.New("jetstream_stream")
 )
+
+func (c *Client) Publish(ctx context.Context, stream string, msg *nats.Msg) (*js.PubAck, error) {
+	if c == nil || c.JS == nil {
+		return nil, ErrUnavailable
+	}
+	if stream == "" {
+		return nil, ErrStream
+	}
+	return c.JS.PublishMsg(ctx, msg, js.WithExpectStream(stream), js.WithRetryAttempts(0))
+}
 
 type ConsumerSpec struct {
 	Stream        string

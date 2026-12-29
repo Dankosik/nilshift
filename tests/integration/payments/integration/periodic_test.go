@@ -71,7 +71,7 @@ func TestPeriodicMaintenanceAcrossPaymentLeaders(t *testing.T) {
 	publisher, err := jetstream.Open(ctx, broker.StartPayments(t).Config(broker.Publisher))
 	check(t, err)
 	t.Cleanup(publisher.Conn.Close)
-	relay := paymentrelay.Runner(outcome.Publication()).Registry(pool, broker.Publish(publisher))
+	relay := paymentrelay.Runner(outcome.Publication()).Registry(pool, publisher.Publish)
 	worker, err := outcome.Settlement().Register(ctx, pool, 1, demo.Gateway{})
 	check(t, err)
 	stopPayment := start(worker, `SELECT EXISTS (SELECT FROM app.river_job WHERE kind='payment_reconcile_v1' AND state='completed')

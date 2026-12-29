@@ -315,7 +315,7 @@ func TestPaymentsRelayLifecycleAndRecovery(t *testing.T) {
 						}
 						return nil, context.DeadlineExceeded
 					}
-					return broker.Publish(pubClient)(workCtx, dst, m)
+					return pubClient.Publish(workCtx, dst, m)
 				})
 			})
 			awaitSQLOrDone(t, subCtx, payAdmin, relayDone, relayErr, 20*time.Second, 25*time.Millisecond,
@@ -383,7 +383,7 @@ func TestPaymentsRelayLifecycleAndRecovery(t *testing.T) {
 			firstCtx, interruptFirst := context.WithCancel(subCtx)
 			defer interruptFirst()
 			check(t, broker.RunRelay(firstCtx, payWorkerPool, paymentrelay.Runner(outcome.Publication()), nil, func(workCtx context.Context, dst string, m *nats.Msg) (*js.PubAck, error) {
-				ack, err := broker.Publish(pubClient)(workCtx, dst, m)
+				ack, err := pubClient.Publish(workCtx, dst, m)
 				if err != nil {
 					return nil, err
 				}

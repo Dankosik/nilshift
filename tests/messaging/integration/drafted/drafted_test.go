@@ -50,7 +50,8 @@ func TestOrderDrafted(t *testing.T) {
 		if _, err := drafted.Encode(id, at, p); !errors.Is(err, event.ErrInvalid) {
 			t.Errorf("producer accepted %s, error %v", name, err)
 		}
-		m, err := event.Subject(drafted.Subject).EncodeProto(id, snapshot().GetDraftId(), 1, at, p)
+		o := event.Occurrence{Entity: snapshot().GetDraftId(), Revision: 1, OccurredAt: at}
+		m, err := event.Subject(drafted.Subject).EncodeProto(id, o, p)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -58,23 +59,18 @@ func TestOrderDrafted(t *testing.T) {
 			t.Errorf("reader accepted %s, error %v", name, err)
 		}
 	}
-	for _, tc := range []struct {
-		entity   string
-		revision int64
-		cause    string
-	}{
-		{snapshot().GetProductId(), 1, ""}, {snapshot().GetDraftId(), 0, ""}, {snapshot().GetDraftId(), 2, ""}, {snapshot().GetDraftId(), 1, "019ff8c0-725f-7c88-9a0f-1e886dd9ea31"},
+	for _, o := range []event.Occurrence{
+		{Entity: snapshot().GetProductId(), Revision: 1, OccurredAt: at},
+		{Entity: snapshot().GetDraftId(), Revision: 0, OccurredAt: at},
+		{Entity: snapshot().GetDraftId(), Revision: 2, OccurredAt: at},
+		{Entity: snapshot().GetDraftId(), Revision: 1, OccurredAt: at, CausationID: "019ff8c0-725f-7c88-9a0f-1e886dd9ea31"},
 	} {
-		body, err := proto.Marshal(snapshot())
-		if err != nil {
-			t.Fatal(err)
-		}
-		m, err := event.Subject(drafted.Subject).EncodeCaused(id, tc.entity, tc.revision, at, body, tc.cause)
+		m, err := event.Subject(drafted.Subject).EncodeProto(id, o, snapshot())
 		if err != nil {
 			t.Fatal(err)
 		}
 		if _, _, err := drafted.Contract.Decode(m); !errors.Is(err, event.ErrInvalid) {
-			t.Fatal(tc, err)
+			t.Fatal(o, err)
 		}
 	}
 }

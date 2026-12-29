@@ -82,7 +82,8 @@ func TestRedriveTxValidationAndClosedStates(t *testing.T) {
 	}
 
 	t.Run("wrong_consumer", func(t *testing.T) {
-		msg, err := event.Subject("orders.drafted.v1").Encode(uuid.NewV7().String(), "order-1", 1, time.Now().UTC(), []byte("ok"))
+		o := event.Occurrence{Entity: "order-1", Revision: 1, OccurredAt: time.Now().UTC()}
+		msg, err := event.Subject("orders.drafted.v1").Encode(uuid.NewV7().String(), o, []byte("ok"))
 		if err != nil {
 			t.Fatal(err)
 		}

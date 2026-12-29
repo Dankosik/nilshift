@@ -331,7 +331,7 @@ func TestMessagingDraftDelivery(t *testing.T) {
 	acknowledged(t, sub, seq)
 	entry := original(t, stream, seq, job)
 	await(t, "deduplication window to expire", func() bool { return time.Since(entry.Time) > stream.CachedInfo().Config.Duplicates })
-	ack, err := broker.Publish(l.connect(t, broker.Publisher))(t.Context(), "ORDERS", &nats.Msg{Subject: entry.Subject, Header: entry.Header, Data: entry.Data})
+	ack, err := l.connect(t, broker.Publisher).Publish(t.Context(), "ORDERS", &nats.Msg{Subject: entry.Subject, Header: entry.Header, Data: entry.Data})
 	check(t, err)
 	if ack.Duplicate || ack.Sequence <= seq {
 		t.Fatal("repeat publication did not create an independent sequence")

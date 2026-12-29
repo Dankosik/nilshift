@@ -36,6 +36,10 @@ type PublicationRef struct {
 	Digest  [sha256.Size]byte
 }
 
+func publicationRef(id event.Identity, jobID int64) PublicationRef {
+	return PublicationRef{EventID: id.ID, JobID: jobID, Digest: id.Digest}
+}
+
 type Publication struct {
 	event.Identity
 	Stream  string
@@ -44,18 +48,24 @@ type Publication struct {
 }
 
 func ValidStream(name string) bool {
-	if len(name) > 255 {
-		return false
-	}
-	return name != "" && strict.CleanText(name) && !strings.ContainsAny(name, ".*>/\\") && !strings.ContainsFunc(name, unicode.IsSpace)
+	return name != "" && len(name) <= 255 && strict.CleanText(name) &&
+		!strings.ContainsAny(name, ".*>/\\") && !strings.ContainsFunc(name, unicode.IsSpace)
 }
 
 func (j PublishEvent) Open(jobID int64) (Publication, error) {
-	id, data, err := event.Decode(j.Data)
-	if err != nil || jobID <= 0 || id.ID != j.EventID || !ValidStream(j.Stream) {
+	if jobID <= 0 || !ValidStream(j.Stream) {
 		return Publication{}, ErrInvalid
 	}
-	return Publication{Identity: id, Stream: j.Stream, Ref: PublicationRef{EventID: id.ID, JobID: jobID, Digest: id.Digest}, Payload: data}, nil
+	id, payload, err := event.Decode(j.Data)
+	if err != nil || id.ID != j.EventID {
+		return Publication{}, ErrInvalid
+	}
+	return Publication{
+		Identity: id,
+		Stream:   j.Stream,
+		Ref:      publicationRef(id, jobID),
+		Payload:  payload,
+	}, nil
 }
 
 func RecordTx(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], stream string, msg event.Message) (PublicationRef, error) {
@@ -66,11 +76,12 @@ func RecordTx(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], stre
 	if err != nil {
 		return PublicationRef{}, ErrInvalid
 	}
-	res, err := client.InsertTx(ctx, tx, PublishEvent{Stream: stream, EventID: id.ID, Data: msg.Data}, nil)
+	job := PublishEvent{Stream: stream, EventID: id.ID, Data: msg.Data}
+	res, err := client.InsertTx(ctx, tx, job, nil)
 	if err != nil {
 		return PublicationRef{}, err
 	}
-	return PublicationRef{EventID: id.ID, JobID: res.Job.ID, Digest: id.Digest}, nil
+	return publicationRef(id, res.Job.ID), nil
 }
 
 func ReadRef(row pgx.Row) (PublicationRef, error) {

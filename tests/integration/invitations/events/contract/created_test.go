@@ -38,7 +38,7 @@ func TestCreatedContract(t *testing.T) {
 		}
 		withExtra = protowire.AppendTag(withExtra, 99, protowire.BytesType)
 		withExtra = protowire.AppendString(withExtra, "additive-v1-field")
-		extended, err := contract.Created.Encode(eventID, invID, 1, at, withExtra)
+		extended, err := contract.Created.Encode(eventID, event.Occurrence{Entity: invID, Revision: 1, OccurredAt: at}, withExtra)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -73,7 +73,7 @@ func TestCreatedContract(t *testing.T) {
 	}
 	mustEncode := func(b event.Subject, entity string, rev int64, data []byte) event.Message {
 		t.Helper()
-		m, err := b.Encode(eventID, entity, rev, at, data)
+		m, err := b.Encode(eventID, event.Occurrence{Entity: entity, Revision: rev, OccurredAt: at}, data)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -151,7 +151,8 @@ func TestParcelMailOwnership(t *testing.T) {
 		var msg inbox.Delivery
 		first := time.Now().UTC().Truncate(time.Microsecond)
 		for i := uint64(1); i <= 2; i++ {
-			encoded, err := binding.EncodeProto(uuid.NewV7().String(), parcel, 1, first.Add(time.Duration(i-1)*time.Minute), &pb.GetShipmentRequest{Id: parcel})
+			o := event.Occurrence{Entity: parcel, Revision: 1, OccurredAt: first.Add(time.Duration(i-1) * time.Minute)}
+			encoded, err := binding.EncodeProto(uuid.NewV7().String(), o, &pb.GetShipmentRequest{Id: parcel})
 			check(t, err)
 			msg = inbox.Delivery{LogicalConsumer: "dispatch", Stream: "PARCELS", Generation: "g1", Sequence: i, Message: encoded}
 			check(t, inbox.Process(ctx, pool, msg, deliveries.Handler()))

@@ -1,17 +1,6 @@
 package event
 
-import (
-	"time"
-
-	"google.golang.org/protobuf/proto"
-)
-
-type Occurrence struct {
-	Entity      string
-	Revision    int64
-	OccurredAt  time.Time
-	CausationID string
-}
+import "google.golang.org/protobuf/proto"
 
 type Contract[P proto.Message] struct {
 	subject    Subject
@@ -23,7 +12,11 @@ func Proto[T any, P interface {
 	*T
 	proto.Message
 }](subject Subject, validate func(Occurrence, P) bool) Contract[P] {
-	return Contract[P]{subject: subject, newPayload: func() P { return P(new(T)) }, validate: validate}
+	return Contract[P]{
+		subject:    subject,
+		newPayload: func() P { return P(new(T)) },
+		validate:   validate,
+	}
 }
 
 func (c Contract[P]) Valid() bool {
@@ -31,12 +24,15 @@ func (c Contract[P]) Valid() bool {
 }
 
 func (c Contract[P]) Encode(id string, o Occurrence, payload P) (Message, error) {
-	data, err := proto.Marshal(payload)
+	data, err := marshalPayload(payload)
+	if err != nil {
+		return Message{}, err
+	}
 	o.OccurredAt = o.OccurredAt.UTC()
-	if err != nil || data == nil || !c.Valid() || !c.validate(o, payload) {
+	if !c.Valid() || !c.validate(o, payload) {
 		return Message{}, ErrInvalid
 	}
-	return c.subject.EncodeCaused(id, o.Entity, o.Revision, o.OccurredAt, data, o.CausationID)
+	return c.subject.Encode(id, o, data)
 }
 
 func (c Contract[P]) Decode(m Message) (Identity, P, error) {
@@ -60,9 +56,9 @@ func (c Contract[P]) DecodePayload(id Identity, data []byte) (P, error) {
 	if !c.Valid() || id.Subject != string(c.subject) {
 		return zero, ErrInvalid
 	}
-	o := Occurrence{Entity: id.Entity, Revision: id.Revision, OccurredAt: id.OccurredAt.UTC(), CausationID: id.CausationID}
+	id.OccurredAt = id.OccurredAt.UTC()
 	p := c.newPayload()
-	if proto.Unmarshal(data, p) != nil || !c.validate(o, p) {
+	if proto.Unmarshal(data, p) != nil || !c.validate(id.Occurrence, p) {
 		return zero, ErrInvalid
 	}
 	return p, nil
