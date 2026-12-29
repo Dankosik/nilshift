@@ -91,7 +91,7 @@ func TestOpen(t *testing.T) {
 		var opened *grpc.ClientConn
 		resources, err := proc.Assemble(func(*proc.Scope) error {
 			_, _, err := unary.Open(ex, d, func(cc grpc.ClientConnInterface) health.HealthClient {
-				opened = cc.(*grpc.ClientConn)
+				opened, _ = cc.(*grpc.ClientConn)
 				panic("client setup failed")
 			})
 			return err
