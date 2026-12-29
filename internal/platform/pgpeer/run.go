@@ -152,9 +152,13 @@ func RunServer(ctx context.Context, opts ServerOptions, readinessCheck Check, re
 }
 
 func (p *process) open(ctx context.Context, opts ServerOptions) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	var startTelemetry func(context.Context) (*telemetry.Handle, error)
 	var err error
 	if opts.Telemetry != nil && opts.Telemetry.Enabled {
-		p.tel, err = telemetry.Start(ctx, opts.Name, *opts.Telemetry)
+		startTelemetry, err = telemetry.Prepare(opts.Name, *opts.Telemetry)
 		if err != nil {
 			return err
 		}
@@ -166,7 +170,11 @@ func (p *process) open(ctx context.Context, opts ServerOptions) error {
 	if p.pool == nil {
 		return configerr.ErrAssembly
 	}
-	if p.tel != nil {
+	if startTelemetry != nil {
+		p.tel, err = startTelemetry(ctx)
+		if err != nil {
+			return err
+		}
 		p.stopMetrics = postgres.ObservePool(p.pool, poolRole(p.pool))
 	}
 	if err := opts.checkReader(ctx, p.pool); err != nil {
@@ -204,9 +212,9 @@ func (p *process) cleanup(ctx context.Context) error {
 		if shutdownErr := p.tel.Shutdown(cleanup, time.Until(end)/2); shutdownErr != nil {
 			slog.WarnContext(cleanup, "RPC shutdown", "phase", "telemetry_stopped", "outcome", "failed")
 		}
-		if p.stopMetrics != nil {
-			p.stopMetrics()
-		}
+	}
+	if p.stopMetrics != nil {
+		p.stopMetrics()
 	}
 	if p.pool != nil && (time.Until(end) <= 0 || postgres.ClosePool(cleanup, p.pool) != nil) {
 		slog.ErrorContext(ctx, "RPC shutdown", "phase", "postgres_close_timeout", "acquired", p.pool.Stat().AcquiredConns())

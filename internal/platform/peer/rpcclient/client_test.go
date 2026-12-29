@@ -53,7 +53,7 @@ func discardLogs(t testing.TB) {
 func TestClientReservesTimeForCaller(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		logs := oteltest.CaptureLogs(t)
-		call := callBudget("rates", 400*time.Millisecond, true)
+		call := callBudget("rates", 400*time.Millisecond, budget.CallerReserve)
 		for _, tc := range []struct{ parent, want time.Duration }{
 			{time.Second, 400 * time.Millisecond},
 			{425 * time.Millisecond, 375 * time.Millisecond},
@@ -118,7 +118,7 @@ func TestClientReservesTimeForCaller(t *testing.T) {
 func TestClientReservedStage(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		discardLogs(t)
-		call := callBudget("catalog", time.Second, true)
+		call := callBudget("catalog", time.Second, budget.CallerReserve)
 		check := func(ctx context.Context, want time.Duration) {
 			t.Helper()
 			var got time.Duration
@@ -163,7 +163,7 @@ func TestClientReservedStage(t *testing.T) {
 func TestClientExpiredStageBeforeDispatch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		logs := oteltest.CaptureLogs(t)
-		call := callBudget("invitations", time.Second, true)
+		call := callBudget("invitations", time.Second, budget.CallerReserve)
 		check := func(ctx context.Context, want codes.Code, outcome string) {
 			t.Helper()
 			logs.Reset()
@@ -940,7 +940,7 @@ func TestClientTraceparentMetadataIsolationAndSingleSpanEnd(t *testing.T) {
 			t.Fatalf("error call = %v, want sanitized Unavailable", err)
 		}
 
-		call := callBudget("catalog", 500*time.Millisecond, true)
+		call := callBudget("catalog", 500*time.Millisecond, budget.CallerReserve)
 		panicked := false
 		func() {
 			defer func() {
@@ -1063,7 +1063,7 @@ func TestClientTraceparentMetadataIsolationAndSingleSpanEnd(t *testing.T) {
 func TestClientSuppressesHealthyCheckLogsAndSetsTLSAuthority(t *testing.T) {
 	t.Run("health_check_log_suppression", func(t *testing.T) {
 		logs := oteltest.CaptureLogs(t)
-		call := callBudget("catalog", 500*time.Millisecond, true)
+		call := callBudget("catalog", 500*time.Millisecond, budget.CallerReserve)
 
 		if err := call(t.Context(), healthpb.Health_Check_FullMethodName, nil, nil, nil, func(context.Context, string, any, any, *grpc.ClientConn, ...grpc.CallOption) error {
 			return nil

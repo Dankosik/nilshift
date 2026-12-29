@@ -199,8 +199,6 @@ func (s *Server) newGRPCServer(ctx context.Context) (*grpc.Server, error) {
 	c := s.cfg
 	timeout := time.Duration(c.TimeoutMillis) * time.Millisecond
 	draining := func() bool { return ctx.Err() != nil }
-	unary := []grpc.UnaryServerInterceptor{unaryServer(s.slots, draining, s.allowedPeers)}
-	unary = append(unary, s.options.unary...)
 	handler := rpcotel.Server(s.options.meterProvider, s.options.tracerProvider)
 	unaryMethods := make(map[string]bool)
 	opts := []grpc.ServerOption{
@@ -213,7 +211,8 @@ func (s *Server) newGRPCServer(ctx context.Context) (*grpc.Server, error) {
 		grpc.MaxConcurrentStreams(uint32(min(cap(s.slots), math.MaxInt32)) + refusalStreamHeadroom),
 		grpc.StatsHandler(tapStatsHandler{handler, unaryMethods}),
 		grpc.UnknownServiceHandler(rejectUnsupported),
-		grpc.ChainUnaryInterceptor(unary...),
+		grpc.UnaryInterceptor(unaryServer(s.slots, draining, s.allowedPeers)),
+		grpc.ChainUnaryInterceptor(s.options.unary...),
 		grpc.ChainStreamInterceptor(disableStream),
 	}
 	if s.creds != nil {

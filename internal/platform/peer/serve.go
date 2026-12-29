@@ -82,6 +82,10 @@ func (s *Server) serve(ctx context.Context, open func() (net.Listener, error)) e
 	if err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		g.Stop()
+		return err
+	}
 	lis, err := open()
 	if err != nil {
 		g.Stop()
