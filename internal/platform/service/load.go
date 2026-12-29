@@ -27,13 +27,7 @@ func Load[T any](file string) (T, error) {
 	}
 	data, err := regfile.Read(file, maxConfigBytes)
 	if err != nil {
-		reason := configerr.Unreadable
-		if errors.Is(err, regfile.ErrNotRegular) {
-			reason = "not_regular"
-		} else if errors.Is(err, regfile.ErrTooLarge) {
-			reason = "too_large"
-		}
-		return zero, fmt.Errorf("%w: %w", errConfigInput.WithReason(reason), err)
+		return zero, errConfigInput.File("", err, nil)
 	}
 	var cfg T
 	if err := decodeStrictMapping(data, &cfg); err != nil {
@@ -58,7 +52,7 @@ func ValidateConfig[T any](cfg *T) error {
 func decodeStrictMapping(data []byte, target any) error {
 	var doc yaml.Node
 	if err := yaml.Load(data, &doc); err != nil {
-		return errConfigInput.WithReason("invalid_document")
+		return configerr.Validation(errors.Join(errConfigInput.WithReason("invalid_document"), err))
 	}
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 ||
 		doc.Content[0].Kind != yaml.MappingNode || len(doc.Content[0].Content) == 0 {
@@ -68,7 +62,7 @@ func decodeStrictMapping(data []byte, target any) error {
 		return err
 	}
 	if err := doc.Load(target, yaml.WithKnownFields()); err != nil {
-		return errConfigInput.WithReason("schema")
+		return configerr.Validation(errors.Join(errConfigInput.WithReason("schema"), err))
 	}
 	return nil
 }

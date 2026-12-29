@@ -315,6 +315,60 @@ func TestUnconfirmedDrainKeepsClientsOpen(t *testing.T) {
 	}
 }
 
+type pendingDeadline struct {
+	context.Context
+	deadline time.Time
+}
+
+func (c pendingDeadline) Deadline() (time.Time, bool) { return c.deadline, true }
+
+func TestReleaseAtDeadlineBeforeTimerNotification(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := pendingDeadline{t.Context(), time.Now().Add(time.Second)}
+		refused := errors.New("release failed")
+		r, err := proc.Assemble(func(s *proc.Scope) error {
+			return s.OnClose(func(context.Context) error {
+				time.Sleep(time.Second)
+				return refused
+			})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = r.Close(ctx)
+		if !errors.Is(err, refused) || !errors.Is(err, proc.ErrCleanupTimeout) || proc.CanReleaseDependencies(err) {
+			t.Fatalf("release at deadline: %v", err)
+		}
+	})
+}
+
+func TestCanceledCleanupKeepsDependencies(t *testing.T) {
+	for _, before := range []bool{true, false} {
+		ctx, cancel := context.WithCancel(t.Context())
+		released := false
+		r, err := proc.Assemble(func(s *proc.Scope) error {
+			if err := s.OwnClose(func() { released = true }); err != nil {
+				return err
+			}
+			return s.OwnClose(cancel)
+		})
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		if before {
+			cancel()
+		}
+		err = r.Close(ctx)
+		cancel()
+		cause := proc.ShutdownCause(err, errors.New("transport timeout"))
+		if !errors.Is(err, context.Canceled) || errors.Is(err, proc.ErrCleanupTimeout) ||
+			cause == nil || cause.Error() != "cleanup_canceled" || proc.CanReleaseDependencies(err) || released {
+			t.Fatalf("cancel before close=%t: close=%v cause=%v released=%t", before, err, cause, released)
+		}
+	}
+}
+
 func TestBlockedStepCannotResumeShutdown(t *testing.T) {
 	for _, step := range []string{"drain", "close"} {
 		t.Run(step, func(t *testing.T) {

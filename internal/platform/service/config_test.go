@@ -1,12 +1,18 @@
 package service
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
+
+	"go.yaml.in/yaml/v4"
 
 	"example.com/backend/internal/platform/regfile"
 	"example.com/backend/internal/platform/service/configerr"
@@ -23,6 +29,32 @@ type ownerConfig struct {
 }
 
 func (c *ownerConfig) Validate() error { return c.Peers.Rates.Validate(c.LocalConfig) }
+
+type slowConfig struct {
+	Limit int `yaml:"Limit"`
+}
+
+func (slowConfig) Validate() error {
+	time.Sleep(time.Second)
+	return nil
+}
+
+func TestLoadConfigDeadlineDuringValidation(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "service.yaml")
+	if err := os.WriteFile(file, []byte("Limit: 7\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+		defer cancel()
+		if got, err := LoadConfig[slowConfig](ctx, "api", file, nil); !errors.Is(err, context.DeadlineExceeded) || got.Limit != 0 {
+			t.Fatalf("expired load returned %+v, %v", got, err)
+		}
+		if got, err := LoadConfig[slowConfig](t.Context(), "api", file, nil); err != nil || got.Limit != 7 {
+			t.Fatalf("live load returned %+v, %v", got, err)
+		}
+	})
+}
 
 func TestServerConfig(t *testing.T) {
 	const valid = `Profile: local
@@ -135,6 +167,23 @@ func TestValidateConfig(t *testing.T) {
 	invalidPtr.Peers.Rates.Target = "127.0.0.1:8080"
 	if err := ValidateConfig(&invalidPtr); !errors.Is(err, configerr.ErrInvalid) {
 		t.Fatalf("invalid pointer validator: %v", err)
+	}
+}
+
+func TestLoadKeepsYAMLCausePrivate(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "private-config.yaml")
+	for _, input := range []string{"Limit: [private", "Limit: 1\nprivate: 2"} {
+		if err := os.WriteFile(file, []byte(input), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load[limitConfig](file)
+		cause, ok := errors.AsType[*yaml.LoadError](err)
+		if !ok || cause.Mark.Line == 0 || !errors.Is(err, configerr.ErrInvalid) || cfg.Limit != 0 {
+			t.Errorf("missing YAML location or partial load: %+v, %v", cfg, err)
+		}
+		if strings.Contains(fmt.Sprintf("%+v %#v", err, err), "private") {
+			t.Error("configuration diagnostic exposed YAML input")
+		}
 	}
 }
 
@@ -511,6 +560,8 @@ func TestLocalStartupReason(t *testing.T) {
 		want string
 	}{
 		{"listener_precedes_config", errors.Join(configErr, listenErr), "listen_failed"},
+		{"canceled", context.Canceled, "startup_canceled"},
+		{"expired", context.DeadlineExceeded, "startup_timeout"},
 		{"config", errors.Join(errors.New("private cleanup"), configErr), "configuration_invalid component=server field=ListenOn reason=invalid"},
 		{"assembly", errors.Join(configErr, configerr.ErrAssembly), "assembly_invalid"},
 		{"fallback", errors.New("private startup cause"), "startup or shutdown failed"},

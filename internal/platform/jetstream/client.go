@@ -224,7 +224,7 @@ func (cfg Config) validEndpoint() bool {
 func (cfg Config) rootCAs() (*x509.CertPool, error) {
 	roots, err := tlsroots.LoadFile(cfg.CAFile)
 	if err != nil {
-		return nil, ErrConfig.Field("CAFile", configerr.FileReason(err, tlsroots.ErrInvalid))
+		return nil, ErrConfig.File("CAFile", err, tlsroots.ErrInvalid)
 	}
 	return roots, nil
 }

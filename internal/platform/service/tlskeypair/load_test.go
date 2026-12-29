@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"example.com/backend/internal/platform/regfile"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/service/tlskeypair"
 )
@@ -59,8 +60,27 @@ func TestLoadReportsFirstFailureAndReadsReplacedFiles(t *testing.T) {
 	if err != nil || pair.PrivateKey == nil || len(pair.Certificate) != 1 || !bytes.Equal(pair.Certificate[0], der) {
 		t.Fatalf("Load did not return the replacement pair: %v", err)
 	}
+	bundle := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	bundle = append(bundle, bundle...)
+	if err := os.WriteFile(certFile, bundle, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if pair, err := tlskeypair.Load(certFile, keyFile, component); err != nil || len(pair.Certificate) != 2 {
+		t.Fatalf("valid bundle: %v", err)
+	}
+	damaged := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der[:3]})
+	if err := os.WriteFile(certFile, append(bundle, damaged...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checkFailure("configuration_invalid component=transport field=CertFile reason=invalid")
 	if err := os.Truncate(keyFile, (4<<20)+1); err != nil {
 		t.Fatal(err)
 	}
-	checkFailure("configuration_invalid component=transport field=KeyFile reason=unreadable")
+	checkFailure("configuration_invalid component=transport field=KeyFile reason=too_large")
+	if _, err := tlskeypair.Load(certFile, keyFile, component); !errors.Is(err, regfile.ErrTooLarge) {
+		t.Errorf("missing key size cause: %v", err)
+	}
+	if _, err := tlskeypair.Load(dir, keyFile, component); !errors.Is(err, regfile.ErrNotRegular) {
+		t.Errorf("missing certificate type cause: %v", err)
+	}
 }

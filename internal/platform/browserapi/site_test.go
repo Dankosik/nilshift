@@ -2,6 +2,7 @@ package browserapi_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"example.com/backend/internal/platform/browserapi"
 	"example.com/backend/internal/platform/identity/browser"
 	"example.com/backend/internal/platform/postgres/postgrestest"
+	"example.com/backend/internal/platform/regfile"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 )
@@ -45,6 +47,23 @@ func TestBrowserPreflight(t *testing.T) {
 	c.Identity.AbsoluteTTL = time.Hour
 	if err := os.WriteFile(c.Identity.CookieKeyFile, make([]byte, 32), 0o600); err != nil {
 		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for _, path := range []string{"ClientSecretFile", "CookieKeyFile", "PreviousCookieKeyFiles"} {
+		bad := c
+		switch path {
+		case "ClientSecretFile":
+			bad.Identity.ClientSecretFile = dir
+		case "CookieKeyFile":
+			bad.Identity.CookieKeyFile = dir
+		case "PreviousCookieKeyFiles":
+			bad.Identity.PreviousCookieKeyFiles = []string{dir}
+		}
+		err := site.Run(t.Context(), opts, bad)
+		d, ok := configerr.Details(err)
+		if !errors.Is(err, regfile.ErrNotRegular) || !ok || d.Field != path || d.Reason != "not_regular" || strings.Contains(err.Error(), dir) {
+			t.Errorf("%s lost file type: %v", path, err)
+		}
 	}
 	for _, test := range []struct {
 		field  string

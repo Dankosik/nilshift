@@ -26,7 +26,7 @@ Persist creation key and request until resolved. Replay under original identity 
 
 Provider checksum verification cannot guarantee immediate readability. Verify existing objects fully. Reject mismatches and never overwrite or delete after failure because another caller may have committed. Retry conflicts or missing objects later.
 
-Only authors confirm verified ticket uploads before expiry. Staff need confirmation and current ticket access. Expired uploads require fresh intent. PostgreSQL supports authorized replay through storage outages and committed confirmation recovery past expiry. Protect promised transfers and retained reads when lowering admission.
+Only authors confirm verified ticket uploads before expiry. Staff need confirmation and current ticket access. Expired uploads require fresh intent. PostgreSQL supports authorized replay through storage outages and committed confirmation recovery past expiry. Require an explicit decision to accept or pause new uploads at startup. Protect promised transfers and retained reads when lowering admission.
 
 ## Cleanup and late writes
 
