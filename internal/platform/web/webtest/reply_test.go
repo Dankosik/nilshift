@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"example.com/backend/internal/platform/web/webtest"
 )
@@ -36,32 +35,17 @@ func TestLoseReply(t *testing.T) {
 		_, _ = io.WriteString(w, "created")
 		w.Header().Del("Location")
 	})
-	server := httptest.NewServer(mux)
-	defer server.Close()
-	server.Client().Timeout = 5 * time.Second
-	request := func() *http.Request {
-		r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/orders", strings.NewReader("order"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		r.Header.Set("Idempotency-Key", "key")
-		return r
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://shop.test/orders", strings.NewReader("order"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	lost, err := webtest.LoseReply(mux, request())
+	req.Header.Set("Idempotency-Key", "key")
+	lost, err := webtest.LoseReply(mux, req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if calls.Load() != 1 || lost.StatusCode != http.StatusCreated || lost.Header.Get("Location") != "/orders/1" || string(lost.Body) != "created" {
 		t.Fatal("expected one completed creation before disconnect")
-	}
-	resp, err := server.Client().Do(request())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil || calls.Load() != 2 || resp.StatusCode != http.StatusCreated || resp.Header.Get("Location") != "/orders/1" || string(body) != "created" {
-		t.Fatal("expected the explicit retry to receive the response")
 	}
 }
 

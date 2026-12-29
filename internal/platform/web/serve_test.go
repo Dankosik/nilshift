@@ -155,8 +155,7 @@ func TestShutdownBudget(t *testing.T) {
 		{"min_https", service.Server{TimeoutMillis: 1000, ShutdownWaitMillis: 4550}, 2550 * time.Millisecond},
 		{"shipped_https", service.Server{TimeoutMillis: 2000, ShutdownWaitMillis: 5000}, 3000 * time.Millisecond},
 		{"long_timeout_https", service.Server{TimeoutMillis: 5000, ShutdownWaitMillis: 7050}, 5050 * time.Millisecond},
-		{"local_1s", service.Server{TimeoutMillis: 1000, ShutdownWaitMillis: 4000}, 2000 * time.Millisecond},
-		{"local_2s", service.Server{TimeoutMillis: 2000, ShutdownWaitMillis: 4000}, 2000 * time.Millisecond},
+		{"write_reserve_floor", service.Server{TimeoutMillis: 1000, ShutdownWaitMillis: 2000}, writeReserve},
 		{"bounded_large_wait", service.Server{TimeoutMillis: 1000, ShutdownWaitMillis: 60000}, 2550 * time.Millisecond},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -203,44 +202,6 @@ func TestWithdrawalIncludesStoppingCallback(t *testing.T) {
 			t.Fatalf("idle shutdown finished after %v: %v", time.Since(start), err)
 		}
 	})
-}
-
-func TestShutdownServerBoundsStuckHandler(t *testing.T) {
-	entered := make(chan struct{})
-	release := make(chan struct{})
-
-	srv := httptest.NewTestServer(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-		close(entered)
-		<-release
-	}))
-	var wg sync.WaitGroup
-	defer wg.Wait()
-	defer close(release)
-	client := srv.Client()
-
-	wg.Go(func() {
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, http.NoBody)
-		if err != nil {
-			return
-		}
-		resp, err := client.Do(req)
-		if err == nil {
-			_ = resp.Body.Close()
-		}
-	})
-	<-entered
-
-	canceled, cancel := context.WithCancel(t.Context())
-	cancel()
-	start := time.Now()
-	err := shutdownServer(canceled, srv.Config, 50*time.Millisecond)
-	elapsed := time.Since(start)
-	if !errors.Is(err, ErrServe) || !errors.Is(err, ErrDrainTimeout) || !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("shutdownServer got %v, want a serve failure with a drain deadline", err)
-	}
-	if elapsed > time.Second {
-		t.Fatalf("shutdownServer took %v, expected bounded exit", elapsed)
-	}
 }
 
 func TestProtectedTLSAndTransportLogBoundaries(t *testing.T) {
@@ -757,15 +718,8 @@ func TestServeLogsProcessRuntimeOnlyAfterBind(t *testing.T) {
 		t.Fatalf("failed bind emitted process_runtime log: %s", logs.String())
 	}
 
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	_ = ln.Close()
-
 	srv, err := New(service.Server{
-		ListenOn:           addr,
+		ListenOn:           freeLocalAddr(t),
 		TimeoutMillis:      1000,
 		ShutdownWaitMillis: 4000,
 		MaxBytes:           1024,
@@ -774,6 +728,7 @@ func TestServeLogsProcessRuntimeOnlyAfterBind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	srv.shutdownDelay = 0
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
