@@ -326,23 +326,24 @@ func TestExchangerDiscardsCredentialsWhenValidationIsCanceled(t *testing.T) {
 	t.Run("exchange_deadline", func(t *testing.T) { testCanceledValidation(t, 2, context.DeadlineExceeded) })
 }
 
+type pendingCancellation struct {
+	context.Context
+	deadline time.Time
+}
+
+func (c pendingCancellation) Deadline() (time.Time, bool) { return c.deadline, true }
+
 func testCanceledValidation(t *testing.T, interruptAtRead int32, want error) {
 	t.Helper()
 	const exchangeTimeout = time.Second
 	p := newExchangeProvider(t)
-	var cancelCaller context.CancelFunc
+	var interrupt func()
 	var responseStarted atomic.Bool
 	var clockReadsAfterResponse atomic.Int32
 	trust := p.Trust(t, func(c *identity.Config) {
 		c.Now = func() time.Time {
 			if responseStarted.Load() && clockReadsAfterResponse.Add(1) == interruptAtRead {
-				if errors.Is(want, context.Canceled) {
-					cancelCaller()
-				} else {
-					validation, stop := context.WithTimeout(t.Context(), exchangeTimeout)
-					defer stop()
-					<-validation.Done()
-				}
+				interrupt()
 			}
 			return time.Unix(p.Clock.Load(), 0)
 		}
@@ -350,7 +351,6 @@ func testCanceledValidation(t *testing.T, interruptAtRead int32, want error) {
 	ex := newTestExchanger(t, trust, exchangeTimeout)
 	subject := p.authenticatedContext(t, trust, p.signSubject(t, "invitations.get", 60))
 	ctx, cancel := context.WithCancel(subject)
-	cancelCaller = cancel
 	defer cancel()
 	raw := p.signExchanged(t, map[string]any{"scope": "invitations.get"})
 	p.SetTokenHandler(func(w http.ResponseWriter, _ *http.Request) {
@@ -359,6 +359,14 @@ func testCanceledValidation(t *testing.T, interruptAtRead int32, want error) {
 			"access_token": raw, "token_type": "Bearer", "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
 		})
 	})
+	interrupt = cancel
+	if errors.Is(want, context.DeadlineExceeded) {
+		timer, stop := context.WithTimeout(t.Context(), exchangeTimeout)
+		defer stop()
+		deadline, _ := timer.Deadline()
+		ctx = pendingCancellation{Context: ctx, deadline: deadline}
+		interrupt = func() { <-timer.Done() }
+	}
 	creds, err := ex.Exchange(ctx, "invitations.get")
 	if !errors.Is(err, want) || clockReadsAfterResponse.Load() < interruptAtRead {
 		t.Fatalf("exchange during validation = %v after %d clock reads, want %v", err, clockReadsAfterResponse.Load(), want)
