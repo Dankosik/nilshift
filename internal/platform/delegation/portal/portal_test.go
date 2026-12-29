@@ -62,6 +62,12 @@ func TestPortalRequiresTokenEndpointBeforePeerHealth(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.MarshalWrite(w, map[string]string{"issuer": iss.URL, "jwks_uri": iss.JWKSURL})
 	})
+	missingCA := owner
+	missingCA.TLS.CAFile = dir + "/missing.pem"
+	err = p.Run(t.Context(), cfg, exchange, missingCA)
+	if detail, ok := configerr.Details(err); !ok || detail.Field != "CAFile" || iss.JWKSRequests.Load() != 0 {
+		t.Fatalf("owner credentials before discovery: %v, key fetches %d", err, iss.JWKSRequests.Load())
+	}
 	if err := p.Run(t.Context(), cfg, exchange, owner); !errors.Is(err, web.ErrTrust) || iss.JWKSRequests.Load() != 1 {
 		t.Fatalf("missing token endpoint: %v, key fetches %d", err, iss.JWKSRequests.Load())
 	}

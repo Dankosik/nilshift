@@ -19,6 +19,7 @@ import (
 	"example.com/backend/internal/platform/peer/peertest"
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 func TestNewTLSServerValidatesConfigAndTLS(t *testing.T) {
@@ -39,6 +40,10 @@ func TestNewTLSServerValidatesConfigAndTLS(t *testing.T) {
 	missingCA.CAFile = filepath.Join(dir, "missing.pem")
 	if server, err := NewTLSServer(c, missingCA, []string{"quotes.test"}, func(*grpc.Server) {}); err == nil || server != nil || strings.Contains(err.Error(), dir) {
 		t.Fatalf("expected safe refusal for missing CA, got (%v, %v)", server, err)
+	}
+	server, err := NewTLSServer(c, trust, []string{"quotes.test"}, func(*grpc.Server) {}, WithRequiredUnaryMethods(""))
+	if got, _ := configerr.Diagnostic(err); got != "configuration_invalid component=rpc field=AllowedMethods reason=invalid" || server != nil {
+		t.Fatalf("expected malformed required method refused: server=%v err=%v", server, err)
 	}
 }
 

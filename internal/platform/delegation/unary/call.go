@@ -49,6 +49,7 @@ type CallError struct {
 	Kind                      operation
 	OwnerConfirmedUncommitted bool
 	Expired                   bool
+	subjectExpired            bool
 	cause                     error
 	syntheticStatus           bool
 	insufficientOwnerBudget   ownerBudgetCheck
@@ -60,6 +61,10 @@ func (f *CallError) Error() string {
 func (f *CallError) Unwrap() error { return f.cause }
 
 func (t *Target[C]) reportFailure(ctx context.Context, f *CallError) error {
+	if f.Expired && f.Stage != exchange {
+		subject, ok := identity.Caller(ctx)
+		f.subjectExpired = ok && t.exchanger.Expired(subject)
+	}
 	evidence := "none"
 	if f.Stage == exchange || f.Stage == beforeDispatch {
 		evidence = "local"
@@ -111,6 +116,9 @@ func call[C, Q, R any](ctx context.Context, target *Target[C], scopes []string, 
 		if !ok || kind != writeOperation || target.minWriteBudget <= 0 {
 			return nil
 		}
+		if err := stage.Err(); err != nil {
+			return target.reportFailure(ctx, &CallError{Kind: kind, Stage: beforeDispatch, cause: status.FromContextError(err).Err()})
+		}
 		remaining := time.Until(end)
 		if remaining <= target.minWriteBudget {
 			failure := &CallError{
@@ -133,23 +141,22 @@ func call[C, Q, R any](ctx context.Context, target *Target[C], scopes []string, 
 			Kind: kind, Stage: exchange, Expired: errors.Is(err, identity.ErrExpired), cause: err,
 		})
 	}
-	subject, _ := identity.Caller(stage)
 	outgoing := metadata.NewOutgoingContext(stage, nil)
 	if ex.Expired(creds.Access) {
 		return nil, target.reportFailure(ctx, &CallError{
-			Kind: kind, Stage: beforeDispatch, Expired: ex.Expired(subject), cause: status.Error(codes.Unauthenticated, "expired"),
+			Kind: kind, Stage: beforeDispatch, Expired: true, cause: status.Error(codes.Unauthenticated, "expired"),
 		})
 	}
 	if err := stage.Err(); err != nil {
 		return nil, target.reportFailure(ctx, &CallError{Kind: kind, Stage: beforeDispatch, cause: status.FromContextError(err).Err()})
 	}
+	if msg, ok := any(req).(proto.Message); kind == writeOperation && ok && proto.Size(msg) > target.maxBytes {
+		return nil, target.reportFailure(ctx, &CallError{
+			Kind: kind, Stage: beforeDispatch, cause: status.Error(codes.ResourceExhausted, "request too large"),
+		})
+	}
 	if err := checkWriteBudget(afterExchange); err != nil {
 		return nil, err
-	}
-	if msg, ok := any(req).(proto.Message); kind == writeOperation && ok && int64(proto.Size(msg)) > target.maxSendBytes {
-		return nil, target.reportFailure(ctx, &CallError{
-			Kind: kind, Stage: beforeDispatch, cause: status.Error(codes.ResourceExhausted, "request exceeds RPC send limit"),
-		})
 	}
 	var trailer metadata.MD
 	reply, err := invoke(target.client, outgoing, req, grpc.PerRPCCredentials(creds), grpc.Trailer(&trailer))
@@ -168,7 +175,7 @@ func call[C, Q, R any](ctx context.Context, target *Target[C], scopes []string, 
 	return nil, target.reportFailure(ctx, &CallError{
 		Kind: kind, Stage: at,
 		OwnerConfirmedUncommitted: peer.Uncommitted(trailer),
-		Expired:                   ex.Expired(subject),
+		Expired:                   ex.Expired(creds.Access),
 		cause:                     status.Error(code, code.String()),
 		syntheticStatus:           !hasStatus,
 	})

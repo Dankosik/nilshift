@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -278,7 +280,74 @@ func TestExchangerRequiresTokenEndpointAtStartup(t *testing.T) {
 	}
 }
 
-func TestExchangeRejectsOversizeHeadersWithoutWaitingForBody(t *testing.T) {
+func TestExchangerAcceptsMaxInt64ResponseLimit(t *testing.T) {
+	p := newExchangeProvider(t)
+	trust := p.trust(t)
+	ex, err := delegation.NewExchanger(t.Context(), trust, delegation.ExchangerConfig{
+		ClientID: "portal-api", ClientSecret: "secret", Timeout: time.Second, MaxBytes: math.MaxInt64,
+		Name: "invitations", Audience: "invitations-rpc",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := p.authenticatedContext(t, trust, p.signSubject(t, "invitations.get", 60))
+	raw := p.signExchanged(t, map[string]any{"scope": "invitations.get"})
+	p.SetTokenHandler(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.MarshalWrite(w, map[string]string{
+			"access_token": raw, "token_type": "Bearer", "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+		})
+	})
+	creds, err := ex.Exchange(ctx, "invitations.get")
+	if err != nil {
+		t.Fatal(err)
+	}
+	md, err := creds.GetRequestMetadata(ctx)
+	if err != nil || md["authorization"] != "Bearer "+raw {
+		t.Fatalf("exchange with MaxInt64 limit lost the delegated credential: %v", err)
+	}
+}
+
+func TestExchangerDiscardsCredentialsWhenValidationIsCanceled(t *testing.T) {
+	p := newExchangeProvider(t)
+	var cancelExchange context.CancelFunc
+	var responseStarted atomic.Bool
+	var clockReadsAfterResponse atomic.Int32
+	trust := p.Trust(t, func(c *identity.Config) {
+		c.Now = func() time.Time {
+			if responseStarted.Load() && clockReadsAfterResponse.Add(1) == 2 {
+				cancelExchange()
+			}
+			return time.Unix(p.Clock.Load(), 0)
+		}
+	})
+	ex, err := delegation.NewExchanger(t.Context(), trust, delegation.ExchangerConfig{
+		ClientID: "portal-api", ClientSecret: "secret", Timeout: time.Second, MaxBytes: 4096,
+		Name: "invitations", Audience: "invitations-rpc",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	subject := p.authenticatedContext(t, trust, p.signSubject(t, "invitations.get", 60))
+	ctx, cancel := context.WithCancel(subject)
+	cancelExchange = cancel
+	defer cancel()
+	raw := p.signExchanged(t, map[string]any{"scope": "invitations.get"})
+	p.SetTokenHandler(func(w http.ResponseWriter, _ *http.Request) {
+		responseStarted.Store(true)
+		_ = json.MarshalWrite(w, map[string]string{
+			"access_token": raw, "token_type": "Bearer", "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+		})
+	})
+	creds, err := ex.Exchange(ctx, "invitations.get")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("exchange during canceled validation = %v, caller = %v", err, ctx.Err())
+	}
+	if md, err := creds.GetRequestMetadata(ctx); md != nil || !errors.Is(err, identity.ErrInvalid) {
+		t.Fatal("canceled exchange returned usable credentials")
+	}
+}
+
+func TestExchangeClassifiesHeadersWithoutWaitingForBody(t *testing.T) {
 	p := newExchangeProvider(t)
 	trust := p.trust(t)
 	ex, err := delegation.NewExchanger(t.Context(), trust, delegation.ExchangerConfig{
@@ -288,21 +357,36 @@ func TestExchangeRejectsOversizeHeadersWithoutWaitingForBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	release := make(chan struct{})
-	defer close(release)
-	p.SetTokenHandler(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Length", "1048576")
-		_ = http.NewResponseController(w).Flush()
-		select {
-		case <-r.Context().Done():
-		case <-release:
-		}
-	})
 	subject := p.authenticatedContext(t, trust, p.signSubject(t, "invitations.get", 60))
-	ctx, cancel := context.WithTimeout(subject, time.Second)
-	defer cancel()
-	if _, err := ex.Exchange(ctx, "invitations.get"); !errors.Is(err, delegation.ErrInvalidReply) || ctx.Err() != nil {
-		t.Fatalf("oversized reply = %v, caller = %v", err, ctx.Err())
+	for _, tc := range []struct {
+		name   string
+		status int
+		length string
+		want   error
+	}{
+		{"oversize_ok", http.StatusOK, "1048576", delegation.ErrInvalidReply},
+		{"oversize_bad_request", http.StatusBadRequest, "1048576", delegation.ErrInvalidReply},
+		{"unauthorized", http.StatusUnauthorized, "64", identity.ErrUnavailable},
+		{"unavailable", http.StatusServiceUnavailable, "64", identity.ErrUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			release := make(chan struct{})
+			defer close(release)
+			p.SetTokenHandler(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Length", tc.length)
+				w.WriteHeader(tc.status)
+				_ = http.NewResponseController(w).Flush()
+				select {
+				case <-r.Context().Done():
+				case <-release:
+				}
+			})
+			ctx, cancel := context.WithTimeout(subject, time.Second)
+			defer cancel()
+			if _, err := ex.Exchange(ctx, "invitations.get"); !errors.Is(err, tc.want) || ctx.Err() != nil {
+				t.Fatalf("exchange error = %v, want %v before caller error %v", err, tc.want, ctx.Err())
+			}
+		})
 	}
 }
 
@@ -361,12 +445,16 @@ func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
 		outcome string
 	}{
 		{"invalid_grant", 400, `{"error":"invalid_grant"}`, identity.ErrInvalid, "invalid_grant"},
-		{"trailing_invalid_grant", 400, `{"error":"invalid_grant"}{}`, delegation.ErrInvalidReply, "invalid_reply"},
-		{"duplicate_error", 400, `{"error":"invalid_grant","error":"invalid_scope"}`, delegation.ErrInvalidReply, "invalid_reply"},
 		{"provider_invalid_token", 400, `{"error":"invalid_request","error_description":"Invalid token"}`, identity.ErrInvalid, "invalid_grant"},
 		{"access_denied", 403, `{"error":"access_denied","error_description":"Client is not within the token audience"}`, delegation.ErrExchangeDenied, "rejected"},
-		{"malformed_denial", 403, `{"error":"access_denied",`, delegation.ErrInvalidReply, "invalid_reply"},
-		{"missing_error", 403, `{}`, delegation.ErrInvalidReply, "invalid_reply"},
+		{"at_limit_forbidden", 403, `{"error":"access_denied"}` + strings.Repeat(" ", 4071), delegation.ErrExchangeDenied, "rejected"},
+		{"empty_forbidden", 403, ``, delegation.ErrInvalidReply, "invalid_reply"},
+		{"missing_error", 400, `{"error_description":"Invalid token"}`, delegation.ErrInvalidReply, "invalid_reply"},
+		{"truncated_invalid_grant", 400, `{"error":"invalid_grant",`, delegation.ErrInvalidReply, "invalid_reply"},
+		{"trailing_invalid_client", 400, `{"error":"invalid_client"} {}`, delegation.ErrInvalidReply, "invalid_reply"},
+		{"malformed_forbidden", 403, `{"error":"access_denied","error_description":123}`, delegation.ErrInvalidReply, "invalid_reply"},
+		{"oversize_forbidden", 403, `{"error":"access_denied"}` + strings.Repeat(" ", 4096), delegation.ErrInvalidReply, "invalid_reply"},
+		{"unsupported_grant_type", 400, `{"error":"unsupported_grant_type"}`, identity.ErrUnavailable, "unavailable"},
 		{"unauthorized_client_401", 401, `{"error":"unauthorized_client"}`, identity.ErrUnavailable, "unavailable"},
 		{"audience_not_found", 400, `{"error":"invalid_client","error_description":"Audience not found"}`, identity.ErrUnavailable, "unavailable"},
 		{"provider_503", 503, `{"error":"temporarily_unavailable"}`, identity.ErrUnavailable, "unavailable"},
@@ -407,26 +495,14 @@ func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
 		})
 	}
 
-	t.Run("chunked_oauth_error_limit", func(t *testing.T) {
-		const valid = `{"error":"invalid_grant"}`
-		for _, tc := range []struct {
-			name   string
-			suffix string
-			want   error
-		}{
-			{"at_limit", "", identity.ErrInvalid},
-			{"oversize", "x", delegation.ErrInvalidReply},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				p.SetTokenHandler(func(w http.ResponseWriter, _ *http.Request) {
-					w.WriteHeader(http.StatusBadRequest)
-					_ = http.NewResponseController(w).Flush()
-					_, _ = fmt.Fprint(w, valid, strings.Repeat(" ", 4096-len(valid)), tc.suffix)
-				})
-				if _, err := ex.Exchange(ctx, "invitations.get"); !errors.Is(err, tc.want) {
-					t.Fatalf("exchange error = %v, want %v", err, tc.want)
-				}
-			})
+	t.Run("truncated_error_body", func(t *testing.T) {
+		p.SetTokenHandler(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "64")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
+		})
+		if _, err := ex.Exchange(ctx, "invitations.get"); !errors.Is(err, delegation.ErrInvalidReply) {
+			t.Fatalf("truncated error body = %v, want ErrInvalidReply", err)
 		}
 	})
 

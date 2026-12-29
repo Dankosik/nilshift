@@ -46,11 +46,13 @@ func parseAllowedAlgs(in []string) ([]jose.SignatureAlgorithm, error) {
 }
 
 func (t *Trust) fetchKeys(ctx context.Context, endpoint string) (map[string]jose.JSONWebKey, error) {
+	ctx, cancel := context.WithTimeout(ctx, t.cfg.Timeout)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, http.NoBody)
 	if err != nil {
 		return nil, ErrUnavailable
 	}
-	resp, err := t.httpClient(t.cfg.Timeout, t.cfg.MaxBytes).Do(req)
+	resp, err := t.httpClient(0, t.cfg.MaxBytes).Do(req)
 	if err != nil {
 		return nil, fetchError(ctx, err)
 	}
@@ -60,7 +62,7 @@ func (t *Trust) fetchKeys(ctx context.Context, endpoint string) (map[string]jose
 		return nil, ErrUnavailable
 	}
 	body, err := io.ReadAll(resp.Body)
-	if err != nil {
+	if err != nil || ctx.Err() != nil {
 		return nil, fetchError(ctx, err)
 	}
 	return parseJWKS(body, t.allowedAlgs)

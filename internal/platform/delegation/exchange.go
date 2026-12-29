@@ -210,6 +210,9 @@ func (e *Exchanger) Exchange(ctx context.Context, scopes ...string) (Credentials
 		e.recordExchange(ctx, "invalid_reply")
 		return Credentials{}, ErrInvalidReply
 	}
+	if ctx.Err() != nil || callCtx.Err() != nil {
+		return Credentials{}, e.transportError(ctx, callCtx)
+	}
 	e.recordExchange(ctx, "accepted")
 	return Credentials{Access: access, raw: rawToken}, nil
 }
@@ -238,30 +241,37 @@ func (e *Exchanger) requestExchange(ctx, callCtx context.Context, subjectRaw str
 		return "", e.transportError(ctx, callCtx)
 	}
 	defer func() { _ = resp.Body.Close() }()
-
-	maxBytes := e.maxBytes
-	if resp.StatusCode != http.StatusOK {
-		maxBytes = min(maxBytes, 4<<10)
-	}
-	checkBody := resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusForbidden
-	readBytes := maxBytes
-	if checkBody {
-		if resp.ContentLength > maxBytes {
-			e.recordExchange(ctx, "invalid_reply")
-			return "", ErrInvalidReply
-		}
-		readBytes++
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, readBytes))
-	if err != nil || ctx.Err() != nil || callCtx.Err() != nil {
+	if ctx.Err() != nil || callCtx.Err() != nil {
 		return "", e.transportError(ctx, callCtx)
 	}
-	if checkBody && int64(len(body)) > maxBytes {
+	status := resp.StatusCode
+	limit := e.maxBytes
+	switch status {
+	case http.StatusOK:
+	case http.StatusBadRequest, http.StatusForbidden:
+		limit = min(limit, 4<<10)
+	default:
+		e.recordExchange(ctx, "unavailable")
+		return "", identity.ErrUnavailable
+	}
+	if resp.ContentLength > limit {
 		e.recordExchange(ctx, "invalid_reply")
 		return "", ErrInvalidReply
 	}
-	if resp.StatusCode != http.StatusOK {
-		outcome, err := classifyExchangeStatus(resp.StatusCode, body)
+	body, err := io.ReadAll(http.MaxBytesReader(nil, resp.Body, limit))
+	if ctx.Err() != nil || callCtx.Err() != nil {
+		return "", e.transportError(ctx, callCtx)
+	}
+	if _, oversized := errors.AsType[*http.MaxBytesError](err); oversized ||
+		(status != http.StatusOK && errors.Is(err, io.ErrUnexpectedEOF)) {
+		e.recordExchange(ctx, "invalid_reply")
+		return "", ErrInvalidReply
+	}
+	if err != nil {
+		return "", e.transportError(ctx, callCtx)
+	}
+	if status != http.StatusOK {
+		outcome, err := classifyExchangeStatus(status, body)
 		e.recordExchange(ctx, outcome)
 		return "", err
 	}
@@ -286,7 +296,7 @@ func parseExchangeReply(body []byte) (string, bool) {
 	return parsed.AccessToken, true
 }
 
-func validDelegationScope(s string) bool {
+func ValidScope(s string) bool {
 	return identity.ValidScope(s) && s != "openid" && s != "offline_access"
 }
 
@@ -296,7 +306,7 @@ func normalizeScopes(in []string) ([]string, bool) {
 	}
 	scopes := make([]string, 0, len(in))
 	for _, s := range in {
-		if !validDelegationScope(s) {
+		if !ValidScope(s) {
 			return nil, false
 		}
 		if !slices.Contains(scopes, s) {
@@ -328,14 +338,12 @@ func (e *Exchanger) transportError(parent, call context.Context) error {
 }
 
 func classifyExchangeStatus(status int, body []byte) (string, error) {
-	if status != http.StatusBadRequest && status != http.StatusForbidden {
-		return "unavailable", identity.ErrUnavailable
-	}
 	var parsed exchangeError
 	if err := jsonv2.Unmarshal(body, &parsed); err != nil || parsed.Error == "" {
 		return "invalid_reply", ErrInvalidReply
 	}
-	if parsed.Error == "invalid_client" || parsed.Error == "unauthorized_client" {
+	switch parsed.Error {
+	case "invalid_client", "unauthorized_client", "unsupported_grant_type":
 		return "unavailable", identity.ErrUnavailable
 	}
 	if status == http.StatusBadRequest && (parsed.Error == "invalid_grant" ||

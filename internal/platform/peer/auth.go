@@ -68,17 +68,6 @@ func (a ServiceAccess) freeze() (ServiceAccess, error) {
 	return grants, nil
 }
 
-func (a ServiceAccess) checkRegistration(unaryMethods map[string]bool) error {
-	for _, methods := range a {
-		for _, method := range methods {
-			if !unaryMethods[method] {
-				return rpctls.ErrConfig.Field("AllowedMethods", configerr.Conflict)
-			}
-		}
-	}
-	return nil
-}
-
 func (a ServiceAccess) interceptor() grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (any, error) {
 		name, ok := Identity(ctx)
