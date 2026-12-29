@@ -112,22 +112,45 @@ func TestLoadFileAcceptsPEMBundles(t *testing.T) {
 	}
 }
 
-func TestLoadFileTreatsSystemAsAFileName(t *testing.T) {
+func TestSystemSourceSelection(t *testing.T) {
 	cert, certPEM := testCertPEM(t, 10, true)
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "system"), certPEM, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Chdir(dir)
-	want := x509.NewCertPool()
-	want.AddCert(cert)
+
+	local := x509.NewCertPool()
+	local.AddCert(cert)
 	fromPath, err := tlsroots.Load("./system")
-	if err != nil || !fromPath.Equal(want) {
+	if err != nil || !fromPath.Equal(local) {
 		t.Fatalf("expected explicit path to select local certificate, got %v", err)
 	}
-	got, err := tlsroots.LoadFile("system")
-	if err != nil || !got.Equal(want) {
-		t.Fatalf("expected only the explicitly supplied certificate, got error %v", err)
+	fromFile, err := tlsroots.LoadFile("system")
+	if err != nil || !fromFile.Equal(local) {
+		t.Fatalf("expected LoadFile(\"system\") to select local certificate, got %v", err)
+	}
+
+	got, err := tlsroots.Load(tlsroots.System)
+	if err != nil || got == nil {
+		t.Fatalf("Load(\"system\") = (%v, %v)", got, err)
+	}
+	wantSystem, err := x509.SystemCertPool()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Equal(wantSystem) || got.Equal(local) {
+		t.Fatal("Load(\"system\") did not return the host system cert pool")
+	}
+	if _, err := cert.Verify(x509.VerifyOptions{Roots: got}); err == nil {
+		t.Fatal("Load(\"system\") unexpectedly trusted local test CA")
+	}
+
+	t.Chdir(t.TempDir())
+	for _, source := range []string{"SYSTEM", " system "} {
+		if pool, err := tlsroots.Load(source); pool != nil || !errors.Is(err, regfile.ErrRead) {
+			t.Fatalf("expected file lookup for %q, got %v", source, err)
+		}
 	}
 }
 
@@ -177,17 +200,6 @@ func TestEmptySystemTrust(t *testing.T) {
 	}
 }
 
-func TestLoadFileReportsBundleSizeLimit(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "oversized-ca.pem")
-	if err := os.WriteFile(path, make([]byte, (4<<20)+1), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	pool, err := tlsroots.LoadFile(path)
-	if pool != nil || !errors.Is(err, regfile.ErrTooLarge) || strings.Contains(err.Error(), path) {
-		t.Fatalf("expected a redacted size limit and no pool, got %v and %v", pool, err)
-	}
-}
-
 func TestLoadFileRejectsInvalidFilesWithoutDisclosure(t *testing.T) {
 	const canary = "tlsrootsCanaryValue991"
 	dir := t.TempDir()
@@ -201,15 +213,11 @@ func TestLoadFileRejectsInvalidFilesWithoutDisclosure(t *testing.T) {
 		return p
 	}
 
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
+	oversized := write("oversized_"+canary+".pem", nil)
+	if err := os.Truncate(oversized, (4<<20)+1); err != nil {
 		t.Fatal(err)
 	}
-	pkcs8, err := x509.MarshalPKCS8PrivateKey(priv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte{1}})
 
 	cases := []struct {
 		name string
@@ -218,6 +226,7 @@ func TestLoadFileRejectsInvalidFilesWithoutDisclosure(t *testing.T) {
 	}{
 		{"empty_path", "", tlsroots.ErrInvalid},
 		{"directory", dir, regfile.ErrNotRegular},
+		{"oversized", oversized, regfile.ErrTooLarge},
 		{"empty", write("empty_"+canary, nil), tlsroots.ErrInvalid},
 		{"garbage", write("bad_"+canary, []byte("not pem "+canary)), tlsroots.ErrInvalid},
 		{"private_key_pem", write("key_"+canary, keyPEM), tlsroots.ErrInvalid},
@@ -233,48 +242,5 @@ func TestLoadFileRejectsInvalidFilesWithoutDisclosure(t *testing.T) {
 				t.Fatalf("error disclosed path or content: %q", err.Error())
 			}
 		})
-	}
-}
-
-func TestLoadSystemUsesHostPoolNotLocalFile(t *testing.T) {
-	cert, certPEM := testCertPEM(t, 20, true)
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "system"), certPEM, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Chdir(dir)
-
-	got, err := tlsroots.Load("system")
-	if err != nil {
-		t.Fatalf("Load(\"system\") error = %v", err)
-	}
-	if got == nil {
-		t.Fatal("Load(\"system\") returned nil pool with nil error")
-	}
-
-	wantSystem, err := x509.SystemCertPool()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !got.Equal(wantSystem) {
-		t.Fatal("Load(\"system\") did not return the host system cert pool")
-	}
-
-	localOnly := x509.NewCertPool()
-	localOnly.AddCert(cert)
-	if got.Equal(localOnly) {
-		t.Fatal("Load(\"system\") loaded local file named \"system\" instead of host pool")
-	}
-	if _, err := cert.Verify(x509.VerifyOptions{Roots: got}); err == nil {
-		t.Fatal("Load(\"system\") unexpectedly trusted local test CA")
-	}
-}
-
-func TestLoadRequiresExactSystemName(t *testing.T) {
-	t.Chdir(t.TempDir())
-	for _, source := range []string{"SYSTEM", " system "} {
-		if pool, err := tlsroots.Load(source); pool != nil || !errors.Is(err, regfile.ErrRead) {
-			t.Fatalf("expected file lookup for %q, got %v", source, err)
-		}
 	}
 }
