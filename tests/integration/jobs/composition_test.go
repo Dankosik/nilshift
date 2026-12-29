@@ -120,7 +120,7 @@ func TestExportAndMail(t *testing.T) {
 			if got := sink.Messages(); len(got) != 1 || !strings.Contains(got[0], "lead@example.test") {
 				t.Fatal("expected one report receipt at local SMTP server")
 			}
-			_, err = db.Exec(ctx, "UPDATE app.river_job SET state='available' WHERE kind='generate_export' AND state='pending'")
+			_, err = db.Exec(ctx, "UPDATE app.river_job SET state='available', scheduled_at=now() WHERE kind='generate_export' AND state='scheduled'")
 			check(t, err)
 			select {
 			case <-active:
@@ -166,8 +166,8 @@ func reportMail(t *testing.T, pool *pgxpool.Pool) (*mailworker.Worker, *smtptest
 func queueReportAndReceipt(t *testing.T, db *pgx.Conn) {
 	t.Helper()
 	_, err := db.Exec(t.Context(), `TRUNCATE app.river_job, app.export_runs, app.mail_deliveries;
-		WITH job AS (INSERT INTO app.river_job(kind,queue,args,max_attempts,state)
-			VALUES ('generate_export','exports',jsonb_build_object('export_id',gen_random_uuid()),1,'pending') RETURNING id,args)
+		WITH job AS (INSERT INTO app.river_job(kind,queue,args,max_attempts,state,scheduled_at)
+			VALUES ('generate_export','exports',jsonb_build_object('export_id',gen_random_uuid()),1,'scheduled',now()+interval '1 hour') RETURNING id,args)
 		INSERT INTO app.export_runs(export_id,tenant_id,user_id,intent_version,input,river_job_id)
 			SELECT (args->>'export_id')::uuid,gen_random_uuid(),gen_random_uuid(),1,'{"filter":{},"lifetime_us":3600000000}',id FROM job;
 		INSERT INTO app.mail_deliveries(delivery_id,delivery_key,source_kind,source_id,template_name,template_version,send_by)

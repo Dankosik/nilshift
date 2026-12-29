@@ -22,7 +22,7 @@ import (
 type stalledSources struct{ fs.FS }
 
 func (stalledSources) ReadDir(string) ([]fs.DirEntry, error) {
-	time.Sleep(35 * time.Second)
+	time.Sleep(35*time.Second + time.Nanosecond)
 	return nil, fs.ErrInvalid
 }
 
