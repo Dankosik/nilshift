@@ -107,14 +107,12 @@ func New(cfg Config, trust *identity.Trust, pool *pgxpool.Pool, accounts Account
 	}, nil
 }
 
-func (cfg Config) Validate() error {
+func (cfg SessionSettings) Validate() error {
 	switch {
 	case !strict.CleanToken(cfg.ClientID):
 		return fmt.Errorf("browser auth requires a non-empty ClientID without whitespace or control characters: %w", identity.ErrConfig.Field("ClientID", configerr.Invalid))
 	case !validOrigin(cfg.Origin):
 		return fmt.Errorf("browser auth requires a canonical HTTPS Origin: %w", identity.ErrConfig.Field("Origin", configerr.Invalid))
-	case strings.TrimSpace(cfg.ClientSecret) == "":
-		return fmt.Errorf("browser auth requires a non-blank ClientSecret: %w", identity.ErrConfig.Field("ClientSecret", configerr.Required))
 	}
 	if cfg.Audience != "" || cfg.Scope != "" {
 		if err := cfg.Profile.Validate(); err != nil {
@@ -133,6 +131,17 @@ func (cfg Config) Validate() error {
 		return fmt.Errorf("browser auth requires AbsoluteTTL >= IdleTTL: %w", identity.ErrConfig.Field("AbsoluteTTL", configerr.Conflict))
 	case cfg.TokenTimeout < 0:
 		return fmt.Errorf("browser auth requires non-negative TokenTimeout: %w", identity.ErrConfig.Field("TokenTimeout", configerr.OutOfRange))
+	}
+	return nil
+}
+
+func (cfg Config) Validate() error {
+	if err := cfg.SessionSettings.Validate(); err != nil {
+		return err
+	}
+	switch {
+	case strings.TrimSpace(cfg.ClientSecret) == "":
+		return fmt.Errorf("browser auth requires a non-blank ClientSecret: %w", identity.ErrConfig.Field("ClientSecret", configerr.Required))
 	case len(cfg.CookieKey) != CookieKeyBytes:
 		return fmt.Errorf("browser cookie key must be %d bytes: %w", CookieKeyBytes, identity.ErrConfig.Field("CookieKey", configerr.Invalid))
 	}

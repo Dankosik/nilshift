@@ -165,7 +165,7 @@ func (r *Registry) stopBudget() (softStop, totalDrain time.Duration, err error) 
 		if r.drainReserve > 0 {
 			softStop += DefaultJobTimeout
 		}
-		totalDrain = softStop + 2*time.Second
+		totalDrain = softStop + max(2*time.Second, r.drainReserve)
 	}
 	if softStop <= 0 || totalDrain <= softStop || totalDrain-softStop < r.drainReserve {
 		return 0, 0, registryError("invalid_stop_budget")

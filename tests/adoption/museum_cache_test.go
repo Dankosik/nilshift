@@ -3,10 +3,15 @@
 package adoption_test
 
 import (
+	"context"
 	"crypto/sha256"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"uuid"
@@ -15,6 +20,7 @@ import (
 	goredis "github.com/redis/go-redis/v9"
 
 	"example.com/backend/internal/platform/redis"
+	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 )
@@ -28,6 +34,30 @@ func (m *museumLab) cachedDisplay(t *testing.T) {
 	write(t, m.bin+"/valkey/users.acl", []byte(acl+fmt.Sprintf("user blocked_display on #%x ~local:museum:display:* -@all +set\n", sha256.Sum256(password))))
 	cache := redis.Config{Address: freeLoopbackAddr(t), User: "museum_display", PasswordFile: m.bin + "/cache-key", CAFile: m.bin + "/valkey/ca.crt", MaxConns: 2}
 	cfg := m.readerConfig(t)
+	var exported atomic.Bool
+	collector := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		exported.Store(true)
+		w.WriteHeader(http.StatusOK)
+	}))
+	collector.StartTLS()
+	ca := m.bin + "/collector.pem"
+	write(t, ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: collector.Certificate().Raw}))
+	cfg["Telemetry"] = telemetry.Config{Enabled: true, Endpoint: collector.Listener.Addr().String(), CAFile: ca, SampleRatio: 1}
+	missing := cache
+	missing.PasswordFile = m.bin + "/missing-cache-key"
+	cfg["Cache"] = missing
+	bad := startHostProc(t, hostProcConfig{dir: m.dir}, m.bin+"/cached", "-f", m.configFile(t, cfg))
+	startup, cancel := context.WithTimeout(ctx, 8*time.Second)
+	err := bad.WaitContext(startup)
+	cancel()
+	if err == nil || !strings.Contains(bad.Output(), "component=redis field=PasswordFile") || exported.Load() {
+		t.Fatalf("invalid cache must stop startup before telemetry export: %v, exported=%t, %s", err, exported.Load(), bad.Output())
+	}
+	t.Cleanup(func() {
+		if !exported.Load() {
+			t.Error("valid cache configuration never exported telemetry")
+		}
+	})
 	cfg["Cache"] = cache
 	base := m.serve(t, "cached", cfg)
 	url := base + cardPath

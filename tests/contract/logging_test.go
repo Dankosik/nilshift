@@ -3,6 +3,7 @@ package contract_test
 import (
 	"bytes"
 	"encoding/json/v2"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -48,5 +49,20 @@ func TestCredentialValuesInStructuredLogs(t *testing.T) {
 		record.Payment.Spec != "[redacted]" || record.Payment.Charge != "[redacted]" ||
 		record.Payment.Outcome != "accepted" {
 		t.Fatalf("unexpected credential event: %+v", record)
+	}
+}
+
+func TestCredentialFormatting(t *testing.T) {
+	const canary = "private-token-74283"
+	login := identity.IDBinding{Nonce: canary, AccessToken: canary}
+	payment := payenqueue.Spec{PaymentToken: canary}
+	charge := payworker.ChargeRequest{PaymentToken: canary}
+	for _, v := range []any{login, &login, payment, &payment, charge, &charge} {
+		for _, format := range []string{"%v", "%+v", "%#v"} {
+			got := fmt.Sprintf(format, v)
+			if strings.Contains(got, canary) || !strings.Contains(got, "[redacted]") {
+				t.Errorf("%T with %s did not redact credentials", v, format)
+			}
+		}
 	}
 }

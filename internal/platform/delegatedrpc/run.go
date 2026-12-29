@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc"
 	health "google.golang.org/grpc/health/grpc_health_v1"
 
@@ -47,67 +48,56 @@ func Run(ctx context.Context, cfg Config, opts Options, readinessCheck pgpeer.Ch
 	if err := opts.Writes.ValidateTimeout(cfg.Server.TimeoutMillis); err != nil {
 		return err
 	}
-	methods, err := opts.requiredMethods()
-	if err != nil {
+	if err := opts.validateProbes(); err != nil {
 		return err
 	}
+	var guard *delegation.Server
 	build := func(life *proc.Scope, mount func(*grpc.Server), serverOpts ...peer.ServerOption) (*peer.Server, error) {
-		guard, err := attachGuard(life, cfg, opts)
+		trust, err := trustassembly.AttachTrust(life, cfg.Trust)
 		if err != nil {
 			return nil, err
 		}
-		serverOpts = append(serverOpts,
-			peer.WithUnaryInterceptors(guard.UnaryServerInterceptor()),
-			peer.WithRequiredUnaryMethods(methods...),
-		)
-		return peer.NewTLSServer(cfg.Server, cfg.TLS, guard.AllowedPeers(), mount, serverOpts...)
-	}
-	return pgpeer.RunServer(ctx, pgpeer.ServerOptions{
-		Name:      opts.Name,
-		Postgres:  cfg.Postgres,
-		Open:      postgres.NewPool,
-		Preflight: opts.Preflight,
-		Telemetry: cfg.Telemetry,
-	}, readinessCheck, register, build)
-}
-
-func (opts Options) requiredMethods() ([]string, error) {
-	var methods []string
-	hasProbe := false
-	for _, policy := range opts.Peers {
-		if slices.Contains(policy.Methods, health.Health_Check_FullMethodName) {
-			return nil, identity.ErrConfig.Field("Methods", configerr.Conflict)
+		guard, err = delegation.NewServer(trust, delegation.ServerConfig{
+			Audience: cfg.Audience,
+			Peers:    opts.Peers,
+			Scopes:   opts.Scopes,
+		})
+		if err != nil {
+			return nil, err
 		}
-		hasProbe = hasProbe || policy.CheckHealth
-		methods = append(methods, policy.Methods...)
+		return guard.NewTLSServer(cfg.Server, cfg.TLS, mount, serverOpts...)
 	}
-	if !hasProbe {
-		return nil, identity.ErrConfig.Field("Methods", configerr.Required)
-	}
-	return methods, nil
-}
-
-func attachGuard(life *proc.Scope, cfg Config, opts Options) (*delegation.Server, error) {
-	trust, err := trustassembly.AttachTrust(life, cfg.Trust)
-	if err != nil {
-		return nil, err
-	}
-	guard, err := delegation.NewServer(trust, delegation.ServerConfig{
-		Audience: cfg.Audience,
-		Peers:    opts.Peers,
-		Scopes:   opts.Scopes,
-	})
-	if err != nil {
-		return nil, err
-	}
-	if err := life.Require(func(ctx context.Context) error {
+	preflight := func(ctx context.Context, pool *pgxpool.Pool) error {
+		if opts.Preflight != nil {
+			if err := opts.Preflight(ctx, pool); err != nil {
+				return err
+			}
+		}
 		err := guard.Ready(ctx)
 		if errors.Is(err, identity.ErrUnavailable) {
 			return errors.Join(pgpeer.ErrTrust, err)
 		}
 		return err
-	}); err != nil {
-		return nil, err
 	}
-	return guard, nil
+	return pgpeer.RunServer(ctx, pgpeer.ServerOptions{
+		Name:      opts.Name,
+		Postgres:  cfg.Postgres,
+		Open:      postgres.NewPool,
+		Preflight: preflight,
+		Telemetry: cfg.Telemetry,
+	}, readinessCheck, register, build)
+}
+
+func (opts Options) validateProbes() error {
+	hasProbe := false
+	for _, policy := range opts.Peers {
+		if slices.Contains(policy.Methods, health.Health_Check_FullMethodName) {
+			return identity.ErrConfig.Field("Methods", configerr.Conflict)
+		}
+		hasProbe = hasProbe || policy.CheckHealth
+	}
+	if !hasProbe {
+		return identity.ErrConfig.Field("Methods", configerr.Required)
+	}
+	return nil
 }

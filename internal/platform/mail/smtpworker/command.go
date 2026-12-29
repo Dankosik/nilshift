@@ -32,6 +32,14 @@ func (l Local) Command(owner, configFile string) jobs.Command[Config] {
 }
 
 func (l Local) prepare(_ context.Context, cfg Config, _ *proc.Scope) (jobs.Assemble, error) {
+	register, err := l.PrepareRegistration(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return register.Assemble, nil
+}
+
+func (l Local) PrepareRegistration(cfg Config) (jobs.Registration, error) {
 	if l.CheckAccess == nil || l.PrepareTx == nil {
 		return nil, jobs.ErrRegistry
 	}
@@ -43,11 +51,11 @@ func (l Local) prepare(_ context.Context, cfg Config, _ *proc.Scope) (jobs.Assem
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", jobs.ErrConfig, err)
 	}
-	return func(ctx context.Context, pool *pgxpool.Pool, _ *proc.Scope) (*jobs.Registry, error) {
+	return func(r *jobs.Registry, pool *pgxpool.Pool) error {
 		w := &mailworker.Worker{
 			Pool: pool, Sender: sender, SendTimeout: sender.Timeout(),
 			Source: mailworker.TxSource(l.PrepareTx),
 		}
-		return mailworker.Assemble(ctx, w, count, l.CheckAccess, nil)
+		return w.Register(r, count, l.CheckAccess)
 	}, nil
 }

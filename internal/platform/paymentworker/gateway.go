@@ -32,6 +32,8 @@ type ChargeRequest struct {
 	PaymentToken  string
 }
 
+func (ChargeRequest) String() string       { return "[redacted]" }
+func (ChargeRequest) GoString() string     { return "payworker.ChargeRequest{[redacted]}" }
 func (ChargeRequest) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 type ChargeResult struct {

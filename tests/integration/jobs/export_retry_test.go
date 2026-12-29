@@ -132,10 +132,10 @@ func testExhaustedReport(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool) {
 			return err
 		}),
 	}
-	mail, sink := reportMail(t, pool)
+	registerMail, sink := reportMail(t)
 	registry := jobs.NewRegistry()
 	check(t, reports.Register(registry))
-	check(t, mail.Register(registry, 1, nil))
+	check(t, registerMail(registry, pool))
 	startRunner(t, pool, jobs.Runner{}, registry)
 	awaitFailure := func(attempt int) {
 		t.Helper()

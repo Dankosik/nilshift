@@ -10,7 +10,6 @@ import (
 
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/mail/resendworker"
-	mailworker "example.com/backend/internal/platform/mail/worker"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/webhook/ingest"
 	"example.com/backend/internal/platform/webhook/ingest/schema"
@@ -36,6 +35,14 @@ func (l Local) Run(ctx context.Context, pool *pgxpool.Pool, c Config) error {
 }
 
 func (l Local) prepare(_ context.Context, c Config, life *proc.Scope) (jobs.Assemble, error) {
+	register, err := l.PrepareRegistration(c, life)
+	if err != nil {
+		return nil, err
+	}
+	return register.Assemble, nil
+}
+
+func (l Local) PrepareRegistration(c Config, life *proc.Scope) (jobs.Registration, error) {
 	if l.CheckAccess == nil || l.PrepareTx == nil {
 		return nil, jobs.ErrRegistry
 	}
@@ -48,17 +55,16 @@ func (l Local) prepare(_ context.Context, c Config, life *proc.Scope) (jobs.Asse
 		return nil, err
 	}
 	tracker := Tracker{Recipients: recipients, OnDeliveredTx: l.OnDeliveredTx}
-	return func(ctx context.Context, pool *pgxpool.Pool, _ *proc.Scope) (*jobs.Registry, error) {
+	return func(r *jobs.Registry, pool *pgxpool.Pool) error {
 		w := tracker.outgoing(pool, l, prepared.Sender)
-		r, err := mailworker.Assemble(ctx, w, prepared.WorkerCount, l.checkAccess, nil)
-		if err != nil {
-			return nil, err
+		if err := w.Register(r, prepared.WorkerCount, l.checkAccess); err != nil {
+			return err
 		}
 		jobs.RegisterWorker(r, prepared.WorkerCount, &subscriber{pool: pool, tracker: tracker})
 		r.Require(func(check context.Context) error {
 			return jobs.CheckAccessFor(check, pool, "webhook_ingest", "SELECT "+schema.WorkerAccessSQL)
 		})
-		return r, nil
+		return nil
 	}, nil
 }
 

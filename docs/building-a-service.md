@@ -200,7 +200,7 @@ For optional CodeQL copy log check and model pack together. Models resolve again
 
 Keep `deploy/postgres.sql` beside the platform. Embed one numbered migration sequence. Supply database and runtime roles. Business tables alone need `app`, tables and grants without snapshots. Check keys, columns and access. Use custom checks for multi-role tables, views and domain invariants.
 
-Copy `dev/migrations.sh` and `.squawk.toml`, install Goose and Squawk and request all new features together from the module root. For receipts and local mail, generate and check migrations, then inspect the plan.
+Copy `dev/migrations.sh` and `.squawk.toml`, install Goose and Squawk and request features from the module root. For receipts and local mail, generate and check migrations, then inspect the plan.
 
 ```sh
 bash dev/migrations.sh add cmd/migrate/migrations receipts mail-app
@@ -210,7 +210,7 @@ go run ./cmd/migrate --plan
 
 Select features by writer from the tool’s usage message. Applications write receipts and sessions. Workers write inboxes. Grant enqueue and delivery creation to the producer. Export commands also need receipts.
 
-Each invocation adds shared prerequisites once. Verify owner, roles, file order and checks against the plan. Commit [snapshots](decisions/011-postgres.md#reusing-platform-sql). Append corrections without changing released files.
+Add features together or in later releases. Adding mail after jobs reuses shared snapshots only when their names and contents match. A conflicting snapshot or a request with nothing new fails before writing files. Verify owner, roles, file order and checks against the plan. Commit [snapshots](decisions/011-postgres.md#reusing-platform-sql). Append corrections without changing released files.
 
 * **Docker.** The disposable PostgreSQL fixture runs the service migrator over loopback with TLS and SCRAM, grants runtime access after verification and handles cleanup. Use one role per pool. Rerun migrations on populated data.
 * **Test data.** Use the application for user actions and the fixture’s migrator connection for setup and inspection. Grant membership, register a device, revoke access, retry with another device and check committed rows. Keep SQL in the product. Reserve explicit cluster provisioning and operator access for multiple databases or privileged faults.
@@ -412,7 +412,7 @@ Verify the writing role against the migration. For example, the standard export 
 1. Set stable River kind and queue defaults available on zero-value arguments. Reuse for registration, scheduling and selective cleanup. Pass profile-selected queues consistently.
 2. Migrate queue and grant producer access. Attach producer to process and writing pool for startup and readiness checks including product grants. Check enqueue rights only on new writes if replay must survive their loss.
 3. Enqueue in the business transaction. Propagate errors. Include the due time and reservation revision for each renewal. For short writes register transactional revision and deadline checks plus a confirmation read for uncertain commits. Reconcile external effects with providers before retry. Plan for exhausted attempts.
-4. Configure PostgreSQL jobs with extra clients, handlers, queue concurrency, product checks and optional diagnostics. Failed readiness may leave workers consuming. Ordinary workers can interrupt an attempt during shutdown. Mail and export workers can share one registry in either order. Both reserve enough time by default for a full standard attempt. Set any override once per process, allowing time after cancellation for the longest confirmation or delivery update.
+4. Configure PostgreSQL jobs with extra clients, handlers, queue concurrency, product checks and optional diagnostics. Prepare SMTP or tracked delivery credentials before opening the pool. Register the chosen mail worker and exports on the same registry in either order. Discard the registry on any registration error. Failed readiness may leave workers consuming. Ordinary workers can interrupt an attempt during shutdown. Set any override once per process, allowing time after cancellation for the longest confirmation or delivery update.
 5. Share one [maintenance plan](architecture/messaging.md#starting-a-worker) across workers and relays before enabling writers. Include retained kinds, queues and schedules. Decode old arguments through rollout and recovery. Verify leadership changes, success and rollback. Decide [what can expire](#choose-what-can-expire) separately.
 
 Keep work local unless independent subscribers need a fact. Follow the [publication and subscription guide](#publish-and-consume-a-business-fact) for those.
