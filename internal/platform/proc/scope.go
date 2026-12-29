@@ -170,11 +170,9 @@ func CleanupContext(parent context.Context, shutdownDeadline time.Time, maxWait 
 }
 
 func CanReleaseDependencies(err error) bool {
-	return !errors.Is(err, ErrDrain) && !cleanupInterrupted(err)
-}
-
-func cleanupInterrupted(err error) bool {
-	return errors.Is(err, ErrCleanupTimeout) || errors.Is(err, errCleanupCanceled)
+	return !errors.Is(err, ErrDrain) &&
+		!errors.Is(err, ErrCleanupTimeout) &&
+		!errors.Is(err, errCleanupCanceled)
 }
 
 func (r *Resources) shutdown(ctx context.Context) error {
@@ -185,11 +183,13 @@ func (r *Resources) shutdown(ctx context.Context) error {
 	}
 	var result error
 	for _, release := range slices.Backward(r.cleanup) {
-		if err := runStep(ctx, release); err != nil {
-			result = errors.Join(result, ErrCleanup, err)
-			if cleanupInterrupted(err) {
-				break
-			}
+		err := runStep(ctx, release)
+		if err == nil {
+			continue
+		}
+		result = errors.Join(result, ErrCleanup, err)
+		if !CanReleaseDependencies(err) {
+			break
 		}
 	}
 	return result
