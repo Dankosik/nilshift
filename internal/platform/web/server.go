@@ -277,7 +277,8 @@ func (s *Server) handle(w http.ResponseWriter, obsReq *http.Request) {
 		if obsReq.Pattern == "" {
 			obsReq.Pattern = r.Pattern
 		}
-		if obsReq.Method == http.MethodConnect && rw.status == http.StatusTemporaryRedirect && strings.HasPrefix(obsReq.Pattern, "/") {
+		if obsReq.Method == http.MethodConnect && rw.status == http.StatusTemporaryRedirect &&
+			strings.HasPrefix(obsReq.Pattern, "/") && strings.HasSuffix(obsReq.Pattern, "/") {
 			obsReq.Pattern = ""
 		}
 		interrupted := ctx.Err()

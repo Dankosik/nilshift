@@ -893,6 +893,18 @@ func TestOtelHTTPMetricsCardinalityAndErrorType(t *testing.T) {
 	}
 }
 
+func TestConnectApplicationRedirectKeepsRoute(t *testing.T) {
+	logs := oteltest.CaptureLogs(t)
+	serve := mounted(t, nil, func(mux *http.ServeMux) {
+		mux.HandleFunc("/connect/{tenant}", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "/next", http.StatusTemporaryRedirect)
+		})
+	})
+	w := httptest.NewRecorder()
+	serve.ServeHTTP(w, httptest.NewRequest(http.MethodConnect, "/connect/private-tenant", http.NoBody))
+	checkCompletion(t, logs.Bytes(), "CONNECT", "/connect/{tenant}", 307, "", false)
+}
+
 func TestConnectSlashRedirectRedactsRoute(t *testing.T) {
 	recorder := recordSpans(t)
 	metrics := oteltest.RecordMetrics(t)
