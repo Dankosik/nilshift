@@ -315,6 +315,30 @@ func TestUnconfirmedDrainKeepsClientsOpen(t *testing.T) {
 	}
 }
 
+func TestFailedChildDrainKeepsParentDependencyOpen(t *testing.T) {
+	busy := errors.New("reader still running")
+	child, err := proc.Assemble(func(s *proc.Scope) error {
+		return s.OnDrain(func(context.Context) error { return busy })
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := false
+	parent, err := proc.Assemble(func(s *proc.Scope) error {
+		if err := s.OwnClose(func() { closed = true }); err != nil {
+			return err
+		}
+		return s.OnClose(child.Close)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = parent.Close(t.Context())
+	if !errors.Is(err, proc.ErrDrain) || !errors.Is(err, busy) || closed {
+		t.Fatalf("parent close=%v, dependency closed=%t", err, closed)
+	}
+}
+
 type pendingDeadline struct {
 	context.Context
 	deadline time.Time
