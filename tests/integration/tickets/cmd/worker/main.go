@@ -6,7 +6,10 @@ import (
 )
 
 func main() {
-	cmd := jobs.StandardCommand("tickets", "tests/integration/tickets/cmd/worker/worker.yaml", worker.Assemble)
-	cmd.CheckAccess = worker.CheckAccess
-	cmd.Main()
+	jobs.Command[jobs.Config]{
+		Owner:       "tickets",
+		ConfigFile:  "tests/integration/tickets/cmd/worker/worker.yaml",
+		CheckAccess: worker.CheckAccess,
+		Assemble:    worker.Assemble,
+	}.Main()
 }

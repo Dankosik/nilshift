@@ -25,13 +25,6 @@ type Settings interface {
 	JobConfig() Config
 }
 
-func StandardCommand(owner, file string, assemble func(context.Context, *pgxpool.Pool, Config, *proc.Scope) (*Registry, error)) Command[Config] {
-	return Command[Config]{
-		Owner: owner, ConfigFile: file,
-		Assemble: assemble,
-	}
-}
-
 type Command[C Settings] struct {
 	Owner              string
 	ServiceName        string

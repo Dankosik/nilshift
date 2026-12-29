@@ -120,6 +120,11 @@ func TestRegistryValidation(t *testing.T) {
 			r.SetStopBudget(time.Second, 2*time.Second)
 			r.RequireDrainReserve(time.Second)
 		}},
+		{name: "local_confirmation_reserve", configure: func(r *jobs.Registry) {
+			r.RequireLocalCompletion()
+			r.RequireLocalCompletion()
+			r.SetStopBudget(time.Second, 1250*time.Millisecond)
+		}},
 		{name: "matching_queue_max_workers", configure: func(r *jobs.Registry) {
 			jobs.Register(r, "work", 1, noopWork[otherArgs]())
 		}},
@@ -144,15 +149,19 @@ func TestRegistryValidation(t *testing.T) {
 		{name: "invalid_drain_reserve", configure: func(r *jobs.Registry) {
 			r.RequireDrainReserve(-time.Second)
 		}, wantReason: "invalid_drain_reserve"},
+		{name: "short_local_confirmation_reserve", configure: func(r *jobs.Registry) {
+			r.RequireLocalCompletion()
+			r.SetStopBudget(time.Second, 1249*time.Millisecond)
+		}, wantReason: "invalid_stop_budget"},
 		{name: "short_reserve_before_budget", configure: func(r *jobs.Registry) {
-			r.RequireDrainReserve(250 * time.Millisecond)
+			r.RequireLocalCompletion()
 			r.RequireDrainReserve(1500 * time.Millisecond)
 			r.SetStopBudget(time.Second, 2*time.Second)
 		}, wantReason: "invalid_stop_budget"},
 		{name: "short_reserve_after_budget", configure: func(r *jobs.Registry) {
 			r.SetStopBudget(time.Second, 2*time.Second)
 			r.RequireDrainReserve(1500 * time.Millisecond)
-			r.RequireDrainReserve(250 * time.Millisecond)
+			r.RequireLocalCompletion()
 		}, wantReason: "invalid_stop_budget"},
 		{name: "equal_stop_budget", configure: func(r *jobs.Registry) {
 			r.SetStopBudget(3*time.Second, 3*time.Second)
@@ -281,6 +290,7 @@ func TestRoutedLocalRegistrationAndNilRegistrySafety(t *testing.T) {
 
 	var nilReg *jobs.Registry
 	nilReg.SetStopBudget(time.Second, 2*time.Second)
+	nilReg.RequireLocalCompletion()
 	jobs.Register(nilReg, "default", 1, noopWork[args]())
 	jobs.DeclareKind[args](nilReg, "default")
 	jobs.RegisterLocal(nilReg, pool, 1, apply, confirm)
