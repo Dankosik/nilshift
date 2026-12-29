@@ -245,6 +245,9 @@ func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 		if ctx.Err() != nil {
 			t.Fatalf("caller context unexpectedly ended: %v", ctx.Err())
 		}
+		if pg, ok := errors.AsType[*pgconn.PgError](runErr); !ok || pg.Code != pgerrcode.LockNotAvailable || runErr.Error() != "job_startup_failed" {
+			t.Fatalf("expected a redacted startup error retaining the lock timeout, got %v", runErr)
+		}
 		if runErr == nil || errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded) ||
 			errors.Is(runErr, jobs.ErrRegistry) || errors.Is(runErr, jobs.ErrUnknownKind) ||
 			jobs.StartupReason(runErr) != "job_startup_failed" {

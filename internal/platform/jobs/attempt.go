@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 	"go.opentelemetry.io/otel/attribute"
@@ -78,7 +79,8 @@ func attemptMiddleware() rivertype.Plugin {
 				result = classifyFailure(spanCtx, err)
 			}
 			err = result.err
-			exhausted := job.MaxAttempts > 0 && job.Attempt >= job.MaxAttempts && (result.outcome == outcomeFailed || result.outcome == outcomePanic)
+			exhausted := job.MaxAttempts > 0 && job.Attempt >= job.MaxAttempts &&
+				(result.outcome == outcomeFailed || result.outcome == outcomePanic) && !errors.Is(err, errCommitUnknown)
 			if result.outcome == outcomePanic {
 				slog.LogAttrs(spanCtx, slog.LevelError, "river job panic",
 					slog.Int64("job_id", job.ID),
@@ -146,6 +148,13 @@ func safeReason(err error) error {
 }
 
 func isControlSignal(err, target error) bool {
+	if joined, ok := errors.AsType[interface {
+		error
+		Unwrap() []error
+	}](err); ok {
+		causes := joined.Unwrap()
+		return len(causes) == 1 && isControlSignal(causes[0], target)
+	}
 	for ; err != nil; err = errors.Unwrap(err) {
 		if err == target { //nolint:errorlint // River matches all JobCancel errors with Is. Only accept the exact signal on a single chain.
 			return true
@@ -157,7 +166,7 @@ func isControlSignal(err, target error) bool {
 func classifyFailure(ctx context.Context, err error) attemptResult {
 	remote := isControlSignal(context.Cause(ctx), rivertype.ErrJobCancelledRemotely)
 	snooze, _ := errors.AsType[*river.JobSnoozeError](err)
-	validSnooze := snooze != nil && snooze.Duration >= 0
+	validSnooze := snooze != nil && snooze.Duration >= 0 && isControlSignal(err, snooze)
 	if !remote && validSnooze {
 		return attemptResult{outcome: outcomeSnoozed, reason: "job_snoozed", err: river.JobSnooze(snooze.Duration)}
 	}
@@ -165,8 +174,7 @@ func classifyFailure(ctx context.Context, err error) attemptResult {
 	reason := safeReason(err)
 	if reason == nil {
 		switch {
-		case remote && isControlSignal(err, rivertype.ErrJobCancelledRemotely),
-			validSnooze && isControlSignal(err, snooze):
+		case remote && (isControlSignal(err, rivertype.ErrJobCancelledRemotely) || validSnooze):
 			return cancelledAttempt(errRemoteCancel)
 		case cancel == nil && interrupted(ctx, err):
 			if remote {
@@ -187,16 +195,27 @@ func interrupted(ctx context.Context, err error) bool {
 	if ctx.Err() != context.Canceled {
 		return false
 	}
-	if _, multi := errors.AsType[interface {
+	if joined, multi := errors.AsType[interface {
 		error
 		Unwrap() []error
 	}](err); multi {
-		return false
+		causes := joined.Unwrap()
+		for _, cause := range causes {
+			if !interrupted(ctx, cause) {
+				return false
+			}
+		}
+		return len(causes) != 0
 	}
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.Cause(ctx))
 }
 
 func failureReason(ctx context.Context, err error) error {
+	_, server := errors.AsType[*pgconn.PgError](err)
+	_, connect := errors.AsType[*pgconn.ConnectError](err)
+	if !server && !connect && !errors.Is(err, pgconn.ErrConnClosed) && !errors.Is(err, postgres.ErrAcquireTimeout) && !postgres.IsConnectionTimeout(err) {
+		return errFailed
+	}
 	switch kind, _ := postgres.Classify(context.WithoutCancel(ctx), err); kind {
 	case postgres.Unavailable:
 		return errDBUnavailable

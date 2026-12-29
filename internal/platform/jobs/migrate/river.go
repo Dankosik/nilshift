@@ -41,7 +41,10 @@ func Apply(ctx context.Context, pool *pgxpool.Pool) error {
 		return err
 	}
 	res, err := m.Validate(ctx, nil)
-	if err != nil || !res.OK {
+	if err != nil {
+		return cmp.Or(ctx.Err(), err)
+	}
+	if !res.OK {
 		return cmp.Or(ctx.Err(), migrate.ErrPostconditions)
 	}
 	return nil

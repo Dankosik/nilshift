@@ -320,7 +320,7 @@ func (e *runnerEnv) testIteratorStartup(t *testing.T) {
 		return nil
 	}
 	if err := spec.Run(ctx, e.baseCfg); !errors.Is(err, inbox.ErrPull) || strings.Contains(logs.String(), "msg=audit_ready") ||
-		ready == nil || ready(ctx) {
+		strings.Contains(logs.String(), "msg=process_runtime") || ready == nil || ready(ctx) {
 		t.Fatalf("iterator startup = %v, want pull error without readiness: %s", err, logs.String())
 	}
 	e.awaitReleased(t, 0, func(int64) bool { return true })

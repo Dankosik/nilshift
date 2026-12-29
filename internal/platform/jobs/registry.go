@@ -85,14 +85,7 @@ func RegisterPeriodic[T river.JobArgs](r *Registry, queue string, every time.Dur
 		return
 	}
 	var args T
-	r.checks = append(r.checks, func() error {
-		local, known := r.kinds[args.Kind()]
-		if !known || queue == "" || every < time.Second || local.decoder != reflect.TypeFor[T]() || local.queue != queue {
-			return registryError("invalid_periodic_binding")
-		}
-		return nil
-	})
-	job := river.NewPeriodicJob(river.PeriodicInterval(every), func() (river.JobArgs, *river.InsertOpts) {
+	construct := func() (river.JobArgs, *river.InsertOpts) {
 		return args, &river.InsertOpts{
 			Queue: queue,
 			UniqueOpts: river.UniqueOpts{ByState: []rivertype.JobState{
@@ -100,7 +93,15 @@ func RegisterPeriodic[T river.JobArgs](r *Registry, queue string, every time.Dur
 				rivertype.JobStateScheduled, rivertype.JobStateRetryable,
 			}},
 		}
-	}, &river.PeriodicJobOpts{ID: args.Kind(), RunOnStart: true})
+	}
+	r.checks = append(r.checks, func() error {
+		local, known := r.kinds[args.Kind()]
+		if !known || queue == "" || every < time.Second || local.decoder != reflect.TypeFor[T]() || local.queue != queue {
+			return registryError("invalid_periodic_binding")
+		}
+		return validatePeriodicInsert(construct())
+	})
+	job := river.NewPeriodicJob(river.PeriodicInterval(every), construct, &river.PeriodicJobOpts{ID: args.Kind(), RunOnStart: true})
 	r.periodic = append(r.periodic, job)
 }
 

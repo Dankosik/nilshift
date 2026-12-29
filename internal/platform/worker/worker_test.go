@@ -259,10 +259,41 @@ func TestStartupTimeoutKeepsPreparationFailure(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		err := worker.RunManaged(t.Context(), worker.Options{StartupTimeout: time.Second}, func(startup context.Context, _ *proc.Scope) (worker.Assemble, error) {
 			<-startup.Done()
+			return nil, errors.Join(refused, startup.Err())
+		})
+		if !errors.Is(err, refused) || !errors.Is(err, worker.ErrStartupTimeout) {
+			t.Fatalf("joined refusal lost at deadline: %v", err)
+		}
+	})
+	synctest.Test(t, func(t *testing.T) {
+		err := worker.RunManaged(t.Context(), worker.Options{StartupTimeout: time.Second}, func(startup context.Context, _ *proc.Scope) (worker.Assemble, error) {
+			<-startup.Done()
 			return nil, refused
 		})
 		if !errors.Is(err, refused) || !errors.Is(err, worker.ErrStartupTimeout) || errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("timed out refusal = %v, want refused + ErrStartupTimeout", err)
+		}
+	})
+}
+
+func TestBorrowedLaunchSharesStartupBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pool := postgrestest.UnreachablePool(t)
+		err := worker.RunWithPool(t.Context(), pool, func(startup context.Context, _ *pgxpool.Pool, _ *proc.Scope) (worker.Launch, error) {
+			first, _ := startup.Deadline()
+			<-time.After(time.Second)
+			return func(ctx context.Context, started func()) error {
+				stage, cancel := worker.StartupContext(ctx)
+				defer cancel()
+				if deadline, ok := stage.Deadline(); !ok || !deadline.Equal(first) {
+					t.Fatalf("launch deadline %v, want %v", deadline, first)
+				}
+				started()
+				return ctx.Err()
+			}, nil
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
 	})
 }

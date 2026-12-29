@@ -34,7 +34,11 @@ func (c PruneCommand) Main() {
 
 func (c PruneCommand) execute(ctx context.Context, args []string) int {
 	if err := c.Run(ctx, args); err != nil {
-		slog.ErrorContext(ctx, "job cleanup", "reason", pruneReason(err))
+		log := slog.Default()
+		if detail, ok := configerr.Details(err); ok && detail.Reason != "" {
+			log = log.With("component", detail.Component, "field", detail.Field, "cause", detail.Reason)
+		}
+		log.ErrorContext(ctx, "job cleanup", "reason", pruneReason(err))
 		return 1
 	}
 	return 0
