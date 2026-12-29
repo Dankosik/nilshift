@@ -17,7 +17,7 @@ func (c Source) Open() (*Recipients, error) {
 	for version, path := range c.RecipientKeyFiles {
 		key, err := secretfile.Read(path)
 		if err != nil {
-			return nil, recipientKeyFileError{cause: err, reason: configerr.FileReason(err, secretfile.ErrInvalid)}
+			return nil, recipientKeyFileError{cause: err}
 		}
 		keys[version] = []byte(key)
 	}
@@ -25,8 +25,7 @@ func (c Source) Open() (*Recipients, error) {
 }
 
 type recipientKeyFileError struct {
-	cause  error
-	reason configerr.Reason
+	cause error
 }
 
 func (e recipientKeyFileError) Error() string { return e.cause.Error() }
@@ -45,5 +44,5 @@ func RecipientKeyFileConfigError(err error, component configerr.ComponentError) 
 	if !ok {
 		return nil
 	}
-	return component.Field("Source.RecipientKeyFiles", file.reason)
+	return component.File("Source.RecipientKeyFiles", file.cause, secretfile.ErrInvalid)
 }

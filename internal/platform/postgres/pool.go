@@ -327,7 +327,7 @@ func connectionConfig(ctx context.Context, owner, user string, cfg Config) (*pgx
 	}
 	roots, err := tlsroots.LoadFile(cfg.CAFile)
 	if err != nil {
-		return nil, ErrConfig.Field("CAFile", configerr.FileReason(err, tlsroots.ErrInvalid))
+		return nil, ErrConfig.File("CAFile", err, tlsroots.ErrInvalid)
 	}
 	params := url.Values{
 		"sslmode":      {"verify-full"},
@@ -356,7 +356,7 @@ func connectionConfig(ctx context.Context, owner, user string, cfg Config) (*pgx
 	conn.TLSConfig.RootCAs = roots
 	password, err := secretfile.Read(cfg.PasswordFile)
 	if err != nil {
-		return nil, ErrConfig.Field("PasswordFile", configerr.FileReason(err, secretfile.ErrInvalid))
+		return nil, ErrConfig.File("PasswordFile", err, secretfile.ErrInvalid)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err

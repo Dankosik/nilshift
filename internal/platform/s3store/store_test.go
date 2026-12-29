@@ -24,6 +24,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
+	"example.com/backend/internal/platform/regfile"
 	"example.com/backend/internal/platform/s3store"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry/oteltest"
@@ -99,6 +100,12 @@ func TestLocalConfig(t *testing.T) {
 func TestCredentialFileDiagnostics(t *testing.T) {
 	cfg := config(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected storage request") })
 	openStore(t, cfg)
+	bad := cfg
+	bad.SecretAccessKeyFile = t.TempDir()
+	if store, err := s3store.New(bad); store != nil || !errors.Is(err, regfile.ErrNotRegular) ||
+		!errors.Is(err, s3store.ErrConfig) || strings.Contains(err.Error(), bad.SecretAccessKeyFile) {
+		t.Fatalf("missing or unsafe credential file cause: %v", err)
+	}
 	for _, tc := range []struct{ field, path, value string }{
 		{"SecretAccessKeyFile", cfg.SecretAccessKeyFile, "secret\u00a0canary"},
 		{"AccessKeyIDFile", cfg.AccessKeyIDFile, "access\x01canary"},

@@ -956,21 +956,24 @@ func TestOpenTrustDistinguishesConfigFromProviderOutageAndSupportsSystemCA(t *te
 		})
 	}
 
-	for name, src := range map[string]identity.TrustSource{
-		"missing_ca":     {Issuer: iss.URL, CAFile: filepath.Join(dir, "missing_"+canary)},
-		"directory_ca":   {Issuer: iss.URL, CAFile: dir},
-		"invalid_ca_pem": {Issuer: iss.URL, CAFile: badPEM},
+	for name, tc := range map[string]struct {
+		path  string
+		cause error
+	}{
+		"missing_ca":     {filepath.Join(dir, "missing_"+canary), regfile.ErrRead},
+		"directory_ca":   {dir, regfile.ErrNotRegular},
+		"invalid_ca_pem": {badPEM, tlsroots.ErrInvalid},
 	} {
 		t.Run("config_"+name, func(t *testing.T) {
-			trust, err := identity.OpenTrust(src)
+			trust, err := identity.OpenTrust(identity.TrustSource{Issuer: iss.URL, CAFile: tc.path})
 			if trust != nil || !errors.Is(err, identity.ErrConfig) || errors.Is(err, identity.ErrUnavailable) {
 				if trust != nil {
 					trust.Close()
 				}
 				t.Fatalf("OpenTrust(%s) = (%v, %v), want nil and ErrConfig", name, trust, err)
 			}
-			if errors.Is(err, tlsroots.ErrInvalid) || errors.Is(err, regfile.ErrRead) || errors.Is(err, regfile.ErrNotRegular) || errors.Is(err, regfile.ErrTooLarge) {
-				t.Fatalf("OpenTrust(%s) leaked trust source error: %v", name, err)
+			if !errors.Is(err, tc.cause) {
+				t.Fatalf("OpenTrust(%s) lost %v: %v", name, tc.cause, err)
 			}
 			if !strings.Contains(err.Error(), "CA file") {
 				t.Fatalf("OpenTrust(%s) did not identify the configured CA file: %v", name, err)

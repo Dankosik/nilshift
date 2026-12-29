@@ -7,6 +7,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"net/http"
@@ -225,6 +226,30 @@ func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 			}
 		}
 	})
+
+	for prefix, want := range map[string]string{
+		"/gateway/a%2Fb": "/gateway/a%2Fb/emails",
+		"/tenants/a%2F":  "/tenants/a%2F/emails",
+		"/gateway//":     "/gateway/emails",
+	} {
+		t.Run(prefix, func(t *testing.T) {
+			_, cfg, _ := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if got := r.URL.EscapedPath(); got != want {
+					t.Errorf("send path = %q, want %q", got, want)
+				}
+				_, _ = io.WriteString(w, `{"id":"re_msg_42"}`)
+			})
+			cfg.BaseURL += prefix
+			client, err := resend.New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.CloseIdleConnections()
+			if _, err := client.Send(t.Context(), sample); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 
 	t.Run("success_with_idempotency_key_and_tags", func(t *testing.T) {
 		var accepted atomic.Int32

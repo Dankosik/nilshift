@@ -82,7 +82,7 @@ func (c Config) validateAndLoadRoots() (*x509.CertPool, error) {
 	}
 	roots, err := tlsroots.LoadFile(c.CAFile)
 	if err != nil {
-		return nil, ErrConfig.Field("CAFile", configerr.FileReason(err, tlsroots.ErrInvalid))
+		return nil, ErrConfig.File("CAFile", err, tlsroots.ErrInvalid)
 	}
 	return roots, nil
 }

@@ -33,7 +33,7 @@ func (c ExchangeConfig) load(endpoint Endpoint) (delegation.ExchangerConfig, err
 	}
 	secret, err := secretfile.Read(c.ClientSecretFile)
 	if err != nil {
-		return delegation.ExchangerConfig{}, identity.ErrConfig.Field("ClientSecretFile", configerr.FileReason(err, secretfile.ErrInvalid))
+		return delegation.ExchangerConfig{}, identity.ErrConfig.File("ClientSecretFile", err, secretfile.ErrInvalid)
 	}
 	return delegation.ExchangerConfig{
 		ClientID: c.ClientID, ClientSecret: secret, Timeout: c.Timeout,

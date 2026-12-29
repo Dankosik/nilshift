@@ -65,6 +65,28 @@ func TestParseBaseURL(t *testing.T) {
 	}
 }
 
+type emptyResponseTransport struct{}
+
+func (emptyResponseTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusNoContent}, nil
+}
+
+func TestRestrictAcceptsEmptyResponse(t *testing.T) {
+	base := parseURL(t, "https://rates.test")
+	c, err := httpclient.Restrict(base, emptyResponseTransport{}, time.Second, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := c.Get(base.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if closeErr := resp.Body.Close(); err != nil || closeErr != nil || len(body) != 0 || resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("unexpected empty response: status %d, bytes %d, read %v, close %v", resp.StatusCode, len(body), err, closeErr)
+	}
+}
+
 func TestConfiguration(t *testing.T) {
 	server := httptest.NewTestServer(t, nil)
 	server.StartTLS()

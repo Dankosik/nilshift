@@ -83,7 +83,7 @@ func New(cfg Config) (*Verifier, error) {
 	for _, path := range cfg.SecretFiles {
 		secret, err := secretfile.Read(path)
 		if err != nil {
-			return nil, ErrConfig.Field("SecretFiles", configerr.FileReason(err, secretfile.ErrInvalid))
+			return nil, ErrConfig.File("SecretFiles", err, secretfile.ErrInvalid)
 		}
 		key, ok := strings.CutPrefix(secret, "whsec_")
 		if !ok || !token(key) {
