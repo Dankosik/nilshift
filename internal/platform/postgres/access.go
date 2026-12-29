@@ -83,6 +83,14 @@ func IsInsufficientPrivilege(err error) bool {
 	return pg != nil && pg.Code == pgerrcode.InsufficientPrivilege
 }
 
+func IsAccessDenied(err error) bool {
+	if errors.Is(err, ErrTarget) {
+		return true
+	}
+	_, connecting := errors.AsType[*pgconn.ConnectError](err)
+	return !connecting && IsInsufficientPrivilege(err)
+}
+
 func RequiredAccessError(ctx context.Context, err error) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
