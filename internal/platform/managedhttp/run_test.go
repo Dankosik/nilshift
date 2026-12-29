@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -51,7 +52,10 @@ func TestProfileValidationAndPartialStartup(t *testing.T) {
 	rejected := errors.New("route conflict")
 	mount := func(_ *http.ServeMux, _ settings, life *proc.Scope) error {
 		mounted = true
-		if err := life.OnClose(func(ctx context.Context) error { closed = true; return errors.Join(ctx.Err(), errors.New("release")) }); err != nil {
+		if err := life.OnClose(func(ctx context.Context) error {
+			closed = true
+			return errors.Join(ctx.Err(), errors.New("release"))
+		}); err != nil {
 			return err
 		}
 		cancel()
@@ -72,19 +76,33 @@ func TestProfileValidationAndPartialStartup(t *testing.T) {
 		t.Fatalf("canceled before startup: err=%v mounted=%v", err, mounted)
 	}
 	err := managedhttp.RunLocal(ctx, "schedule", c, mount)
-	if failure, ok := errors.AsType[*proc.StartupError](err); !ok || !errors.Is(failure.Primary, rejected) || !errors.Is(failure.Primary, context.Canceled) || !errors.Is(failure.Cleanup, proc.ErrCleanup) || !closed {
+	failure, ok := errors.AsType[*proc.StartupError](err)
+	if !ok || !errors.Is(failure.Primary, rejected) || !errors.Is(failure.Primary, context.Canceled) {
+		t.Fatalf("startup = %v, want route conflict and cancellation", err)
+	}
+	if !errors.Is(failure.Cleanup, proc.ErrCleanup) || !closed {
 		t.Fatalf("startup: err=%v closed=%v", err, closed)
 	}
 }
 
 func TestLocalFlushesMetricsAfterReleasingClients(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusBadRequest} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			testLocalFlush(t, status)
+		})
+	}
+}
+
+func testLocalFlush(t *testing.T, status int) {
+	t.Helper()
 	oteltest.IsolateGlobals(t)
+	logs := oteltest.CaptureLogs(t)
 	var closed, flushed atomic.Bool
 	collector := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/metrics" && closed.Load() {
 			flushed.Store(true)
 		}
-		w.WriteHeader(http.StatusOK)
+		w.WriteHeader(status)
 	}))
 	collector.StartTLS()
 	ca := filepath.Join(t.TempDir(), "collector.pem")
@@ -102,8 +120,12 @@ func TestLocalFlushesMetricsAfterReleasingClients(t *testing.T) {
 		}
 		return refused
 	})
-	if !errors.Is(err, refused) || !flushed.Load() {
+	if !errors.Is(err, refused) || errors.Is(err, proc.ErrCleanup) || !flushed.Load() {
 		t.Fatalf("startup = %v, metrics flushed after close = %v", err, flushed.Load())
+	}
+	wantWarning := status == http.StatusBadRequest
+	if warned := strings.Contains(logs.String(), `"phase":"telemetry_stopped"`); warned != wantWarning {
+		t.Fatalf("collector returned %d, shutdown logs = %s", status, logs.String())
 	}
 }
 
