@@ -166,19 +166,26 @@ func TestDiscoveryPreservesOAuthEndpoints(t *testing.T) {
 		TokenURL: iss.URL + "/token/?realm=staff",
 		JWKSURL:  iss.JWKSURL,
 	}
-	iss.SetDiscoveryHandler(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.MarshalWrite(w, map[string]string{
-			"issuer": iss.URL, "jwks_uri": want.JWKSURL,
-			"authorization_endpoint": want.AuthURL, "token_endpoint": want.TokenURL,
+	discover := func(tokenURL string) *identity.Trust {
+		iss.SetDiscoveryHandler(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.MarshalWrite(w, map[string]string{
+				"issuer": iss.URL, "jwks_uri": want.JWKSURL,
+				"authorization_endpoint": want.AuthURL, "token_endpoint": tokenURL,
+			})
 		})
-	})
-	trust := iss.Trust(t)
+		return iss.Trust(t)
+	}
+	trust := discover(want.TokenURL)
 	if token, err := trust.TokenEndpoint(t.Context()); err != nil || token != want.TokenURL {
 		t.Errorf("token endpoint = %q, %v", token, err)
 	}
 	if got, err := trust.Endpoints(t.Context()); err != nil || got != want {
 		t.Errorf("browser endpoints = %+v, %v", got, err)
+	}
+	withFragment := discover(want.TokenURL + "#section")
+	if token, err := withFragment.TokenEndpoint(t.Context()); token != "" || !errors.Is(err, identity.ErrUnavailable) {
+		t.Errorf("token endpoint with fragment = %q, %v", token, err)
 	}
 }
 
