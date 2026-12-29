@@ -158,6 +158,9 @@ func failureDiagnostic(err error) string {
 		err = both.primary
 	}
 	message := "migration_failed"
+	if pg, ok := errors.AsType[*pgconn.PgError](err); ok && pg != nil && pg.SeverityUnlocalized == "FATAL" && unlockFailed {
+		message = errSession.Error()
+	}
 	cleanup := errors.Is(err, errSession)
 	switch {
 	case errors.Is(err, ErrHistory):
@@ -225,7 +228,7 @@ func Run(ctx context.Context, o Options) (applied int, err error) {
 	}
 	defer func() {
 		unlock := unlockSession(ctx, db, locker)
-		if _, failed := errors.AsType[stageError](unlock); failed && err != nil {
+		if unlock != nil && err != nil {
 			err = unlockError{err, unlock}
 			return
 		}

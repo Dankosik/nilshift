@@ -58,7 +58,7 @@ func TestMigrationDiagnostics(t *testing.T) {
 	check(t, os.WriteFile(second, []byte("SELECT 'SQLSTATE 42703 "+probe.Marker+"';\n"), 0o600))
 	fail(command(), "migration_failed stage=goose")
 	check(t, os.WriteFile(second, []byte("-- +goose Up\nSELECT pg_terminate_backend(pg_backend_pid());\n"), 0o600))
-	fail(command(), "migration_session stage=goose version=2 sqlstate=57P01")
+	fail(command(), "migration_session stage=goose version=2 sqlstate=57P01 cleanup=migration_session")
 	check(t, os.WriteFile(second, []byte("-- +goose Up\nSELECT id FROM app.devices;\n"), 0o600))
 	sql(t, admin, "REVOKE INSERT ON migrations.applied_checksums FROM studio_migrator")
 	fail(command(), "migration_history stage=goose version=2 sqlstate=42501")
