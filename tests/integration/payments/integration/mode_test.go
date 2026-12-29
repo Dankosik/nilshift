@@ -146,6 +146,22 @@ func TestPaymentsSettlementMode(t *testing.T) {
 			if !noStripe {
 				t.Fatal("ordinary payments installed Stripe storage")
 			}
+			drift := func(grant, revoke string) {
+				t.Helper()
+				exec(grant)
+				if n, err := migrate.Run(ctx, opts); n != 0 || !errors.Is(err, migrate.ErrPostconditions) {
+					t.Errorf("accepted %s: applied=%d err=%v", grant, n, err)
+				}
+				exec(revoke)
+				apply(opts, 0)
+			}
+			drift("GRANT UPDATE(amount_minor) ON app.payments TO payments_worker", "REVOKE UPDATE(amount_minor) ON app.payments FROM payments_worker")
+			drift("GRANT SELECT(payment_id) ON app.payments TO PUBLIC", "REVOKE SELECT(payment_id) ON app.payments FROM PUBLIC")
+			drift("GRANT UPDATE(status) ON app.payments TO payments_worker WITH GRANT OPTION", "REVOKE GRANT OPTION FOR UPDATE(status) ON app.payments FROM payments_worker")
+			drift("GRANT TRIGGER ON app.payment_disputes TO payments_worker", "REVOKE TRIGGER ON app.payment_disputes FROM payments_worker")
+			if tc.name == "events" {
+				drift("GRANT MAINTAIN ON app.payment_publications TO payments_worker", "REVOKE MAINTAIN ON app.payment_publications FROM payments_worker")
+			}
 			exec("REVOKE UPDATE (poll_until) ON app.payments FROM payments_worker")
 			refuse(tc.worker, "job_access_check_failed")
 			if n, err := migrate.Run(ctx, opts); n != 0 || !errors.Is(err, migrate.ErrPostconditions) {

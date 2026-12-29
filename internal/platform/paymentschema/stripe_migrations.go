@@ -2,6 +2,7 @@ package paymentschema
 
 import (
 	"example.com/backend/internal/platform/paymentstate"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/webhook/ingest/schema"
 )
@@ -14,35 +15,23 @@ func stripeMigrations(opts migrate.Options) migrate.Options {
 	opts.Owner = paymentstate.StripeOwner
 	opts.Roles = append(opts.Roles, "webhook")
 	opts.Extra = append(opts.Extra, profile("stripebase", ""), profile("stripe", verifyWebhook))
-	opts.Checks = append(opts.Checks, migrate.Check{Name: "stripe", Requires: "app", SQL: verifyStripe})
+	opts.Checks = append(opts.Checks, migrate.TablePrivileges("worker", postgres.TableAccess{Table: "app.stripe_intents", Select: true, Insert: true}), migrate.Check{Name: "stripe", Requires: "app", SQL: verifyStripe})
 	return opts
 }
 
-const verifyStripe = `SELECT
-        (SELECT count(*) = 2 FROM pg_catalog.pg_class c
-            WHERE c.oid IN ('app.stripe_intents'::regclass, 'app.stripe_dispatch'::regclass)
-                AND ` + migrate.WorkerTableSQL + `)
-        AND has_table_privilege('paystripe_worker','app.stripe_intents','SELECT')
-        AND has_table_privilege('paystripe_worker','app.stripe_intents','INSERT')
-        AND NOT has_any_column_privilege('paystripe_worker','app.stripe_intents','UPDATE')
-        AND NOT has_table_privilege('paystripe_worker','app.stripe_intents','DELETE,TRUNCATE,TRIGGER,MAINTAIN')
-        AND NOT has_any_column_privilege('paystripe_worker','app.stripe_intents','REFERENCES')
-        AND NOT has_any_column_privilege('paystripe_app','app.stripe_intents','SELECT,INSERT,UPDATE')
-        AND NOT has_table_privilege('paystripe_app','app.stripe_intents','DELETE,TRUNCATE')
-        AND has_column_privilege('paystripe_app','app.payments','stripe_account','INSERT')
-        AND NOT has_column_privilege('paystripe_worker','app.payments','stripe_account','UPDATE')
-        AND NOT has_any_column_privilege('paystripe_app','app.stripe_dispatch','SELECT,INSERT,UPDATE')
-        AND NOT has_table_privilege('paystripe_app','app.stripe_dispatch','DELETE,TRUNCATE')
+const verifyStripe = `WITH rights(login) AS (VALUES ('paystripe_app'::regrole), ('paystripe_worker'::regrole), ('paystripe_webhook'::regrole))
+SELECT EXISTS (SELECT FROM pg_catalog.pg_class c WHERE c.oid='app.stripe_profile'::regclass AND ` + postgres.RestrictedTableSQL + `)
+    AND bool_and(has_table_privilege(login,'app.stripe_profile','SELECT')
+        AND NOT has_any_column_privilege(login,'app.stripe_profile','INSERT,UPDATE,REFERENCES')
+        AND NOT has_table_privilege(login,'app.stripe_profile','DELETE,TRUNCATE,TRIGGER,MAINTAIN'))
+    AND (WITH rights AS (SELECT 'paystripe_worker'::regrole AS login)
+        SELECT EXISTS (SELECT FROM pg_catalog.pg_class c WHERE c.oid='app.stripe_dispatch'::regclass AND ` + postgres.RestrictedTableSQL + `)
         AND has_table_privilege('paystripe_worker','app.stripe_dispatch','SELECT')
-        AND has_column_privilege('paystripe_worker','app.stripe_dispatch','payment_id','INSERT')
-        AND NOT has_column_privilege('paystripe_worker','app.stripe_dispatch','payment_id','UPDATE')
-        AND has_column_privilege('paystripe_worker','app.stripe_dispatch','confirm_authorized_at','UPDATE')
-        AND has_column_privilege('paystripe_worker','app.stripe_dispatch','stop_reason','UPDATE')
-        AND NOT has_column_privilege('paystripe_worker','app.stripe_dispatch','confirm_authorized_at','INSERT')
-        AND NOT has_column_privilege('paystripe_worker','app.stripe_dispatch','stop_reason','INSERT')
-        AND NOT has_any_column_privilege('paystripe_worker','app.stripe_dispatch','REFERENCES')
         AND NOT has_table_privilege('paystripe_worker','app.stripe_dispatch','DELETE,TRUNCATE,TRIGGER,MAINTAIN')
-        AND bool_and(has_table_privilege(login,'app.stripe_profile','SELECT')
-            AND NOT has_any_column_privilege(login,'app.stripe_profile','INSERT,UPDATE')
-            AND NOT has_table_privilege(login,'app.stripe_profile','DELETE,TRUNCATE'))
-        FROM (VALUES ('paystripe_app'), ('paystripe_worker')) AS roles(login)`
+        AND array_agg(attname::text) @> ARRAY['payment_id','confirm_authorized_at','stop_reason']
+        AND bool_and(NOT has_column_privilege(login,attrelid,attnum,'REFERENCES')
+            AND has_column_privilege(login,attrelid,attnum,'INSERT') = (attname='payment_id')
+            AND has_column_privilege(login,attrelid,attnum,'UPDATE') = (attname IN ('confirm_authorized_at','stop_reason')))
+        FROM rights CROSS JOIN pg_catalog.pg_attribute
+        WHERE attrelid='app.stripe_dispatch'::regclass AND attnum > 0 AND NOT attisdropped)
+FROM rights`

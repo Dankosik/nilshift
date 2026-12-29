@@ -53,6 +53,11 @@ func TestResendDeliveryAccess(t *testing.T) {
 		t.Errorf("operator read of delivery attempts accepted: %v", err)
 	}
 	s.exec(t, "REVOKE SELECT ON app.resend_attempts FROM invitations_operator")
+	s.exec(t, "GRANT SELECT(request_witness) ON app.resend_attempts TO invitations_operator")
+	if _, err := migrate.Run(t.Context(), opts); !errors.Is(err, migrate.ErrPostconditions) {
+		t.Errorf("operator read of request evidence accepted: %v", err)
+	}
+	s.exec(t, "REVOKE SELECT(request_witness) ON app.resend_attempts FROM invitations_operator")
 	s.exec(t, "ALTER TABLE app.resend_attempts ALTER COLUMN authorized_at DROP NOT NULL, ADD CONSTRAINT required_authorized NOT NULL authorized_at NOT VALID")
 	if _, err := migrate.Run(t.Context(), opts); !errors.Is(err, migrate.ErrPostconditions) {
 		t.Errorf("unvalidated authorization timestamp accepted: %v", err)
