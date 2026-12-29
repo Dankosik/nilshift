@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"strings"
 
 	"example.com/backend/internal/platform/regfile"
 )
@@ -58,6 +59,9 @@ func ParseCertificates(data []byte) ([]*x509.Certificate, error) {
 	decodedBlocks := 0
 	for block, rest := pem.Decode(data); block != nil; block, rest = pem.Decode(rest) {
 		decodedBlocks++
+		if strings.TrimSpace(block.Type) != block.Type {
+			return nil, ErrInvalid
+		}
 		if block.Type != "CERTIFICATE" {
 			continue
 		}

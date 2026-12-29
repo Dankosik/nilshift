@@ -23,6 +23,7 @@ import (
 func TestLoadFileRejectsPartiallyDamagedBundle(t *testing.T) {
 	cert, valid := testCertPEM(t, 1, true)
 	damaged := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte{0x30, 4, 2}})
+	padded := pem.EncodeToMemory(&pem.Block{Type: " CERTIFICATE", Bytes: cert.Raw})
 	withHeader := pem.EncodeToMemory(&pem.Block{
 		Type:    "CERTIFICATE",
 		Headers: map[string]string{"Label": "next"},
@@ -32,6 +33,7 @@ func TestLoadFileRejectsPartiallyDamagedBundle(t *testing.T) {
 	for name, bundle := range map[string][]byte{
 		"damaged last":  slices.Concat(valid, damaged),
 		"damaged first": slices.Concat(damaged, valid),
+		"padded label":  slices.Concat(valid, padded),
 		"PEM header":    slices.Concat(valid, withHeader),
 	} {
 		if err := os.WriteFile(file, bundle, 0o600); err != nil {

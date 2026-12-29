@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -74,10 +75,14 @@ func Restrict(baseURL url.URL, base http.RoundTripper, limits Limits) (*http.Cli
 }
 
 func NoRedirect(next *http.Request, _ []*http.Request) error {
-	if next.Body != nil {
-		_ = next.Body.Close()
-	}
+	closeBody(next.Body)
 	return http.ErrUseLastResponse
+}
+
+func closeBody(body io.Closer) {
+	if body != nil {
+		_ = body.Close()
+	}
 }
 
 type transport struct {
@@ -86,17 +91,22 @@ type transport struct {
 	maxBytes int64
 }
 
+func (t *transport) allows(req *http.Request) bool {
+	return validURL(req.URL) &&
+		t.matchesHost(req.URL.Host) &&
+		(req.Host == "" || t.matchesHost(req.Host))
+}
+
 func (t *transport) matchesHost(host string) bool {
 	return host == t.target || host+":443" == t.target
 }
 
 func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if !validURL(req.URL) || !t.matchesHost(req.URL.Host) || req.Host != "" && !t.matchesHost(req.Host) {
-		if req.Body != nil {
-			_ = req.Body.Close()
-		}
+	if !t.allows(req) {
+		closeBody(req.Body)
 		return nil, errors.New("HTTP destination not allowed")
 	}
+
 	if req.GetBody != nil {
 		out := *req
 		out.GetBody = nil
@@ -106,10 +116,9 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	if resp.StatusCode == http.StatusSwitchingProtocols {
-		if resp.Body != nil {
-			_ = resp.Body.Close()
-		}
+		closeBody(resp.Body)
 		return nil, errors.New("unexpected HTTP protocol switch")
 	}
 	if resp.Body != nil {

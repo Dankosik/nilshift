@@ -141,7 +141,12 @@ func TestRequestDestination(t *testing.T) {
 	other.StartTLS()
 	c := newClient(t, parseURL(t, server.URL+"/v1"), trust(server), limits())
 	target := server.URL + "/v1/list?q=abc"
-	resp, err := c.Get(target)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, target, http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = ""
+	resp, err := c.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
