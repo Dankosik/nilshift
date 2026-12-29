@@ -6,9 +6,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/json/v2"
 	"errors"
 	"log/slog"
+	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -105,13 +109,67 @@ func (f sessionTest) withPool(t *testing.T, cfg *pgxpool.Config) *sessionReplica
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &sessionReplica{Handler: server, pool: pool, trust: trust}
+	return &sessionReplica{Handler: server, auth: srv, pool: pool, trust: trust}
 }
 
 type sessionReplica struct {
 	http.Handler
+	auth  *browser.Server
 	pool  *pgxpool.Pool
 	trust *identity.Trust
+}
+
+func (s authSuite) testBrowserAuthorizationPreservesMultipartCleanup(t *testing.T) {
+	f := s.newSessionTest(t)
+	rep := f.replica(t)
+	c := f.login(t, rep, "device-a")
+	temp := t.TempDir()
+	t.Setenv("TMPDIR", temp)
+	srv := httptest.NewTestServer(t, rep.auth.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(0); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		files, err := os.ReadDir(temp)
+		if err != nil || len(files) != 1 {
+			t.Errorf("expected one multipart spill file, got %d (%v)", len(files), err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})))
+	srv.Start()
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	part, err := mw.CreateFormFile("file", "upload.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write([]byte("upload")); err != nil {
+		t.Fatal(err)
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/upload", &body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.AddCookie(c)
+	r.Header.Set("Origin", origin)
+	r.Header.Set("Content-Type", mw.FormDataContentType())
+	resp, err := srv.Client().Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("upload returned HTTP %d", resp.StatusCode)
+	}
+	srv.Close()
+	files, err := os.ReadDir(temp)
+	if err != nil || len(files) != 0 {
+		t.Fatalf("multipart files remaining after request: %d (%v)", len(files), err)
+	}
 }
 
 func (f sessionTest) login(t *testing.T, s *sessionReplica, sid string, previous ...*http.Cookie) *http.Cookie {
@@ -134,6 +192,42 @@ func (f sessionTest) check(t *testing.T, s *sessionReplica, c *http.Cookie, touc
 	if status == http.StatusOK && !bytes.Contains(w.Body.Bytes(), []byte(f.account.String())) {
 		t.Fatal("session changed the local account")
 	}
+}
+
+func (s authSuite) testSessionReturns503AfterPoolWaitExpires(t *testing.T) {
+	f := s.newSessionTest(t)
+	cfg := f.pool.Config()
+	cfg.MaxConns = 1
+	rep := f.withPool(t, cfg)
+	c := f.login(t, rep, "device-a")
+	srv := httptest.NewTestServer(t, rep)
+	srv.Start()
+	conn, err := rep.pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	r, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+session, http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.AddCookie(c)
+	resp, err := srv.Client().Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var problem struct {
+		Code string `json:"code"`
+	}
+	if err := json.UnmarshalRead(resp.Body, &problem); err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusServiceUnavailable || problem.Code != "dependency_unavailable" || len(resp.Cookies()) != 0 {
+		t.Fatalf("session pool wait returned %d %q with %d cookies", resp.StatusCode, problem.Code, len(resp.Cookies()))
+	}
+	conn.Release()
+	f.check(t, rep, c, false, http.StatusOK)
 }
 
 func (s authSuite) testSessionProtectionAndCheckConstraints(t *testing.T) {

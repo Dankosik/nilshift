@@ -18,9 +18,8 @@ import (
 	"time"
 
 	identity "example.com/backend/internal/platform/identity/bearer"
-	"example.com/backend/internal/platform/identity/browser"
 	"example.com/backend/internal/platform/identity/identitytest"
-	"example.com/backend/tests/fixtures/pgtest"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 )
 
 func (s authSuite) testCallbackBindsOneAttemptToOneBrowser(t *testing.T) {
@@ -347,6 +346,71 @@ func (s authSuite) testCallbackReturns503OnProviderOrAccountLookupOutage(t *test
 	})
 }
 
+func (s authSuite) testCallbackDistinguishesTokenTimeoutFromOutage(t *testing.T) {
+	spans := oteltest.RecordSpans(t)
+	logs := captureLogs(t)
+	var stall atomic.Bool
+	stall.Store(true)
+	idp := providerProxy(t, func(w http.ResponseWriter, r *http.Request, idp *identitytest.Provider) {
+		if r.URL.Path != "/realms/test/protocol/openid-connect/token" || !stall.Load() {
+			idp.ServeHTTP(w, r)
+			return
+		}
+		rec := httptest.NewRecorder()
+		idp.ServeHTTP(rec, r)
+		if rec.Code != http.StatusOK {
+			w.WriteHeader(rec.Code)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "{")
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			t.Error(err)
+			return
+		}
+		<-r.Context().Done()
+	})
+	f := s.setupProvider(t, idp)
+	loc, binding := begin(t, f.api)
+	cb := idp.Authorize(t, loc, "employee", "stalled")
+	expect(t, f.api, get(cb, binding), http.StatusServiceUnavailable)
+	stall.Store(false)
+	loc, binding = begin(t, f.api)
+	cb = idp.Authorize(t, loc, "employee", "outage")
+	idp.Down(true)
+	expect(t, f.api, get(cb, binding), http.StatusServiceUnavailable)
+	idp.Down(false)
+	f.count(t, "SELECT count(*) FROM identity_sessions", 0)
+	checkSession(t, f.api, f.login(t, "recovered"))
+
+	outcomes := map[string]int{}
+	for _, sp := range spans.Ended() {
+		for _, e := range sp.Events() {
+			if e.Name != "browser authentication" {
+				continue
+			}
+			var action, outcome string
+			for _, a := range e.Attributes {
+				switch a.Key {
+				case "action":
+					action = a.Value.AsString()
+				case "outcome":
+					outcome = a.Value.AsString()
+				}
+			}
+			if action == "exchange" {
+				outcomes[outcome]++
+			}
+		}
+	}
+	for _, want := range []string{"timeout", "unavailable"} {
+		if outcomes[want] != 1 || strings.Count(logs.String(), `"action":"exchange","outcome":"`+want+`"`) != 1 {
+			t.Fatalf("expected one %q exchange log and span event, got %v span outcomes", want, outcomes)
+		}
+	}
+}
+
 func (s authSuite) testBrowser503ClosesUnreadRequestBodyOverTCP(t *testing.T) {
 	f := s.setup(t)
 	c := f.login(t, "device-a")
@@ -409,65 +473,75 @@ func (s authSuite) testBrowserRouteReturnsWithout503OrUnavailableLogOnCanceledCo
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	r := get(session, c).WithContext(ctx)
-	w := send(f.api, r)
-	if w.Code != http.StatusInternalServerError {
-		t.Fatalf("canceled browser route returned %d, want 500", w.Code)
+	w := expect(t, f.api, r, 499)
+	if !bytes.Contains(w.Body.Bytes(), []byte(`"code":"request_canceled"`)) {
+		t.Fatal("web server did not classify the canceled browser request")
 	}
 	if strings.Contains(logs.String(), `"outcome":"unavailable"`) {
 		t.Fatalf("canceled request logged unavailable: %s", logs.String())
 	}
 }
 
-func (s authSuite) testCallbackRejectsNonBearerTokenType(t *testing.T) {
-	pool := pgtest.Pool(t, s.dsn)
-	pgtest.Apply(t, pool, "internal/platform/identity/browser/schema.sql",
-		"examples/browser-confirm/schema/migrations/00001_browser_confirm.sql")
+func providerProxy(t *testing.T, handle func(http.ResponseWriter, *http.Request, *identitytest.Provider)) *identitytest.Provider {
+	t.Helper()
 	idp := identitytest.New(t, "invitations-web", "invitations-api", "invitations.write")
-	var tokenType atomic.Pointer[string]
-	tokenType.Store(new("MAC"))
 	proxy := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rec := httptest.NewRecorder()
-		idp.ServeHTTP(rec, r)
-		maps.Copy(w.Header(), rec.Header())
-		if r.URL.Path == "/realms/test/protocol/openid-connect/token" && rec.Code == http.StatusOK {
-			var tokens identitytest.Tokens
-			if err := json.Unmarshal(rec.Body.Bytes(), &tokens); err != nil {
-				w.WriteHeader(http.StatusInternalServerError)
-				return
-			}
-			tokens.Type = *tokenType.Load()
-			w.WriteHeader(rec.Code)
-			_ = json.MarshalWrite(w, tokens)
-			return
-		}
-		w.WriteHeader(rec.Code)
-		_, _ = w.Write(rec.Body.Bytes())
+		handle(w, r, idp)
 	}))
 	proxy.StartTLS()
 	idp.Issuer = proxy.URL + "/realms/test"
 	idp.Roots = x509.NewCertPool()
 	idp.Roots.AddCert(proxy.Certificate())
+	return idp
+}
 
-	f := &fixture{pool: pool, idp: idp, cfg: browser.Config{
-		Origin: origin, ClientID: "invitations-web", Audience: "invitations-api",
-		Scope: "invitations.write", ClientSecret: identitytest.Secret,
-		CookieKey:  bytes.Repeat([]byte{2}, 32),
-		AttemptTTL: time.Minute, IdleTTL: 15 * time.Minute, AbsoluteTTL: time.Hour,
-		TokenTimeout: time.Second,
-	}}
-	f.exec(t, "INSERT INTO employees(account_id,issuer,subject) VALUES ($1,$2,'employee')", account, idp.Issuer)
-	f.api = f.replica(t)
+func rewriteTokenReply(w http.ResponseWriter, r *http.Request, idp *identitytest.Provider, edit func(*identitytest.Tokens)) {
+	rec := httptest.NewRecorder()
+	idp.ServeHTTP(rec, r)
+	maps.Copy(w.Header(), rec.Header())
+	var tokens identitytest.Tokens
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &tokens) != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	edit(&tokens)
+	w.WriteHeader(rec.Code)
+	_ = json.MarshalWrite(w, tokens)
+}
 
-	loc, binding := begin(t, f.api)
-	cb := f.idp.Authorize(t, loc, "employee", "device-a")
-	expect(t, f.api, get(cb, binding), http.StatusBadRequest)
-	f.count(t, "SELECT count(*) FROM identity_sessions", 0)
+func (s authSuite) testCallbackRejectsInvalidTokenReplies(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		edit   func(*identitytest.Tokens)
+		status int
+		code   string
+	}{
+		{"non-bearer", func(tokens *identitytest.Tokens) { tokens.Type = "MAC" }, http.StatusBadRequest, "invalid_request"},
+		{"missing-id-token", func(tokens *identitytest.Tokens) { tokens.ID = "" }, http.StatusBadGateway, "invalid_reply"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mutate atomic.Bool
+			mutate.Store(true)
+			idp := providerProxy(t, func(w http.ResponseWriter, r *http.Request, idp *identitytest.Provider) {
+				if r.URL.Path != "/realms/test/protocol/openid-connect/token" || !mutate.Load() {
+					idp.ServeHTTP(w, r)
+					return
+				}
+				rewriteTokenReply(w, r, idp, tc.edit)
+			})
+			f := s.setupProvider(t, idp)
+			loc, binding := begin(t, f.api)
+			cb := idp.Authorize(t, loc, "employee", "device-a")
+			w := expect(t, f.api, get(cb, binding), tc.status)
+			if !bytes.Contains(w.Body.Bytes(), []byte(`"code":"`+tc.code+`"`)) || len(w.Result().Cookies()) != 0 {
+				t.Fatalf("callback did not report %s without cookies", tc.code)
+			}
+			f.count(t, "SELECT count(*) FROM identity_sessions", 0)
 
-	tokenType.Store(new("Bearer"))
-	loc, binding = begin(t, f.api)
-	cb = f.idp.Authorize(t, loc, "employee", "device-a")
-	w := expect(t, f.api, get(cb, binding), http.StatusSeeOther)
-	checkSession(t, f.api, cookie(t, w, http.SameSiteStrictMode))
+			mutate.Store(false)
+			checkSession(t, f.api, f.login(t, "device-a"))
+		})
+	}
 }
 
 func (s authSuite) testNonKeycloakOIDCDiscoveryMultiAlgAndClockSkew(t *testing.T) {

@@ -15,10 +15,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/oauth2"
 
 	identity "example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -48,6 +50,8 @@ var authRoutes = []authRoute{
 	{method: http.MethodGet, path: signedOutPath, requireOrigin: true, handle: (*Server).signedOut},
 	{method: http.MethodPost, path: backchannelPath, handle: (*Server).backchannel},
 }
+
+var errTokenTimeout = errors.New("browser token exchange timeout")
 
 type accountKey struct{}
 
@@ -81,6 +85,9 @@ func (s *Server) Handler(protected http.Handler) http.Handler {
 			defer func() {
 				if r.Pattern == "" && req.Pattern != "" {
 					r.Pattern = req.Pattern
+				}
+				if req.MultipartForm != nil {
+					r.MultipartForm = req.MultipartForm
 				}
 			}()
 			protected.ServeHTTP(w, req)
@@ -172,7 +179,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	if st, ok := s.readState(r); ok && st.Flow == loginFlow {
 		if err := s.cancelLogin(r.Context(), st, ""); err != nil {
-			rejectUnavailable(w, r, "login", err)
+			rejectErr(w, r, "login", err)
 			return
 		}
 	}
@@ -221,16 +228,21 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		reject(w, r, "callback", http.StatusBadRequest)
 		return
 	}
-	exchangeCtx, cancel := context.WithTimeout(ctx, s.settings.TokenTimeout)
+	exchangeCtx, cancel := context.WithTimeoutCause(ctx, s.settings.TokenTimeout, errTokenTimeout)
 	defer cancel()
 	oauthCfg := s.oauthConfig(ep)
 	token, err := oauthCfg.Exchange(context.WithValue(exchangeCtx, oauth2.HTTPClient, s.client), authorizationCode, oauth2.VerifierOption(st.Verifier))
 	if err != nil {
 		if e, ok := errors.AsType[*oauth2.RetrieveError](err); ok && e.ErrorCode == "invalid_grant" {
 			reject(w, r, "exchange", http.StatusBadRequest)
-		} else {
-			rejectUnavailable(w, r, "exchange", err)
+			return
 		}
+		if context.Cause(exchangeCtx) == errTokenTimeout {
+			record(ctx, "exchange", "timeout")
+			web.DependencyUnavailable(w)
+			return
+		}
+		rejectUnavailable(w, r, "exchange", err)
 		return
 	}
 	principal, ok := s.verifyCallbackTokens(w, r, token, st.Nonce)
@@ -264,7 +276,11 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 func (s *Server) verifyCallbackTokens(w http.ResponseWriter, r *http.Request, token *oauth2.Token, nonce string) (identity.Principal, bool) {
 	ctx := r.Context()
 	idToken, _ := token.Extra("id_token").(string)
-	if !strings.EqualFold(token.TokenType, "Bearer") || idToken == "" {
+	if idToken == "" {
+		reject(w, r, "exchange", http.StatusBadGateway)
+		return identity.Principal{}, false
+	}
+	if !strings.EqualFold(token.TokenType, "Bearer") {
 		reject(w, r, "exchange", http.StatusBadRequest)
 		return identity.Principal{}, false
 	}
@@ -272,12 +288,14 @@ func (s *Server) verifyCallbackTokens(w http.ResponseWriter, r *http.Request, to
 		ClientID: s.settings.ClientID, Nonce: nonce, AccessToken: token.AccessToken,
 	})
 	if err != nil {
+		identity.RecordAuthSourceError(ctx, identity.AuthSourceFailure(err))
 		rejectErr(w, r, "id_token", err)
 		return identity.Principal{}, false
 	}
 	if s.settings.Scope != "" {
 		access, err := s.trust.Access(ctx, token.AccessToken, s.settings.Profile)
 		if err != nil {
+			identity.RecordAuthSourceError(ctx, identity.AuthSourceFailure(err))
 			rejectErr(w, r, "access_token", err)
 			return identity.Principal{}, false
 		}
@@ -327,7 +345,7 @@ func (s *Server) endSession(w http.ResponseWriter, r *http.Request) bool {
 		err = s.deleteSession(r.Context(), cookie)
 	}
 	if err != nil {
-		rejectUnavailable(w, r, "logout", err)
+		rejectErr(w, r, "logout", err)
 		return false
 	}
 	clearCookie(w, identity.SessionCookie)
@@ -413,7 +431,9 @@ func (s *Server) backchannel(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	principal, err := s.trust.VerifyLogout(ctx, logoutToken, s.settings.ClientID)
-	if err == nil {
+	if err != nil {
+		identity.RecordAuthSourceError(ctx, identity.AuthSourceFailure(err))
+	} else {
 		err = s.revokeSID(ctx, principal)
 	}
 	if err != nil {
@@ -451,6 +471,16 @@ func one(values []string) string {
 
 func rejectErr(w http.ResponseWriter, r *http.Request, action string, err error) {
 	switch {
+	case errors.Is(err, postgres.ErrCommitUnknown):
+		ctx := r.Context()
+		record(context.WithoutCancel(ctx), action, "outcome_unknown")
+		trace.SpanFromContext(ctx).SetStatus(codes.Error, "outcome_unknown")
+		web.CloseUnread(w, r)
+		if ctx.Err() == context.Canceled {
+			web.RequestCanceled(w)
+		} else {
+			web.DependencyUnavailable(w)
+		}
 	case errors.Is(err, ErrForbidden):
 		reject(w, r, action, http.StatusForbidden)
 	case errors.Is(err, identity.ErrInvalid):
@@ -463,7 +493,7 @@ func rejectErr(w http.ResponseWriter, r *http.Request, action string, err error)
 func rejectUnavailable(w http.ResponseWriter, r *http.Request, action string, err error) {
 	if r.Context().Err() == context.Canceled && errors.Is(err, context.Canceled) {
 		web.CloseUnread(w, r)
-		web.Problem(w, http.StatusInternalServerError)
+		web.RequestCanceled(w)
 		return
 	}
 	reject(w, r, action, http.StatusServiceUnavailable)
@@ -483,6 +513,9 @@ func reject(w http.ResponseWriter, r *http.Request, action string, code int) {
 		web.DependencyUnavailable(w)
 	case http.StatusRequestTimeout:
 		record(r.Context(), action, "timeout")
+		web.Problem(w, code)
+	case http.StatusBadGateway:
+		record(r.Context(), action, "invalid_reply")
 		web.Problem(w, code)
 	default:
 		record(r.Context(), action, "denied")

@@ -148,7 +148,7 @@ func (s *Server) cancelLogin(ctx context.Context, attempt authState, cookie stri
 		return err
 	})
 	if err != nil {
-		return dbErr(ctx)
+		return writeErr(ctx, err)
 	}
 	return nil
 }
@@ -194,9 +194,16 @@ func (s *Server) withSID(ctx context.Context, principal identity.Principal, work
 		return work(tx)
 	})
 	if err != nil && !errors.Is(err, identity.ErrInvalid) && !errors.Is(err, ErrForbidden) {
-		return dbErr(ctx)
+		return writeErr(ctx, err)
 	}
 	return err
+}
+
+func writeErr(ctx context.Context, err error) error {
+	if errors.Is(err, postgres.ErrCommitUnknown) {
+		return postgres.ErrCommitUnknown
+	}
+	return dbErr(ctx)
 }
 
 func dbErr(ctx context.Context) error {
