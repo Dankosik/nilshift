@@ -16,7 +16,7 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/semconv/v1.45.0/goconv"
 
-	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/internal/runtimemetrics"
 	"example.com/backend/internal/platform/service/configerr"
 )
 
@@ -98,9 +98,9 @@ func ObserveRuntime(provider metric.MeterProvider) (unregister func(), err error
 	idxMemTotal := addSample("/memory/classes/total:bytes")
 	idxMemHeapReleased := addSample("/memory/classes/heap/released:bytes")
 	idxMemHeapStacks := addSample("/memory/classes/heap/stacks:bytes")
-	idxMemLimit := addSample(service.MetricGOMEMLIMIT)
-	idxProcessorLimit := addSample(service.MetricGOMAXPROCS)
-	idxConfigGOGC := addSample(service.MetricGOGC)
+	idxMemLimit := addSample(runtimemetrics.MetricGOMEMLIMIT)
+	idxProcessorLimit := addSample(runtimemetrics.MetricGOMAXPROCS)
+	idxConfigGOGC := addSample(runtimemetrics.MetricGOGC)
 
 	memStackOpt := metric.WithAttributes(memoryUsed.AttrMemoryType(goconv.MemoryTypeStack))
 	memOtherOpt := metric.WithAttributes(memoryUsed.AttrMemoryType(goconv.MemoryTypeOther))
@@ -152,11 +152,11 @@ func ObserveRuntime(provider metric.MeterProvider) (unregister func(), err error
 		o.ObserveInt64(memoryUsed.Inst(), clampInt64(stacks), memStackOpt)
 		o.ObserveInt64(memoryUsed.Inst(), clampInt64(other), memOtherOpt)
 
-		if limit, configured := service.ConfiguredMemoryLimit(samples[idxMemLimit].Value); configured {
+		if limit, configured := runtimemetrics.ConfiguredMemoryLimit(samples[idxMemLimit].Value); configured {
 			o.ObserveInt64(memoryLimit.Inst(), limit)
 		}
-		o.ObserveInt64(processorLimit.Inst(), service.ProcessorLimit(samples[idxProcessorLimit].Value))
-		if percent, ok := service.GOGCPercent(samples[idxConfigGOGC].Value); ok {
+		o.ObserveInt64(processorLimit.Inst(), runtimemetrics.ProcessorLimit(samples[idxProcessorLimit].Value))
+		if percent, ok := runtimemetrics.GOGCPercent(samples[idxConfigGOGC].Value); ok {
 			o.ObserveInt64(configGOGC.Inst(), percent)
 		}
 

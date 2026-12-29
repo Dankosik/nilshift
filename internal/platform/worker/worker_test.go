@@ -631,6 +631,59 @@ func TestManagedStartupAndCleanup(t *testing.T) {
 	}
 }
 
+func TestLaunchConfirmation(t *testing.T) {
+	isolateTelemetry(t)
+	opts := offlineWorker(postgrestest.WriteFixture(t, "valid-test-password\n"))
+	for _, tc := range []struct {
+		name     string
+		count    int
+		borrowed bool
+		drain    error
+		wantLogs int
+	}{
+		{name: "missing"},
+		{name: "once", count: 1, wantLogs: 1},
+		{name: "twice", count: 2, wantLogs: 1},
+		{name: "twice_and_drain_timeout", count: 2, drain: worker.ErrDrainTimeout, wantLogs: 1},
+		{name: "borrowed_missing", borrowed: true},
+		{name: "borrowed_once", count: 1, borrowed: true},
+		{name: "borrowed_twice", count: 2, borrowed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := oteltest.CaptureLogs(t)
+			var pool *pgxpool.Pool
+			assemble := func(_ context.Context, p *pgxpool.Pool, _ *proc.Scope) (worker.Launch, error) {
+				pool = p
+				t.Cleanup(p.Close)
+				return func(_ context.Context, started func()) error {
+					for range tc.count {
+						started()
+					}
+					return tc.drain
+				}, nil
+			}
+			var err error
+			if tc.borrowed {
+				err = worker.RunWithPool(t.Context(), postgrestest.UnreachablePool(t), assemble)
+			} else {
+				err = worker.RunManaged(t.Context(), opts, func(context.Context, *proc.Scope) (worker.Assemble, error) {
+					return assemble, nil
+				})
+			}
+			if tc.count == 1 && err != nil || tc.count != 1 && !errors.Is(err, configerr.ErrAssembly) ||
+				tc.drain != nil && !errors.Is(err, tc.drain) {
+				t.Errorf("launch returned %v", err)
+			}
+			if got := strings.Count(logs.String(), `"msg":"process_runtime"`); got != tc.wantLogs {
+				t.Errorf("got %d runtime events, want %d", got, tc.wantLogs)
+			}
+			if pool == nil || postgrestest.IsClosedPool(t.Context(), pool) != (!tc.borrowed && tc.drain == nil) {
+				t.Error("unexpected pool ownership after launch")
+			}
+		})
+	}
+}
+
 func TestManagedLaunchCancelledBeforeStartup(t *testing.T) {
 	isolateTelemetry(t)
 	opts := offlineWorker(postgrestest.WriteFixture(t, "valid-test-password\n"))

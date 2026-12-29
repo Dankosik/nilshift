@@ -40,6 +40,7 @@ import (
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/telemetry/correlation"
 	"example.com/backend/internal/platform/tlsroots"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/fixtures/mtls"
@@ -130,7 +131,7 @@ func waitBookingReady(t *testing.T, client *http.Client, addr string, rpc, porta
 
 func serveBookingRPCChild(t *testing.T) {
 	t.Helper()
-	slog.SetDefault(service.NewLogger(os.Stdout))
+	slog.SetDefault(correlation.NewLogger(os.Stdout))
 	dir := os.Getenv("TEST_BKG_DIR")
 	cfg, err := pgxpool.ParseConfig(os.Getenv("TEST_BKG_DSN"))
 	check(t, err)
@@ -184,7 +185,7 @@ func bookingRPCConfig(dir, listen string) bookingrpc.ServerConfig {
 
 func serveBookingPortalChild(t *testing.T) {
 	t.Helper()
-	slog.SetDefault(service.NewLogger(os.Stdout))
+	slog.SetDefault(correlation.NewLogger(os.Stdout))
 	server := newBookingPortal(t, os.Getenv("TEST_BKG_DIR"), os.Getenv("TEST_BKG_ISSUER"),
 		os.Getenv("TEST_BKG_LISTEN"), os.Getenv("TEST_BKG_TARGET"), nil)
 	runCtx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)

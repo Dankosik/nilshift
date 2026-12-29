@@ -19,7 +19,7 @@ import (
 	payments "example.com/backend/internal/platform/paymentschema"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
-	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/telemetry/correlation"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 	"example.com/backend/tests/integration/payments/internal/app"
@@ -49,7 +49,7 @@ func TestPaymentsAPIAccess(t *testing.T) {
 	defer api.Close()
 	var logs probe.SyncBuffer
 	prev := slog.Default()
-	slog.SetDefault(service.NewLogger(&logs))
+	slog.SetDefault(correlation.NewLogger(&logs))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 	exec := func(sql string) {
 		t.Helper()

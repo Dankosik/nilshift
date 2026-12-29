@@ -39,6 +39,7 @@ import (
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/telemetry/correlation"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/fixtures/mtls"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -76,7 +77,7 @@ func loadKCTrust(t *testing.T, issuerURL, caFile string) *identity.Trust {
 
 func serveKCBookingRPC(t *testing.T) {
 	t.Helper()
-	slog.SetDefault(service.NewLogger(os.Stdout))
+	slog.SetDefault(correlation.NewLogger(os.Stdout))
 	dir := os.Getenv("TEST_KC_DIR")
 	cfg, err := pgxpool.ParseConfig(os.Getenv("TEST_KC_DSN"))
 	check(t, err)
@@ -129,7 +130,7 @@ func serveKCBookingRPC(t *testing.T) {
 
 func serveKCPortal(t *testing.T) {
 	t.Helper()
-	slog.SetDefault(service.NewLogger(os.Stdout))
+	slog.SetDefault(correlation.NewLogger(os.Stdout))
 	dir := os.Getenv("TEST_KC_DIR")
 	srvCfg := service.Server{
 		ListenOn: os.Getenv("TEST_KC_LISTEN"), TimeoutMillis: 4000,

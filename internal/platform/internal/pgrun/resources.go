@@ -55,7 +55,7 @@ type Cleanup struct {
 
 func (r *Resources) Close(ctx context.Context, release error) Cleanup {
 	result := Cleanup{Err: release}
-	if !proc.CanReleaseDependencies(release) {
+	if !proc.CanReleaseDependencies(release, nil) {
 		result.Phase = "release_timeout"
 		if errors.Is(release, proc.ErrDrain) {
 			result.Phase = "resource_drain_failed"

@@ -20,15 +20,11 @@ type contextHandler struct {
 	groupOps    []handlerOp
 }
 
-func NewHandler(w io.Writer) slog.Handler {
+func NewLogger(w io.Writer) *slog.Logger {
 	if w == nil {
 		w = io.Discard
 	}
-	return &contextHandler{Handler: slog.NewJSONHandler(w, nil)}
-}
-
-func NewLogger(w io.Writer) *slog.Logger {
-	return slog.New(NewHandler(w))
+	return slog.New(&contextHandler{Handler: slog.NewJSONHandler(w, nil)})
 }
 
 func (h *contextHandler) Handle(ctx context.Context, r slog.Record) error {

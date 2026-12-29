@@ -13,10 +13,11 @@ import (
 	"syscall"
 
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/telemetry/correlation"
 )
 
 func Main(exec func(context.Context, []string, io.Writer) int) {
-	slog.SetDefault(NewLogger(os.Stdout))
+	slog.SetDefault(correlation.NewLogger(os.Stdout))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	var args []string
 	if len(os.Args) > 1 {
@@ -72,8 +73,8 @@ func parseConfigFlag(defaultFile string, args []string) (string, error) {
 		file = value
 		return nil
 	})
-	if err := ParseFlags(flags, args); err != nil {
-		return "", err
+	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
+		return "", errConfigInput.WithReason("invalid_flags")
 	}
 	if count > 1 {
 		return "", errConfigInput.Field("-f", configerr.Conflict)
@@ -82,13 +83,6 @@ func parseConfigFlag(defaultFile string, args []string) (string, error) {
 		return "", errConfigInput.Field("-f", configerr.Required)
 	}
 	return file, nil
-}
-
-func ParseFlags(flags *flag.FlagSet, args []string) error {
-	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
-		return errConfigInput.WithReason("invalid_flags")
-	}
-	return nil
 }
 
 func LocalStartupReason(err error) string {

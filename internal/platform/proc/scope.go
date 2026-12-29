@@ -169,8 +169,9 @@ func CleanupContext(parent context.Context, shutdownDeadline time.Time, maxWait 
 	return context.WithDeadline(context.WithoutCancel(parent), deadline)
 }
 
-func CanReleaseDependencies(err error) bool {
-	return !errors.Is(err, ErrDrain) &&
+func CanReleaseDependencies(err, drainTimeout error) bool {
+	return (drainTimeout == nil || !errors.Is(err, drainTimeout)) &&
+		!errors.Is(err, ErrDrain) &&
 		!errors.Is(err, ErrCleanupTimeout) &&
 		!errors.Is(err, errCleanupCanceled)
 }
@@ -188,7 +189,7 @@ func (r *Resources) shutdown(ctx context.Context) error {
 			continue
 		}
 		result = errors.Join(result, ErrCleanup, err)
-		if !CanReleaseDependencies(err) {
+		if !CanReleaseDependencies(err, nil) {
 			break
 		}
 	}

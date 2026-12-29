@@ -274,18 +274,25 @@ func TestCleanupContextKeepsValuesAndUsesEarliestDeadline(t *testing.T) {
 }
 
 func TestCanReleaseDependencies(t *testing.T) {
+	drainTimeout := errors.New("transport timeout")
+	serve := errors.New("serve failed")
 	for _, tc := range []struct {
-		name string
-		err  error
-		want bool
+		name    string
+		err     error
+		timeout error
+		want    bool
 	}{
 		{name: "successful cleanup", want: true},
+		{name: "normal shutdown", timeout: drainTimeout, want: true},
+		{name: "canceled process", err: context.Canceled, timeout: drainTimeout, want: true},
+		{name: "serve failure", err: serve, timeout: drainTimeout, want: true},
+		{name: "transport timed out", err: errors.Join(serve, drainTimeout), timeout: drainTimeout},
 		{name: "completed cleanup with error", err: errors.Join(proc.ErrCleanup, errors.New("release failed")), want: true},
 		{name: "failed drain", err: errors.Join(proc.ErrDrain, errors.New("reader still running"))},
 		{name: "cleanup timed out", err: errors.Join(proc.ErrCleanup, proc.ErrCleanupTimeout)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := proc.CanReleaseDependencies(tc.err); got != tc.want {
+			if got := proc.CanReleaseDependencies(tc.err, tc.timeout); got != tc.want {
 				t.Fatalf("release allowed: %t, want %t", got, tc.want)
 			}
 		})
@@ -360,7 +367,7 @@ func TestReleaseAtDeadlineBeforeTimerNotification(t *testing.T) {
 			t.Fatal(err)
 		}
 		err = r.Close(ctx)
-		if !errors.Is(err, refused) || !errors.Is(err, proc.ErrCleanupTimeout) || proc.CanReleaseDependencies(err) {
+		if !errors.Is(err, refused) || !errors.Is(err, proc.ErrCleanupTimeout) || proc.CanReleaseDependencies(err, nil) {
 			t.Fatalf("release at deadline: %v", err)
 		}
 	})
@@ -387,7 +394,7 @@ func TestCanceledCleanupKeepsDependencies(t *testing.T) {
 		cancel()
 		cause := proc.ShutdownCause(err, errors.New("transport timeout"))
 		if !errors.Is(err, context.Canceled) || errors.Is(err, proc.ErrCleanupTimeout) ||
-			cause == nil || cause.Error() != "cleanup_canceled" || proc.CanReleaseDependencies(err) || released {
+			cause == nil || cause.Error() != "cleanup_canceled" || proc.CanReleaseDependencies(err, nil) || released {
 			t.Fatalf("cancel before close=%t: close=%v cause=%v released=%t", before, err, cause, released)
 		}
 	}

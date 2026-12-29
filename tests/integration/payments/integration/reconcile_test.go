@@ -30,6 +30,7 @@ import (
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/telemetry/correlation"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
@@ -89,7 +90,7 @@ func processingUntilReview(t *testing.T, mode string) {
 	reader := oteltest.RecordMetrics(t)
 	var logs probe.SyncBuffer
 	previous := slog.Default()
-	slog.SetDefault(service.NewLogger(&logs))
+	slog.SetDefault(correlation.NewLogger(&logs))
 	t.Cleanup(func() { slog.SetDefault(previous) })
 	probes := make(chan func(context.Context) bool, 1)
 	done, runErr, stop := startBackground(t, ctx, func(ctx context.Context) error {

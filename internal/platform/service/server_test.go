@@ -4,6 +4,8 @@ import (
 	"math"
 	"testing"
 	"time"
+
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 func TestServerValidate(t *testing.T) {
@@ -64,20 +66,54 @@ func TestPeerValidateCaller(t *testing.T) {
 	if err := p.ValidateCaller(c); err != nil {
 		t.Fatal(err)
 	}
-	loopback := c
-	loopback.ListenOn = "127.0.0.1:443"
-	if err := (Peer{Target: "localhost:443", TimeoutMillis: 100}).ValidateCaller(loopback); err == nil {
-		t.Error("accepted localhost as a loopback self-target")
-	}
-	for _, target := range []string{"127.0.0.1:443", "localhost:443", "[::1]:443", "0.0.0.0:8443"} {
-		peer := p
-		peer.Target = target
-		if peer.ValidateCaller(c) == nil {
-			t.Errorf("accepted %s", target)
-		}
-	}
 	p.TimeoutMillis++
 	if p.ValidateCaller(c) == nil {
 		t.Error("accepted insufficient caller reserve")
+	}
+}
+
+func TestPeerTargetConflicts(t *testing.T) {
+	for _, tc := range []struct{ listen, target, reason string }{
+		{"127.0.0.1:443", "127.0.0.1:443", "conflict"},
+		{"127.0.0.1:443", "127.0.0.1:8443", ""},
+		{"127.0.0.1:443", "localhost:443", "conflict"},
+		{"127.0.0.1:443", "localhost:8443", ""},
+		{"127.0.0.1:443", "[::1]:443", ""},
+		{"[::1]:443", "[::1]:443", "conflict"},
+		{"[::1]:443", "localhost:443", "conflict"},
+		{"[::1]:443", "127.0.0.1:443", ""},
+		{"0.0.0.0:443", "127.0.0.1:443", "conflict"},
+		{"0.0.0.0:443", "[::1]:443", "conflict"},
+		{"0.0.0.0:443", "localhost:443", "conflict"},
+		{"0.0.0.0:443", "127.0.0.1:8443", ""},
+		{"0.0.0.0:443", "10.0.0.2:443", ""},
+		{"0.0.0.0:443", "peer.internal:443", ""},
+		{"[::]:443", "127.0.0.1:443", "conflict"},
+		{"[::]:443", "[::1]:443", "conflict"},
+		{"[::]:443", "localhost:443", "conflict"},
+		{"[::]:443", "[2001:db8::1]:443", ""},
+		{"[::]:443", "peer.internal:443", ""},
+		{"10.0.0.1:443", "10.0.0.1:443", "conflict"},
+		{"10.0.0.1:443", "10.0.0.2:443", ""},
+		{"10.0.0.1:443", "localhost:443", ""},
+		{"10.0.0.1:443", "127.0.0.1:443", ""},
+		{"[2001:db8::1]:443", "[2001:db8::1]:443", "conflict"},
+		{"[2001:db8::1]:443", "localhost:443", ""},
+		{"0.0.0.0:443", "0.0.0.0:8443", "invalid"},
+		{"0.0.0.0:443", "peer.internal:0443", "invalid"},
+	} {
+		caller := Caller{ListenOn: tc.listen, TimeoutMillis: 3000, MaxBytes: 4096}
+		peer := Peer{Target: tc.target, TimeoutMillis: 2000}
+		err := peer.ValidateCaller(caller)
+		if tc.reason == "" {
+			if err != nil {
+				t.Errorf("listener %s, target %s: %v", tc.listen, tc.target, err)
+			}
+			continue
+		}
+		d, ok := configerr.Details(err)
+		if !ok || d.Component != "peer" || d.Field != "Target" || d.Reason != tc.reason {
+			t.Errorf("listener %s, target %s: got %v, want reason %q", tc.listen, tc.target, err, tc.reason)
+		}
 	}
 }

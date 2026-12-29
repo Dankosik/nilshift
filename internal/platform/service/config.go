@@ -154,10 +154,21 @@ func (p Peer) ValidateCaller(c Caller) error {
 	if err != nil {
 		return errPeer.Field("Target", configerr.Invalid)
 	}
-	if endpoint.SameTarget(listen, host, port) {
+	if conflictsWithListener(listen, host, port) {
 		return errPeer.Field("Target", configerr.Conflict)
 	}
 	return p.validateTimeout(c.TimeoutMillis)
+}
+
+func conflictsWithListener(listen netip.AddrPort, host string, port uint16) bool {
+	if port != listen.Port() {
+		return false
+	}
+	addr := listen.Addr()
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return ip == addr || addr.IsUnspecified() && ip.IsLoopback()
+	}
+	return host == "localhost" && (addr.IsUnspecified() || addr.IsLoopback())
 }
 
 func (p Peer) validateTimeout(callerMillis int64) error {
