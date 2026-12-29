@@ -91,7 +91,7 @@ func TestLoadFileAcceptsPEMBundles(t *testing.T) {
 		{"single", pem1, wantSingle},
 		{"bundle", slices.Concat(pem1, pem2), wantBundle},
 		{"self_signed", leafPEM, wantLeaf},
-		{"long_bundle", slices.Concat(pem1, padding, []byte("-----\n- next root\n"), pem2), wantBundle},
+		{"long_bundle", slices.Concat(pem1, padding, []byte("-----\n- next root\n\n"), pem2), wantBundle},
 		{"unrelated_pem", slices.Concat(other, pem1), wantSingle},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -21,7 +21,7 @@ func Load(source string) (*x509.CertPool, error) {
 		return LoadFile(source)
 	}
 	roots, err := x509.SystemCertPool()
-	if err != nil || roots == nil {
+	if err != nil {
 		return nil, errors.New("system CA certificates cannot be read")
 	}
 	if roots.Equal(x509.NewCertPool()) {
@@ -77,7 +77,7 @@ func pemBoundaryCount(data []byte) int {
 	boundaries := 0
 	for line := range bytes.Lines(data) {
 		line = bytes.TrimSpace(line)
-		if len(line) == 0 || line[0] != '-' {
+		if !bytes.HasPrefix(line, []byte("-")) {
 			continue
 		}
 		fields := bytes.Fields(bytes.TrimLeft(line, "-"))
