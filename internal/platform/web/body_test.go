@@ -39,9 +39,22 @@ func TestReadWithQuery(t *testing.T) {
 	}
 }
 
+func TestPathOnlyRead(t *testing.T) {
+	if !web.RequirePathOnly(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/items", http.NoBody)) {
+		t.Fatal("rejected a plain path")
+	}
+	for _, target := range []string{"/items?", "/items?after=2"} {
+		w := httptest.NewRecorder()
+		if web.RequirePathOnly(w, httptest.NewRequest(http.MethodGet, target, http.NoBody)) {
+			t.Fatalf("accepted query on path-only read %q", target)
+		}
+		checkProblem(t, w, 400, "invalid_request")
+	}
+}
+
 func TestReadBinaryHTTP1(t *testing.T) {
 	const payload = "\x00\xff"
-	server := httptest.NewTestServer(t, mounted(t, nil, func(mux *http.ServeMux) {
+	server := testTransport(t, config(), mounted(t, nil, func(mux *http.ServeMux) {
 		mux.HandleFunc("PUT /{$}", func(w http.ResponseWriter, r *http.Request) {
 			body, ok := web.ReadBinary(w, r, 2)
 			if !ok {
@@ -56,7 +69,6 @@ func TestReadBinaryHTTP1(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 		})
 	}))
-	web.ConfigureServerForTest(server.Config, config().Server())
 	server.Start()
 	const start = "PUT / HTTP/1.1\r\nHost: local\r\nContent-Type: application/octet-stream\r\n"
 	const chunked = "PUT / HTTP/1.1\r\nHost: local\r\nContent-Type: Application/Octet-Stream\r\nTransfer-Encoding: chunked\r\n\r\n"

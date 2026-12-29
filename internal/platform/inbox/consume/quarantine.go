@@ -30,19 +30,6 @@ const (
 	Missing      Reason = "missing"
 )
 
-func quarantineReason(err error) Reason {
-	switch {
-	case errors.Is(err, ErrInvalid):
-		return Invalid
-	case errors.Is(err, ErrIncompatible):
-		return Incompatible
-	case errors.Is(err, ErrConflict):
-		return Conflict
-	default:
-		return ""
-	}
-}
-
 func (h Handler) CaptureMissing(ctx context.Context, pool *pgxpool.Pool, d Delivery) (uuid.UUID, error) {
 	if !h.accepts(d) {
 		return uuid.Nil(), configerr.ErrAssembly
@@ -51,7 +38,7 @@ func (h Handler) CaptureMissing(ctx context.Context, pool *pgxpool.Pool, d Deliv
 	if err != nil {
 		return uuid.Nil(), err
 	}
-	if err := h.validate(d.Message, id); err != nil {
+	if err := h.validate(d.clone().Message, id); err != nil {
 		return uuid.Nil(), err
 	}
 	var caseID uuid.UUID

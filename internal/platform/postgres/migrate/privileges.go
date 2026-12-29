@@ -13,19 +13,21 @@ const RuntimeRolesSQL = `WITH roles AS (
 )
 `
 
-const appOnlyTable = `AND c.relkind = 'r' AND c.relpersistence = 'p' AND NOT c.relrowsecurity
-        AND c.relowner = (current_database() || '_migrator')::regrole
-        AND NOT EXISTS (SELECT FROM aclexplode(c.relacl)
-            WHERE grantee <> c.relowner AND (grantee <> (current_database() || '_app')::regrole OR is_grantable))
-        AND NOT EXISTS (SELECT FROM pg_catalog.pg_attribute, aclexplode(attacl)
-            WHERE attrelid = c.oid AND (grantee <> (current_database() || '_app')::regrole OR is_grantable))`
+const ownedTableSQL = `c.relkind = 'r' AND c.relpersistence = 'p' AND NOT c.relrowsecurity
+    AND c.relowner = (current_database() || '_migrator')::regrole`
+
+const appOnlyTable = ownedTableSQL + `
+    AND NOT EXISTS (SELECT FROM aclexplode(c.relacl)
+        WHERE grantee <> c.relowner AND (grantee <> (current_database() || '_app')::regrole OR is_grantable))
+    AND NOT EXISTS (SELECT FROM pg_catalog.pg_attribute, aclexplode(attacl)
+        WHERE attrelid = c.oid AND (grantee <> (current_database() || '_app')::regrole OR is_grantable))`
 
 const VerifyReceiptSQL = RuntimeRolesSQL + `
 SELECT ` + schema.ReceiptShapeSQL + `
 AND ` + schema.ReceiptConstraintsSQL + `
 AND EXISTS (
-    SELECT FROM pg_catalog.pg_class c WHERE c.oid = 'app.request_receipt'::regclass
-` + appOnlyTable + `)
+    SELECT FROM pg_catalog.pg_class c
+    WHERE c.oid = 'app.request_receipt'::regclass AND ` + appOnlyTable + `)
 AND bool_or(NOT worker) AND bool_and(scoped
     AND NOT has_table_privilege(login, 'app.request_receipt', 'DELETE,TRUNCATE,TRIGGER,MAINTAIN')
     AND NOT has_any_column_privilege(login, 'app.request_receipt', 'UPDATE,REFERENCES')
@@ -39,20 +41,20 @@ const ValidatedNotNullSQL = `EXISTS (
     WHERE conrelid = attrelid AND conkey = ARRAY[attnum]
         AND contype = 'n' AND convalidated AND conenforced)`
 
+const sessionColumnSQL = ValidatedNotNullSQL + `
+            AND (atttypid <> 'timestamptz'::regtype OR atttypmod IN (-1, 6))`
+
 const VerifySessionsSQL = RuntimeRolesSQL + `
-SELECT EXISTS (
-    SELECT FROM pg_catalog.pg_class c WHERE c.oid = 'app.identity_sessions'::regclass
-` + appOnlyTable + `)
-AND EXISTS (
-    SELECT FROM pg_catalog.pg_class c WHERE c.oid = 'app.identity_session_revocations'::regclass
-` + appOnlyTable + `)
+SELECT (SELECT count(*) = 2 FROM pg_catalog.pg_class c
+    WHERE c.oid IN ('app.identity_sessions'::regclass, 'app.identity_session_revocations'::regclass)
+        AND ` + appOnlyTable + `)
 AND EXISTS (
     SELECT FROM pg_catalog.pg_constraint
     WHERE conrelid = 'app.identity_session_revocations'::regclass AND contype = 'p' AND convalidated AND NOT condeferrable
         AND pg_get_constraintdef(oid) = 'PRIMARY KEY (issuer, client_id, sid)')
 AND (SELECT array_agg(attname || ' ' || atttypid::regtype ORDER BY attname COLLATE "C") = ARRAY[
         'client_id text','expires_at timestamp with time zone','issuer text','sid text']
-        AND bool_and(` + ValidatedNotNullSQL + `)
+        AND bool_and(` + sessionColumnSQL + `)
     FROM pg_catalog.pg_attribute
     WHERE attrelid = 'app.identity_session_revocations'::regclass AND attnum > 0 AND NOT attisdropped AND attnotnull)
 AND EXISTS (
@@ -69,7 +71,7 @@ AND EXISTS (
 AND (SELECT array_agg(attname || ' ' || atttypid::regtype ORDER BY attname COLLATE "C") = ARRAY[
         'absolute_until timestamp with time zone','account_id uuid','client_id text','cookie_hash bytea',
         'idle_until timestamp with time zone','issuer text','sid text','subject text']
-        AND bool_and(` + ValidatedNotNullSQL + `)
+        AND bool_and(` + sessionColumnSQL + `)
     FROM pg_catalog.pg_attribute
     WHERE attrelid = 'app.identity_sessions'::regclass AND attnum > 0 AND NOT attisdropped AND attnotnull)
 AND bool_or(NOT worker) AND bool_and(scoped
@@ -82,8 +84,7 @@ AND bool_or(NOT worker) AND bool_and(scoped
          AND has_table_privilege(login, relation, 'UPDATE') END)
 FROM rights CROSS JOIN (VALUES ('app.identity_sessions'), ('app.identity_session_revocations')) AS tables(relation)`
 
-const WorkerTableSQL = `c.relkind = 'r' AND c.relpersistence = 'p' AND NOT c.relrowsecurity
-    AND c.relowner = (current_database() || '_migrator')::regrole
+const WorkerTableSQL = ownedTableSQL + `
     AND NOT EXISTS (SELECT FROM aclexplode(c.relacl)
         WHERE grantee <> c.relowner AND (grantee <> (current_database() || '_worker')::regrole OR is_grantable))
     AND NOT EXISTS (SELECT FROM pg_catalog.pg_attribute, aclexplode(attacl)

@@ -8,13 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"regexp"
 	"slices"
 	"sync"
 	"testing/fstest"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
@@ -49,26 +47,33 @@ type Plan struct {
 	Checks []string `json:"checks"`
 }
 
-func (o Options) Plan() (Plan, error) {
+func (o Options) prepare() ([]source, []Check, error) {
 	if err := o.validateProfile(); err != nil {
-		return Plan{}, err
+		return nil, nil, err
 	}
 	sources, err := o.collectSources()
 	if err != nil {
-		return Plan{}, err
+		return nil, nil, err
 	}
-	names := make([]string, len(sources))
-	for i, s := range sources {
-		names[i] = s.Name
+	return sources, o.postconditions(), nil
+}
+
+func (o Options) Plan() (Plan, error) {
+	sources, checks, err := o.prepare()
+	if err != nil {
+		return Plan{}, err
 	}
 	plan := Plan{
 		Owner:  o.Owner,
 		Roles:  slices.Clone(o.Roles),
 		River:  o.River != nil,
-		Files:  names,
+		Files:  make([]string, len(sources)),
 		Checks: []string{indexCheckName},
 	}
-	for _, check := range o.verifyQueries() {
+	for i, src := range sources {
+		plan.Files[i] = src.Name
+	}
+	for _, check := range checks {
 		plan.Checks = append(plan.Checks, check.Name)
 	}
 	return plan, nil
@@ -79,7 +84,7 @@ func (o Options) Main() {
 	if len(os.Args) == 2 && os.Args[1] == "--plan" {
 		p, err := opts.Plan()
 		if err != nil || json.MarshalWrite(os.Stdout, p) != nil {
-			fmt.Fprintln(os.Stderr, "migration_sources")
+			fmt.Fprintln(os.Stderr, ErrSources)
 			os.Exit(1)
 		}
 		return
@@ -109,107 +114,14 @@ func (o Options) Main() {
 	fmt.Printf("applied=%d\n", applied) //nolint:forbidigo // CLI command result on stdout
 }
 
-type stageError struct {
-	stage string
-	err   error
-}
-
-func (e stageError) Error() string { return failureDiagnostic(e) }
-func (e stageError) Unwrap() error { return e.err }
-
-var validSQLState = regexp.MustCompile(`^[0-9A-Z]{5}$`)
-
-type sqlStateError struct {
-	err  error
-	code string
-}
-
-func (e sqlStateError) Error() string { return e.err.Error() + " sqlstate=" + e.code }
-func (e sqlStateError) Unwrap() error { return e.err }
-
-func sqlState(err error) string {
-	if saved, ok := errors.AsType[sqlStateError](err); ok {
-		return saved.code
-	}
-	if pg, ok := errors.AsType[*pgconn.PgError](err); ok && pg != nil && validSQLState.MatchString(pg.Code) {
-		return pg.Code
-	}
-	return ""
-}
-
-func withSQLState(safe, cause error) error {
-	if code := sqlState(cause); code != "" {
-		return sqlStateError{safe, code}
-	}
-	return safe
-}
-
-type unlockError struct {
-	primary error
-	unlock  error
-}
-
-func (e unlockError) Error() string   { return failureDiagnostic(e) }
-func (e unlockError) Unwrap() []error { return []error{e.primary, e.unlock} }
-
-func failureDiagnostic(err error) string {
-	both, unlockFailed := errors.AsType[unlockError](err)
-	if unlockFailed {
-		err = both.primary
-	}
-	message := "migration_failed"
-	if pg, ok := errors.AsType[*pgconn.PgError](err); ok && pg != nil && pg.SeverityUnlocalized == "FATAL" && unlockFailed {
-		message = errSession.Error()
-	}
-	cleanup := errors.Is(err, errSession)
-	switch {
-	case errors.Is(err, ErrHistory):
-		message = "migration_history"
-	case errors.Is(err, ErrPostconditions):
-		message = ErrPostconditions.Error()
-		if failure, ok := errors.AsType[postconditionError](err); ok {
-			message += fmt.Sprintf(" check=%s cause=%q", failure.source, failure.cause)
-		}
-	case errors.Is(err, context.DeadlineExceeded):
-		message = "migration_timeout"
-	case cleanup:
-		message = errSession.Error()
-		cleanup = false
-	case errors.Is(err, postgres.ErrConfig):
-		return "postgres_config"
-	case errors.Is(err, postgres.ErrTarget):
-		return "postgres_target"
-	case errors.Is(err, ErrSources):
-		message = "migration_sources"
-	}
-	if failure, ok := errors.AsType[stageError](err); ok {
-		message += " stage=" + failure.stage
-		err = failure.err
-		if partial, ok := errors.AsType[*goose.PartialError](err); ok && failure.stage == "goose" {
-			message += fmt.Sprintf(" version=%d", partial.Failed.Source.Version)
-			err = partial.Err
-		}
-	}
-	if code := sqlState(err); code != "" {
-		message += " sqlstate=" + code
-	}
-	if cleanup || unlockFailed {
-		message += " cleanup=migration_session"
-	}
-	return message
-}
-
 func Run(ctx context.Context, o Options) (applied int, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if err := o.validateProfile(); err != nil {
-		return 0, err
-	}
-	sources, err := o.collectSources()
+	sources, checks, err := o.prepare()
 	if err != nil {
 		return 0, err
 	}
-	verifyQueries := o.verifyQueries()
+
 	o.Config.MaxConns = 1
 	pool, err := postgres.NewMigrationPool(ctx, o.Owner, o.Config)
 	if err != nil {
@@ -235,10 +147,15 @@ func Run(ctx context.Context, o Options) (applied int, err error) {
 		err = errors.Join(err, unlock)
 	}()
 
-	store, err := database.NewStore(database.DialectPostgres, journalTable)
+	journal, err := database.NewStore(database.DialectPostgres, journalTable)
 	if err != nil {
 		return 0, ErrSources
 	}
+	store, ok := journal.(database.StoreExtender)
+	if !ok {
+		return 0, ErrSources
+	}
+
 	if err := verifyHistory(ctx, db, store, sources, o.River != nil); err != nil {
 		return 0, err
 	}
@@ -254,17 +171,10 @@ func Run(ctx context.Context, o Options) (applied int, err error) {
 	if err != nil {
 		return applied, err
 	}
-	if err := verifyPostconditions(ctx, db, verifyQueries); err != nil {
-		return applied, err
-	}
-	return applied, nil
+	return applied, verifyPostconditions(ctx, db, checks)
 }
 
-func applyGoose(ctx context.Context, db *sql.DB, store database.Store, sources []source) (int, error) {
-	pg, ok := store.(database.StoreExtender)
-	if !ok {
-		return 0, ErrSources
-	}
+func applyGoose(ctx context.Context, db *sql.DB, store database.StoreExtender, sources []source) (int, error) {
 	files := make(fstest.MapFS, len(sources))
 	byVersion := make(map[int64]source, len(sources))
 	for _, s := range sources {
@@ -273,7 +183,7 @@ func applyGoose(ctx context.Context, db *sql.DB, store database.Store, sources [
 	}
 	provider, err := goose.NewProvider(goose.DialectCustom, db, files,
 		goose.WithDisableGlobalRegistry(true),
-		goose.WithStore(checksumStore{pg, byVersion}))
+		goose.WithStore(checksumStore{store, byVersion}))
 	if err != nil {
 		return 0, ErrSources
 	}
@@ -286,22 +196,6 @@ func applyGoose(ctx context.Context, db *sql.DB, store database.Store, sources [
 			return applied, stageError{"goose", err}
 		}
 	}
-}
-
-func validRoles(roles []string, hasRiver bool) error {
-	if slices.Equal(roles, []string{"worker"}) || slices.Equal(roles, []string{"app", "worker"}) {
-		return nil
-	}
-	if !hasRiver && slices.Equal(roles, []string{"app"}) {
-		return nil
-	}
-	if hasRiver {
-		if slices.Equal(roles, []string{"app", "worker", "webhook"}) {
-			return nil
-		}
-		return fmt.Errorf("invalid Roles, River requires [worker], [app worker] or [app worker webhook]: %w", ErrSources)
-	}
-	return fmt.Errorf("invalid Roles, expected [app], [worker], or [app worker]: %w", ErrSources)
 }
 
 func lockSession(ctx context.Context, db *sql.DB, locker lock.SessionLocker) error {

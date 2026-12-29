@@ -43,7 +43,9 @@ func TestTableContract(t *testing.T) {
 	}
 	release(1, nil)
 	badCol := opts
-	badCol.Checks = []migrate.Check{migrate.TablePrivileges("worker", postgres.TableAccess{Table: "app.trips", Select: true, Insert: true, Update: []string{"missing"}})}
+	badCol.Checks = []migrate.Check{migrate.TablePrivileges("worker", postgres.TableAccess{
+		Table: "app.trips", Select: true, Insert: true, Update: []string{"metres", "missing"},
+	})}
 	if n, err := migrate.Run(t.Context(), badCol); n != 0 || !errors.Is(err, migrate.ErrPostconditions) {
 		t.Fatalf("missing update column got %d %v, want 0 ErrPostconditions", n, err)
 	}

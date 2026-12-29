@@ -31,7 +31,8 @@ type List[T, P, C any] struct {
 }
 
 func (l List[T, P, C]) Read(ctx context.Context, binding C, req Request, load func(context.Context, *P, int) ([]T, error)) (Page[T], error) {
-	if l.DefaultSize < 1 || l.DefaultSize > l.MaxSize || l.MaxSize == math.MaxInt || l.Lifetime <= 0 || l.Codec == nil || l.Position == nil || load == nil {
+	if l.DefaultSize < 1 || l.DefaultSize > l.MaxSize || l.MaxSize == math.MaxInt ||
+		l.Lifetime <= 0 || !l.Codec.Valid() || l.Position == nil || load == nil {
 		return Page[T]{}, cursor.ErrConfig
 	}
 	size := l.DefaultSize

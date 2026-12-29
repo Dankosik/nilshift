@@ -55,6 +55,16 @@ type cachedConsumer struct {
 	reads int
 }
 
+func unexpectedDelivery(t *testing.T, consumer string) Handler {
+	return Handle(consumer, func(event.Message) (event.Identity, struct{}, error) {
+		t.Fatal("unexpected delivery reached decoder")
+		return event.Identity{}, struct{}{}, nil
+	}, func(context.Context, pgx.Tx, Delivery, event.Identity, struct{}) error {
+		t.Fatal("unexpected delivery reached effect")
+		return nil
+	})
+}
+
 func (c *cachedConsumer) CachedInfo() *js.ConsumerInfo {
 	c.reads++
 	info := c.info
@@ -75,7 +85,7 @@ func TestSubscriberUsesValidatedConsumerInfo(t *testing.T) {
 	}}
 	unlimited := &js.ConsumerInfo{Name: valid.Name, Config: valid.Config}
 	unlimited.Config.MaxDeliver = -1
-	apply := Handler{consumer: "orders.created", apply: func(context.Context, pgx.Tx, Delivery, *event.Identity) error { return nil }}
+	apply := unexpectedDelivery(t, "orders.created")
 	subscriber := &Subscriber{pool: &pgxpool.Pool{}}
 
 	for _, tc := range []struct {
@@ -85,7 +95,7 @@ func TestSubscriberUsesValidatedConsumerInfo(t *testing.T) {
 		{nil, apply},
 		{&Subscriber{}, apply},
 		{subscriber, Handler{}},
-		{subscriber, Handler{consumer: "other", apply: apply.apply}},
+		{subscriber, unexpectedDelivery(t, "other")},
 	} {
 		consumer := &cachedConsumer{info: valid}
 		err := tc.sub.Run(ctx, consumer, "orders.created", "g1", tc.apply)
@@ -191,10 +201,7 @@ func TestSubscriberClassifiesPullFailures(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			consumer := &stagedConsumer{info: info, iter: tc.iter, err: tc.err}
-			apply := Handler{consumer: "orders.created", apply: func(context.Context, pgx.Tx, Delivery, *event.Identity) error {
-				t.Fatal("pull failure reached the delivery handler")
-				return nil
-			}}
+			apply := unexpectedDelivery(t, "orders.created")
 			started, stopped := false, false
 			subscriber.OnIteratorOpen = func() (func(), error) {
 				started = true
@@ -238,8 +245,12 @@ func TestIncompleteHandlerCannotConsume(t *testing.T) {
 	for _, h := range []Handler{
 		{},
 		Handle("c", nil, effect), Handle("c", decode, nil),
-		Handle(" ", decode, effect), HandleVerified("c", decode, effect, nil),
+		Handle(" ", decode, effect), Handle("c ", decode, effect),
+		HandleVerified("c", decode, effect, nil),
 	} {
+		if err := RedriveTx(t.Context(), nil, uuid.NewV7(), h); !errors.Is(err, configerr.ErrAssembly) {
+			t.Fatalf("incomplete handler reached redrive: %v", err)
+		}
 		if err := Process(t.Context(), &pgxpool.Pool{}, Delivery{LogicalConsumer: "c", Final: true}, h); !errors.Is(err, configerr.ErrAssembly) {
 			t.Fatalf("incomplete handler = %v, want assembly failure before database access", err)
 		}
@@ -307,7 +318,7 @@ func TestIncompleteHandlerCannotConsume(t *testing.T) {
 }
 
 func TestProcessAndTransactFailClosedOnNilDependencies(t *testing.T) {
-	noopApply := Handler{consumer: "orders.created", apply: func(context.Context, pgx.Tx, Delivery, *event.Identity) error { return nil }}
+	noopApply := unexpectedDelivery(t, "orders.created")
 	noopWork := func(pgx.Tx) error { return nil }
 	finalDelivery := Delivery{LogicalConsumer: "orders.created", Final: true}
 
