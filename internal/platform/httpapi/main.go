@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"example.com/backend/internal/platform/internal/httpassembly"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/web"
@@ -15,12 +16,10 @@ func Main(name, defaultFile string, mount func(*http.ServeMux, service.LocalConf
 		if mount == nil {
 			return configerr.ErrAssembly
 		}
-		mux := http.NewServeMux()
-		mount(mux, c)
-		server, err := web.New(web.LocalServer(c), mux)
-		if err != nil {
-			return err
-		}
-		return server.Serve(ctx)
+		return httpassembly.Managed{}.Run(ctx, func(context.Context, *proc.Scope) (*web.Server, error) {
+			mux := http.NewServeMux()
+			mount(mux, c)
+			return web.New(web.LocalServer(c), mux)
+		})
 	})
 }
