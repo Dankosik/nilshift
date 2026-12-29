@@ -19,13 +19,20 @@ inspect_history() {
 }
 
 snapshot() {
-  local name=$1 source=internal/platform/$2 existing
+  local name=$1 source=internal/platform/$2 existing installed=false
   [[ -s "$source" ]] || die "Missing snapshot: $source"
   for existing in "$dir"/*; do
-    if [[ ${existing##*/} == ?????_"$name".sql ]] || cmp -s -- "$existing" "$source"; then
+    if [[ ${existing##*/} == ?????_"$name".sql ]]; then
+      cmp -s -- "$existing" "$source" || die "Conflicting snapshot: $existing. Keep released snapshots and append corrections separately."
+      if $installed; then die "Duplicate snapshot: $existing"; fi
+      installed=true
+    elif cmp -s -- "$existing" "$source"; then
       die "Already present: $existing. Keep released snapshots and append corrections separately."
+    elif [[ $? != 1 ]]; then
+      die "Cannot compare snapshot: $existing"
     fi
   done
+  if $installed; then return; fi
   names+=("$name")
   sources+=("$source")
 }
@@ -76,6 +83,7 @@ add_snapshots() {
   if $sender; then snapshot mail_app mail/enqueue/enqueue_app.sql; fi
   if $subscriber; then snapshot mail_worker mail/enqueue/enqueue_worker.sql; fi
   if $exports; then snapshot exports exportjob/schema.sql; fi
+  ((${#names[@]} > 0)) || die "All requested snapshots are already present."
   ((last + ${#names[@]} <= 99999)) || die "Migration version exhausted"
   mkdir -p -- "$dir"
   set -C

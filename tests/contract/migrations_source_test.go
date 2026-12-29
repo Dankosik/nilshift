@@ -200,6 +200,36 @@ func TestMigrationsScriptContract(t *testing.T) {
 		})
 	}
 
+	t.Run("append_mail_to_jobs", func(t *testing.T) {
+		dir := t.TempDir()
+		if out, err := runScript("add", dir, "jobs-app"); err != nil {
+			t.Fatalf("add jobs: %v\n%s", err, out)
+		}
+		grant := filepath.Join(dir, "00002_enqueue_app.sql")
+		original, err := os.ReadFile(grant)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(grant, []byte("-- +goose Up\nSELECT 1;\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := runScript("add", dir, "sessions", "mail-app"); err == nil || !strings.Contains(out, "00002_enqueue_app.sql") {
+			t.Fatalf("expected conflicting grant: %v\n%s", err, out)
+		}
+		if got := listFiles(t, dir); !slices.Equal(got, []string{"00001_river.sql", "00002_enqueue_app.sql"}) {
+			t.Fatalf("partial append on conflict: %v", got)
+		}
+		if err := os.WriteFile(grant, original, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := runScript("add", dir, "mail-app"); err != nil {
+			t.Fatalf("add mail: %v\n%s", err, out)
+		}
+		if got := listFiles(t, dir); !slices.Equal(got, []string{"00001_river.sql", "00002_enqueue_app.sql", "00003_mail.sql", "00004_mail_app.sql"}) {
+			t.Fatalf("unexpected history: %v", got)
+		}
+	})
+
 	t.Run("refuses_duplicates_and_invalid_history", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "migrations")
 		if out, err := runScript("add", dir, "receipts"); err != nil {

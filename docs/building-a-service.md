@@ -200,7 +200,7 @@ For optional CodeQL copy log check and model pack together. Models resolve again
 
 Keep `deploy/postgres.sql` beside the platform. Embed one numbered migration sequence. Supply database and runtime roles. Business tables alone need `app`, tables and grants without snapshots. Check keys, columns and access. Use custom checks for multi-role tables, views and domain invariants.
 
-Copy `dev/migrations.sh` and `.squawk.toml`, install Goose and Squawk and request all new features together from the module root. For receipts and local mail, generate and check migrations, then inspect the plan.
+Copy `dev/migrations.sh` and `.squawk.toml`, install Goose and Squawk and request features from the module root. For receipts and local mail, generate and check migrations, then inspect the plan.
 
 ```sh
 bash dev/migrations.sh add cmd/migrate/migrations receipts mail-app
@@ -210,7 +210,7 @@ go run ./cmd/migrate --plan
 
 Select features by writer from the tool’s usage message. Applications write receipts and sessions. Workers write inboxes. Grant enqueue and delivery creation to the producer. Export commands also need receipts.
 
-Each invocation adds shared prerequisites once. Verify owner, roles, file order and checks against the plan. Commit [snapshots](decisions/011-postgres.md#reusing-platform-sql). Append corrections without changing released files.
+Add features together or in later releases. Adding mail after jobs reuses shared snapshots only when their names and contents match. A conflicting snapshot or a request with nothing new fails before writing files. Verify owner, roles, file order and checks against the plan. Commit [snapshots](decisions/011-postgres.md#reusing-platform-sql). Append corrections without changing released files.
 
 * **Docker.** The disposable PostgreSQL fixture runs the service migrator over loopback with TLS and SCRAM, grants runtime access after verification and handles cleanup. Use one role per pool. Rerun migrations on populated data.
 * **Test data.** Use the application for user actions and the fixture’s migrator connection for setup and inspection. Grant membership, register a device, revoke access, retry with another device and check committed rows. Keep SQL in the product. Reserve explicit cluster provisioning and operator access for multiple databases or privileged faults.

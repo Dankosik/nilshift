@@ -16,7 +16,8 @@ func TestLocalPostgresAdoption(t *testing.T) {
 	}
 	adoptiontest.CopyTreeSkipTests(t, "../../internal/platform", filepath.Join(dir, "internal", "platform"), map[string]bool{"testdata": true})
 	adoptiontest.CopyTreeSkip(t, "testdata/localpostgres", filepath.Join(dir, "studio"), nil)
-	run(t, dir, "bash", "dev/migrations.sh", "add", "studio/cmd/mail/migrations", "receipts", "mail-app")
+	run(t, dir, "bash", "dev/migrations.sh", "add", "studio/cmd/mail/migrations", "receipts", "jobs-app")
+	run(t, dir, "bash", "dev/migrations.sh", "add", "studio/cmd/mail/migrations", "mail-app")
 	rewriteProduct(t, dir)
 	adoptiontest.RunGoTest(t, dir, []string{"-mod=readonly", "-race", "-count=1", "./studio"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/studio", Test: "TestLocalDatabase"},
