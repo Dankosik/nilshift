@@ -162,7 +162,7 @@ groups:
             primary/privilege probe. Tune for-duration to exclude expected rollout drain.
           runbook_section: "docs/operations/README.md#runtime-and-probes"
 
-      - alert: BackendRPCOverload
+      - alert: BackendRPCResourceExhausted
         expr: >-
           (sum by (job, rpc_method) (increase(rpc_server_call_duration_seconds_count{rpc_status_code="RESOURCE_EXHAUSTED"}[5m])) > 0)
           or
@@ -172,12 +172,11 @@ groups:
           signal_class: capacity
           tuning_required: product
         annotations:
-          summary: "RPC admission overload in {{ $labels.job }} {{ $labels.rpc_method }}"
+          summary: "RPC resource exhausted in {{ $labels.job }} {{ $labels.rpc_method }}"
           description: >-
-            {{ $labels.job }} rejected unary RPC calls on {{ $labels.rpc_method }} with
-            RESOURCE_EXHAUSTED (concurrency limit reached before handler entry,
-            write-outcome=uncommitted), distinct from PERMISSION_DENIED and UNAVAILABLE.
-            Tune threshold and for-duration to your product traffic.
+            {{ $labels.job }} reported RESOURCE_EXHAUSTED on {{ $labels.rpc_method }}. Check message
+            sizes and concurrency limits. This status alone cannot establish whether the handler ran
+            or a write committed.
           runbook_section: "docs/operations/README.md#http-and-rpc-failures"
 
       - alert: BackendRPCClientDependencyFailure
@@ -192,10 +191,9 @@ groups:
         annotations:
           summary: "Outbound RPC failure from {{ $labels.job }} to {{ $labels.rpc_peer }} ({{ $labels.rpc_status_code }})"
           description: >-
-            Outbound RPC calls from {{ $labels.job }} to peer {{ $labels.rpc_peer }} reported
-            {{ $labels.rpc_status_code }}. Inspect sanitized rpc client logs to distinguish
-            caller budget_exhausted warnings from peer UNAVAILABLE, DEADLINE_EXCEEDED, or
-            RESOURCE_EXHAUSTED responses. Tune threshold and for-duration to your product traffic.
+            Outbound RPC calls from {{ $labels.job }} to peer {{ $labels.rpc_peer }} reported {{
+            $labels.rpc_status_code }}. Check client budgets, message sizes and peer availability.
+            Tune threshold and for-duration to your product traffic.
           runbook_section: "docs/operations/README.md#http-and-rpc-failures"
 
       - alert: BackendDBPoolAcquireRejected

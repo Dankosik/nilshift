@@ -27,8 +27,11 @@ func (e Errors) TransactionError(ctx context.Context, err error) error {
 	if command.IsOutcomeUnknown(err) {
 		return OutcomeUnknown()
 	}
-	if ctx.Err() != nil {
-		return status.FromContextError(ctx.Err()).Err()
+	if cause := ctx.Err(); cause != nil {
+		if errors.Is(cause, context.DeadlineExceeded) {
+			peer.MarkUncommitted(ctx)
+		}
+		return status.FromContextError(cause).Err()
 	}
 	peer.MarkUncommitted(ctx)
 	return e.classify(ctx, err)

@@ -73,7 +73,7 @@ tests:
         alertname: BackendReadinessFailing
         exp_alerts: []
       - eval_time: 5m
-        alertname: BackendRPCOverload
+        alertname: BackendRPCResourceExhausted
         exp_alerts: []
       - eval_time: 5m
         alertname: BackendRPCClientDependencyFailure
@@ -256,7 +256,7 @@ tests:
         alertname: BackendReadinessFailing
         exp_alerts: []
 
-  - name: rpc_overload_and_client_dependency_failure_fire_and_resolve
+  - name: rpc_resource_exhaustion_and_client_dependency_failure_fire_and_resolve
     interval: 1m
     input_series:
       - series: 'rpc_server_call_duration_seconds_count{job="invitations-rpc", instance="r1", rpc_system_name="grpc", rpc_method="invitations.v1.InvitationsService/Create", rpc_status_code="RESOURCE_EXHAUSTED"}'
@@ -267,7 +267,7 @@ tests:
         values: '0 0 2 3 3 3 3 3 3 3 3 3 3'
     alert_rule_test:
       - eval_time: 3m
-        alertname: BackendRPCOverload
+        alertname: BackendRPCResourceExhausted
         exp_alerts:
           - exp_labels:
               job: invitations-rpc
@@ -275,8 +275,8 @@ tests:
               signal_class: capacity
               tuning_required: product
             exp_annotations:
-              summary: "RPC admission overload in invitations-rpc invitations.v1.InvitationsService/Create"
-              description: "invitations-rpc rejected unary RPC calls on invitations.v1.InvitationsService/Create with RESOURCE_EXHAUSTED (concurrency limit reached before handler entry, write-outcome=uncommitted), distinct from PERMISSION_DENIED and UNAVAILABLE. Tune threshold and for-duration to your product traffic."
+              summary: "RPC resource exhausted in invitations-rpc invitations.v1.InvitationsService/Create"
+              description: "invitations-rpc reported RESOURCE_EXHAUSTED on invitations.v1.InvitationsService/Create. Check message sizes and concurrency limits. This status alone cannot establish whether the handler ran or a write committed."
               runbook_section: "docs/operations/README.md#http-and-rpc-failures"
       - eval_time: 3m
         alertname: BackendAccessSourceUnavailable
@@ -301,10 +301,10 @@ tests:
               tuning_required: product
             exp_annotations:
               summary: "Outbound RPC failure from portal to invitations (DEADLINE_EXCEEDED)"
-              description: "Outbound RPC calls from portal to peer invitations reported DEADLINE_EXCEEDED. Inspect sanitized rpc client logs to distinguish caller budget_exhausted warnings from peer UNAVAILABLE, DEADLINE_EXCEEDED, or RESOURCE_EXHAUSTED responses. Tune threshold and for-duration to your product traffic."
+              description: "Outbound RPC calls from portal to peer invitations reported DEADLINE_EXCEEDED. Check client budgets, message sizes and peer availability. Tune threshold and for-duration to your product traffic."
               runbook_section: "docs/operations/README.md#http-and-rpc-failures"
       - eval_time: 11m
-        alertname: BackendRPCOverload
+        alertname: BackendRPCResourceExhausted
         exp_alerts: []
       - eval_time: 11m
         alertname: BackendAccessSourceUnavailable
