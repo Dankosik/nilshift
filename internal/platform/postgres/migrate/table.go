@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	"example.com/backend/internal/platform/internal/tablecheck"
 	"example.com/backend/internal/platform/postgres"
 )
 
@@ -27,7 +28,7 @@ const tablePrivilegesSQL = `WITH target AS (
         coalesce($5::text[], '{}') AS update_columns
     FROM pg_catalog.pg_class c
     WHERE c.oid = $1::regclass AND c.relnamespace = 'app'::regnamespace
-        AND ` + postgres.OwnedTableSQL + `
+        AND ` + tablecheck.OwnedSQL + `
 ), columns AS (
     SELECT attnum, attname, attacl FROM pg_catalog.pg_attribute
     WHERE attrelid = $1::regclass AND attnum > 0 AND NOT attisdropped
@@ -65,8 +66,7 @@ func RequiredColumn(table, column, typ string) Check {
 
 func PrimaryKey(table string, columns ...string) Check {
 	name := table + ".primary_key"
-	if strings.TrimSpace(table) == "" || len(columns) == 0 ||
-		slices.ContainsFunc(columns, func(col string) bool { return col == "" || strings.TrimSpace(col) != col }) {
+	if strings.TrimSpace(table) == "" || !tablecheck.ValidNames(columns...) {
 		return Check{Name: name}
 	}
 	return Check{

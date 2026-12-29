@@ -6,9 +6,10 @@ import (
 )
 
 func main() {
-	migrate.WithInboxVerification(migrate.Options{
-		Owner: "snapshots",
-		Roles: []string{"worker"},
-		Base:  migrate.Input{FS: schema.MigrationsFS, VerifySQL: schema.VerifySQL},
-	}).Main()
+	migrate.Options{
+		Owner:  "snapshots",
+		Roles:  []string{"worker"},
+		Base:   migrate.Input{FS: schema.MigrationsFS, VerifySQL: schema.VerifySQL},
+		Checks: []migrate.Check{migrate.Inbox()},
+	}.Main()
 }

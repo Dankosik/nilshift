@@ -74,6 +74,7 @@ func testTicketMigrations(t *testing.T, db *pgtest.Cluster, admin *pgx.Conn) {
 		{"ALTER TABLE app.river_job SET UNLOGGED", "ALTER TABLE app.river_job SET LOGGED"},
 		{"ALTER TABLE app.export_runs SET UNLOGGED", "ALTER TABLE app.export_runs SET LOGGED"},
 		{"GRANT SELECT ON app.export_runs TO PUBLIC", "REVOKE SELECT ON app.export_runs FROM PUBLIC"},
+		{"GRANT UPDATE(response) ON app.request_receipt TO tickets_app", "REVOKE UPDATE(response) ON app.request_receipt FROM tickets_app"},
 		{
 			"ALTER TABLE app.export_runs ALTER COLUMN status DROP NOT NULL, ADD CONSTRAINT required_status NOT NULL status NOT VALID",
 			"ALTER TABLE app.export_runs VALIDATE CONSTRAINT required_status",
@@ -115,8 +116,8 @@ func testTicketMigrations(t *testing.T, db *pgtest.Cluster, admin *pgx.Conn) {
 			if err == nil || !bytes.Contains(out, []byte("migration_postconditions")) {
 				t.Fatalf("expected refusal after %s: %s (%v)", drift.change, out, err)
 			}
-		} else if _, err := migrate.Run(t.Context(), opts); err == nil {
-			t.Fatalf("expected refusal after %s", drift.change)
+		} else if n, err := migrate.Run(t.Context(), opts); n != 0 || !errors.Is(err, migrate.ErrPostconditions) {
+			t.Fatalf("expected refusal after %s: applied=%d err=%v", drift.change, n, err)
 		}
 		_, err = admin.Exec(t.Context(), drift.restore)
 		tickettest.Check(t, err)

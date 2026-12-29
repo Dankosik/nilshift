@@ -227,12 +227,13 @@ type testDB struct {
 
 func migrateInvitations(t *testing.T, cluster *pgtest.Cluster, want int) {
 	t.Helper()
-	applied, err := migrate.Run(t.Context(), migrate.WithReceiptVerification(migrate.Options{
+	applied, err := migrate.Run(t.Context(), migrate.Options{
 		Owner:  "invitations",
 		Roles:  []string{"app"},
 		Base:   invitations.Migrations(),
 		Config: cluster.Config("invitations_migrator"),
-	}))
+		Checks: []migrate.Check{migrate.Receipts()},
+	})
 	check(t, err)
 	if applied != want {
 		t.Fatalf("applied %d migrations, want %d", applied, want)

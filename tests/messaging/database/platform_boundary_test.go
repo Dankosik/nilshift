@@ -44,14 +44,15 @@ func TestPublicationDecisions(t *testing.T) {
 	pg := pgtest.Start(t)
 	pg.Provision(t, fixture+"/orders", "orders", "app,worker")
 	pg.Prepare(t, "forwarder", "worker")
-	_, err := migrate.Run(t.Context(), migrate.WithInboxVerification(migrate.Options{
+	_, err := migrate.Run(t.Context(), migrate.Options{
 		Owner: "forwarder", Roles: []string{"worker"}, Config: pg.Config("forwarder_migrator"),
 		Base: migrate.Input{FS: fstest.MapFS{
 			"00001_inbox.sql": {Data: []byte(platformSchema(t, "inbox/consume/schema.sql"))},
 			"00002_river.sql": {Data: []byte(platformSchema(t, "jobs/migrate/schema.sql"))},
 		}},
-		River: jobsmigrate.Apply, Checks: []migrate.Check{{Name: "river.worker", SQL: jobsmigrate.VerifyWorkerOnlySQL}},
-	}))
+		River:  jobsmigrate.WorkerOnly(),
+		Checks: []migrate.Check{migrate.Inbox()},
+	})
 	check(t, err)
 
 	for _, tc := range []struct {

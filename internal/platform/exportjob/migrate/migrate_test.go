@@ -22,13 +22,10 @@ func TestProducerRequiresRiverSnapshot(t *testing.T) {
 	if err != nil || !plan.River || !slices.Equal(plan.Roles, []string{"app", "worker"}) || !slices.Equal(plan.Files, []string{"00001_river.sql", "00003_exports.sql"}) {
 		t.Fatalf("plan %+v: %v", plan, err)
 	}
-	cmdOpts := exportmigrate.CommandProducer("shipping", migrate.Input{FS: files})
-	cmdPlan, err := cmdOpts.Plan()
+	cmdPlan, err := exportmigrate.CommandProducer("shipping", migrate.Input{FS: files}).Plan()
 	if err != nil || !cmdPlan.River || !slices.Equal(cmdPlan.Roles, []string{"app", "worker"}) ||
-		len(cmdPlan.Checks) != len(plan.Checks)+1 || !slices.Contains(cmdPlan.Checks, "receipts") ||
-		!slices.ContainsFunc(cmdOpts.Checks, func(c migrate.Check) bool {
-			return c.Name == "receipts" && c.Requires == "app" && c.SQL == migrate.VerifyReceiptSQL
-		}) {
+		!slices.Equal(plan.Checks, []string{"app_indexes", "runtime_roles", "river.app_producer", "exports"}) ||
+		!slices.Equal(cmdPlan.Checks, []string{"app_indexes", "runtime_roles", "river.app_producer", "exports", "receipts"}) {
 		t.Fatalf("command plan %+v checks=%v: %v", cmdPlan, cmdPlan.Checks, err)
 	}
 }

@@ -85,7 +85,7 @@ func TestWarehouseLeaderScheduleAndStartup(t *testing.T) {
 				CREATE TABLE app.parcel(due timestamptz NOT NULL, expired boolean NOT NULL DEFAULT false);
 				GRANT SELECT,UPDATE(expired) ON app.parcel TO warehouse_worker;`)},
 		}},
-		River: jobsmigrate.Apply, Checks: []migrate.Check{{Name: "river.worker", SQL: jobsmigrate.VerifyWorkerOnlySQL}},
+		River: jobsmigrate.WorkerOnly(),
 	})
 	check(t, err)
 	db, err := pgx.Connect(t.Context(), c.AdminDSN("warehouse"))

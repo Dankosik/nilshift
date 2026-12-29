@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/internal/tablecheck"
 )
 
 const (
@@ -65,7 +65,7 @@ func (o Options) postconditions() []Check {
 			SELECT to_regrole(current_database() || '_' || role) AS login, false AS is_migrator
 			FROM unnest($1::text[]) AS role
 		)
-		SELECT count(*) = cardinality($1::text[]) AND bool_and(` + postgres.RoleScopeSQL + `)
+		SELECT count(*) = cardinality($1::text[]) AND bool_and(` + tablecheck.RoleScopeSQL + `)
 		FROM declared JOIN pg_catalog.pg_roles r ON r.oid = login
 		JOIN pg_catalog.pg_database d ON d.datname = current_database()`,
 		args: []any{slices.Clone(o.Roles)},

@@ -30,11 +30,15 @@ func TestAssignmentUpgrade(t *testing.T) {
 		tickettest.Check(t, err)
 		files[file] = &fstest.MapFile{Data: data}
 	}
-	legacy := migrate.WithReceiptVerification(jobsmigrate.AppProducer("tickets", migrate.Input{FS: files}))
+	legacy := jobsmigrate.AppProducer("tickets", migrate.Input{FS: files}).WithChecks(migrate.Receipts())
 	legacy.Config = opts.Config
-	legacy.Checks = append([]migrate.Check{{Name: "legacy.cleanup", SQL: "SELECT has_table_privilege('tickets_worker','app.river_job','DELETE')"}}, legacy.Checks[1:]...)
-	_, err := migrate.Run(ctx, legacy)
-	tickettest.Check(t, err)
+	legacy.River.Privileges = migrate.Check{
+		Name: "legacy.cleanup", Requires: "worker",
+		SQL: "SELECT has_table_privilege('tickets_worker','app.river_job','DELETE')",
+	}
+	if applied, err := migrate.Run(ctx, legacy); err != nil || applied != 4 {
+		t.Fatalf("legacy release applied=%d err=%v", applied, err)
+	}
 	admin := tickettest.Connect(t, db.AdminDSN("tickets"))
 	tickettest.SeedExports(t, admin)
 
@@ -62,7 +66,7 @@ func TestAssignmentUpgrade(t *testing.T) {
 	}
 	ready := accept(first.key)
 	legacyWorker := tickettest.Connect(t, db.DSN("tickets_worker"))
-	_, err = legacyWorker.Exec(ctx, `WITH published AS (
+	_, err := legacyWorker.Exec(ctx, `WITH published AS (
 		UPDATE app.ticket_exports SET generation=1, status='succeeded',
 		    snapshot_at=now(), finalized_at=now(), expires_at=now()+interval '24 hours',
 		    result_bytes=$2, size_bytes=octet_length($2::bytea)

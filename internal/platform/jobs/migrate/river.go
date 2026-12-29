@@ -12,13 +12,26 @@ import (
 	"example.com/backend/internal/platform/postgres/migrate"
 )
 
+func WorkerOnly() migrate.River {
+	return migrate.River{
+		Apply:      Apply,
+		Privileges: migrate.Check{Name: "river.worker", Requires: "worker", SQL: verifyWorkerOnlySQL},
+	}
+}
+
+func AppEnqueue() migrate.River {
+	return migrate.River{
+		Apply:      Apply,
+		Privileges: migrate.Check{Name: "river.app_producer", Requires: "app", SQL: verifyWorkerWithAppEnqueueSQL},
+	}
+}
+
 func AppProducer(owner string, base migrate.Input) migrate.Options {
 	return migrate.Options{
-		Owner:  owner,
-		Roles:  []string{"app", "worker"},
-		Base:   base,
-		River:  Apply,
-		Checks: []migrate.Check{{Name: "river.app_producer", Requires: "app", SQL: VerifyWorkerWithAppEnqueueSQL}},
+		Owner: owner,
+		Roles: []string{"app", "worker"},
+		Base:  base,
+		River: AppEnqueue(),
 	}
 }
 

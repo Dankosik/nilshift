@@ -40,10 +40,11 @@ func TestSiteMigrations(t *testing.T) {
 	const registration = `SELECT has_column_privilege('booking_app', 'app.customers', 'issuer', 'INSERT')
 		AND has_column_privilege('booking_app', 'app.customers', 'subject', 'INSERT')
 		AND NOT has_column_privilege('booking_app', 'app.customers', 'account_id', 'INSERT')`
-	site := migrate.WithSessionVerification(migrate.Options{
+	site := migrate.Options{
 		Owner: base.Owner, Roles: base.Roles, Config: base.Config, Base: schema.SiteBase(),
-		Extra: []migrate.Input{{FS: os.DirFS("site"), VerifySQL: registration}},
-	})
+		Extra:  []migrate.Input{{FS: os.DirFS("site"), VerifySQL: registration}},
+		Checks: []migrate.Check{migrate.Sessions()},
+	}
 	for _, want := range []int{4, 0} {
 		applied, err := migrate.Run(ctx, site)
 		if err != nil || applied != want {

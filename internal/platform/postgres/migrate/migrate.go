@@ -28,6 +28,11 @@ var (
 	errSession        = errors.New("migration_session")
 )
 
+type River struct {
+	Apply      func(context.Context, *pgxpool.Pool) error
+	Privileges Check
+}
+
 type Options struct {
 	Owner  string
 	Roles  []string
@@ -35,7 +40,7 @@ type Options struct {
 	Extra  []Input
 	Checks []Check
 	Config postgres.Config
-	River  func(context.Context, *pgxpool.Pool) error
+	River  River
 }
 
 type Plan struct {
@@ -47,6 +52,15 @@ type Plan struct {
 }
 
 func (o Options) prepare() ([]source, []Check, error) {
+	privileges := o.River.Privileges
+	if o.River.Apply != nil {
+		if privileges.Requires == "" {
+			return nil, nil, fmt.Errorf("missing required role for River privileges: %w", ErrSources)
+		}
+		o.Checks = slices.Concat([]Check{privileges}, o.Checks)
+	} else if privileges.Name != "" || privileges.SQL != "" || privileges.Requires != "" || len(privileges.args) != 0 {
+		return nil, nil, fmt.Errorf("River privileges without Apply: %w", ErrSources)
+	}
 	if err := o.validateProfile(); err != nil {
 		return nil, nil, err
 	}
@@ -65,7 +79,7 @@ func (o Options) Plan() (Plan, error) {
 	plan := Plan{
 		Owner:  o.Owner,
 		Roles:  slices.Clone(o.Roles),
-		River:  o.River != nil,
+		River:  o.River.Apply != nil,
 		Files:  make([]string, len(sources)),
 		Checks: []string{indexCheckName},
 	}
@@ -146,14 +160,14 @@ func Run(ctx context.Context, o Options) (applied int, err error) {
 	if err != nil {
 		return 0, err
 	}
-	if err := store.verifyHistory(ctx, db, o.River != nil); err != nil {
+	if err := store.verifyHistory(ctx, db, o.River.Apply != nil); err != nil {
 		return 0, err
 	}
 	if err := checkValidIndexes(ctx, db); err != nil {
 		return 0, err
 	}
-	if o.River != nil {
-		if err := o.River(ctx, pool); err != nil {
+	if o.River.Apply != nil {
+		if err := o.River.Apply(ctx, pool); err != nil {
 			return 0, stageError{"river", err}
 		}
 	}

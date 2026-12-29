@@ -80,12 +80,15 @@ func TestMigrationRoles(t *testing.T) {
 		{"unknown_role_rejected", []string{"admin"}, nil, baseFS, "invalid Roles", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			plan, err := (migrate.Options{
+			opts := migrate.Options{
 				Owner: "orders",
 				Roles: tc.roles,
 				Base:  migrate.Input{FS: tc.fs},
-				River: tc.river,
-			}).Plan()
+			}
+			if tc.river != nil {
+				opts.River = migrate.River{Apply: tc.river, Privileges: migrate.Check{Name: "river.worker", Requires: "worker", SQL: "SELECT true"}}
+			}
+			plan, err := opts.Plan()
 			if tc.wantErr != "" {
 				if !errors.Is(err, migrate.ErrSources) || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("Plan() err = %v, want ErrSources with %q", err, tc.wantErr)

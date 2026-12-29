@@ -1,6 +1,7 @@
 package paymentschema
 
 import (
+	"example.com/backend/internal/platform/internal/tablecheck"
 	"example.com/backend/internal/platform/paymentstate"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
@@ -20,12 +21,12 @@ func stripeMigrations(opts migrate.Options) migrate.Options {
 }
 
 const verifyStripe = `WITH rights(login) AS (VALUES ('paystripe_app'::regrole), ('paystripe_worker'::regrole), ('paystripe_webhook'::regrole))
-SELECT EXISTS (SELECT FROM pg_catalog.pg_class c WHERE c.oid='app.stripe_profile'::regclass AND ` + postgres.RestrictedTableSQL + `)
+SELECT EXISTS (SELECT FROM pg_catalog.pg_class c WHERE c.oid='app.stripe_profile'::regclass AND ` + tablecheck.RestrictedSQL + `)
     AND bool_and(has_table_privilege(login,'app.stripe_profile','SELECT')
         AND NOT has_any_column_privilege(login,'app.stripe_profile','INSERT,UPDATE,REFERENCES')
         AND NOT has_table_privilege(login,'app.stripe_profile','DELETE,TRUNCATE,TRIGGER,MAINTAIN'))
     AND (WITH rights AS (SELECT 'paystripe_worker'::regrole AS login)
-        SELECT EXISTS (SELECT FROM pg_catalog.pg_class c WHERE c.oid='app.stripe_dispatch'::regclass AND ` + postgres.RestrictedTableSQL + `)
+        SELECT EXISTS (SELECT FROM pg_catalog.pg_class c WHERE c.oid='app.stripe_dispatch'::regclass AND ` + tablecheck.RestrictedSQL + `)
         AND has_table_privilege('paystripe_worker','app.stripe_dispatch','SELECT')
         AND NOT has_table_privilege('paystripe_worker','app.stripe_dispatch','DELETE,TRUNCATE,TRIGGER,MAINTAIN')
         AND array_agg(attname::text) @> ARRAY['payment_id','confirm_authorized_at','stop_reason']

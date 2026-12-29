@@ -2,19 +2,17 @@ package exportmigrate
 
 import (
 	"example.com/backend/internal/platform/exportjob/schema"
+	"example.com/backend/internal/platform/internal/tablecheck"
 	"example.com/backend/internal/platform/jobs/migrate"
-	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 )
 
 func CommandProducer(owner string, base migrate.Input) migrate.Options {
-	return migrate.WithReceiptVerification(AppProducer(owner, base))
+	return AppProducer(owner, base).WithChecks(migrate.Receipts())
 }
 
 func AppProducer(owner string, base migrate.Input) migrate.Options {
-	opts := jobsmigrate.AppProducer(owner, base)
-	opts.Checks = append(opts.Checks, migrate.Check{Name: "exports", Requires: "app", SQL: verifyRuns})
-	return opts
+	return jobsmigrate.AppProducer(owner, base).WithChecks(migrate.Check{Name: "exports", Requires: "app", SQL: verifyRuns})
 }
 
 const verifyRuns = migrate.RuntimeRolesSQL + `
@@ -26,7 +24,7 @@ SELECT bool_or(worker) AND bool_or(NOT worker) AND bool_and(scoped
     ` + schema.ProducerInsertColumns + `))
  AND has_column_privilege(login,attrelid,attnum,'UPDATE') = (worker AND attname IN (
     ` + schema.WorkerUpdateColumns + `)))
- AND EXISTS (SELECT FROM pg_class c WHERE c.oid='app.export_runs'::regclass AND ` + postgres.RestrictedTableSQL + `)
+ AND EXISTS (SELECT FROM pg_class c WHERE c.oid='app.export_runs'::regclass AND ` + tablecheck.RestrictedSQL + `)
  AND EXISTS (SELECT FROM pg_constraint WHERE conrelid='app.export_runs'::regclass
     AND contype='p' AND NOT condeferrable AND convalidated AND pg_get_constraintdef(oid)='PRIMARY KEY (export_id)')
  AND EXISTS (SELECT FROM pg_constraint WHERE conrelid='app.export_runs'::regclass

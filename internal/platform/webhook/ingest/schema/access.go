@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"example.com/backend/internal/platform/internal/tablecheck"
 	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/postgres"
 )
@@ -63,7 +64,7 @@ const (
     )
     SELECT ` + guards + `
         AND (SELECT count(*)=2 FROM pg_catalog.pg_class c WHERE c.oid IN
-            ('app.webhook_events'::regclass,'app.webhook_conflicts'::regclass) AND ` + postgres.RestrictedTableSQL + `)
+            ('app.webhook_events'::regclass,'app.webhook_conflicts'::regclass) AND ` + tablecheck.RestrictedSQL + `)
         AND bool_and(` + grants + `) FROM roles` + columns
 	AppReceiptsDeniedSQL = `NOT EXISTS (SELECT FROM (VALUES ('app.webhook_events'::regclass),('app.webhook_conflicts'::regclass)) AS receipts(rel)
         WHERE has_any_column_privilege((current_database() || '_app')::regrole,rel,'SELECT,INSERT,UPDATE,REFERENCES')
