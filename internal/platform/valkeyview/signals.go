@@ -2,6 +2,7 @@ package valkeyview
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"log/slog"
 	"net"
@@ -43,10 +44,18 @@ func commandOutcome(err error) cacheSignal {
 		return cacheSignal{outcome: cacheTimeout, cause: "deadline"}
 	case errors.Is(err, redis.ErrPoolTimeout):
 		return cacheSignal{outcome: cacheTimeout, cause: "pool_timeout"}
-	case redis.IsPermissionError(err):
+	}
+	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
+		return cacheSignal{outcome: cacheError, cause: "trust"}
+	}
+	if redis.IsPermissionError(err) {
 		return cacheSignal{outcome: cacheDenied, cause: "permission"}
-	case redis.IsAuthError(err):
+	}
+	if redis.IsAuthError(err) {
 		return cacheSignal{outcome: cacheDenied, cause: "authentication"}
+	}
+	if _, ok := errors.AsType[redis.Error](err); ok {
+		return cacheSignal{outcome: cacheError, cause: "server"}
 	}
 	if e, ok := errors.AsType[net.Error](err); ok && e.Timeout() {
 		return cacheSignal{outcome: cacheTimeout, cause: "net_timeout"}
@@ -65,6 +74,10 @@ func (c *Client) recordCommand(ctx context.Context, command string, elapsed time
 			return
 		}
 	}
+	warn(ctx, command, signal)
+}
+
+func warn(ctx context.Context, command string, signal cacheSignal) {
 	switch signal.outcome {
 	case cacheInvalid, cacheError, cacheTimeout, cacheDenied:
 		attrs := []slog.Attr{slog.String("command", command), slog.String("outcome", string(signal.outcome))}
