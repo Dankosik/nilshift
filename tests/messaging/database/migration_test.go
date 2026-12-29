@@ -332,7 +332,7 @@ func TestEmptyGooseVersion(t *testing.T) {
 	const body = "-- +goose Up\n-- reserved version\n"
 	o := migrate.Options{
 		Owner: "ledger", Roles: []string{"app"}, Config: c.Config("ledger_migrator"),
-		Base: migrate.Input{FS: fstest.MapFS{"00001_reserved.sql": &fstest.MapFile{Data: []byte(body)}}},
+		Base: migrate.Input{FS: fstest.MapFS{"00007_reserved.sql": &fstest.MapFile{Data: []byte(body)}}},
 	}
 	for _, want := range []int{1, 0} {
 		if n, err := migrate.Run(t.Context(), o); err != nil || n != want {
@@ -340,7 +340,7 @@ func TestEmptyGooseVersion(t *testing.T) {
 		}
 	}
 	assertSQL(t, t.Context(), connect(t, c.AdminDSN("ledger")),
-		"SELECT count(*)=1 FROM migrations.applied_checksums WHERE version=1 AND sha256=$1", sha256Hex([]byte(body)))
+		"SELECT count(*)=1 FROM migrations.applied_checksums WHERE version=7 AND sha256=$1", sha256Hex([]byte(body)))
 }
 
 func TestInterruptedChecksumCommit(t *testing.T) {
