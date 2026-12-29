@@ -245,6 +245,9 @@ func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 		if ctx.Err() != nil {
 			t.Fatalf("caller context unexpectedly ended: %v", ctx.Err())
 		}
+		if pg, ok := errors.AsType[*pgconn.PgError](runErr); !ok || pg.Code != pgerrcode.LockNotAvailable || runErr.Error() != "job_startup_failed" {
+			t.Fatalf("expected a redacted startup error retaining the lock timeout, got %v", runErr)
+		}
 		if runErr == nil || errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded) ||
 			errors.Is(runErr, jobs.ErrRegistry) || errors.Is(runErr, jobs.ErrUnknownKind) ||
 			jobs.StartupReason(runErr) != "job_startup_failed" {
@@ -850,9 +853,12 @@ func TestJobsWorkerTelemetrySubprocess(t *testing.T) {
 		r := jobs.NewRegistry()
 		jobs.Register(r, testQueue, 1, river.WorkFunc(func(jobCtx context.Context, job *river.Job[telemetryJobArgs]) error {
 			switch job.Args.Case {
-			case "remote_cancel", "interrupt":
+			case "remote_cancel", "interrupt", "uncertain_cancel":
 				_, _ = fmt.Fprintln(os.Stdout, job.Args.Case)
 				<-jobCtx.Done()
+				if job.Args.Case == "uncertain_cancel" {
+					return fmt.Errorf("%s: %w", probe.Marker, postgres.ErrCommitUnknown)
+				}
 				return fmt.Errorf("worker stopped: %w", context.Cause(jobCtx))
 			case "fail_private":
 				return fmt.Errorf("provider failure %s %s %s", job.Args.Email, job.Args.Token, probe.Marker)
@@ -1393,7 +1399,7 @@ func (e *telemetryEnv) testCancellationSignals(t *testing.T) {
 	cfg := writeWorkerTelemetryYAML(t, e.c.Config("orders_worker"), &telemetry.Config{
 		Enabled: true, Endpoint: endpoint, CAFile: caFile, SampleRatio: 1, ExportIntervalMillis: 100,
 	}, "cancellation")
-	watcher := newLineWatcher("remote_cancel", "interrupt")
+	watcher := newLineWatcher("remote_cancel", "interrupt", "uncertain_cancel")
 	proc := startTelemetrySubprocess(t, "main_with", cfg, nil, watcher)
 	awaitMarkerLine(t, proc, watcher, "remote_cancel", 15*time.Second, "running job")
 	check(t, pgx.BeginFunc(t.Context(), e.db, func(tx pgx.Tx) error {
@@ -1403,6 +1409,22 @@ func (e *telemetryEnv) testCancellationSignals(t *testing.T) {
 	pgtest.AwaitSQL(t, e.db, 5*time.Second, 20*time.Millisecond,
 		`SELECT state='cancelled' AND finalized_at IS NOT NULL FROM app.river_job WHERE id=$1`, cancelID)
 
+	unknownID := e.insertJob(t, telemetryJobArgs{Case: "uncertain_cancel"}, testQueue, 1, "", "")
+	awaitMarkerLine(t, proc, watcher, "uncertain_cancel", 15*time.Second, "job awaiting commit")
+	check(t, pgx.BeginFunc(t.Context(), e.db, func(tx pgx.Tx) error {
+		_, err := e.inserter.JobCancelTx(t.Context(), tx, unknownID)
+		return err
+	}))
+	pgtest.AwaitSQL(t, e.db, 5*time.Second, 20*time.Millisecond,
+		`SELECT state='cancelled' FROM app.river_job WHERE id=$1`, unknownID)
+	var retained bool
+	check(t, e.db.QueryRow(t.Context(), `SELECT coalesce(metadata->'cancelled_failure'=jsonb_build_object(
+		'attempt', attempt, 'reason','job_commit_unknown'), false) AND strpos(metadata::text, $2)=0
+		FROM app.river_job WHERE id=$1`, unknownID, probe.Marker).Scan(&retained))
+	if !retained {
+		t.Error("cancelled attempt lost the safe commit outcome")
+	}
+
 	interruptID := e.insertJob(t, telemetryJobArgs{Case: "interrupt"}, testQueue, 1, "", "")
 	awaitMarkerLine(t, proc, watcher, "interrupt", 15*time.Second, "job before shutdown")
 	check(t, proc.Stop())
@@ -1410,13 +1432,19 @@ func (e *telemetryEnv) testCancellationSignals(t *testing.T) {
 		t.Fatalf("interrupted job lost its final attempt: %+v", job)
 	}
 	checkAttemptLog(t, watcher.String(), cancelID, "cancelled", "job_cancelled_remotely")
+	checkAttemptLog(t, watcher.String(), unknownID, "cancelled", "job_commit_unknown")
 	checkAttemptLog(t, watcher.String(), interruptID, "interrupted", "context canceled")
 	spans, _ := captured.spans(t, "river.attempt")
 	want := map[string]string{strconv.FormatInt(cancelID, 10): "cancelled", strconv.FormatInt(interruptID, 10): "interrupted"}
+	want[strconv.FormatInt(unknownID, 10)] = "cancelled"
 	for _, span := range spans {
 		id := span.attrs["job.id"]
+		status := tracepb.Status_STATUS_CODE_UNSET
+		if id == strconv.FormatInt(unknownID, 10) {
+			status = tracepb.Status_STATUS_CODE_ERROR
+		}
 		if outcome, ok := want[id]; !ok || span.attrs["job.outcome"] != outcome ||
-			span.code != tracepb.Status_STATUS_CODE_UNSET || span.attrs["job.exhausted"] != "false" {
+			span.code != status || span.attrs["job.exhausted"] != "false" {
 			t.Fatalf("unexpected cancellation span: %+v", span)
 		}
 		delete(want, id)

@@ -10,7 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/worker"
 	"example.com/backend/internal/platform/workerhttp"
@@ -25,7 +27,7 @@ func TestLocalDiagnostics(t *testing.T) {
 	if err := workerhttp.Local[config](nil)(ctx, config{}, func(context.Context, worker.BeforeIntake) error {
 		t.Fatal("nil config selector admitted work")
 		return nil
-	}); !errors.Is(err, worker.ErrConfig) {
+	}); !errors.Is(err, configerr.ErrAssembly) || errors.Is(err, configerr.ErrInvalid) {
 		t.Fatalf("nil config selector: %v", err)
 	}
 	if err := workerhttp.RunLocal(ctx, nil, func(_ context.Context, bindDiagnostics worker.BeforeIntake) error {
@@ -42,12 +44,20 @@ func TestLocalDiagnostics(t *testing.T) {
 		return nil
 	}); !errors.Is(err, worker.ErrConfig) {
 		t.Fatalf("public plaintext listener: %v", err)
+	} else if detail, ok := configerr.Details(err); !ok || detail.Field != "ListenOn" || detail.Reason != "invalid" {
+		t.Errorf("missing listener diagnostic: %+v", detail)
 	}
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg.ListenOn = listener.Addr().String()
+	err = workerhttp.RunLocal(ctx, &cfg, func(ctx context.Context, bind worker.BeforeIntake) error {
+		return bind(ctx, func(context.Context) bool { return true })
+	})
+	if jobs.StartupReason(err) != "listen_failed" || strings.Contains(logs.String(), "listen_failed") {
+		t.Errorf("expected a single command diagnostic, got %q and logs %s", jobs.StartupReason(err), logs.String())
+	}
 	if err := listener.Close(); err != nil {
 		t.Fatal(err)
 	}

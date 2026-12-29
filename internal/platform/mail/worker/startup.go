@@ -70,6 +70,7 @@ func (w *Worker) register(r *jobs.Registry, maxWorkers int, checkSource func(con
 		return CheckAccess(check, w.Pool)
 	})
 	r.RequireDrainReserve(persistTimeout)
+	r.RequireAttemptGuard()
 	jobs.RegisterWorker(r, count, w)
 	return count, nil
 }

@@ -318,7 +318,8 @@ func (e *runnerEnv) testIteratorStartup(t *testing.T) {
 	}
 	err = spec.Run(ctx, e.baseCfg)
 	if detail, ok := configerr.Details(err); !errors.Is(err, jetstream.ErrConsumer) || !ok ||
-		detail.Field != "PriorityGroups" || strings.Contains(logs.String(), "msg=audit_ready") {
+		detail.Field != "PriorityGroups" || strings.Contains(logs.String(), "msg=audit_ready") ||
+		strings.Contains(logs.String(), "msg=process_runtime") {
 		t.Fatalf("iterator startup = %v, want priority group rejection before readiness: %s", err, logs.String())
 	}
 	e.awaitReleased(t, 0, func(int64) bool { return true })

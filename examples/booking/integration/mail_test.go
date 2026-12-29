@@ -196,8 +196,8 @@ func newBookingMailEnv(t *testing.T, rooms []string) *bookingMailEnv {
 	opts.Config = cluster.Config("booking_migrator")
 	applied, err := migrate.Run(t.Context(), opts)
 	check(t, err)
-	if applied != 5 {
-		t.Fatalf("applied %d booking migrations, want 5", applied)
+	if applied != 6 {
+		t.Fatalf("applied %d booking migrations, want 6", applied)
 	}
 
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)

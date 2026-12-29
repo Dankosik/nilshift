@@ -6,6 +6,7 @@ import (
 
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/worker"
 )
@@ -41,6 +42,10 @@ func KnownStartupReason(err error) (StartupDiagnostic, bool) {
 		return StartupDiagnostic{Text: problem.Error()}, true
 	}
 	switch {
+	case errors.Is(err, service.ErrListen):
+		return StartupDiagnostic{Text: service.ErrListen.Error()}, true
+	case errors.Is(err, service.ErrServe):
+		return StartupDiagnostic{Text: service.ErrServe.Error()}, true
 	case errors.Is(err, ErrRegistry):
 		return StartupDiagnostic{Text: ErrRegistry.Error()}, true
 	case errors.Is(err, ErrUnknownKind):

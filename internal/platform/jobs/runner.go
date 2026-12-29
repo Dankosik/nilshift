@@ -117,7 +117,7 @@ func (runner Runner) prepare(startup context.Context, pool *pgxpool.Pool, r *Reg
 	if err := startup.Err(); err != nil {
 		return nil, err
 	}
-	process, err := r.newProcess(pool)
+	process, err := r.newProcess(startup, pool)
 	if err != nil {
 		return nil, err
 	}

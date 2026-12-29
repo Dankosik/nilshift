@@ -36,7 +36,7 @@ func TestRetainExistingTrackingHistory(t *testing.T) {
 	if n, err := migrate.Run(t.Context(), previous); err != nil || n != 9 {
 		t.Fatalf("previous tracking release: applied=%d err=%v", n, err)
 	}
-	for _, want := range []string{"applied=1\n", "applied=0\n"} {
+	for _, want := range []string{"applied=2\n", "applied=0\n"} {
 		out, err := c.Migration(t, "../jobs/webhooks/existing", "invitations").CombinedOutput()
 		if err != nil || string(out) != want {
 			t.Fatalf("tracking upgrade: %v %s", err, out)

@@ -108,20 +108,22 @@ func (s Subscriber) run(ctx context.Context, cfg Config, startupTimeout time.Dur
 	if handler.Consumer() != cfg.LogicalConsumer {
 		return ErrConfig.Field("LogicalConsumer", configerr.Conflict)
 	}
-	return worker.Run(ctx, worker.Options{
+	return worker.RunManaged(ctx, worker.Options{
 		Owner:          s.Owner,
 		ServiceName:    s.ServiceName,
 		Postgres:       cfg.Postgres,
 		Telemetry:      cfg.Telemetry,
 		StartupTimeout: startupTimeout,
-	}, func(runCtx context.Context, pool *pgxpool.Pool) error {
-		return s.serve(runCtx, pool, cfg, handler)
+	}, func(context.Context, *proc.Scope) (worker.Assemble, error) {
+		return func(startup context.Context, pool *pgxpool.Pool, _ *proc.Scope) (worker.Launch, error) {
+			return func(runCtx context.Context, started func()) error {
+				return s.serve(runCtx, startup, pool, cfg, handler, started)
+			}, nil
+		}, nil
 	})
 }
 
-func (s Subscriber) serve(runCtx context.Context, pool *pgxpool.Pool, cfg Config, handler inbox.Handler) (runErr error) {
-	startup, cancel := worker.StartupContext(runCtx)
-	defer cancel()
+func (s Subscriber) serve(runCtx, startup context.Context, pool *pgxpool.Pool, cfg Config, handler inbox.Handler, started func()) (runErr error) {
 	subscriber, err := inbox.NewSubscriber(startup, pool)
 	if err != nil {
 		return classifyStartupError(runCtx, startup, err)
@@ -167,10 +169,10 @@ func (s Subscriber) serve(runCtx context.Context, pool *pgxpool.Pool, cfg Config
 		if err := startup.Err(); err != nil {
 			return nil, classifyStartupError(runCtx, startup, err)
 		}
-		cancel()
 		if !client.Conn.IsConnected() {
 			return nil, jetstream.ErrUnavailable
 		}
+		started()
 		signal.Start(func(probe context.Context) bool {
 			return client.Ready() && inbox.CheckInboxAccess(probe, pool) == nil &&
 				s.CheckAccess(probe, pool) == nil &&

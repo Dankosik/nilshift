@@ -70,12 +70,9 @@ groups:
           signal_class: reconciliation
           tuning_required: "no"
         annotations:
-          summary: "River job exhausted attempts in {{ $labels.job }} ({{ $labels.job_queue }}/{{ $labels.job_kind }})"
+          summary: "River worker reported failure on its last attempt in {{ $labels.job }} ({{ $labels.job_queue }}/{{ $labels.job_kind }})"
           description: >-
-            One or more River jobs in queue {{ $labels.job_queue }} ({{ $labels.job_kind }})
-            exhausted max_attempts. Check sanitized River attempt logs, the owner's backlog view,
-            and broker stream history before authorizing retries or transactional redrive.
-            This alert never authorizes retrying a side effect or releasing stock.
+            A worker reported an error or panic on its last allowed attempt in queue {{ $labels.job_queue }} ({{ $labels.job_kind }}). The transaction may have committed. Verify the retained job, business state and broker history before recovery. This alert never authorizes retrying a side effect or releasing stock.
           runbook_section: "docs/operations/README.md#jobs-and-delivery-recovery"
 
       - alert: BackendRiverJobPanic
