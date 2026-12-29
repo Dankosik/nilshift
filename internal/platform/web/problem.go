@@ -68,12 +68,17 @@ func DependencyUnavailable(w http.ResponseWriter) {
 	WriteProblem(w, http.StatusServiceUnavailable, "dependency_unavailable", "A dependency is unavailable")
 }
 
-func interruptedRequest(w http.ResponseWriter, err error) {
+func RequestCanceled(w http.ResponseWriter) {
 	resetHeaders(w.Header())
+	WriteProblem(w, 499, "request_canceled", "Request canceled")
+}
+
+func interruptedRequest(w http.ResponseWriter, err error) {
 	if err == context.Canceled {
-		WriteProblem(w, 499, "request_canceled", "Request canceled")
+		RequestCanceled(w)
 		return
 	}
+	resetHeaders(w.Header())
 	Problem(w, http.StatusInternalServerError)
 }
 
