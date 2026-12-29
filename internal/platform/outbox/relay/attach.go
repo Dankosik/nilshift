@@ -33,16 +33,12 @@ func (s Setup) valid() bool {
 
 func (s Setup) Registry(pool *pgxpool.Pool, publish func(context.Context, string, *nats.Msg) (*js.PubAck, error)) *jobs.Registry {
 	r := jobs.NewRegistry()
-	if !s.valid() {
-		r.Require(nil)
-		return r
-	}
 	if s.CheckAccess != nil {
 		r.Require(func(ctx context.Context) error { return s.CheckAccess(ctx, pool) })
 	}
 	w := &Worker{Pool: pool, Verify: s.Verify, Publish: publish}
 	jobs.RegisterWorker(r, s.MaxWorkers, w)
-	if s.Configure != nil {
+	if s.valid() && s.Configure != nil {
 		s.Configure(r, w)
 	}
 	return r

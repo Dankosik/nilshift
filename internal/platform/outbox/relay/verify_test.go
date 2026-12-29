@@ -261,6 +261,7 @@ func TestSetupRegistryValidation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			called := false
 			setup := tc.setup
+			setup.CheckAccess = func(context.Context, *pgxpool.Pool) error { return nil }
 			setup.Configure = func(_ *jobs.Registry, w *relay.Worker) {
 				called = true
 				w.Verify = noopVerify
@@ -271,6 +272,8 @@ func TestSetupRegistryValidation(t *testing.T) {
 			}
 			if err := jobs.Run(t.Context(), pool, reg); !errors.Is(err, jobs.ErrRegistry) {
 				t.Fatalf("accepted invalid setup: %v", err)
+			} else if err.Error() == "job_registry_invalid reason=missing_access_check" {
+				t.Fatalf("misreported invalid setup: %v", err)
 			}
 		})
 	}
