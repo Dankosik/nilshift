@@ -156,7 +156,7 @@ Before enabling a new template for [transactional email](../building-a-service.m
 * **Resend.** Key by delivery ID. [Resend documents a 24-hour window](https://resend.com/docs/dashboard/emails/idempotency-keys) for identical submissions. Ordinary workers stop at the earlier of product expiry or that window from creation, including queue time. [Tracked local delivery](resend-delivery.md) measures from first authorization and checks request evidence. Direct clients own retry horizons. Review expired mandatory notices after outages.
 * **SMTP.** Message-ID derives from delivery ID and sender domain. [SMTP acceptance](https://www.rfc-editor.org/rfc/rfc5321.html#section-6.1) cannot prevent duplicate copies with the same ID after reply loss. Choose transport by duplicate tolerance.
 
-**Retries.** Preparation repeats. Preserve account, sender, recipient, template version, inputs and rendered content across attempts and releases. A confirmed change of parameters for the same Resend key is terminal. An unreadable conflict response or an unusable email ID leaves submission unconfirmed.
+**Retries.** Preparation repeats. Preserve account, sender, recipient, template version, inputs and rendered content across attempts and releases. A parameter mismatch reported by the Resend SDK for the same key is terminal. A conflict with no recognized cause or an unusable email ID leaves submission unconfirmed.
 
 | Signal | River behavior |
 | --- | --- |
