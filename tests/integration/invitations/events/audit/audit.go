@@ -2,6 +2,7 @@ package audit
 
 import (
 	"context"
+	"embed"
 	"errors"
 
 	"github.com/jackc/pgx/v5"
@@ -10,6 +11,9 @@ import (
 	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/tests/integration/invitations/events/contract"
 )
+
+//go:embed *.sql
+var MigrationsFS embed.FS
 
 func Handler() inbox.Handler {
 	return inbox.Handle("audit", contract.DecodeCreated, record)

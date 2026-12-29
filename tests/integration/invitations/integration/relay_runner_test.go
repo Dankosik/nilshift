@@ -26,6 +26,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"example.com/backend/examples/audit/schema"
 	"example.com/backend/internal/platform/inbox/runner"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/outbox/relay"
@@ -46,19 +47,12 @@ func TestInvitationRelayRunnerLifecycle(t *testing.T) {
 	cluster := pgtest.Start(t)
 	provisionDelivery(t, cluster, "../events")
 
-	auditMigDir := t.TempDir()
-	const auditRoot = "../../messaging/audit"
-	check(t, os.CopyFS(auditMigDir, os.DirFS(auditRoot+"/migrations")))
-	auditInvSQL, err := os.ReadFile("../events/audit/00004_invitations.sql")
-	check(t, err)
-	check(t, os.WriteFile(filepath.Join(auditMigDir, "00004_invitations.sql"), auditInvSQL, 0o600))
-	auditVerifySQL, err := os.ReadFile(auditRoot + "/verify.sql")
-	check(t, err)
 	cluster.Prepare(t, "audit", "worker")
-	_, err = migrate.Run(ctx, migrate.WithInboxVerification(migrate.Options{
+	_, err := migrate.Run(ctx, migrate.WithInboxVerification(migrate.Options{
 		Owner:  "audit",
 		Roles:  []string{"worker"},
-		Base:   migrate.Input{FS: os.DirFS(auditMigDir), VerifySQL: string(auditVerifySQL)},
+		Base:   migrate.Input{FS: schema.MigrationsFS, VerifySQL: schema.VerifySQL},
+		Extra:  []migrate.Input{{FS: audit.MigrationsFS}},
 		Config: cluster.Config("audit_migrator"),
 	}))
 	check(t, err)
