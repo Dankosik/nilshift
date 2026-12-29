@@ -71,6 +71,7 @@ func TestWebhook(t *testing.T) {
 	t.Run("separate_permissions", func(t *testing.T) {
 		check(t, schema.CheckAccess(t.Context(), db.app))
 		db.exec(t, "ALTER TABLE app.webhook_conflicts RENAME TO missing_conflicts")
+		t.Cleanup(func() { db.cleanupExec(t, "ALTER TABLE IF EXISTS app.missing_conflicts RENAME TO webhook_conflicts") })
 		err := schema.CheckAccess(t.Context(), db.app)
 		db.exec(t, "ALTER TABLE app.missing_conflicts RENAME TO webhook_conflicts")
 		if phase, cause := pgapi.Failure(err); !errors.Is(err, enqueue.ErrAccess) || phase != "startup" || cause != "postgres_target" {
@@ -100,4 +101,6 @@ func TestWebhook(t *testing.T) {
 	t.Run("concurrent", db.concurrent)
 	t.Run("unknown_commit", db.unknown)
 	t.Run("attempts", db.attempts)
+	t.Run("attempt_decisions", db.attemptDecisions)
+	t.Run("redrive", db.redrive)
 }
