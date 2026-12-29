@@ -85,6 +85,37 @@ func Classify(ctx context.Context, err error) (kind Kind, cause string) {
 	return kind, cause
 }
 
+func IsConnectionTimeout(err error) bool {
+	if errors.Is(err, errSessionTimeout) {
+		return true
+	}
+	connect, ok := errors.AsType[*pgconn.ConnectError](err)
+	return ok && connect != nil && pgconn.Timeout(connect)
+}
+
+func StartupCause(err error) string {
+	kind, cause := Classify(context.Background(), err)
+	switch kind {
+	case Timeout:
+		return "postgres_timeout"
+	case Unavailable:
+		switch cause {
+		case pgerrcode.InvalidPassword, pgerrcode.InvalidAuthorizationSpecification:
+			return "postgres_authentication_failed"
+		case pgerrcode.InsufficientPrivilege:
+			return "postgres_access_denied"
+		case pgerrcode.LockNotAvailable:
+			return "postgres_lock_unavailable"
+		case CauseTrust:
+			return "postgres_trust_failed"
+		default:
+			return "postgres_unavailable"
+		}
+	default:
+		return "unexpected_error"
+	}
+}
+
 func classifyError(err error) (Kind, string) {
 	switch {
 	case err == nil:

@@ -430,6 +430,18 @@ func TestMailSourceReader(t *testing.T) {
 		stopServe()
 		t.Fatalf("reader never became ready: %v (serve=%v)", err, <-done)
 	}
+	_, err = admin.Exec(readerCtx, "GRANT SELECT(email) ON app.invitations TO invitations_reader")
+	check(t, err)
+	if got := probe.Get(readerCtx, base+"/readyz", 4096); got.Err != nil || got.Status != http.StatusServiceUnavailable {
+		stopServe()
+		t.Fatalf("reader readyz with excess grants = %d, %v (serve=%v)", got.Status, got.Err, <-done)
+	}
+	_, err = admin.Exec(readerCtx, "REVOKE SELECT(email) ON app.invitations FROM invitations_reader")
+	check(t, err)
+	if got := probe.Get(readerCtx, base+"/readyz", 4096); got.Err != nil || got.Status != http.StatusOK {
+		stopServe()
+		t.Fatalf("reader readyz after restoring grants = %d, %v (serve=%v)", got.Status, got.Err, <-done)
+	}
 	blocked.Store(true)
 	if got := probe.Get(readerCtx, base+"/readyz", 4096); got.Err != nil || got.Status != http.StatusServiceUnavailable {
 		stopServe()

@@ -27,7 +27,7 @@ func (m Managed) Run(ctx, startup context.Context, cancel context.CancelFunc, bu
 		return err
 	})
 	if err == nil && m.CheckStartup {
-		err = resources.CheckAccess(startup)
+		err = resources.CheckStartupAccess(startup)
 	}
 	err = proc.CheckStartup(startup, err)
 	cancel()

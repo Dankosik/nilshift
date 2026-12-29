@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	colmetricspb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	metricspb "go.opentelemetry.io/proto/otlp/metrics/v1"
@@ -224,6 +226,30 @@ func TestLocalMaterialBeforeDatabase(t *testing.T) {
 	}
 }
 
+func TestRequiredCheckPanicReleasesPool(t *testing.T) {
+	opts := pgpeer.ServerOptions{
+		Name: "orders", Open: postgres.NewPool,
+		Postgres: postgrestest.WriteFixture(t, "private-password").Config("orders", "orders_app"),
+	}
+	var pool *pgxpool.Pool
+	err := pgpeer.RunServer(t.Context(), opts, func(_ context.Context, p *pgxpool.Pool) error {
+		pool = p
+		t.Cleanup(p.Close)
+		return nil
+	}, func(*grpc.Server, *pgxpool.Pool) { t.Error("registered after a failed access check") },
+		func(life *proc.Scope, register func(*grpc.Server), options ...peer.ServerOption) (*peer.Server, error) {
+			if err := life.Require(func(context.Context) error { panic("private-canary") }); err != nil {
+				return nil, err
+			}
+			return peer.NewServer(service.LocalConfig{
+				Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 500, MaxBytes: 4096, MaxConcurrent: 2,
+			}, register, options...)
+		})
+	if !errors.Is(err, proc.ErrAssembly) || pool == nil || !postgrestest.IsClosedPool(t.Context(), pool) {
+		t.Fatalf("check panic: err=%v pool=%p", err, pool)
+	}
+}
+
 func TestServerBuildBeforePool(t *testing.T) {
 	opts := pgpeer.ServerOptions{
 		Open: func(context.Context, string, postgres.Config) (*pgxpool.Pool, error) {
@@ -255,6 +281,7 @@ func TestReasonRedactsAndPrioritizesDrain(t *testing.T) {
 		{context.Canceled, "startup_canceled"},
 		{context.DeadlineExceeded, "startup_timeout"},
 		{postgres.ErrTarget, "postgres_target"},
+		{&pgconn.PgError{Code: pgerrcode.InsufficientPrivilege, Message: "private-canary"}, "postgres_access_denied"},
 		{pgpeer.ErrTrust, "trust_unavailable"},
 		{nil, "unexpected_error"},
 	} {
