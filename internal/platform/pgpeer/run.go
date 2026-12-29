@@ -54,48 +54,33 @@ func Application(writes postgres.WriteBudget) Database {
 	return Database{writes: &writes}
 }
 
-type PoolRole string
-
-const (
-	AppRole    PoolRole = "app"
-	ReaderRole PoolRole = "reader"
-)
-
 type ServerOptions struct {
-	Telemetry  *telemetry.Config
-	Postgres   postgres.Config
-	Name       string
-	Role       PoolRole
-	Preflight  Check
-	readerView string
+	Telemetry *telemetry.Config
+	Postgres  postgres.Config
+	Name      string
+	Database  Database
+	Preflight Check
 }
 
 func (o ServerOptions) checkReader(ctx context.Context, pool *pgxpool.Pool) error {
-	if o.readerView == "" {
+	if o.Database.view == "" {
 		return nil
 	}
-	return postgres.CheckReaderAccess(ctx, pool, o.readerView)
+	return postgres.CheckReaderAccess(ctx, pool, o.Database.view)
 }
 
 func Run(ctx context.Context, c Config, opts Options, readinessCheck Check, register Register) error {
 	common := ServerOptions{
 		Name:      opts.Name,
 		Postgres:  c.Postgres,
+		Database:  opts.Database,
 		Telemetry: c.Telemetry,
 		Preflight: opts.Preflight,
 	}
-	db := opts.Database
-	switch {
-	case strings.TrimSpace(db.view) != "":
-		common.Role = ReaderRole
-		common.readerView = db.view
-	case db.writes != nil:
-		if err := db.writes.ValidateTimeout(c.RPC.Server.TimeoutMillis); err != nil {
+	if writes := opts.Database.writes; writes != nil {
+		if err := writes.ValidateTimeout(c.RPC.Server.TimeoutMillis); err != nil {
 			return err
 		}
-		common.Role = AppRole
-	default:
-		return configerr.ErrAssembly
 	}
 	return RunServer(ctx, common, readinessCheck, register, func(_ *proc.Scope, mount func(*grpc.Server), serverOpts ...peer.ServerOption) (*peer.Server, error) {
 		return peerapi.Service(c.RPC, opts.Methods, mount, serverOpts...)
@@ -109,7 +94,14 @@ type process struct {
 }
 
 func RunServer(ctx context.Context, opts ServerOptions, readinessCheck Check, register Register, build BuildServer) error {
-	if (opts.Role != ReaderRole && opts.Role != AppRole) || readinessCheck == nil || register == nil || build == nil {
+	if readinessCheck == nil || register == nil || build == nil {
+		return configerr.ErrAssembly
+	}
+	if writes := opts.Database.writes; writes != nil {
+		if err := writes.Validate(); err != nil {
+			return err
+		}
+	} else if strings.TrimSpace(opts.Database.view) == "" {
 		return configerr.ErrAssembly
 	}
 	var p process
@@ -179,15 +171,15 @@ func (p *process) open(ctx context.Context, opts ServerOptions) error {
 			return err
 		}
 	}
-	open := postgres.NewPool
-	if opts.Role == ReaderRole {
-		open = postgres.NewReaderPool
+	open, role := postgres.NewPool, "app"
+	if opts.Database.writes == nil {
+		open, role = postgres.NewReaderPool, "reader"
 	}
 	pool, err := open(ctx, opts.Name, opts.Postgres)
 	if err != nil {
 		return err
 	}
-	if err := p.db.Start(ctx, pool, string(opts.Role), startTelemetry); err != nil {
+	if err := p.db.Start(ctx, pool, role, startTelemetry); err != nil {
 		return err
 	}
 	if err := opts.checkReader(ctx, p.db.Pool); err != nil {

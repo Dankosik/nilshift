@@ -65,7 +65,7 @@ func Run(ctx context.Context, cfg Config, opts Options, readinessCheck pgpeer.Ch
 	return pgpeer.RunServer(ctx, pgpeer.ServerOptions{
 		Name:      opts.Name,
 		Postgres:  cfg.Postgres,
-		Role:      pgpeer.AppRole,
+		Database:  pgpeer.Application(opts.Writes),
 		Preflight: opts.Preflight,
 		Telemetry: cfg.Telemetry,
 	}, readinessCheck, register, build)

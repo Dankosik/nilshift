@@ -91,7 +91,7 @@ func TestRPCExportsOnDrain(t *testing.T) {
 			}
 			for _, point := range exportedMetric(&batch, "db_pool_connections").GetGauge().GetDataPoints() {
 				for _, attr := range point.GetAttributes() {
-					if attr.GetKey() == "db.pool.role" && attr.GetValue().GetStringValue() == "reader" {
+					if attr.GetKey() == "db.pool.role" && attr.GetValue().GetStringValue() == "app" {
 						poolMetrics.Store(true)
 					}
 				}
@@ -109,14 +109,14 @@ func TestRPCExportsOnDrain(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := pgpeer.Config{
-		Postgres: postgrestest.WriteFixture(t, "db-password").Config("schedule", "schedule_reader"),
+		Postgres: postgrestest.WriteFixture(t, "db-password").Config("schedule", "schedule_app"),
 		RPC: peerapi.Config{
 			Server:       service.Server{ListenOn: addr, TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 2, ShutdownWaitMillis: 4000},
 			AllowedPeers: []string{"worker.test"}, TLS: peertest.TLSFiles(dir, "server"),
 		},
 		Telemetry: collector,
 	}
-	opts := pgpeer.ServerOptions{Name: "schedule", Role: pgpeer.ReaderRole, Postgres: cfg.Postgres, Telemetry: cfg.Telemetry}
+	opts := pgpeer.ServerOptions{Name: "schedule", Database: pgpeer.Application(postgres.DefaultWriteBudget()), Postgres: cfg.Postgres, Telemetry: cfg.Telemetry}
 	creds, err := peertest.TLSFiles(dir, "worker.test").ClientCredentials("server.test")
 	if err != nil {
 		t.Fatal(err)
@@ -319,7 +319,7 @@ func TestCanceledPreflightSkipsReadinessAndReleasesPool(t *testing.T) {
 func TestRequiredCheckPanicReleasesPool(t *testing.T) {
 	reader := oteltest.RecordMetrics(t)
 	opts := pgpeer.ServerOptions{
-		Name: "orders", Role: pgpeer.AppRole,
+		Name: "orders", Database: pgpeer.Application(postgres.DefaultWriteBudget()),
 		Postgres: postgrestest.WriteFixture(t, "private-password").Config("orders", "orders_app"),
 	}
 	var pool *pgxpool.Pool
@@ -349,10 +349,19 @@ func TestRequiredCheckPanicReleasesPool(t *testing.T) {
 
 func TestServerBuildBeforePool(t *testing.T) {
 	opts := pgpeer.ServerOptions{
-		Name: "orders", Role: pgpeer.AppRole,
+		Name: "orders", Database: pgpeer.Application(postgres.DefaultWriteBudget()),
 	}
 	check := func(context.Context, *pgxpool.Pool) error { t.Fatal("checked without pool"); return nil }
 	register := func(*grpc.Server, *pgxpool.Pool) { t.Fatal("registered without pool") }
+	missing := opts
+	missing.Database = pgpeer.Reader("")
+	err := pgpeer.RunServer(t.Context(), missing, check, register, func(*proc.Scope, func(*grpc.Server), ...peer.ServerOption) (*peer.Server, error) {
+		t.Error("built a reader without a projection")
+		return nil, pgpeer.ErrTrust
+	})
+	if !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("missing reader projection: %v", err)
+	}
 	for _, tc := range []struct{ buildErr, want error }{
 		{pgpeer.ErrTrust, pgpeer.ErrTrust},
 		{nil, configerr.ErrAssembly},
