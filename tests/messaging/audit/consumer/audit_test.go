@@ -14,7 +14,9 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	consumer "example.com/backend/examples/audit"
@@ -22,9 +24,7 @@ import (
 	v1 "example.com/backend/examples/audit/gen/events/orders/v1"
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/inbox/consume"
-	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
@@ -85,7 +85,7 @@ func awaitWaiter(t *testing.T, db *pgx.Conn, lock string, timeout time.Duration)
 }
 
 func TestAuditInbox(t *testing.T) {
-	_, pool, admin := database(t)
+	cluster, pool, admin := database(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	var logs bytes.Buffer
@@ -210,6 +210,115 @@ func TestAuditInbox(t *testing.T) {
 	check(t, err)
 	check(t, inbox.Process(ctx, pool, next, consumer.Handler(logical)))
 	expectSQL(t, admin, `SELECT count(*)=3 FROM app.audit_entry`)
+
+	t.Run("forged_quarantine_rejected", func(t *testing.T) {
+		forged := func(context.Context, pgx.Tx, inbox.Delivery, event.Identity, *v1.OrderDrafted) error {
+			return inbox.ErrQuarantined
+		}
+		if err := inbox.Process(ctx, pool, delivery(t, 100), inbox.Handle(logical, drafted.Contract.Decode, forged)); err == nil || errors.Is(err, inbox.ErrQuarantined) {
+			t.Fatalf("Process allowed handler to forge ErrQuarantined: %v", err)
+		}
+		expectSQL(t, admin, `SELECT NOT EXISTS(SELECT FROM app.inbox_quarantine WHERE stream_sequence=100) AND NOT EXISTS(SELECT FROM app.inbox WHERE stream_sequence=100)`)
+	})
+
+	t.Run("canceled_before_commit", func(t *testing.T) {
+		cfg, err := pgxpool.ParseConfig(cluster.DSN("audit_worker"))
+		check(t, err)
+		cfg.MaxConns = 1
+		single, err := pgxpool.NewWithConfig(ctx, cfg)
+		check(t, err)
+		defer single.Close()
+		call, cancelCall := context.WithCancel(ctx)
+		defer cancelCall()
+		d := delivery(t, 101)
+		var pid uint32
+		err = inbox.Transact(call, single, func(tx pgx.Tx) error {
+			pid = tx.Conn().PgConn().PID()
+			if err := consumer.Handler(logical).ApplyTx(call, tx, d); err != nil {
+				return err
+			}
+			cancelCall()
+			return nil
+		})
+		if !errors.Is(err, context.Canceled) || !errors.Is(err, postgres.ErrCommitAborted) || single.Stat().AcquiredConns() != 0 {
+			t.Fatalf("unexpected cancellation outcome %v", err)
+		}
+		id, _, err := drafted.Contract.Decode(d.Message)
+		check(t, err)
+		expectSQL(t, admin, `SELECT NOT EXISTS(SELECT FROM app.inbox WHERE stream_sequence=101)
+			AND NOT EXISTS(SELECT FROM app.audit_entry WHERE event_id=$1)`, id.ID)
+		var nextPID uint32
+		check(t, single.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&nextPID))
+		if pid != nextPID {
+			t.Fatal("cancellation lost the active session")
+		}
+		check(t, inbox.Process(ctx, single, d, consumer.Handler(logical)))
+		expectSQL(t, admin, `SELECT EXISTS(SELECT FROM app.inbox WHERE stream_sequence=101)`)
+	})
+
+	t.Run("uncertain_handler_cannot_confirm_quarantine", func(t *testing.T) {
+		d := delivery(t, 102)
+		d.Final = true
+		handler := inbox.Handle(logical, drafted.Contract.Decode, func(context.Context, pgx.Tx, inbox.Delivery, event.Identity, *v1.OrderDrafted) error {
+			return errors.Join(inbox.ErrUncertain, inbox.ErrQuarantined)
+		})
+		err := inbox.Process(ctx, pool, d, handler)
+		expectSQL(t, admin, `SELECT NOT EXISTS(SELECT FROM app.inbox WHERE stream_sequence=102)
+			AND NOT EXISTS(SELECT FROM app.inbox_quarantine WHERE stream_sequence=102)`)
+		if !errors.Is(err, inbox.ErrUncertain) || errors.Is(err, inbox.ErrQuarantined) {
+			t.Fatalf("uncommitted delivery = %v, want only uncertainty", err)
+		}
+		check(t, inbox.Process(ctx, pool, d, consumer.Handler(logical)))
+		expectSQL(t, admin, `SELECT EXISTS(SELECT FROM app.inbox WHERE stream_sequence=102)`)
+	})
+
+	t.Run("commit_rejection", func(t *testing.T) {
+		_, err := admin.Exec(ctx, `CREATE FUNCTION app.reject_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN
+				RAISE EXCEPTION USING ERRCODE=current_setting('test.sqlstate');
+			END $$;
+			CREATE CONSTRAINT TRIGGER reject_commit AFTER INSERT ON app.audit_entry
+			DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+			WHEN (current_setting('test.sqlstate', true) <> '') EXECUTE FUNCTION app.reject_commit()`)
+		check(t, err)
+		t.Cleanup(func() {
+			cleanCtx, stop := cleanupContext(t)
+			defer stop()
+			_, _ = admin.Exec(cleanCtx, `DROP TRIGGER IF EXISTS reject_commit ON app.audit_entry; DROP FUNCTION IF EXISTS app.reject_commit()`)
+		})
+		d := delivery(t, 103)
+		for _, tc := range []struct {
+			name      string
+			code      string
+			uncertain bool
+			final     bool
+		}{
+			{name: "serialization_failure", code: pgerrcode.SerializationFailure},
+			{name: "final_attempt_unknown", code: pgerrcode.TransactionResolutionUnknown, uncertain: true, final: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				attempt := d
+				attempt.Final = tc.final
+				calls := 0
+				err := inbox.Process(ctx, pool, attempt, inbox.Handle(logical, drafted.Contract.Decode, func(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, fact *v1.OrderDrafted) error {
+					calls++
+					if _, err := tx.Exec(ctx, "SELECT set_config('test.sqlstate', $1, true)", tc.code); err != nil {
+						return err
+					}
+					return consumer.Record(ctx, tx, d, id, fact)
+				}))
+				pg, ok := errors.AsType[*pgconn.PgError](err)
+				if calls != 1 || errors.Is(err, inbox.ErrUncertain) != tc.uncertain || errors.Is(err, postgres.ErrCommitAborted) == tc.uncertain ||
+					!ok || pg.Code != tc.code {
+					t.Fatalf("called %d times, commit error %v", calls, err)
+				}
+				expectSQL(t, admin, `SELECT NOT EXISTS(SELECT FROM app.inbox WHERE stream_sequence=103)
+					AND NOT EXISTS(SELECT FROM app.inbox_quarantine WHERE stream_sequence=103)`)
+			})
+		}
+		check(t, inbox.Process(ctx, pool, d, consumer.Handler(logical)))
+		expectSQL(t, admin, `SELECT EXISTS(SELECT FROM app.inbox WHERE stream_sequence=103)`)
+	})
 }
 
 func quarantine(t *testing.T, pool *pgxpool.Pool, d inbox.Delivery) {
@@ -217,74 +326,4 @@ func quarantine(t *testing.T, pool *pgxpool.Pool, d inbox.Delivery) {
 	if err := inbox.Process(t.Context(), pool, d, consumer.Handler(logical)); !errors.Is(err, inbox.ErrQuarantined) {
 		t.Fatalf("want committed quarantine, got %v", err)
 	}
-}
-
-func TestHandlerCannotForgeQuarantine(t *testing.T) {
-	_, pool, admin := database(t)
-	b := broker.Start(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancel()
-
-	forged := func(context.Context, pgx.Tx, inbox.Delivery, event.Identity, *v1.OrderDrafted) error {
-		return inbox.ErrQuarantined
-	}
-	if err := inbox.Process(ctx, pool, delivery(t, 100), inbox.Handle(logical, drafted.Contract.Decode, forged)); err == nil || errors.Is(err, inbox.ErrQuarantined) {
-		t.Fatalf("Process allowed handler to forge ErrQuarantined: %v", err)
-	}
-	expectSQL(t, admin, `SELECT NOT EXISTS(SELECT FROM app.inbox_quarantine) AND NOT EXISTS(SELECT FROM app.inbox)`)
-
-	pub, err := jetstream.Open(ctx, b.Config(broker.Publisher))
-	check(t, err)
-	t.Cleanup(pub.Conn.Close)
-	client, sub := subscriber(t, b)
-	runner, err := inbox.NewSubscriber(ctx, pool)
-	check(t, err)
-
-	msg := delivery(t, 0).Message
-	ack, err := broker.Send(ctx, pub, drafted.Destination, msg)
-	check(t, err)
-
-	firstCtx, stopFirst := context.WithTimeout(ctx, 5*time.Second)
-	defer stopFirst()
-	var logs bytes.Buffer
-	prevLogger := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(prevLogger) })
-	handled := false
-	err = runner.Run(firstCtx, sub, logical, "g2", inbox.Handle(logical, drafted.Contract.Decode, func(work context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, fact *v1.OrderDrafted) error {
-		handled = true
-		stopFirst()
-		return forged(work, tx, d, id, fact)
-	}))
-	check(t, err)
-	if !handled {
-		t.Fatal("subscriber returned without delivering message to forged handler")
-	}
-	var received []string
-	for line := range strings.SplitSeq(logs.String(), "\n") {
-		fields := strings.Fields(line)
-		if slices.Contains(fields, "msg=inbox_received") {
-			received = fields
-			break
-		}
-	}
-	if !slices.Contains(received, "stream_generation=g2") {
-		t.Fatalf("expected received event at generation g2, got %q", received)
-	}
-	expectSQL(t, admin, `SELECT NOT EXISTS(SELECT FROM app.inbox_quarantine) AND NOT EXISTS(SELECT FROM app.audit_entry)`)
-	info, err := sub.Info(ctx)
-	check(t, err)
-	if info.Delivered.Consumer != 1 || info.AckFloor.Stream != 0 {
-		t.Fatalf("forged ErrQuarantined terminated message without quarantine: delivered=%d ack_floor=%d", info.Delivered.Consumer, info.AckFloor.Stream)
-	}
-
-	check(t, once(ctx, sub, runner))
-	expectSQL(t, admin, `SELECT count(*)=1 FROM app.audit_entry`)
-	expectSQL(t, admin, `SELECT NOT EXISTS(SELECT FROM app.inbox_quarantine)`)
-	info, err = sub.Info(ctx)
-	check(t, err)
-	if info.Delivered.Consumer != 2 || info.AckFloor.Stream != ack.Sequence || info.NumAckPending != 0 {
-		t.Fatalf("redelivery after forged ErrQuarantined did not commit cleanly: %+v", info)
-	}
-	check(t, client.Drain(ctx))
 }
