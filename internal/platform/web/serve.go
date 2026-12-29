@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -82,6 +83,8 @@ func (redactedTransportLog) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+type transportContextKey struct{}
+
 func configureServer(server *http.Server, c service.Server) {
 	t := timeouts(c)
 	server.ErrorLog = log.New(redactedTransportLog{}, "", 0)
@@ -97,13 +100,16 @@ func configureServer(server *http.Server, c service.Server) {
 		ctx, cancel := context.WithTimeout(r.Context(), t.request)
 		defer cancel()
 		if r.ContentLength != 0 {
+			ctx = context.WithValue(ctx, transportContextKey{}, r.Context())
 			deadline, _ := ctx.Deadline()
 			_ = http.NewResponseController(w).SetReadDeadline(deadline)
 		}
 		r.Header.Del("Traceparent")
 		r.Header.Del("Tracestate")
 		r.Header.Del("Baggage")
-		router.ServeHTTP(w, r.WithContext(ctx))
+		req := r.WithContext(ctx)
+		router.ServeHTTP(w, req)
+		r.MultipartForm = req.MultipartForm
 		if hasHTTP1Body(r) && w.Header().Get("Connection") == "close" {
 			_ = http.NewResponseController(w).SetReadDeadline(time.Now())
 		}
@@ -154,7 +160,7 @@ func (s *Server) listen(ctx context.Context) (net.Listener, error) {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}
-		return nil, ErrListen
+		return nil, service.ListenerFailure(ErrListen, err)
 	}
 	return listener, nil
 }
@@ -240,20 +246,18 @@ func (s *Server) serveBound(ctx context.Context, server *http.Server, listener n
 	}
 	cancel()
 	deadline := time.Now().Add(time.Duration(s.config.ShutdownWaitMillis) * time.Millisecond)
+	withdrawn := time.After(s.shutdownDelay)
 	if stopping != nil {
 		stopping(deadline)
 	}
 	select {
 	case <-done:
-	case <-time.After(s.shutdownDelay):
+	case <-withdrawn:
 	}
 	stopErr := shutdownServer(ctx, server, min(budget, time.Until(deadline.Add(-CleanupTimeout))))
 	<-done
-	if stopErr != nil {
-		return stopErr
-	}
 	if !errors.Is(serveErr, http.ErrServerClosed) {
-		return ErrServe
+		return service.ListenerFailure(cmp.Or(stopErr, ErrServe), serveErr)
 	}
-	return nil
+	return stopErr
 }

@@ -107,7 +107,7 @@ func stageRoute(seen map[string]bool, check func(context.Context, []string) erro
 		return stagedRoute{}, errRoutes.WithReason("scope_mismatch")
 	}
 	h := p.Protect(next)
-	if h == nil {
+	if missingHandler(h) {
 		return stagedRoute{}, errRoutes.WithReason("missing_policy")
 	}
 	if check != nil {

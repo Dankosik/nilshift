@@ -47,6 +47,12 @@ func (s authSuite) testSiteBodyLimits(t *testing.T) {
 		},
 		CheckAccess: func(context.Context, *pgxpool.Pool) error { return nil },
 		Mount: func(mux *http.ServeMux, _ *pgxpool.Pool, _ service.Server) error {
+			mux.HandleFunc("POST /upload", func(w http.ResponseWriter, r *http.Request) {
+				if err := r.ParseMultipartForm(1024); err != nil {
+					t.Fatal(err)
+				}
+				w.WriteHeader(http.StatusNoContent)
+			})
 			mux.HandleFunc("POST /data", func(w http.ResponseWriter, r *http.Request) {
 				if _, err := io.ReadAll(r.Body); err != nil {
 					web.Problem(w, http.StatusRequestEntityTooLarge)
@@ -68,6 +74,12 @@ func (s authSuite) testSiteBodyLimits(t *testing.T) {
 	expect(t, api, f.idp.Callback(t, api, origin, "employee", "device-b"), 403)
 	expect(t, api, post("/data", sessionCookie, strings.Repeat("x", 256)), 204)
 	expect(t, api, post("/data", sessionCookie, strings.Repeat("x", 257)), 413)
+	upload := post("/upload", sessionCookie, "--part\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\n\r\nabc\r\n--part--\r\n")
+	upload.Header.Set("Content-Type", "multipart/form-data; boundary=part")
+	expect(t, api, upload, 204)
+	if upload.MultipartForm == nil || len(upload.MultipartForm.File["file"]) != 1 {
+		t.Fatal("server cannot clean up the authenticated upload")
+	}
 	expect(t, api, f.idp.LogoutRequest(t, origin, "employee", "device-a"), 200)
 	expect(t, api, get(session, sessionCookie), 401)
 }

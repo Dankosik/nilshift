@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -546,13 +547,15 @@ func waitServerReady(t *testing.T, conn *grpc.ClientConn) {
 	}
 }
 
+var errAccept = errors.New("accept boom")
+
 type failingListener struct {
 	addr   net.Addr
 	closed atomic.Bool
 }
 
 func (*failingListener) Accept() (net.Conn, error) {
-	return nil, errors.New("accept boom")
+	return nil, errAccept
 }
 
 func (l *failingListener) Close() error {
@@ -703,7 +706,7 @@ func TestServerLifecycleAndErrors(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.Serve(t.Context()); !errors.Is(err, ErrListen) {
+		if err := s.Serve(t.Context()); !errors.Is(err, ErrListen) || !errors.Is(err, syscall.EADDRINUSE) || err.Error() != "listen_failed" {
 			t.Fatalf("Serve on occupied port = %v, want ErrListen", err)
 		}
 		if len(deadlines) != 1 || !deadlines[0].After(time.Now()) {
@@ -724,7 +727,7 @@ func TestServerLifecycleAndErrors(t *testing.T) {
 		go func() { done <- s.ServeOn(t.Context(), fl) }()
 		select {
 		case err := <-done:
-			if !errors.Is(err, ErrServe) {
+			if !errors.Is(err, ErrServe) || !errors.Is(err, errAccept) || err.Error() != "serve_failed" {
 				t.Fatalf("ServeOn = %v, want ErrServe", err)
 			}
 		case <-time.After(2 * time.Second):
@@ -788,12 +791,13 @@ func TestServerLifecycleAndErrors(t *testing.T) {
 }
 
 func TestForcedDrainReturnsBeforeBlockedHandler(t *testing.T) {
-	t.Run("business_operation", func(t *testing.T) { testBlockedDrain(t, workRunFullMethod, false) })
-	t.Run("completion_log", func(t *testing.T) { testBlockedDrain(t, workRunFullMethod, true) })
-	t.Run("unsupported_log", func(t *testing.T) { testBlockedDrain(t, "/unknown.v1.Ghost/Call", true) })
+	t.Run("business_operation", func(t *testing.T) { testBlockedDrain(t, workRunFullMethod, false, false) })
+	t.Run("completion_log", func(t *testing.T) { testBlockedDrain(t, workRunFullMethod, true, false) })
+	t.Run("unsupported_log", func(t *testing.T) { testBlockedDrain(t, "/unknown.v1.Ghost/Call", true, false) })
+	t.Run("listener_failed", func(t *testing.T) { testBlockedDrain(t, workRunFullMethod, false, true) })
 }
 
-func testBlockedDrain(t *testing.T, method string, blockLog bool) {
+func testBlockedDrain(t *testing.T, method string, blockLog, closeListener bool) {
 	discardLogs(t)
 	lis := listenLocal(t)
 	addr := lis.Addr().String()
@@ -857,10 +861,16 @@ func testBlockedDrain(t *testing.T, method string, blockLog bool) {
 			}
 		}
 	}
-	cancel()
+	if closeListener {
+		if err := lis.Close(); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		cancel()
+	}
 	select {
 	case err := <-done:
-		if !errors.Is(err, ErrServe) || !errors.Is(err, ErrDrainTimeout) {
+		if !errors.Is(err, ErrServe) || !errors.Is(err, ErrDrainTimeout) || errors.Is(err, net.ErrClosed) != closeListener {
 			t.Fatalf("forced shutdown returned %v", err)
 		}
 	case <-time.After(3 * time.Second):

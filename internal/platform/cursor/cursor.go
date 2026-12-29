@@ -51,10 +51,10 @@ type payload[P any] struct {
 	Position  P         `json:"p"`
 }
 
-func encode[T any](value T) ([]byte, bool) {
+func encode[T any](value T, decodeOptions ...json.Options) ([]byte, bool) {
 	raw, err := json.Marshal(value, json.Deterministic(true), json.FormatNilMapAsNull(true), json.FormatNilSliceAsNull(true))
 	var restored T
-	if err != nil || json.Unmarshal(raw, &restored) != nil || !reflect.DeepEqual(restored, value) {
+	if err != nil || json.Unmarshal(raw, &restored, decodeOptions...) != nil || !reflect.DeepEqual(restored, value) {
 		return nil, false
 	}
 	return raw, true
@@ -68,7 +68,7 @@ func (c *Codec[P, C]) Issue(position P, binding C, expiresAt time.Time) (string,
 	if !ok {
 		return "", ErrConfig
 	}
-	raw, ok := encode(payload[P]{Version: formatVersion, ExpiresAt: expiresAt.UTC(), Position: position})
+	raw, ok := encode(payload[P]{Version: formatVersion, ExpiresAt: expiresAt.UTC(), Position: position}, json.RejectUnknownMembers(true))
 	if !ok || expiresAt.IsZero() || base64.RawURLEncoding.EncodedLen(len(raw)+c.keys[0].Overhead()) > c.maxTokenLength {
 		return "", ErrIssue
 	}
