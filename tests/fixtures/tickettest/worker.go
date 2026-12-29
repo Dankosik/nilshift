@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,13 +19,67 @@ import (
 	"example.com/backend/tests/fixtures/probe"
 )
 
+var (
+	buildMu  sync.Mutex
+	buildDir string
+	built    = map[string]string{}
+)
+
+func buildBinary(pkg string) (string, error) {
+	buildMu.Lock()
+	defer buildMu.Unlock()
+	if bin, ok := built[pkg]; ok {
+		return bin, nil
+	}
+	if buildDir == "" {
+		dir, err := os.MkdirTemp("", "tickettest-bin-*")
+		if err != nil {
+			return "", err
+		}
+		buildDir = dir
+	}
+	bin := filepath.Join(buildDir, filepath.Base(pkg))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	if output, err := exec.CommandContext(ctx, "go", "build", "-o", bin, pkg).CombinedOutput(); err != nil {
+		return "", &buildError{pkg: pkg, err: err, output: string(output)}
+	}
+	built[pkg] = bin
+	return bin, nil
+}
+
+type buildError struct {
+	pkg    string
+	err    error
+	output string
+}
+
+func (e *buildError) Error() string {
+	return "build " + e.pkg + ": " + e.err.Error() + ": " + e.output
+}
+
+func Build(t *testing.T, pkg string) string {
+	t.Helper()
+	bin, err := buildBinary(pkg)
+	Check(t, err)
+	return bin
+}
+
+func Cleanup() {
+	buildMu.Lock()
+	dir := buildDir
+	buildDir = ""
+	clear(built)
+	buildMu.Unlock()
+	if dir != "" {
+		_ = os.RemoveAll(dir)
+	}
+}
+
 func StartWorker(t *testing.T, cfg postgres.Config) *probe.Process {
 	t.Helper()
+	bin := Build(t, "example.com/backend/tests/integration/tickets/cmd/worker")
 	dir := t.TempDir()
-	bin := filepath.Join(dir, "tickets-worker")
-	if output, err := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "example.com/backend/tests/integration/tickets/cmd/worker").CombinedOutput(); err != nil {
-		t.Fatalf("build tickets worker: %v: %s", err, output)
-	}
 	data, err := yaml.Marshal(jobs.Config{Postgres: cfg})
 	Check(t, err)
 	file := filepath.Join(dir, "worker.yaml")

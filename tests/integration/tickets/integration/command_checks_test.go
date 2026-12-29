@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -15,6 +16,7 @@ import (
 	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/tickettest"
 	"example.com/backend/tests/integration/tickets/internal/app"
 )
@@ -35,9 +37,9 @@ func (q *receiptQueries) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data 
 
 func (*receiptQueries) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func TestTicketCommandChecks(t *testing.T) {
+func testTicketCommandChecks(t *testing.T, cluster *pgtest.Cluster) {
+	t.Helper()
 	ctx := t.Context()
-	cluster := tickettest.Start(t)
 	admin := tickettest.Connect(t, cluster.AdminDSN("tickets"))
 	cfg, err := pgxpool.ParseConfig(cluster.DSN("tickets_app"))
 	tickettest.Check(t, err)
@@ -68,6 +70,11 @@ func TestTicketCommandChecks(t *testing.T) {
 	}
 	_, err = admin.Exec(ctx, "ALTER TABLE app.request_receipt ALTER COLUMN accepted_at DROP DEFAULT")
 	tickettest.Check(t, err)
+	t.Cleanup(func() {
+		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 5*time.Second)
+		defer cancel()
+		_, _ = admin.Exec(cleanCtx, "ALTER TABLE app.request_receipt ALTER COLUMN accepted_at SET DEFAULT clock_timestamp()")
+	})
 	if !api.Ready(ctx) || resources.CheckAccess(ctx) != nil {
 		t.Fatal("readiness repeated the startup schema check")
 	}
