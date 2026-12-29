@@ -25,13 +25,6 @@ func TestDeploymentDelivery(t *testing.T) {
 	if err := spec.CheckDelivery(stream, &consumer); err != nil {
 		t.Fatal(err)
 	}
-	maxBoundaryStream := stream
-	maxBoundaryStream.MaxMsgSize = 120 << 10
-	maxBoundaryConsumer := consumer
-	maxBoundaryConsumer.Config.MaxRequestMaxBytes = 256 << 10
-	if err := spec.CheckDelivery(maxBoundaryStream, &maxBoundaryConsumer); err != nil {
-		t.Fatalf("rejected message size strictly under local cap: %v", err)
-	}
 	if err := spec.CheckDelivery(stream, nil); !errors.Is(err, jetstream.ErrConsumer) {
 		t.Fatalf("nil consumer returned %v", err)
 	}
@@ -65,9 +58,8 @@ func TestDeploymentDelivery(t *testing.T) {
 		}},
 		{name: "unlimited pending", want: jetstream.ErrConsumer, change: func(_ *js.StreamConfig, c *js.ConsumerInfo) { c.Config.MaxAckPending = -1 }},
 		{name: "no room for subject", want: jetstream.ErrConsumer, change: func(s *js.StreamConfig, _ *js.ConsumerInfo) { s.MaxMsgSize = (128 << 10) - 1 }},
-		{name: "no room for ACK reply", want: jetstream.ErrConsumer, change: func(_ *js.StreamConfig, c *js.ConsumerInfo) {
-			c.Config.MaxRequestMaxBytes = (64 << 10) + len(spec.Subject)
-		}},
+		{name: "subject and full-width ACK fit", change: func(_ *js.StreamConfig, c *js.ConsumerInfo) { c.Config.MaxRequestMaxBytes = 65_680 }},
+		{name: "full-width ACK one byte short", want: jetstream.ErrConsumer, change: func(_ *js.StreamConfig, c *js.ConsumerInfo) { c.Config.MaxRequestMaxBytes = 65_679 }},
 		{name: "wrong consumer stream", want: jetstream.ErrConsumer, change: func(_ *js.StreamConfig, c *js.ConsumerInfo) { c.Stream = "OTHER" }},
 		{name: "wrong filter", want: jetstream.ErrConsumer, change: func(_ *js.StreamConfig, c *js.ConsumerInfo) { c.Config.FilterSubject = "parcel.returned.v1" }},
 		{name: "no confirmation", want: jetstream.ErrStream, change: func(s *js.StreamConfig, _ *js.ConsumerInfo) { s.NoAck = true }},

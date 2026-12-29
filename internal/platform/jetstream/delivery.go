@@ -78,7 +78,10 @@ func (spec ConsumerSpec) CheckDelivery(stream js.StreamConfig, consumer *js.Cons
 	if err := checkConsumer(consumer.Config, spec); err != nil {
 		return errors.Join(ErrConsumer, err)
 	}
-	if int(stream.MaxMsgSize) >= PullBytes(consumer.Config)-len(spec.Subject) {
+	const maxUint64Digits = 20
+	const ackFields = 5
+	ackBytes := len("$JS.ACK..") + len(spec.Stream) + len(spec.Durable) + ackFields*(1+maxUint64Digits)
+	if int(stream.MaxMsgSize) > PullBytes(consumer.Config)-len(spec.Subject)-ackBytes {
 		return ErrConsumer
 	}
 	return nil

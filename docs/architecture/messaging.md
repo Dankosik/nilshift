@@ -77,7 +77,7 @@ After provisioning or changes, inspect effective streams and durables as adminis
 
 Stop subscribers before changing delivery limits, filters or payload delivery settings. Bind them again before resuming traffic. Running subscribers retain the pull size and retry limit from startup.
 
-Use file-backed limits streams with publish ACKs and no input subject transforms. Require a finite message maximum that leaves room for the subject and acknowledgement address under both pull and broker request caps. The configuration check accounts for the subject. The acknowledgement address varies with the consumer and delivery history.
+Use file-backed limits streams with publish ACKs and no input subject transforms. Require a finite message maximum that leaves room for the subject and acknowledgement address under both pull and broker request caps. The configuration check reserves space for the subject, stream, durable and full-width delivery counters. Allow additional room for broker-specific routing metadata.
 
 Set storage, retention, discard, replication and retry limits from recovery requirements. Send the largest supported payload with full subject and headers as relay. Verify commits as each required subscriber. Retest retained messages after limit reductions. Configuration and connectivity alone cannot prove delivery.
 
