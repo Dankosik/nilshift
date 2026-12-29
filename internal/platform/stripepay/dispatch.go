@@ -95,33 +95,26 @@ func (d *dispatch) authorizeTx(ctx context.Context, tx pgx.Tx, jobID int64,
 	if err != nil {
 		return err
 	}
-	if disputed || stopped {
-		return nil
-	}
 	processing := status == paymentstate.StatusProcessing
-	if processing && (pollEnded || d.intentID == "") {
+	switch {
+	case disputed || stopped, processing && (pollEnded || d.intentID == ""):
 		return nil
-	}
-	if d.intentID != "" && !stripehook.ValidPaymentIntentID(d.intentID) {
+	case d.intentID != "" && !stripehook.ValidPaymentIntentID(d.intentID):
 		return ErrBindingConflict
-	}
-	if d.intentID != "" && (confirmAuthorized || processing) {
+	case d.intentID != "" && (confirmAuthorized || processing):
 		d.action = inquire
 		return nil
-	}
-	if expired || windowEnded {
+	case expired || windowEnded:
 		return errExpired
-	}
-	if token != payenqueue.StripeTestToken || (originalTerms != nil && !d.terms.equal(*originalTerms)) {
+	case token != payenqueue.StripeTestToken, originalTerms != nil && !d.terms.equal(*originalTerms):
 		return stopTx(ctx, tx, d.paymentID, "changed_terms")
-	}
-	if d.intentID != "" {
+	case d.intentID != "":
 		return d.authorizeConfirmTx(ctx, tx, jobID)
-	}
-	if originalTerms != nil {
+	case originalTerms != nil:
 		return ErrBindingConflict
+	default:
+		return d.authorizeCreateTx(ctx, tx, jobID)
 	}
-	return d.authorizeCreateTx(ctx, tx, jobID)
 }
 
 func (d *dispatch) authorizeCreateTx(ctx context.Context, tx pgx.Tx, jobID int64) error {

@@ -62,15 +62,21 @@ func (w worker) work(ctx context.Context, job *river.Job[ingest.Args]) error {
 		return err
 	}
 	result, err := w.reader.Retrieve(ctx, binding)
-	reason := "status_unconfirmed"
+	blockReason := "status_unconfirmed"
 	if errors.Is(err, stripeclient.ErrUnavailable) {
-		reason = "status_unavailable"
+		blockReason = "status_unavailable"
 		result = payworker.ChargeResult{Status: payworker.StatusInsufficient}
 	} else if err != nil {
 		return err
 	}
+	q := inquiry{binding: binding, eventType: notice.Type, result: result}
+	if canRetry {
+		q.unconfirmed = ingest.RetryAfterCommit(payworker.ErrUnconfirmed)
+	} else {
+		q.unconfirmed = ingest.Blocked(blockReason, binding.PaymentID)
+	}
 	return ingest.RunAttempt(ctx, w.pool, job, func(tx pgx.Tx) (ingest.Decision, error) {
-		return w.apply(ctx, tx, binding, result, notice.Type, reason, canRetry)
+		return q.applyTx(ctx, tx, w.settle)
 	})
 }
 
@@ -80,48 +86,51 @@ func (w worker) block(ctx context.Context, job *river.Job[ingest.Args], reason s
 	})
 }
 
-func (w worker) apply(ctx context.Context, tx pgx.Tx, b stripepay.Binding, result payworker.ChargeResult,
-	eventType, reason string, canRetry bool,
-) (ingest.Decision, error) {
-	current, err := stripepay.Lookup(ctx, tx, w.source, b.IntentID)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && current != b) {
-		return ingest.Blocked("binding_changed", b.PaymentID), nil
+type inquiry struct {
+	binding     stripepay.Binding
+	eventType   string
+	result      payworker.ChargeResult
+	unconfirmed ingest.Decision
+}
+
+func (q inquiry) applyTx(ctx context.Context, tx pgx.Tx, settle *payworker.SettlementRecorder) (ingest.Decision, error) {
+	paymentID := q.binding.PaymentID
+	err := q.binding.LockAndCheckTx(ctx, tx)
+	if errors.Is(err, stripepay.ErrBindingConflict) {
+		return ingest.Blocked("binding_changed", paymentID), nil
 	}
 	if err != nil {
 		return ingest.Decision{}, err
 	}
-	decision, err := payworker.ApplyInquiryTx(ctx, tx, b.PaymentID, result, w.settle)
+	decision, err := payworker.ApplyInquiryTx(ctx, tx, paymentID, q.result, settle)
 	if err != nil {
 		return ingest.Decision{}, err
 	}
 	switch decision.Kind {
 	case payworker.DecisionConflict, payworker.DecisionBlocked:
-		return ingest.Blocked("payment_dispute", b.PaymentID), nil
+		return ingest.Blocked("payment_dispute", paymentID), nil
 	case payworker.DecisionAlreadyApplied, payworker.DecisionStale:
-		return verifySettlementTx(ctx, tx, b.PaymentID, result, eventType, decision)
-	case payworker.DecisionInsufficient, payworker.DecisionApplied:
-		awaitingSuccess := eventType == stripe.EventSucceeded && result.Status == payworker.StatusProcessing
-		if decision.Kind == payworker.DecisionApplied && !awaitingSuccess {
-			return ingest.Completed(string(decision.Kind), cmp.Or(decision.EventID, b.PaymentID)), nil
+		return q.verifySettlementTx(ctx, tx, decision)
+	case payworker.DecisionInsufficient:
+		return q.unconfirmed, nil
+	case payworker.DecisionApplied:
+		if q.eventType == stripe.EventSucceeded && q.result.Status == payworker.StatusProcessing {
+			return q.unconfirmed, nil
 		}
-		if canRetry {
-			return ingest.RetryAfterCommit(payworker.ErrUnconfirmed), nil
-		}
-		return ingest.Blocked(reason, b.PaymentID), nil
+		return ingest.Completed(string(decision.Kind), cmp.Or(decision.EventID, paymentID)), nil
 	default:
 		return ingest.Decision{}, payworker.ErrUnconfirmed
 	}
 }
 
-func verifySettlementTx(ctx context.Context, tx pgx.Tx, paymentID string, result payworker.ChargeResult,
-	eventType string, decision payworker.Decision,
-) (ingest.Decision, error) {
+func (q inquiry) verifySettlementTx(ctx context.Context, tx pgx.Tx, decision payworker.Decision) (ingest.Decision, error) {
+	paymentID := q.binding.PaymentID
 	var disputed, confirmed bool
 	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM app.payment_disputes WHERE payment_id=$1),
 		EXISTS (SELECT FROM app.payment_facts f JOIN app.payments p USING(payment_id)
 			WHERE f.payment_id=$1 AND f.event_id=$2 AND f.outcome=p.status
 			AND f.provider_name=$3 AND f.provider_charge_id=$4)`,
-		paymentID, decision.EventID, result.ProviderName, result.ProviderChargeID).Scan(&disputed, &confirmed)
+		paymentID, decision.EventID, q.result.ProviderName, q.result.ProviderChargeID).Scan(&disputed, &confirmed)
 	if err != nil {
 		return ingest.Decision{}, err
 	}
@@ -132,7 +141,7 @@ func verifySettlementTx(ctx context.Context, tx pgx.Tx, paymentID string, result
 		return ingest.Blocked("status_unconfirmed", paymentID), nil
 	}
 	outcome := decision.Kind
-	if eventType == stripe.EventProcessing {
+	if q.eventType == stripe.EventProcessing {
 		outcome = payworker.DecisionStale
 	}
 	return ingest.Completed(string(outcome), decision.EventID), nil

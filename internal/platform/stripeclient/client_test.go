@@ -51,6 +51,7 @@ func TestStripeWriteResponses(t *testing.T) {
 		retry  bool
 		want   error
 	}{
+		{"accepted_without_result", http.StatusAccepted, false, stripeclient.ErrUnavailable},
 		{"redirect", http.StatusFound, false, stripeclient.ErrUnavailable},
 		{"authentication", http.StatusUnauthorized, false, stripeclient.ErrAccess},
 		{"permission", http.StatusForbidden, false, stripeclient.ErrAccess},
@@ -71,6 +72,10 @@ func TestStripeWriteResponses(t *testing.T) {
 					w.Header().Set("Stripe-Should-Retry", "true")
 				}
 				w.WriteHeader(tc.status)
+				if tc.status == http.StatusAccepted {
+					_, _ = fmt.Fprint(w, `{"object":"payment_intent","id":"pi_order"}`)
+					return
+				}
 				_, _ = fmt.Fprint(w, `{"error":{"type":"invalid_request_error","message":"private_provider_details"}}`)
 			})
 			client, err := key.Open(t.Context(), source.AccountID, transport)
