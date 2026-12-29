@@ -178,7 +178,10 @@ func failureDiagnostic(err error) string {
 	case errors.Is(err, postgres.ErrConfig):
 		return "postgres_config"
 	case errors.Is(err, postgres.ErrTarget):
-		return "postgres_target"
+		if !unlockFailed {
+			return postgres.ErrTarget.Error()
+		}
+		message = errSession.Error()
 	case errors.Is(err, ErrSources):
 		message = "migration_sources"
 	}

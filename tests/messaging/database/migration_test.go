@@ -17,6 +17,7 @@ import (
 	"github.com/cenkalti/backoff/v7"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/jobs/migrate"
 	"example.com/backend/internal/platform/mail/migrate"
@@ -389,6 +390,34 @@ func TestInterruptedChecksumCommit(t *testing.T) {
 				t.Fatalf("after recovery: applied=%d err=%v", n, err)
 			}
 		})
+	}
+}
+
+func TestLostSessionBetweenRiverAndGoose(t *testing.T) {
+	c := pgtest.Start(t)
+	c.Prepare(t, "dispatch", "worker")
+	o := migrate.Options{
+		Owner: "dispatch", Roles: []string{"worker"}, Config: c.Config("dispatch_migrator"),
+		Base: migrate.Input{FS: fstest.MapFS{
+			"00001_river.sql": &fstest.MapFile{Data: []byte(platformSchema(t, "jobs/migrate/schema.sql"))},
+		}},
+		River: func(ctx context.Context, pool *pgxpool.Pool) error {
+			if err := jobsmigrate.Apply(ctx, pool); err != nil {
+				return err
+			}
+			pool.Reset()
+			return nil
+		},
+	}
+	const want = "migration_session stage=goose cleanup=migration_session"
+	if n, err := migrate.Run(t.Context(), o); n != 0 || err == nil || err.Error() != want {
+		t.Fatalf("lost session: applied=%d err=%v, want 0 and %q", n, err, want)
+	}
+	admin := connect(t, c.AdminDSN("dispatch"))
+	assert(t, admin, "SELECT to_regclass('app.river_migration') IS NOT NULL AND NOT EXISTS (SELECT FROM migrations.applied_checksums)")
+	o.River = jobsmigrate.Apply
+	if n, err := migrate.Run(t.Context(), o); n != 1 || err != nil {
+		t.Fatalf("resume: applied=%d err=%v", n, err)
 	}
 }
 
