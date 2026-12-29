@@ -191,6 +191,7 @@ func newSingleSlot(t *testing.T, cfg postgres.Config, tr pgx.QueryTracer) *pgxpo
 	pool, err := pgxpool.NewWithConfig(t.Context(), pCfg)
 	check(t, err)
 	t.Cleanup(pool.Close)
+	check(t, pool.Ping(ctx))
 	return pool
 }
 
@@ -723,6 +724,7 @@ func (s *invitationsDBSuite) testPhaseDurations(t *testing.T) {
 	})
 
 	t.Run("commitUnknownTakesPrecedenceOverCancel", func(t *testing.T) {
+		check(t, s.db.Ping(t.Context()))
 		const lockKey = 71002
 		s.execAdmin(t, `CREATE FUNCTION app.block_cancel_commit() RETURNS trigger LANGUAGE plpgsql AS $$
 			BEGIN
@@ -774,6 +776,7 @@ func (s *invitationsDBSuite) testPhaseDurations(t *testing.T) {
 	})
 
 	t.Run("cancelDuringRollbackPreservesWriteError", func(t *testing.T) {
+		check(t, s.db.Ping(t.Context()))
 		s.execAdmin(t, "UPDATE app.team_members SET can_invite=false")
 		t.Cleanup(func() {
 			s.trace.setOnRollback(nil)
@@ -826,6 +829,12 @@ func (s *invitationsDBSuite) testLookupPanicReleasesSlot(t *testing.T) {
 	pCfg.ConnConfig.Tracer = tr
 	pool, err := pgxpool.NewWithConfig(ctx, pCfg)
 	check(t, err)
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 500*time.Millisecond)
+		defer cancel()
+		check(t, postgres.ClosePool(closeCtx, pool))
+	}()
+	check(t, pool.Ping(openCtx))
 
 	invOwn := svc.Invitations{DB: pool}
 	key := uuid.New().String()
@@ -841,7 +850,6 @@ func (s *invitationsDBSuite) testLookupPanicReleasesSlot(t *testing.T) {
 		_, _, _ = invOwn.Create(ctx, member, key, "panic-release@example.test")
 	}()
 	if caught == nil {
-		pool.Close()
 		t.Fatal("expected tracer-induced panic during lookup")
 	}
 	if leaked := pool.Stat().AcquiredConns(); leaked != 0 {
@@ -850,18 +858,6 @@ func (s *invitationsDBSuite) testLookupPanicReleasesSlot(t *testing.T) {
 	follow, out, err := invOwn.Create(ctx, member, uuid.New().String(), "after-panic@example.test")
 	if err != nil || follow.ID == "" || out != idempotency.OutcomeCreated {
 		t.Fatalf("follow-up Create after lookup panic failed: (%+v, %q, %v)", follow, out, err)
-	}
-	closed := make(chan struct{})
-	var closeWG sync.WaitGroup
-	closeWG.Go(func() {
-		pool.Close()
-		close(closed)
-	})
-	select {
-	case <-closed:
-		closeWG.Wait()
-	case <-time.After(500 * time.Millisecond):
-		t.Fatal("pool.Close hung after lookup panic")
 	}
 }
 
@@ -899,6 +895,7 @@ func (s *invitationsDBSuite) testSingleAcquireHandoffAndContention(t *testing.T)
 		},
 	}
 	contended = newSingleSlot(t, s.site.Cluster.Config("invitations_app"), tr)
+	before = contended.Stat().AcquireCount()
 	defer func() {
 		release()
 		stealWG.Wait()
@@ -910,8 +907,9 @@ func (s *invitationsDBSuite) testSingleAcquireHandoffAndContention(t *testing.T)
 		t.Fatalf("Create returned before the lookup miss hook ran: %v", err2)
 	}
 	check(t, <-stealDone)
-	if err2 != nil || got2.ID == "" || out2 != idempotency.OutcomeCreated || contended.Stat().AcquireCount() != 2 || contended.Stat().AcquiredConns() != 0 {
-		t.Fatalf("contended Create failed: (%+v, %q, %v) acquires=%d leaked=%d", got2, out2, err2, contended.Stat().AcquireCount(), contended.Stat().AcquiredConns())
+	acquires := contended.Stat().AcquireCount() - before
+	if err2 != nil || got2.ID == "" || out2 != idempotency.OutcomeCreated || acquires != 2 || contended.Stat().AcquiredConns() != 0 {
+		t.Fatalf("contended Create failed: (%+v, %q, %v) acquires=%d leaked=%d", got2, out2, err2, acquires, contended.Stat().AcquiredConns())
 	}
 }
 
