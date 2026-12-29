@@ -230,6 +230,43 @@ func TestMigrationsScriptContract(t *testing.T) {
 		}
 	})
 
+	t.Run("grants_require_earlier_tables", func(t *testing.T) {
+		for _, tc := range []struct{ feature, grant, path string }{
+			{"sessions", "grant_sessions", "identity/browser/grant_app.sql"},
+			{"jobs-app", "enqueue_app", "jobs/migrate/enqueue_app.sql"},
+			{"mail-app", "mail_app", "mail/enqueue/enqueue_app.sql"},
+			{"mail-worker", "mail_worker", "mail/enqueue/enqueue_worker.sql"},
+		} {
+			dir := t.TempDir()
+			sql, err := os.ReadFile(filepath.Join(root, "internal/platform", tc.path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			file := "00002_" + tc.grant + ".sql"
+			if err := os.WriteFile(filepath.Join(dir, file), sql, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := runScript("add", dir, tc.feature); err == nil || !strings.Contains(out, file) {
+				t.Errorf("accepted grant before table for %s: %v\n%s", tc.feature, err, out)
+			}
+			if got := listFiles(t, dir); !slices.Equal(got, []string{file}) {
+				t.Errorf("changed invalid history for %s: %v", tc.feature, got)
+			}
+		}
+	})
+
+	t.Run("add_second_mail_producer", func(t *testing.T) {
+		dir := t.TempDir()
+		for _, feature := range []string{"mail-worker", "mail-app"} {
+			if out, err := runScript("add", dir, feature); err != nil {
+				t.Fatalf("add %s: %v\n%s", feature, err, out)
+			}
+		}
+		if got := listFiles(t, dir); !slices.Equal(got, []string{"00001_river.sql", "00002_mail.sql", "00003_mail_worker.sql", "00004_enqueue_app.sql", "00005_mail_app.sql"}) {
+			t.Fatalf("unexpected history: %v", got)
+		}
+	})
+
 	t.Run("refuses_duplicates_and_invalid_history", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "migrations")
 		if out, err := runScript("add", dir, "receipts"); err != nil {

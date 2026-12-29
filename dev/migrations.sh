@@ -19,10 +19,12 @@ inspect_history() {
 }
 
 snapshot() {
-  local name=$1 source=internal/platform/$2 existing installed=false
+  local name=$1 source=internal/platform/$2 prerequisite=${3:-} existing installed=false
   [[ -s "$source" ]] || die "Missing snapshot: $source"
   for existing in "$dir"/*; do
+    if [[ ${existing##*/} == ?????_"$prerequisite".sql ]]; then prerequisite=; fi
     if [[ ${existing##*/} == ?????_"$name".sql ]]; then
+      [[ -z "$prerequisite" ]] || die "Missing earlier $prerequisite snapshot for $existing"
       cmp -s -- "$existing" "$source" || die "Conflicting snapshot: $existing. Keep released snapshots and append corrections separately."
       if $installed; then die "Duplicate snapshot: $existing"; fi
       installed=true
@@ -74,14 +76,14 @@ add_snapshots() {
   if $receipts; then snapshot receipts idempotency/schema.sql; fi
   if $sessions; then
     snapshot sessions identity/browser/schema.sql
-    snapshot grant_sessions identity/browser/grant_app.sql
+    snapshot grant_sessions identity/browser/grant_app.sql sessions
   fi
   if $inbox; then snapshot inbox inbox/consume/schema.sql; fi
   if $river; then snapshot river jobs/migrate/schema.sql; fi
-  if $app; then snapshot enqueue_app jobs/migrate/enqueue_app.sql; fi
+  if $app; then snapshot enqueue_app jobs/migrate/enqueue_app.sql river; fi
   if $mail; then snapshot mail mail/enqueue/schema.sql; fi
-  if $sender; then snapshot mail_app mail/enqueue/enqueue_app.sql; fi
-  if $subscriber; then snapshot mail_worker mail/enqueue/enqueue_worker.sql; fi
+  if $sender; then snapshot mail_app mail/enqueue/enqueue_app.sql mail; fi
+  if $subscriber; then snapshot mail_worker mail/enqueue/enqueue_worker.sql mail; fi
   if $exports; then snapshot exports exportjob/schema.sql; fi
   ((${#names[@]} > 0)) || die "All requested snapshots are already present."
   ((last + ${#names[@]} <= 99999)) || die "Migration version exhausted"
