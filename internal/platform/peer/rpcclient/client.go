@@ -183,17 +183,21 @@ func callBudget(peerName string, timeout time.Duration, reserveCaller bool) grpc
 				budgetExhausted = unreserved.Err() == nil
 			}
 			code := status.Code(err)
-			logClientCall(parent, peerName, fullMethod, code, budgetExhausted, time.Since(start))
+			logClientCall(parent, peerName, fullMethod, code, rpcOutcome(code, budgetExhausted), time.Since(start), false)
 			return stoppedBeforeDispatchError{err}
 		}
-		err := invoke(ctx, fullMethod, req, reply, conn, opts...)
-		if ctx.Err() != nil {
-			err = status.FromContextError(ctx.Err()).Err()
-		} else {
-			err = rpcstatus.Public(err)
-		}
+		err := rpcstatus.Public(invoke(ctx, fullMethod, req, reply, conn, opts...))
 		code := status.Code(err)
-		logClientCall(ctx, peerName, fullMethod, code, false, time.Since(start))
+		outcome := rpcOutcome(code, false)
+		if code == codes.OK && fullMethod == health.Health_Check_FullMethodName {
+			probe, ok := reply.(*health.HealthCheckResponse)
+			if !ok || probe.GetStatus() == health.HealthCheckResponse_SERVING {
+				return nil
+			}
+			outcome = "not_serving"
+		}
+		localDeadlineExpired := code == codes.DeadlineExceeded && ctx.Err() == context.DeadlineExceeded
+		logClientCall(ctx, peerName, fullMethod, code, outcome, time.Since(start), localDeadlineExpired)
 		return err
 	}
 }
@@ -215,32 +219,36 @@ func rpcOutcome(code codes.Code, budgetExhausted bool) string {
 	case codes.Canceled:
 		return "canceled"
 	case codes.ResourceExhausted:
-		return "overloaded"
+		return "resource_exhausted"
 	default:
 		return "failed"
 	}
 }
 
-func logClientCall(ctx context.Context, peerName, fullMethod string, code codes.Code, budgetExhausted bool, elapsed time.Duration) {
-	if code == codes.OK && fullMethod == health.Health_Check_FullMethodName {
-		return
-	}
+func logClientCall(ctx context.Context, peerName, fullMethod string, code codes.Code, outcome string, elapsed time.Duration, localDeadlineExpired bool) {
 	level := slog.LevelInfo
-	if budgetExhausted {
+	if outcome == "budget_exhausted" {
 		level = slog.LevelWarn
 	}
-	slog.LogAttrs(ctx, level, "rpc client",
+	attrs := []slog.Attr{
 		slog.String("peer", peerName),
 		slog.String("rpc_method", fullMethod),
 		slog.String("grpc_code", code.String()),
-		slog.String("outcome", rpcOutcome(code, budgetExhausted)),
+		slog.String("outcome", outcome),
 		slog.Duration("duration", elapsed),
-	)
+	}
+	if localDeadlineExpired {
+		attrs = append(attrs, slog.Bool("local_deadline_expired", true))
+	}
+	slog.LogAttrs(ctx, level, "rpc client", attrs...)
 }
 
 func Read[Q, R any](ctx context.Context, invoke func(context.Context, *Q, ...grpc.CallOption) (*R, error), req *Q) (*R, error) {
 	if invoke == nil {
 		return nil, configerr.ErrAssembly
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	var trailer metadata.MD
 	reply, err := invoke(ctx, req, grpc.Trailer(&trailer))
@@ -251,12 +259,12 @@ func Read[Q, R any](ctx context.Context, invoke func(context.Context, *Q, ...grp
 }
 
 func readError(ctx context.Context, err error, trailer metadata.MD) error {
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
 	code := status.Code(err)
 	if code == codes.DeadlineExceeded {
 		return context.DeadlineExceeded
+	}
+	if code == codes.Canceled && ctx.Err() == context.Canceled {
+		return context.Canceled
 	}
 	if code == codes.ResourceExhausted && rpcstatus.Uncommitted(trailer) {
 		return status.Error(codes.Unavailable, "busy")

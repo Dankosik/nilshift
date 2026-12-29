@@ -74,7 +74,7 @@ func TestClientReservesTimeForCaller(t *testing.T) {
 				}
 				remaining = time.Until(deadline)
 				<-ctx.Done()
-				return nil
+				return status.FromContextError(ctx.Err()).Err()
 			})
 			if remaining != tc.want || status.Code(err) != codes.DeadlineExceeded || parent.Err() != nil {
 				t.Errorf("parent %s: budget %s, error %v, parent error %v", tc.parent, remaining, err, parent.Err())
@@ -218,6 +218,7 @@ func TestClientExpiredStageBeforeDispatch(t *testing.T) {
 }
 
 func TestClientHealthLimitsAndCancellation(t *testing.T) {
+	logs := oteltest.CaptureLogs(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	observed := make(chan error, 1)
@@ -225,6 +226,9 @@ func TestClientHealthLimitsAndCancellation(t *testing.T) {
 	addr := peertest.StartServer(t,
 		func(srv *grpc.Server) { healthpb.RegisterHealthServer(srv, probe) },
 		grpc.UnaryInterceptor(func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
+			if check, ok := req.(*healthpb.HealthCheckRequest); ok && check.GetService() == "exhausted" {
+				return nil, status.Error(codes.ResourceExhausted, "peer quota reached")
+			}
 			if check, ok := req.(*healthpb.HealthCheckRequest); ok && check.GetService() == "timeout" {
 				if err := grpc.SetTrailer(ctx, metadata.Pairs("write-outcome", "uncommitted")); err != nil {
 					return nil, err
@@ -253,9 +257,20 @@ func TestClientHealthLimitsAndCancellation(t *testing.T) {
 	if !Ready(t.Context(), conn) {
 		t.Fatal("serving peer reported unavailable")
 	}
+	if got := logs.String(); got != "" {
+		t.Errorf("serving readiness check emitted a log: %s", got)
+	}
 	probe.Shutdown()
 	if Ready(t.Context(), conn) {
 		t.Fatal("non-serving peer reported ready")
+	}
+	var readiness struct {
+		Peer    string `json:"peer"`
+		Code    string `json:"grpc_code"`
+		Outcome string `json:"outcome"`
+	}
+	if err := json.Unmarshal(logs.Bytes(), &readiness); err != nil || readiness.Peer != "peer" || readiness.Code != "OK" || readiness.Outcome != "not_serving" {
+		t.Errorf("non-serving readiness log = %s, want alias peer, gRPC OK, and not_serving", logs.String())
 	}
 	probe.Resume()
 
@@ -269,11 +284,22 @@ func TestClientHealthLimitsAndCancellation(t *testing.T) {
 		t.Fatalf("at limit: %v", err)
 	}
 	req.Service += "x"
+	logs.Reset()
 	if _, err := client.Check(t.Context(), req); status.Code(err) != codes.ResourceExhausted {
 		t.Fatalf("oversized request: %v", err)
 	}
+	if got := logs.String(); !strings.Contains(got, `"grpc_code":"ResourceExhausted"`) || !strings.Contains(got, `"outcome":"resource_exhausted"`) {
+		t.Errorf("oversized request log = %s, want resource_exhausted", got)
+	}
 	if _, err := client.List(t.Context(), &healthpb.HealthListRequest{}); status.Code(err) != codes.ResourceExhausted {
 		t.Fatalf("oversized response: %v", err)
+	}
+	logs.Reset()
+	if _, err := client.Check(t.Context(), &healthpb.HealthCheckRequest{Service: "exhausted"}); status.Code(err) != codes.ResourceExhausted {
+		t.Fatalf("exhausted peer quota: %v", err)
+	}
+	if got := logs.String(); !strings.Contains(got, `"outcome":"resource_exhausted"`) || strings.Contains(got, "peer quota reached") {
+		t.Errorf("peer quota log = %s, want sanitized resource_exhausted", got)
 	}
 	if _, err := client.Check(t.Context(), &healthpb.HealthCheckRequest{Service: "unknown"}); status.Code(err) != codes.NotFound || StoppedBeforeDispatch(err) || strings.Contains(err.Error(), "unknown service") {
 		t.Fatalf("expected redacted status, got %v", err)
@@ -660,6 +686,99 @@ func TestClientRejectsOversizedServerHeaders(t *testing.T) {
 	}
 }
 
+func TestClientKeepsTerminalResultWhenCallerCancels(t *testing.T) {
+	discardLogs(t)
+	client := localHealthClient(t, func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (any, error) {
+		if req.(*healthpb.HealthCheckRequest).GetService() == "denied" {
+			return nil, status.Error(codes.PermissionDenied, "private authorization reason")
+		}
+		return handle(ctx, req)
+	})
+	for _, tc := range []struct {
+		name    string
+		service string
+		code    codes.Code
+	}{
+		{name: "success", code: codes.OK},
+		{name: "peer_error", service: "denied", code: codes.PermissionDenied},
+	} {
+		for _, read := range []bool{false, true} {
+			name := tc.name
+			if read {
+				name += "_read"
+			}
+			t.Run(name, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				invoke := func(ctx context.Context, req *healthpb.HealthCheckRequest, opts ...grpc.CallOption) (*healthpb.HealthCheckResponse, error) {
+					return client.Check(ctx, req, append(opts, grpc.OnFinish(func(err error) {
+						if got := status.Code(err); got != tc.code {
+							t.Errorf("terminal RPC code = %v, want %v", got, tc.code)
+						}
+						cancel()
+					}))...)
+				}
+				req := &healthpb.HealthCheckRequest{Service: tc.service}
+				var reply *healthpb.HealthCheckResponse
+				var err error
+				if read {
+					reply, err = Read(ctx, invoke, req)
+				} else {
+					reply, err = invoke(ctx, req)
+				}
+				if !errors.Is(ctx.Err(), context.Canceled) || status.Code(err) != tc.code {
+					t.Fatalf("canceled caller got (%v, %v), want %v", reply, err, tc.code)
+				}
+				if tc.code == codes.OK && reply.GetStatus() != healthpb.HealthCheckResponse_SERVING {
+					t.Fatalf("got %v, want SERVING", reply)
+				}
+				if tc.code != codes.OK && (reply != nil || status.Convert(err).Message() != tc.code.String()) {
+					t.Fatalf("got (%v, %v), want nil reply and sanitized status", reply, err)
+				}
+			})
+		}
+	}
+}
+
+func TestClientReportsLocalDeadlineObservation(t *testing.T) {
+	logs := oteltest.CaptureLogs(t)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+	client := localHealthClient(t, func(_ context.Context, req any, _ *grpc.UnaryServerInfo, _ grpc.UnaryHandler) (any, error) {
+		if req.(*healthpb.HealthCheckRequest).GetService() == "wait" {
+			close(started)
+			<-release
+		}
+		return nil, status.Error(codes.DeadlineExceeded, "private peer deadline reason")
+	})
+	check := func(ctx context.Context, service string, deadlineExpired bool) {
+		t.Helper()
+		logs.Reset()
+		_, err := client.Check(ctx, &healthpb.HealthCheckRequest{Service: service})
+		if status.Code(err) != codes.DeadlineExceeded || StoppedBeforeDispatch(err) {
+			t.Fatalf("%s result = %v, want DeadlineExceeded after dispatch", service, err)
+		}
+		var event struct {
+			Code                 string `json:"grpc_code"`
+			Outcome              string `json:"outcome"`
+			LocalDeadlineExpired bool   `json:"local_deadline_expired"`
+		}
+		if err := json.Unmarshal(logs.Bytes(), &event); err != nil || event.Code != "DeadlineExceeded" || event.Outcome != "timeout" || event.LocalDeadlineExpired != deadlineExpired {
+			t.Fatalf("%s log = %s, want timeout with local deadline expired %t", service, logs.String(), deadlineExpired)
+		}
+	}
+	check(t.Context(), "peer", false)
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	check(ctx, "wait", true)
+	select {
+	case <-started:
+	default:
+		t.Fatal("server did not start the RPC before the local deadline")
+	}
+}
+
 func TestClientTraceparentMetadataIsolationAndSingleSpanEnd(t *testing.T) {
 	const (
 		firstTrace  = "4bf92f3577b34da6a3ce929d0e0e4736"
@@ -1043,8 +1162,9 @@ func TestReadClassifiesErrorsAndGuardsNilInvoke(t *testing.T) {
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
 	if reply, err := Read(canceled, func(context.Context, *healthpb.HealthCheckRequest, ...grpc.CallOption) (*healthpb.HealthCheckResponse, error) {
+		t.Error("invoked Read with a canceled context")
 		return wantReply, nil
 	}, req); reply != nil || !errors.Is(err, context.Canceled) {
-		t.Fatalf("canceled ctx with nil invoke error = (%v, %v), want (nil, context.Canceled)", reply, err)
+		t.Fatalf("canceled Read = (%v, %v), want (nil, context.Canceled)", reply, err)
 	}
 }
