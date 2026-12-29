@@ -35,7 +35,8 @@ func testTransport(t *testing.T, handler http.HandlerFunc) *http.Transport {
 	return base
 }
 
-func TestStripeWriteResponses(t *testing.T) {
+func writerKey(t *testing.T) stripeclient.Key {
+	t.Helper()
 	source := stripe.Source{AccountID: "acct_shop"}
 	file := filepath.Join(t.TempDir(), "key")
 	if err := os.WriteFile(file, []byte("rk_test_writer"), 0o600); err != nil {
@@ -45,6 +46,56 @@ func TestStripeWriteResponses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return key
+}
+
+const created = `{"object":"payment_intent","id":"pi_order","amount":100,"currency":"usd","capture_method":"automatic","confirmation_method":"manual","livemode":false,"amount_received":0,"status":"requires_payment_method"}`
+
+func TestStripeCreateEvidence(t *testing.T) {
+	key := writerKey(t)
+	for _, tc := range []struct {
+		name, from, to, wantID string
+		wantErr                error
+	}{
+		{"verified", "", "", "pi_order", nil},
+		{"missing_mode", `"livemode":false,`, "", "", stripeclient.ErrUnavailable},
+		{"missing_received", `"amount_received":0,`, "", "", stripeclient.ErrUnavailable},
+		{"invalid_id", "pi_order", "ch_order", "", stripeclient.ErrUnavailable},
+		{"duplicate_id", `"pi_order"`, `"pi_other","id":"pi_order"`, "", stripeclient.ErrUnavailable},
+		{"missing_mode_before_conflict", `"livemode":false,"amount_received":0`, `"amount_received":100`, "", stripeclient.ErrUnavailable},
+		{"live", "false", "true", "", stripeclient.ErrCreateConflict},
+		{"received", `"amount_received":0`, `"amount_received":100`, "", stripeclient.ErrCreateConflict},
+		{"object", "payment_intent", "charge", "", stripeclient.ErrCreateConflict},
+		{"amount", "100", "99", "", stripeclient.ErrCreateConflict},
+		{"currency", "usd", "eur", "", stripeclient.ErrCreateConflict},
+		{"confirmation", "manual", "automatic", "", stripeclient.ErrCreateConflict},
+		{"status", "requires_payment_method", "requires_confirmation", "", stripeclient.ErrCreateConflict},
+		{"charge", "}", `,"latest_charge":"ch_order"}`, "", stripeclient.ErrCreateConflict},
+		{"method", "}", `,"payment_method":"pm_card_visa"}`, "", stripeclient.ErrCreateConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			transport := testTransport(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/account" {
+					_, _ = fmt.Fprint(w, `{"object":"account","id":"acct_shop"}`)
+					return
+				}
+				_, _ = fmt.Fprint(w, strings.Replace(created, tc.from, tc.to, 1))
+			})
+			client, err := key.Open(t.Context(), "acct_shop", transport)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(client.CloseIdleConnections)
+			got, err := client.Create(t.Context(), uuid.NewV7().String(), 100, "USD")
+			if got != tc.wantID || !errors.Is(err, tc.wantErr) {
+				t.Fatalf("Create returned %q, %v, want %q, %v", got, err, tc.wantID, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestStripeWriteResponses(t *testing.T) {
+	key := writerKey(t)
 	for _, tc := range []struct {
 		name   string
 		status int
@@ -73,18 +124,18 @@ func TestStripeWriteResponses(t *testing.T) {
 				}
 				w.WriteHeader(tc.status)
 				if tc.status == http.StatusAccepted {
-					_, _ = fmt.Fprint(w, `{"object":"payment_intent","id":"pi_order"}`)
+					_, _ = fmt.Fprint(w, created)
 					return
 				}
 				_, _ = fmt.Fprint(w, `{"error":{"type":"invalid_request_error","message":"private_provider_details"}}`)
 			})
-			client, err := key.Open(t.Context(), source.AccountID, transport)
+			client, err := key.Open(t.Context(), "acct_shop", transport)
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(client.CloseIdleConnections)
 			id := uuid.NewV7().String()
-			if intent, err := client.Create(t.Context(), id, 100, "USD"); intent != nil || !errors.Is(err, tc.want) || strings.Contains(err.Error(), "private_provider_details") {
+			if intentID, err := client.Create(t.Context(), id, 100, "USD"); intentID != "" || !errors.Is(err, tc.want) || strings.Contains(err.Error(), "private_provider_details") {
 				t.Errorf("unexpected create result for %s", tc.name)
 			}
 			if intent, err := client.Confirm(t.Context(), id, "pi_order"); intent != nil || !errors.Is(err, tc.want) || strings.Contains(err.Error(), "private_provider_details") {
@@ -123,7 +174,7 @@ func TestScopedTestKeys(t *testing.T) {
 				t.Error("unexpected create parameters")
 			}
 			if amount == "1201" {
-				_, _ = fmt.Fprint(w, `{"object":"payment_intent","id":"pi_order","amount":1201,"currency":"usd","capture_method":"manual","confirmation_method":"manual"}`)
+				_, _ = fmt.Fprint(w, `{"object":"payment_intent","id":"pi_order","amount":1201,"currency":"usd","capture_method":"manual","confirmation_method":"manual","livemode":false,"amount_received":0,"status":"requires_payment_method"}`)
 				return
 			}
 			panic(http.ErrAbortHandler)
@@ -169,7 +220,7 @@ func TestScopedTestKeys(t *testing.T) {
 			if _, err := key.Open(cancelled, source.AccountID, base); !errors.Is(err, context.Canceled) {
 				t.Errorf("account cancellation: %v", err)
 			}
-			if _, err := client.Create(cancelled, id, 1200, "USD"); !errors.Is(err, context.Canceled) {
+			if intentID, err := client.Create(cancelled, id, 1200, "USD"); intentID != "" || !errors.Is(err, context.Canceled) {
 				t.Errorf("create cancellation: %v", err)
 			}
 			if _, err := client.Confirm(cancelled, id, "pi_order"); !errors.Is(err, context.Canceled) {
@@ -179,27 +230,13 @@ func TestScopedTestKeys(t *testing.T) {
 		if _, err := client.Retrieve(ctx, "pi_order"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := client.Create(ctx, id, 1200, "USD"); !errors.Is(err, want) {
+		if intentID, err := client.Create(ctx, id, 1200, "USD"); intentID != "" || !errors.Is(err, want) {
 			t.Fatalf("create: %v", err)
 		}
 		if writer {
-			intent, err := client.Create(ctx, otherID, 1201, "USD")
-			if err != nil || intent == nil || intent.ID != "pi_order" {
-				t.Fatalf("create failed to return provider response: %v", err)
-			}
-			if stripeclient.MatchesCreateTerms(intent, 1201, "USD") {
-				t.Fatal("mismatched capture method accepted")
-			}
-			intent.CaptureMethod = "automatic"
-			if !stripeclient.MatchesCreateTerms(intent, 1201, "USD") {
-				t.Fatal("matching creation terms rejected")
-			}
-			if stripeclient.MatchesCreateTerms(intent, 1200, "USD") || stripeclient.MatchesCreateTerms(intent, 1201, "EUR") {
-				t.Fatal("mismatched payment amount or currency accepted")
-			}
-			intent.ConfirmationMethod = "automatic"
-			if stripeclient.MatchesCreateTerms(intent, 1201, "USD") {
-				t.Fatal("automatic confirmation accepted")
+			intentID, err := client.Create(ctx, otherID, 1201, "USD")
+			if intentID != "" || !errors.Is(err, stripeclient.ErrCreateConflict) {
+				t.Fatalf("unexpected capture method returned intent %q, err=%v", intentID, err)
 			}
 		}
 		if _, err := client.Confirm(ctx, id, "pi_order"); !errors.Is(err, want) {

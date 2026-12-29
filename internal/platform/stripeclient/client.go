@@ -24,6 +24,7 @@ var (
 	ErrAccount        = errors.New("unexpected Stripe account")
 	ErrAccess         = errors.New("access to Stripe denied")
 	ErrInvalidRequest = errors.New("invalid Stripe request")
+	ErrCreateConflict = errors.New("conflicting Stripe creation response")
 	ErrUnavailable    = errors.New("unable to query Stripe")
 )
 
@@ -151,13 +152,14 @@ const (
 	captureMethod      = "automatic"
 )
 
-func (c *Client) Create(ctx context.Context, paymentID string, amount int64, currency string) (*stripe.PaymentIntent, error) {
+func (c *Client) Create(ctx context.Context, paymentID string, amount int64, currency string) (string, error) {
 	if c == nil || !c.write || !strict.ValidUUID(paymentID) || amount <= 0 || currency == "" {
-		return nil, ErrAccount
+		return "", ErrAccount
 	}
+	currency = strings.ToLower(currency)
 	params := &stripe.PaymentIntentCreateParams{
 		Amount:                    &amount,
-		Currency:                  new(strings.ToLower(currency)),
+		Currency:                  &currency,
 		Confirm:                   new(false),
 		ConfirmationMethod:        new(confirmationMethod),
 		CaptureMethod:             new(captureMethod),
@@ -165,12 +167,25 @@ func (c *Client) Create(ctx context.Context, paymentID string, amount int64, cur
 	}
 	params.SetIdempotencyKey("create:" + paymentID)
 	intent, err := c.sdk.V1PaymentIntents.Create(ctx, params)
-	return writeResponse(ctx, intent, err)
-}
-
-func MatchesCreateTerms(intent *stripe.PaymentIntent, amount int64, currency string) bool {
-	return intent.Amount == amount && string(intent.Currency) == strings.ToLower(currency) &&
-		intent.ConfirmationMethod == confirmationMethod && intent.CaptureMethod == captureMethod
+	intent, err = writeResponse(ctx, intent, err)
+	if err != nil {
+		return "", err
+	}
+	var proof struct {
+		Live     *bool  `json:"livemode"`
+		Received *int64 `json:"amount_received"`
+	}
+	if json.Unmarshal(intent.LastResponse.RawJSON, &proof) != nil || proof.Live == nil || proof.Received == nil ||
+		!stripehook.ValidPaymentIntentID(intent.ID) {
+		return "", ErrUnavailable
+	}
+	if *proof.Live || *proof.Received != 0 || intent.Object != "payment_intent" ||
+		intent.Amount != amount || string(intent.Currency) != currency ||
+		intent.ConfirmationMethod != confirmationMethod || intent.CaptureMethod != captureMethod ||
+		intent.Status != stripe.PaymentIntentStatusRequiresPaymentMethod || intent.LatestCharge != nil || intent.PaymentMethod != nil {
+		return "", ErrCreateConflict
+	}
+	return intent.ID, nil
 }
 
 func (c *Client) Confirm(ctx context.Context, paymentID, intentID string) (*stripe.PaymentIntent, error) {

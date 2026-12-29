@@ -10,6 +10,7 @@ import (
 
 	"example.com/backend/internal/platform/paymentstate"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/web"
 	"example.com/backend/internal/platform/webhook/ingest"
 	"example.com/backend/internal/platform/webhook/ingest/schema"
 	"example.com/backend/internal/platform/webhook/stripe"
@@ -29,7 +30,7 @@ func Prepare(config stripe.Config) (*stripe.Verifier, error) {
 	return stripe.New(config)
 }
 
-func New(ctx context.Context, pool *pgxpool.Pool, verifier *stripe.Verifier, maxBytes int64, commitReserve time.Duration) (http.Handler, error) {
+func Endpoint(ctx context.Context, pool *pgxpool.Pool, verifier *stripe.Verifier, maxBytes int64, commitReserve time.Duration) (http.Handler, error) {
 	if verifier == nil || pool == nil {
 		return nil, ingest.ErrConfig
 	}
@@ -44,7 +45,7 @@ func New(ctx context.Context, pool *pgxpool.Pool, verifier *stripe.Verifier, max
 	if err := postgres.CheckAccess(ctx, pool, verify); err != nil {
 		return nil, err
 	}
-	return ingest.New(ctx, pool, maxBytes, commitReserve, func(header http.Header, body []byte) ingest.Notice[stripe.Notice] {
+	receive, err := ingest.New(ctx, pool, maxBytes, commitReserve, func(header http.Header, body []byte) ingest.Notice[stripe.Notice] {
 		n, err := verifier.Verify(header, body)
 		notice := ingest.Notice[stripe.Notice]{SourceID: n.Source.ID(), EventID: n.EventID, Type: n.Type, OccurredAt: n.Created, Version: n.Version, Projection: n}
 		switch {
@@ -57,4 +58,16 @@ func New(ctx context.Context, pool *pgxpool.Pool, verifier *stripe.Verifier, max
 		}
 		return notice
 	}, stripe.Notice.Equivalent)
+	if err != nil {
+		return nil, err
+	}
+	mux := http.NewServeMux()
+	mux.Handle("POST "+Path, receive)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RequestURI() != Path {
+			web.Problem(w, http.StatusNotFound)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	}), nil
 }

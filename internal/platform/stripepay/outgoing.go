@@ -2,7 +2,6 @@ package stripepay
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
 
 	"github.com/jackc/pgx/v5"
@@ -95,41 +94,23 @@ func providerError(err error) error {
 
 func (e executor) createAndBindIntent(ctx context.Context, d dispatch) error {
 	call, cancel := context.WithDeadline(ctx, d.createBy)
-	intent, err := e.client.Create(call, d.paymentID, d.terms.amountMinor, d.terms.currency)
+	intentID, err := e.client.Create(call, d.paymentID, d.terms.amountMinor, d.terms.currency)
 	cancel()
-	if errors.Is(err, stripeclient.ErrInvalidRequest) {
+	switch {
+	case errors.Is(err, stripeclient.ErrInvalidRequest):
 		return river.JobCancel(payworker.ErrRejected)
-	}
-	if err != nil {
+	case errors.Is(err, stripeclient.ErrCreateConflict):
+		return ErrBindingConflict
+	case err != nil:
 		return providerError(err)
 	}
-	if err := validateCreateReply(d.terms, intent); err != nil {
-		return err
-	}
 	return postgres.Transact(ctx, e.pool, func(tx pgx.Tx) error {
-		if err := BindTx(ctx, tx, e.source, d.paymentID, intent.ID); err != nil {
+		if err := BindTx(ctx, tx, e.source, d.paymentID, intentID); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, "INSERT INTO app.stripe_dispatch(payment_id) VALUES($1) ON CONFLICT DO NOTHING", d.paymentID)
 		return err
 	})
-}
-
-func validateCreateReply(terms creationTerms, intent *stripe.PaymentIntent) error {
-	var proof struct {
-		Live     *bool  `json:"livemode"`
-		Received *int64 `json:"amount_received"`
-	}
-	if json.Unmarshal(intent.LastResponse.RawJSON, &proof) != nil || proof.Live == nil || proof.Received == nil ||
-		!stripehook.ValidPaymentIntentID(intent.ID) {
-		return payworker.ErrUnconfirmed
-	}
-	if *proof.Live || *proof.Received != 0 || intent.Object != "payment_intent" ||
-		!stripeclient.MatchesCreateTerms(intent, terms.amountMinor, terms.currency) ||
-		intent.Status != stripe.PaymentIntentStatusRequiresPaymentMethod || intent.LatestCharge != nil || intent.PaymentMethod != nil {
-		return ErrBindingConflict
-	}
-	return nil
 }
 
 func (e executor) persist(parent context.Context, job *river.Job[payenqueue.StripeArgs], observation providerObservation) error {

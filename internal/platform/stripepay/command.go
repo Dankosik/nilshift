@@ -12,7 +12,6 @@ import (
 	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/stripeclient"
-	"example.com/backend/internal/platform/stripepay/maintenance"
 	stripehook "example.com/backend/internal/platform/webhook/stripe"
 )
 
@@ -99,6 +98,6 @@ func (s workerSetup) prepare(key stripeclient.Key, accountID string, maxWorkers 
 			return nil, err
 		}
 		register(r, pool, client, settle, count)
-		return maintenance.DeclareJobsAndScheduleReconciliation(r), nil
+		return r, nil
 	}, nil
 }
