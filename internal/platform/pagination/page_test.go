@@ -111,20 +111,19 @@ func TestInvalidPolicy(t *testing.T) {
 	}
 	noCodec := base
 	noCodec.Codec = nil
+	uninit := base
+	uninit.Codec = &cursor.Codec[int, string]{}
 	noPos := base
 	noPos.Position = nil
-	for _, pages := range []pagination.List[int, int, string]{noCodec, noPos} {
-		if _, err := pages.Read(t.Context(), "mine", pagination.Request{}, noLoad); !errors.Is(err, cursor.ErrConfig) {
-			t.Fatalf("expected config error, got %v", err)
+	for _, pages := range []pagination.List[int, int, string]{noCodec, uninit, noPos} {
+		for _, req := range []pagination.Request{{}, {Token: new("tok")}} {
+			if _, err := pages.Read(t.Context(), "mine", req, noLoad); !errors.Is(err, cursor.ErrConfig) {
+				t.Fatalf("expected config error, got %v", err)
+			}
 		}
 	}
 	if _, err := base.Read(t.Context(), "mine", pagination.Request{}, nil); !errors.Is(err, cursor.ErrConfig) {
 		t.Fatalf("nil loader: %v", err)
-	}
-	uninit := base
-	uninit.Codec = &cursor.Codec[int, string]{}
-	if _, err := uninit.Read(t.Context(), "mine", pagination.Request{Token: new("tok")}, noLoad); !errors.Is(err, cursor.ErrConfig) {
-		t.Fatalf("uninitialized codec open: %v", err)
 	}
 }
 
