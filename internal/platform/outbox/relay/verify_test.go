@@ -74,10 +74,10 @@ func TestValidateRoute(t *testing.T) {
 		t.Fatal("rejected valid route")
 	}
 	pool := postgrestest.ClosedPool(t)
-	now := time.Now().UTC()
+	o := event.Occurrence{Entity: "meter", Revision: 1, OccurredAt: time.Now().UTC()}
 	id := uuid.NewV7().String()
 
-	validMsg, err := route.Contract.Encode(id, event.Occurrence{Entity: "meter", Revision: 1, OccurredAt: now}, &wrapperspb.Int64Value{Value: 7})
+	validMsg, err := route.Contract.Encode(id, o, &wrapperspb.Int64Value{Value: 7})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,15 +90,15 @@ func TestValidateRoute(t *testing.T) {
 		t.Fatalf("rejected valid publication: %v", err)
 	}
 
-	domainInvalidMsg, err := subject.EncodeProto(id, "meter", 1, now, &wrapperspb.Int64Value{Value: -1})
+	domainInvalidMsg, err := subject.EncodeProto(id, o, &wrapperspb.Int64Value{Value: -1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	corruptPayloadMsg, err := subject.Encode(id, "meter", 1, now, []byte{255})
+	corruptPayloadMsg, err := subject.Encode(id, o, []byte{255})
 	if err != nil {
 		t.Fatal(err)
 	}
-	wrongSubjectMsg, err := event.Subject("meters.other.v1").EncodeProto(id, "meter", 1, now, &wrapperspb.Int64Value{Value: 7})
+	wrongSubjectMsg, err := event.Subject("meters.other.v1").EncodeProto(id, o, &wrapperspb.Int64Value{Value: 7})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,9 +168,9 @@ func TestBoundRoute(t *testing.T) {
 	}
 
 	pool := postgrestest.ClosedPool(t)
-	now := time.Now().UTC()
+	o := event.Occurrence{Entity: "meter", Revision: 1, OccurredAt: time.Now().UTC()}
 	id := uuid.NewV7().String()
-	validMsg, err := route.Contract.Encode(id, event.Occurrence{Entity: "meter", Revision: 1, OccurredAt: now}, &wrapperspb.Int64Value{Value: 7})
+	validMsg, err := route.Contract.Encode(id, o, &wrapperspb.Int64Value{Value: 7})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +179,7 @@ func TestBoundRoute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	domainInvalidMsg, err := subject.EncodeProto(id, "meter", 1, now, &wrapperspb.Int64Value{Value: -1})
+	domainInvalidMsg, err := subject.EncodeProto(id, o, &wrapperspb.Int64Value{Value: -1})
 	if err != nil {
 		t.Fatal(err)
 	}

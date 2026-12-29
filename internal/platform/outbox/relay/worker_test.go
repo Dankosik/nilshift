@@ -25,11 +25,13 @@ import (
 func TestRelayRefusesUnconfirmedOrUnauthorizedPublication(t *testing.T) {
 	pool := postgrestest.ClosedPool(t)
 	binding := event.Subject("meters.reading.v1")
-	m, err := binding.Encode("019b9523-d718-7871-9e50-8abedb47bcb7", "meter", 1, time.Now(), []byte{8, 1})
+	const id = "019b9523-d718-7871-9e50-8abedb47bcb7"
+	o := event.Occurrence{Entity: "meter", Revision: 1, OccurredAt: time.Now()}
+	m, err := binding.Encode(id, o, []byte{8, 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	pub := outbox.PublishEvent{Stream: "METERS", EventID: "019b9523-d718-7871-9e50-8abedb47bcb7", Data: m.Data}
+	pub := outbox.PublishEvent{Stream: "METERS", EventID: id, Data: m.Data}
 	t.Run("interrupted authorization", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()

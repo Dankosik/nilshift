@@ -268,11 +268,12 @@ func TestIncompleteHandlerCannotConsume(t *testing.T) {
 	}
 
 	subject := event.Subject("orders.created.v1")
-	validMsg, err := subject.Encode(uuid.NewV7().String(), "order-1", 1, time.Now().UTC(), []byte("ok"))
+	o := event.Occurrence{Entity: "order-1", Revision: 1, OccurredAt: time.Now().UTC()}
+	validMsg, err := subject.Encode(uuid.NewV7().String(), o, []byte("ok"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	otherMsg, err := event.Subject("orders.other.v1").Encode(uuid.NewV7().String(), "order-1", 1, time.Now().UTC(), []byte("ok"))
+	otherMsg, err := event.Subject("orders.other.v1").Encode(uuid.NewV7().String(), o, []byte("ok"))
 	if err != nil {
 		t.Fatal(err)
 	}

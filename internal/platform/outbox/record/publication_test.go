@@ -20,7 +20,8 @@ type stubTx struct{ pgx.Tx }
 
 func TestPublication(t *testing.T) {
 	const id = "019ff8c0-7248-795e-8260-53bec31e66a1"
-	m, err := event.Subject("orders.drafted.v1").Encode(id, "draft", 1, time.Now(), []byte("original"))
+	o := event.Occurrence{Entity: "draft", Revision: 1, OccurredAt: time.Now()}
+	m, err := event.Subject("orders.drafted.v1").Encode(id, o, []byte("original"))
 	if err != nil {
 		t.Fatal(err)
 	}

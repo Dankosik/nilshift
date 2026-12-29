@@ -26,20 +26,25 @@ type Message struct {
 
 type Subject string
 
-type Identity struct {
-	Subject     string
-	ID          string
-	CausationID string
+type Occurrence struct {
 	Entity      string
-	OccurredAt  time.Time
 	Revision    int64
-	Digest      [sha256.Size]byte
+	OccurredAt  time.Time
+	CausationID string
+}
+
+type Identity struct {
+	Occurrence
+	Subject string
+	ID      string
+	Digest  [sha256.Size]byte
 }
 
 func (s Subject) Valid() bool {
 	v := string(s)
-	return v != "" && strict.CleanText(v) && !strings.ContainsAny(v, "*>") && !strings.Contains(v, "..") &&
-		!strings.HasPrefix(v, ".") && !strings.HasSuffix(v, ".") && !strings.ContainsFunc(v, unicode.IsSpace)
+	return v != "" && strict.CleanText(v) &&
+		!strings.ContainsAny(v, "*>") && !strings.ContainsFunc(v, unicode.IsSpace) &&
+		!strings.HasPrefix(v, ".") && !strings.HasSuffix(v, ".") && !strings.Contains(v, "..")
 }
 
 func ValidID(s string) bool {
@@ -47,28 +52,47 @@ func ValidID(s string) bool {
 	return ok && id[6]>>4 == 7 && id[8]>>6 == 2
 }
 
-func valid(e *Envelope) bool {
-	return Subject(e.GetSubject()).Valid() && ValidID(e.GetId()) && e.GetRevision() >= 0 &&
-		e.GetEntityId() != "" && strict.CleanText(e.GetEntityId()) &&
-		(e.GetCausationId() == "" || ValidID(e.GetCausationId()) && e.GetCausationId() != e.GetId()) &&
-		e.GetOccurredAt().CheckValid() == nil && !e.GetOccurredAt().AsTime().IsZero()
+func validEnvelope(e *Envelope) bool {
+	if !Subject(e.GetSubject()).Valid() || !ValidID(e.GetId()) {
+		return false
+	}
+	if cause := e.GetCausationId(); cause != "" && (cause == e.GetId() || !ValidID(cause)) {
+		return false
+	}
+	if e.GetEntityId() == "" || !strict.CleanText(e.GetEntityId()) || e.GetRevision() < 0 {
+		return false
+	}
+	at := e.GetOccurredAt()
+	return at.CheckValid() == nil && !at.AsTime().IsZero()
 }
 
-func (s Subject) EncodeProto(id, entity string, revision int64, at time.Time, payload proto.Message) (Message, error) {
+func marshalPayload(payload proto.Message) ([]byte, error) {
 	data, err := proto.Marshal(payload)
 	if err != nil || data == nil {
-		return Message{}, ErrInvalid
+		return nil, ErrInvalid
 	}
-	return s.Encode(id, entity, revision, at, data)
+	return data, nil
 }
 
-func (s Subject) Encode(id, entity string, revision int64, at time.Time, data []byte) (Message, error) {
-	return s.EncodeCaused(id, entity, revision, at, data, "")
+func (s Subject) EncodeProto(id string, o Occurrence, payload proto.Message) (Message, error) {
+	data, err := marshalPayload(payload)
+	if err != nil {
+		return Message{}, err
+	}
+	return s.Encode(id, o, data)
 }
 
-func (s Subject) EncodeCaused(id, entity string, revision int64, at time.Time, data []byte, cause string) (Message, error) {
-	e := &Envelope{Id: id, Subject: string(s), EntityId: entity, Revision: revision, CausationId: cause, OccurredAt: timestamppb.New(at), Payload: data}
-	if !valid(e) {
+func (s Subject) Encode(id string, o Occurrence, data []byte) (Message, error) {
+	e := &Envelope{
+		Subject:     string(s),
+		Id:          id,
+		EntityId:    o.Entity,
+		Revision:    o.Revision,
+		OccurredAt:  timestamppb.New(o.OccurredAt),
+		CausationId: o.CausationID,
+		Payload:     data,
+	}
+	if !validEnvelope(e) {
 		return Message{}, ErrInvalid
 	}
 	raw, err := proto.Marshal(e)
@@ -82,12 +106,17 @@ func (id Identity) DigestHex() string { return hex.EncodeToString(id.Digest[:]) 
 
 func Decode(data []byte) (Identity, []byte, error) {
 	var e Envelope
-	if proto.Unmarshal(data, &e) != nil || !valid(&e) {
+	if proto.Unmarshal(data, &e) != nil || !validEnvelope(&e) {
 		return Identity{}, nil, ErrInvalid
 	}
 	return Identity{
-		Subject: e.GetSubject(), ID: e.GetId(), Entity: e.GetEntityId(), Revision: e.GetRevision(),
-		CausationID: e.GetCausationId(), OccurredAt: e.GetOccurredAt().AsTime(), Digest: sha256.Sum256(data),
+		Subject:     e.GetSubject(),
+		ID:          e.GetId(),
+		Entity:      e.GetEntityId(),
+		Revision:    e.GetRevision(),
+		OccurredAt:  e.GetOccurredAt().AsTime(),
+		CausationID: e.GetCausationId(),
+		Digest:      sha256.Sum256(data),
 	}, e.GetPayload(), nil
 }
 

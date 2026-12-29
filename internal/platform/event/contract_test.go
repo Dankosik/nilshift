@@ -27,7 +27,7 @@ func TestOccurrenceUsesWireTime(t *testing.T) {
 	if _, _, err := c.Decode(m); err != nil {
 		t.Fatal(err)
 	}
-	localID := event.Identity{Subject: "report.daily.v1", ID: id, Entity: o.Entity, OccurredAt: o.OccurredAt}
+	localID := event.Identity{Subject: "report.daily.v1", ID: id, Occurrence: o}
 	_, payload, err := event.Decode(m.Data)
 	if err != nil {
 		t.Fatal(err)
@@ -76,21 +76,23 @@ func TestTypedOccurrence(t *testing.T) {
 	if _, err := textContract.Encode(id, o, &wrapperspb.StringValue{Value: "\xff"}); !errors.Is(err, event.ErrInvalid) {
 		t.Fatalf("accepted unmarshalable payload: %v", err)
 	}
-	bad, err := subject.EncodeProto(id, "meter", 7, o.OccurredAt, &wrapperspb.Int64Value{Value: -1})
+	bad, err := subject.EncodeProto(id, o, &wrapperspb.Int64Value{Value: -1})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := c.Decode(bad); !errors.Is(err, event.ErrInvalid) {
 		t.Fatalf("read invalid payload: %v", err)
 	}
-	uncaused, err := subject.EncodeProto(id, "meter", 7, o.OccurredAt, body)
+	withoutCause := o
+	withoutCause.CausationID = ""
+	uncaused, err := subject.EncodeProto(id, withoutCause, body)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := c.Decode(uncaused); !errors.Is(err, event.ErrInvalid) {
 		t.Fatalf("read uncaused payload: %v", err)
 	}
-	other, err := event.Subject("meter.other.v1").EncodeProto(id, "meter", 7, o.OccurredAt, body)
+	other, err := event.Subject("meter.other.v1").EncodeProto(id, o, body)
 	if err != nil {
 		t.Fatal(err)
 	}

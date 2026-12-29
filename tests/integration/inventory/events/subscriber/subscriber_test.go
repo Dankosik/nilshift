@@ -6,6 +6,7 @@ import (
 	"time"
 	"uuid"
 
+	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/tests/integration/inventory/events/subscriber"
 	v1 "example.com/backend/tests/integration/payments/events/gen/events/payments/v1"
@@ -18,7 +19,8 @@ func TestOutcomeBinding(t *testing.T) {
 		Status:         v1.PaymentOutcomeStatus_PAYMENT_OUTCOME_STATUS_SUCCEEDED,
 		EvidenceSource: "provider_direct", ProviderName: "gateway", ProviderChargeId: "charge",
 	}
-	msg, err := subscriber.PaymentOutcome.EncodeProto(uuid.NewV7().String(), pb.GetReservationId(), 1, time.Now(), pb)
+	o := event.Occurrence{Entity: pb.GetReservationId(), Revision: 1, OccurredAt: time.Now()}
+	msg, err := subscriber.PaymentOutcome.EncodeProto(uuid.NewV7().String(), o, pb)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,14 +30,11 @@ func TestOutcomeBinding(t *testing.T) {
 	if handler, err := subscriber.NewConsumerApply("another"); handler.Valid() || !errors.Is(err, inbox.ErrConfig) {
 		t.Fatalf("wrong consumer: %v", err)
 	}
-	for _, tc := range []struct {
-		entity   string
-		revision int64
-	}{
-		{uuid.NewV7().String(), 1},
-		{pb.GetReservationId(), 2},
+	for _, invalid := range []event.Occurrence{
+		{Entity: uuid.NewV7().String(), Revision: 1, OccurredAt: o.OccurredAt},
+		{Entity: pb.GetReservationId(), Revision: 2, OccurredAt: o.OccurredAt},
 	} {
-		msg, err := subscriber.PaymentOutcome.EncodeProto(uuid.NewV7().String(), tc.entity, tc.revision, time.Now(), pb)
+		msg, err := subscriber.PaymentOutcome.EncodeProto(uuid.NewV7().String(), invalid, pb)
 		if err != nil {
 			t.Fatal(err)
 		}

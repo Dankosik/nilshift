@@ -145,7 +145,7 @@ func TestAuditInbox(t *testing.T) {
 	check(t, err)
 	quarantine(t, pool, changed)
 	changed.Sequence = 5
-	changed.Message, err = event.Subject("orders.drafted.v2").EncodeProto(id.ID, id.Entity, 1, occurredAt, payload)
+	changed.Message, err = event.Subject("orders.drafted.v2").EncodeProto(id.ID, id.Occurrence, payload)
 	check(t, err)
 	quarantine(t, pool, changed)
 	expectSQL(t, admin, `SELECT count(*)=2 AND bool_and(stream_sequence=1 AND payload_sha256=$1 AND entity_id=$2)

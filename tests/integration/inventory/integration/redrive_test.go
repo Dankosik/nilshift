@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -47,7 +48,8 @@ func TestRedriveVerifiesExistingEffect(t *testing.T) {
 	exec("INSERT INTO app.stock_item VALUES ($1,'last',0)", tenant)
 	exec(`INSERT INTO app.stock_reservation (tenant_id,reservation_id,order_id,principal_id,request_key,sku,quantity)
  VALUES ($1,$2,$3,gen_random_uuid(),gen_random_uuid(),'last',1)`, tenant, reservation, order)
-	msg, err := subscriber.PaymentOutcome.EncodeProto(uuid.NewV7().String(), reservation.String(), 1, time.Now(), &v1.PaymentOutcome{
+	o := event.Occurrence{Entity: reservation.String(), Revision: 1, OccurredAt: time.Now()}
+	msg, err := subscriber.PaymentOutcome.EncodeProto(uuid.NewV7().String(), o, &v1.PaymentOutcome{
 		TenantId: tenant.String(), ReservationId: reservation.String(), OrderId: order.String(), PaymentId: uuid.NewV7().String(),
 		Status: v1.PaymentOutcomeStatus_PAYMENT_OUTCOME_STATUS_DECLINED, EvidenceSource: "pre_send_rejected", DeclineCode: "expired",
 	})

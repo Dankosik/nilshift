@@ -95,7 +95,8 @@ func TestPublicationDecisions(t *testing.T) {
 					return err
 				}
 				for _, binding := range bindings {
-					msg, err := binding.Encode(uuid.NewV7().String(), "1", 1, time.Now(), []byte{10, 1, 65})
+					o := event.Occurrence{Entity: "1", Revision: 1, OccurredAt: time.Now()}
+					msg, err := binding.Encode(uuid.NewV7().String(), o, []byte{10, 1, 65})
 					if err != nil {
 						return err
 					}
@@ -112,7 +113,8 @@ func TestPublicationDecisions(t *testing.T) {
 			}
 			if tc.owner == "forwarder" {
 				assert(t, writer, "SELECT to_regrole('forwarder_app') IS NULL AND has_column_privilege('app.river_job','kind','UPDATE')")
-				input, err := event.Subject("orders.drafted.v1").Encode(uuid.NewV7().String(), "order", 1, time.Now(), []byte("order"))
+				o := event.Occurrence{Entity: "order", Revision: 1, OccurredAt: time.Now()}
+				input, err := event.Subject("orders.drafted.v1").Encode(uuid.NewV7().String(), o, []byte("order"))
 				check(t, err)
 				d := inbox.Delivery{Message: input, LogicalConsumer: "forward", Stream: "ORDERS", Generation: "g1", Sequence: 1}
 				handler := inbox.Handle("forward", func(m event.Message) (event.Identity, followUp, error) {
