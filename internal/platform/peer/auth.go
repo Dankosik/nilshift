@@ -68,11 +68,15 @@ func (a ServiceAccess) freeze() (ServiceAccess, error) {
 	return grants, nil
 }
 
+func (a ServiceAccess) allows(name, method string) bool {
+	methods, known := a[name]
+	return known && (method == health.Health_Check_FullMethodName || slices.Contains(methods, method))
+}
+
 func (a ServiceAccess) interceptor() grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (any, error) {
 		name, ok := Identity(ctx)
-		methods, allowed := a[name]
-		if !ok || !allowed || (info.FullMethod != health.Health_Check_FullMethodName && !slices.Contains(methods, info.FullMethod)) {
+		if !ok || !a.allows(name, info.FullMethod) {
 			return nil, status.Error(codes.PermissionDenied, "forbidden")
 		}
 		md, _ := metadata.FromIncomingContext(ctx)

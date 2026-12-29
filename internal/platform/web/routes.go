@@ -63,63 +63,63 @@ func protectGroup(seen map[string]bool, check func(context.Context, []string) er
 	if len(group.Policies) == 0 {
 		return nil, errRoutes.WithReason("missing_policy")
 	}
-	remaining := len(group.Policies)
-	staged := make([]stagedRoute, 0, remaining)
+	staged := make([]stagedRoute, 0, len(group.Policies))
 	var err error
 	group.Register(func(pattern, operation string, scopes []string, next http.HandlerFunc) {
 		if err != nil {
 			return
 		}
-		route, routeErr := stageRoute(seen, check, group.Policies, pattern, operation, scopes, next)
-		if routeErr != nil {
-			err = fmt.Errorf("operation %q: %w", operation, routeErr)
+		var handler http.Handler
+		switch {
+		case operation == "":
+			err = errRoutes.WithReason("missing_operation")
+		case pattern == "":
+			err = errRoutes.WithReason("missing_pattern")
+		case seen[operation]:
+			err = errRoutes.WithReason("duplicate_operation")
+		case next == nil:
+			err = errRoutes.WithReason("missing_handler")
+		default:
+			handler, err = group.Policies[operation].wrap(next, scopes, check)
+		}
+		if err != nil {
+			err = fmt.Errorf("operation %q: %w", operation, err)
 			return
 		}
 		seen[operation] = true
-		remaining--
-		staged = append(staged, route)
+		staged = append(staged, stagedRoute{pattern: pattern, handler: handler})
 	}, BindingError)
 	if err != nil {
 		return nil, err
 	}
-	if remaining != 0 {
+	if len(staged) != len(group.Policies) {
 		return nil, errRoutes.WithReason("unused_policy")
 	}
 	return staged, nil
 }
 
-func stageRoute(seen map[string]bool, check func(context.Context, []string) error, policies map[string]RoutePolicy, pattern, operation string, scopes []string, next http.HandlerFunc) (stagedRoute, error) {
-	p := policies[operation]
+func (p RoutePolicy) wrap(next http.HandlerFunc, scopes []string, check func(context.Context, []string) error) (http.Handler, error) {
 	switch {
-	case operation == "":
-		return stagedRoute{}, errRoutes.WithReason("missing_operation")
-	case pattern == "":
-		return stagedRoute{}, errRoutes.WithReason("missing_pattern")
-	case seen[operation]:
-		return stagedRoute{}, errRoutes.WithReason("duplicate_operation")
-	case next == nil:
-		return stagedRoute{}, errRoutes.WithReason("missing_handler")
 	case p.Protect == nil:
-		return stagedRoute{}, errRoutes.WithReason("missing_policy")
+		return nil, errRoutes.WithReason("missing_policy")
 	case len(scopes) == 0 || slices.Contains(scopes, ""):
-		return stagedRoute{}, errRoutes.WithReason("missing_scopes")
+		return nil, errRoutes.WithReason("missing_scopes")
 	case !slices.Equal(slices.Sorted(slices.Values(scopes)), slices.Sorted(slices.Values(p.Scopes))):
-		return stagedRoute{}, errRoutes.WithReason("scope_mismatch")
+		return nil, errRoutes.WithReason("scope_mismatch")
 	}
-	h := p.Protect(next)
-	if missingHandler(h) {
-		return stagedRoute{}, errRoutes.WithReason("missing_policy")
+	protected := p.Protect(next)
+	if missingHandler(protected) {
+		return nil, errRoutes.WithReason("missing_policy")
 	}
-	if check != nil {
-		required := slices.Clone(scopes)
-		inner := h
-		h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if err := check(r.Context(), slices.Clone(required)); err != nil {
-				Error(w, err)
-				return
-			}
-			inner.ServeHTTP(w, r)
-		})
+	if check == nil {
+		return protected, nil
 	}
-	return stagedRoute{pattern: pattern, handler: h}, nil
+	required := slices.Clone(scopes)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := check(r.Context(), slices.Clone(required)); err != nil {
+			Error(w, err)
+			return
+		}
+		protected.ServeHTTP(w, r)
+	}), nil
 }

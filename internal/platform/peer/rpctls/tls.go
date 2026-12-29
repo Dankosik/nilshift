@@ -92,7 +92,8 @@ func (f TLS) ClientCredentials(serverName string) (credentials.TransportCredenti
 	if !endpoint.ValidDNSName(serverName) {
 		return nil, fmt.Errorf("RPC requires an explicit peer DNS name: %w", ErrConfig.Field("ServerName", configerr.Invalid))
 	}
-	cfg, roots, err := f.baseConfig(PeerSet{names: []string{serverName}}, x509.ExtKeyUsageClientAuth)
+	server := PeerSet{names: []string{serverName}}
+	cfg, roots, err := f.baseConfig(server, x509.ExtKeyUsageClientAuth)
 	if err != nil {
 		return nil, err
 	}

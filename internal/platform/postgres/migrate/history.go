@@ -13,16 +13,19 @@ import (
 
 const journalTable = "migrations.goose_db_version"
 
+func rollback(tx *sql.Tx, result *error) {
+	if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+		*result = errors.Join(*result, errSession)
+	}
+}
+
 func verifyHistory(ctx context.Context, db *sql.DB, store database.Store, sources []source, hasRiver bool) (err error) {
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return cmp.Or(ctx.Err(), errSession)
 	}
-	defer func() {
-		if e := tx.Rollback(); e != nil && !errors.Is(e, sql.ErrTxDone) {
-			err = errors.Join(err, errSession)
-		}
-	}()
+	defer rollback(tx, &err)
+
 	var hasChecksums, hasGoose, hasRiverTable bool
 	if err := tx.QueryRowContext(ctx, `SELECT
 		to_regclass('migrations.applied_checksums') IS NOT NULL,
@@ -33,34 +36,22 @@ func verifyHistory(ctx context.Context, db *sql.DB, store database.Store, source
 	if !hasRiver && hasRiverTable {
 		return cmp.Or(ctx.Err(), fmt.Errorf("found River history with River disabled: %w", ErrHistory))
 	}
-	var applied []*database.ListMigrationsResult
+
+	var applied []source
 	if hasGoose {
-		applied, err = store.ListMigrations(ctx, tx)
+		applied, err = appliedPrefix(ctx, tx, store, sources)
 		if err != nil {
-			return cmp.Or(ctx.Err(), withSQLState(fmt.Errorf("read Goose versions: %w", ErrHistory), err))
-		}
-		slices.Reverse(applied)
-		if len(applied) == 0 || applied[0].Version != 0 || !applied[0].IsApplied {
-			return fmt.Errorf("invalid initial Goose version: %w", ErrHistory)
-		}
-		applied = applied[1:]
-	}
-	if len(applied) > len(sources) {
-		return fmt.Errorf("more applied versions than migration files: %w", ErrHistory)
-	}
-	for i, row := range applied {
-		if !row.IsApplied || row.Version != sources[i].Version {
-			return fmt.Errorf("unexpected applied version for %s: %w", sources[i].Name, ErrHistory)
+			return err
 		}
 	}
-	if hasChecksums {
-		if err := verifyChecksums(ctx, tx, sources[:len(applied)]); err != nil {
+	switch {
+	case hasChecksums:
+		if err := verifyChecksums(ctx, tx, applied); err != nil {
 			return cmp.Or(ctx.Err(), err)
 		}
-	} else {
-		if len(applied) != 0 {
-			return fmt.Errorf("missing checksum table: %w", ErrHistory)
-		}
+	case len(applied) != 0:
+		return fmt.Errorf("missing checksum table: %w", ErrHistory)
+	default:
 		if _, err := tx.ExecContext(ctx, `CREATE TABLE migrations.applied_checksums (
 			version bigint PRIMARY KEY CHECK (version > 0),
 			filename text NOT NULL UNIQUE,
@@ -75,6 +66,27 @@ func verifyHistory(ctx context.Context, db *sql.DB, store database.Store, source
 		return cmp.Or(ctx.Err(), withSQLState(fmt.Errorf("commit history check: %w", ErrHistory), err))
 	}
 	return nil
+}
+
+func appliedPrefix(ctx context.Context, tx *sql.Tx, store database.Store, sources []source) ([]source, error) {
+	versions, err := store.ListMigrations(ctx, tx)
+	if err != nil {
+		return nil, cmp.Or(ctx.Err(), withSQLState(fmt.Errorf("read Goose versions: %w", ErrHistory), err))
+	}
+	slices.Reverse(versions)
+	if len(versions) == 0 || versions[0].Version != 0 || !versions[0].IsApplied {
+		return nil, fmt.Errorf("invalid initial Goose version: %w", ErrHistory)
+	}
+	versions = versions[1:]
+	if len(versions) > len(sources) {
+		return nil, fmt.Errorf("more applied versions than migration files: %w", ErrHistory)
+	}
+	for i, row := range versions {
+		if !row.IsApplied || row.Version != sources[i].Version {
+			return nil, fmt.Errorf("unexpected applied version for %s: %w", sources[i].Name, ErrHistory)
+		}
+	}
+	return sources[:len(versions)], nil
 }
 
 func verifyChecksums(ctx context.Context, tx *sql.Tx, applied []source) error {
@@ -126,11 +138,8 @@ func (s checksumStore) Insert(ctx context.Context, db database.DBTxConn, req dat
 	if err != nil {
 		return cmp.Or(ctx.Err(), errSession)
 	}
-	defer func() {
-		if e := tx.Rollback(); e != nil && !errors.Is(e, sql.ErrTxDone) {
-			err = errors.Join(err, errSession)
-		}
-	}()
+	defer rollback(tx, &err)
+
 	if err := s.insertVersion(ctx, tx, req, src); err != nil {
 		return err
 	}

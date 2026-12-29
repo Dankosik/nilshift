@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -12,7 +11,10 @@ import (
 	"example.com/backend/internal/platform/postgres"
 )
 
-const indexCheckName = "app_indexes"
+const (
+	indexCheckName = "app_indexes"
+	roleCheckName  = "runtime_roles"
+)
 
 func checkValidIndexes(ctx context.Context, db *sql.DB) error {
 	check := Check{Name: indexCheckName}
@@ -56,9 +58,9 @@ func (p Check) failure(cause string) error {
 	return postconditionError{source: p.Name, cause: cause}
 }
 
-func (o Options) verifyQueries() []Check {
+func (o Options) postconditions() []Check {
 	checks := []Check{{
-		Name: "runtime_roles",
+		Name: roleCheckName,
 		SQL: `WITH declared AS (
 			SELECT to_regrole(current_database() || '_' || role) AS login, false AS is_migrator
 			FROM unnest($1::text[]) AS role
@@ -88,11 +90,8 @@ func verifyPostconditions(ctx context.Context, db *sql.DB, checks []Check) (err 
 	if err != nil {
 		return cmp.Or(ctx.Err(), errSession)
 	}
-	defer func() {
-		if e := tx.Rollback(); e != nil && !errors.Is(e, sql.ErrTxDone) {
-			err = errors.Join(err, errSession)
-		}
-	}()
+	defer rollback(tx, &err)
+
 	for _, check := range checks {
 		if err := check.verify(ctx, tx); err != nil {
 			return cmp.Or(ctx.Err(), err)
@@ -123,7 +122,7 @@ func (p Check) verify(ctx context.Context, tx *sql.Tx) error {
 	if rows.Next() || rows.NextResultSet() {
 		return p.failure("unexpected additional results")
 	}
-	if err := cmp.Or(rows.Close(), rows.Err()); err != nil {
+	if err := rows.Err(); err != nil {
 		return withSQLState(p.failure("read results"), err)
 	}
 	return nil

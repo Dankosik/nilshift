@@ -61,28 +61,37 @@ func TestAuditCommitRejection(t *testing.T) {
 		WHEN (current_setting('test.sqlstate', true) <> '') EXECUTE FUNCTION app.reject_commit()`)
 	check(t, err)
 	d := delivery(t, 1)
-	for _, code := range []string{
-		pgerrcode.SerializationFailure,
-		pgerrcode.DeadlockDetected,
-		pgerrcode.StatementCompletionUnknown,
-		pgerrcode.TransactionResolutionUnknown,
+	for _, tc := range []struct {
+		name      string
+		code      string
+		uncertain bool
+		final     bool
+	}{
+		{name: "serialization_failure", code: pgerrcode.SerializationFailure},
+		{name: "deadlock", code: pgerrcode.DeadlockDetected},
+		{name: "statement_unknown", code: pgerrcode.StatementCompletionUnknown, uncertain: true},
+		{name: "transaction_unknown", code: pgerrcode.TransactionResolutionUnknown, uncertain: true},
+		{name: "final_attempt_unknown", code: pgerrcode.TransactionResolutionUnknown, uncertain: true, final: true},
 	} {
-		t.Run(code, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
+			attempt := d
+			attempt.Final = tc.final
 			calls := 0
-			err := inbox.Process(ctx, pool, d, inbox.Handle(logical, drafted.Contract.Decode, func(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, fact *v1.OrderDrafted) error {
+			err := inbox.Process(ctx, pool, attempt, inbox.Handle(logical, drafted.Contract.Decode, func(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, fact *v1.OrderDrafted) error {
 				calls++
-				if _, err := tx.Exec(ctx, "SELECT set_config('test.sqlstate', $1, true)", code); err != nil {
+				if _, err := tx.Exec(ctx, "SELECT set_config('test.sqlstate', $1, true)", tc.code); err != nil {
 					return err
 				}
 				return consumer.Record(ctx, tx, d, id, fact)
 			}))
-			unknown := code == pgerrcode.StatementCompletionUnknown || code == pgerrcode.TransactionResolutionUnknown
 			pg, ok := errors.AsType[*pgconn.PgError](err)
-			if calls != 1 || errors.Is(err, inbox.ErrUncertain) != unknown || errors.Is(err, postgres.ErrCommitAborted) == unknown ||
-				!ok || pg.Code != code {
+			if calls != 1 || errors.Is(err, inbox.ErrUncertain) != tc.uncertain || errors.Is(err, postgres.ErrCommitAborted) == tc.uncertain ||
+				!ok || pg.Code != tc.code {
 				t.Fatalf("called %d times, commit error %v", calls, err)
 			}
-			expectSQL(t, admin, `SELECT NOT EXISTS(SELECT FROM app.inbox) AND NOT EXISTS(SELECT FROM app.audit_entry)`)
+			expectSQL(t, admin, `SELECT NOT EXISTS(SELECT FROM app.inbox)
+				AND NOT EXISTS(SELECT FROM app.audit_entry)
+				AND NOT EXISTS(SELECT FROM app.inbox_quarantine)`)
 		})
 	}
 	check(t, inbox.Process(ctx, pool, d, consumer.Handler(logical)))

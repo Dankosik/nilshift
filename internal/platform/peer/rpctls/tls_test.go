@@ -41,7 +41,7 @@ func TestNormalizePeersAndMatchPeer(t *testing.T) {
 		}
 	}
 
-	allowed, err := rpctls.NewPeerSet(got)
+	peers, err := rpctls.NewPeerSet(got)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,8 +65,8 @@ func TestNormalizePeersAndMatchPeer(t *testing.T) {
 		{"unlisted", stateWithSANs(tls.VersionTLS13, []string{"other.test"}), "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if id, ok := allowed.Match(tc.state); id != tc.want || ok != tc.ok {
-				t.Fatalf("Match = (%q, %t), want (%q, %t)", id, ok, tc.want, tc.ok)
+			if id, ok := peers.Match(tc.state); id != tc.want || ok != tc.ok {
+				t.Fatalf("PeerSet.Match = (%q, %t), want (%q, %t)", id, ok, tc.want, tc.ok)
 			}
 		})
 	}

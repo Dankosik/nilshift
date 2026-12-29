@@ -223,7 +223,7 @@ func checkCallerReserve(t *testing.T, conn *grpc.ClientConn) {
 	defer cancel()
 	_, err := healthpb.NewHealthClient(conn).Check(ctx, &healthpb.HealthCheckRequest{})
 	if status.Code(err) != codes.DeadlineExceeded || !StoppedBeforeDispatch(err) {
-		t.Fatalf("only the caller reserve remains: got %v, want refusal before dispatch", err)
+		t.Fatalf("RPC with only the caller reserve left = %v, want deadline exceeded before dispatch", err)
 	}
 }
 

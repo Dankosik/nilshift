@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -17,6 +18,7 @@ import (
 	"github.com/cenkalti/backoff/v7"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/jobs/migrate"
 	"example.com/backend/internal/platform/mail/migrate"
@@ -217,7 +219,15 @@ func TestMigrationChecksumsAndPostconditions(t *testing.T) {
 	if hasDriverError || (err != nil && strings.Contains(err.Error(), privateTable)) {
 		t.Errorf("postcondition leaked a PostgreSQL error: %v", err)
 	}
-	for _, query := range []string{"SELECT true WHERE false", "SELECT true UNION ALL SELECT true", "SELECT true, true", "SELECT 'true'::text", "SELECT NULL::boolean"} {
+	for _, query := range []string{
+		"SELECT true WHERE false",
+		"SELECT true UNION ALL SELECT true",
+		"SELECT true, true",
+		"SELECT 'true'::text",
+		"SELECT NULL::boolean",
+		"SELECT true; SELECT false",
+		"SELECT 1 / i = 1 FROM (VALUES (1), (0)) AS input(i)",
+	} {
 		badCheck.Checks = []migrate.Check{{Name: "invalid", SQL: query}}
 		if n, err := migrate.Run(t.Context(), badCheck); n != 0 || !errors.Is(err, migrate.ErrPostconditions) {
 			t.Errorf("invalid predicate %q returned (%d, %v), want no changes and ErrPostconditions", query, n, err)
@@ -392,6 +402,34 @@ func TestInterruptedChecksumCommit(t *testing.T) {
 	}
 }
 
+func TestLostSessionBetweenRiverAndGoose(t *testing.T) {
+	c := pgtest.Start(t)
+	c.Prepare(t, "dispatch", "worker")
+	o := migrate.Options{
+		Owner: "dispatch", Roles: []string{"worker"}, Config: c.Config("dispatch_migrator"),
+		Base: migrate.Input{FS: fstest.MapFS{
+			"00001_river.sql": &fstest.MapFile{Data: []byte(platformSchema(t, "jobs/migrate/schema.sql"))},
+		}},
+		River: func(ctx context.Context, pool *pgxpool.Pool) error {
+			if err := jobsmigrate.Apply(ctx, pool); err != nil {
+				return err
+			}
+			pool.Reset()
+			return nil
+		},
+	}
+	const want = "migration_session stage=goose cleanup=migration_session"
+	if n, err := migrate.Run(t.Context(), o); n != 0 || err == nil || err.Error() != want {
+		t.Fatalf("lost session: applied=%d err=%v, want 0 and %q", n, err, want)
+	}
+	admin := connect(t, c.AdminDSN("dispatch"))
+	assert(t, admin, "SELECT to_regclass('app.river_migration') IS NOT NULL AND NOT EXISTS (SELECT FROM migrations.applied_checksums)")
+	o.River = jobsmigrate.Apply
+	if n, err := migrate.Run(t.Context(), o); n != 1 || err != nil {
+		t.Fatalf("resume: applied=%d err=%v", n, err)
+	}
+}
+
 func TestWorkerOnlyRiver(t *testing.T) {
 	c := pgtest.Start(t)
 	c.Prepare(t, "dispatch", "app,worker")
@@ -437,18 +475,13 @@ func TestPlatformSnapshots(t *testing.T) {
 		"00003_sessions.sql":     snapshot("identity/browser/schema.sql"),
 		"00004_sessions_app.sql": snapshot("identity/browser/grant_app.sql"),
 	}
-	checks := func(extra ...string) []migrate.Check {
-		all := []migrate.Check{{Name: "receipts", SQL: migrate.VerifyReceiptSQL}, {Name: "inbox", SQL: migrate.VerifyInboxSQL}, {Name: "sessions", SQL: migrate.VerifySessionsSQL}}
-		if len(extra) > 0 {
-			all = append(all, migrate.Check{Name: "river", SQL: extra[0]}, migrate.Check{Name: "mail", SQL: extra[1]}, migrate.Check{Name: "mail.schema", SQL: mailmigrate.VerifySchemaSQL})
-		}
-		return all
-	}
 	o := migrate.Options{
 		Owner: "service", Roles: []string{"app", "worker"}, Config: c.Config("service_migrator"),
-		Base:   migrate.Input{FS: files},
-		Checks: checks(),
+		Base: migrate.Input{FS: files},
 	}
+	o = migrate.WithReceiptVerification(o)
+	o = migrate.WithInboxVerification(o)
+	o = migrate.WithSessionVerification(o)
 	if n, err := migrate.Run(t.Context(), o); n != 4 || err != nil {
 		t.Fatalf("install without River: applied=%d err=%v", n, err)
 	}
@@ -463,6 +496,14 @@ func TestPlatformSnapshots(t *testing.T) {
 	deny(t, app, "SELECT * FROM app.inbox")
 	deny(t, app, "DELETE FROM app.request_receipt")
 
+	baseChecks := o.Checks
+	checks := func(river, mail string) []migrate.Check {
+		return slices.Concat(baseChecks, []migrate.Check{
+			{Name: "river", SQL: river},
+			{Name: "mail", SQL: mail},
+			{Name: "mail.schema", SQL: mailmigrate.VerifySchemaSQL},
+		})
+	}
 	files["00005_river.sql"] = snapshot("jobs/migrate/schema.sql")
 	files["00006_mail.sql"] = snapshot("mail/enqueue/schema.sql")
 	o.River = jobsmigrate.Apply
@@ -527,6 +568,9 @@ func TestPlatformSnapshots(t *testing.T) {
 		{"ALTER TABLE app.mail_deliveries ALTER COLUMN source_kind DROP NOT NULL", "ALTER TABLE app.mail_deliveries ALTER COLUMN source_kind SET NOT NULL"},
 		{"ALTER TABLE app.mail_deliveries ALTER COLUMN river_job_id TYPE text", "ALTER TABLE app.mail_deliveries ALTER COLUMN river_job_id TYPE bigint USING river_job_id::bigint"},
 		{"ALTER TABLE app.identity_sessions ALTER COLUMN sid DROP NOT NULL", "ALTER TABLE app.identity_sessions ALTER COLUMN sid SET NOT NULL"},
+		{"ALTER TABLE app.identity_sessions ALTER COLUMN idle_until TYPE timestamptz(0)", "ALTER TABLE app.identity_sessions ALTER COLUMN idle_until TYPE timestamptz(6)"},
+		{"ALTER TABLE app.identity_sessions ALTER COLUMN absolute_until TYPE timestamptz(3)", "ALTER TABLE app.identity_sessions ALTER COLUMN absolute_until TYPE timestamptz"},
+		{"ALTER TABLE app.identity_session_revocations ALTER COLUMN expires_at TYPE timestamptz(0)", "ALTER TABLE app.identity_session_revocations ALTER COLUMN expires_at TYPE timestamptz(6)"},
 		{"ALTER TABLE app.identity_sessions ALTER COLUMN sid DROP NOT NULL, ADD CONSTRAINT required_sid NOT NULL sid NOT VALID", "ALTER TABLE app.identity_sessions VALIDATE CONSTRAINT required_sid"},
 		{"ALTER TABLE app.identity_session_revocations ALTER COLUMN expires_at DROP NOT NULL, ADD CONSTRAINT required_expiry NOT NULL expires_at NOT VALID", "ALTER TABLE app.identity_session_revocations VALIDATE CONSTRAINT required_expiry"},
 		{"ALTER TABLE app.inbox SET UNLOGGED", "ALTER TABLE app.inbox SET LOGGED"},

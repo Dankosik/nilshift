@@ -34,72 +34,85 @@ func unencodedContentType(header http.Header) (string, bool) {
 }
 
 func readBody(w http.ResponseWriter, r *http.Request, limit int64, supported bool) ([]byte, bool) {
-	reject := func(status int) ([]byte, bool) {
-		Problem(w, status)
-		return nil, false
-	}
-	rejectInterrupted := func() ([]byte, bool) {
-		interruptedRequest(w, r.Context().Err())
-		return nil, false
-	}
 	switch {
 	case limit <= 0:
-		return reject(http.StatusInternalServerError)
+		Problem(w, http.StatusInternalServerError)
+		return nil, false
 	case !supported:
-		return reject(http.StatusUnsupportedMediaType)
+		Problem(w, http.StatusUnsupportedMediaType)
+		return nil, false
 	case r.ContentLength > limit:
-		return reject(http.StatusRequestEntityTooLarge)
-	case r.Context().Err() != nil:
-		return rejectInterrupted()
+		Problem(w, http.StatusRequestEntityTooLarge)
+		return nil, false
+	}
+	if err := r.Context().Err(); err != nil {
+		interruptedRequest(w, err)
+		return nil, false
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if err != nil {
-		_, tooLarge := errors.AsType[*http.MaxBytesError](err)
-		switch {
-		case tooLarge:
-			return reject(http.StatusRequestEntityTooLarge)
-		case errors.Is(err, os.ErrDeadlineExceeded):
-			return reject(http.StatusRequestTimeout)
-		case r.Context().Err() != nil:
-			transport, _ := r.Context().Value(transportContextKey{}).(context.Context)
-			if errors.Is(err, io.ErrUnexpectedEOF) && int64(len(body)) < r.ContentLength &&
-				r.Context().Err() == context.Canceled && transport != nil && transport.Err() == context.Canceled {
-				resetHeaders(w.Header())
-				return reject(http.StatusBadRequest)
-			}
-			return rejectInterrupted()
-		default:
-			return reject(http.StatusBadRequest)
-		}
+		bodyReadError(w, r, int64(len(body)), err)
+		return nil, false
 	}
 	if rw := observedResponse(w); rw != nil {
 		rw.unreadBody = false
 	}
-	if r.Context().Err() != nil {
-		return rejectInterrupted()
+	if err := r.Context().Err(); err != nil {
+		interruptedRequest(w, err)
+		return nil, false
 	}
 	return body, true
 }
 
+func bodyReadError(w http.ResponseWriter, r *http.Request, read int64, err error) {
+	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		Problem(w, http.StatusRequestEntityTooLarge)
+		return
+	}
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		Problem(w, http.StatusRequestTimeout)
+		return
+	}
+	if interrupted := r.Context().Err(); interrupted != nil {
+		transport, _ := r.Context().Value(transportContextKey{}).(context.Context)
+		truncated := read < r.ContentLength && errors.Is(err, io.ErrUnexpectedEOF)
+		disconnected := interrupted == context.Canceled && transport != nil && transport.Err() == context.Canceled
+		if !truncated || !disconnected {
+			interruptedRequest(w, interrupted)
+			return
+		}
+		resetHeaders(w.Header())
+	}
+	Problem(w, http.StatusBadRequest)
+}
+
 func RequirePathOnly(w http.ResponseWriter, r *http.Request) bool {
-	if r.URL.RawQuery != "" || r.URL.ForceQuery || len(r.Header.Values("Idempotency-Key")) != 0 {
+	return RequireQuery(w, r)
+}
+
+func RequireQuery(w http.ResponseWriter, r *http.Request, names ...string) bool {
+	if len(r.Header.Values("Idempotency-Key")) != 0 || !validQuery(r.URL, names) {
 		Problem(w, http.StatusBadRequest)
 		return false
 	}
 	return NoBody(w, r)
 }
 
-func RequireQuery(w http.ResponseWriter, r *http.Request, names ...string) bool {
-	values, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || len(values) == 0 && (r.URL.RawQuery != "" || r.URL.ForceQuery) || len(r.Header.Values("Idempotency-Key")) != 0 {
-		Problem(w, http.StatusBadRequest)
+func validQuery(u *url.URL, names []string) bool {
+	if u.RawQuery == "" {
+		return !u.ForceQuery
+	}
+	if len(names) == 0 {
+		return false
+	}
+	values, err := url.ParseQuery(u.RawQuery)
+	if err != nil || len(values) == 0 {
 		return false
 	}
 	for name, entries := range values {
 		if !slices.Contains(names, name) || len(entries) != 1 || entries[0] == "" {
-			Problem(w, http.StatusBadRequest)
 			return false
 		}
 	}
-	return NoBody(w, r)
+	return true
 }
