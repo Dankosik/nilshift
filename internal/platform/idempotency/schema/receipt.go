@@ -10,7 +10,7 @@ const ReceiptShapeSQL = `(
                 AND contype = 'n' AND conenforced AND convalidated
         ) AND CASE WHEN attname = 'accepted_at'
             THEN pg_get_expr(adbin, adrelid) IS NOT DISTINCT FROM 'clock_timestamp()'
-            ELSE NOT atthasdef END)
+            ELSE NOT atthasdef AND attidentity <> 'a' END)
     FROM pg_catalog.pg_attribute
     LEFT JOIN pg_catalog.pg_attrdef ON adrelid = attrelid AND adnum = attnum
     WHERE attrelid = 'app.request_receipt'::regclass AND attnum > 0 AND NOT attisdropped
