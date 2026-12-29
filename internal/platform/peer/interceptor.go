@@ -12,7 +12,6 @@ import (
 	"google.golang.org/grpc/tap"
 
 	"example.com/backend/internal/platform/peer/internal/rpcstatus"
-	"example.com/backend/internal/platform/peer/rpctls"
 )
 
 type tapCancelKey struct{}
@@ -69,7 +68,7 @@ func rejectUnsupported(_ any, stream grpc.ServerStream) error {
 	return status.Error(codes.Unimplemented, "unsupported RPC")
 }
 
-func unaryServer(slots chan struct{}, isDraining func() bool, allowedPeers *rpctls.PeerSet) grpc.UnaryServerInterceptor {
+func unaryServer(slots chan struct{}, isDraining func() bool) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (reply any, err error) {
 		start := time.Now()
 		var busy bool
@@ -83,12 +82,13 @@ func unaryServer(slots chan struct{}, isDraining func() bool, allowedPeers *rpct
 			if recover() != nil {
 				reply, err = nil, status.Error(codes.Internal, "internal error")
 			}
+			code := status.Code(err)
 			if recorded, ok := ctx.Value(handlerStatusKey{}).(*codes.Code); ok {
-				*recorded = status.Code(err)
+				*recorded = code
 			}
 			slog.LogAttrs(ctx, slog.LevelInfo, "rpc",
 				slog.String("method", info.FullMethod),
-				slog.String("handler_code", status.Code(err).String()),
+				slog.String("handler_code", code.String()),
 				slog.Duration("duration", time.Since(start)),
 			)
 		}()
@@ -108,16 +108,12 @@ func unaryServer(slots chan struct{}, isDraining func() bool, allowedPeers *rpct
 			}
 			return nil, status.FromContextError(cause).Err()
 		}
-		ctx, err = authenticatePeer(ctx, allowedPeers)
-		if err != nil {
-			return nil, err
-		}
 		reply, err = handle(ctx, req)
 		if err != nil {
 			return nil, rpcstatus.Public(err)
 		}
-		if ctx.Err() != nil {
-			return nil, status.FromContextError(ctx.Err()).Err()
+		if cause := ctx.Err(); cause != nil {
+			return nil, status.FromContextError(cause).Err()
 		}
 		return reply, nil
 	}

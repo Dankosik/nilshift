@@ -30,6 +30,7 @@ const (
 )
 
 type serverOptions struct {
+	creds                credentials.TransportCredentials
 	onDrain              func(shutdownDeadline time.Time)
 	ready                []func(context.Context) bool
 	unary                []grpc.UnaryServerInterceptor
@@ -99,20 +100,18 @@ func WithTracerProvider(tp trace.TracerProvider) ServerOption {
 }
 
 type Server struct {
-	cfg          service.Server
-	register     func(*grpc.Server)
-	options      serverOptions
-	allowedPeers *rpctls.PeerSet
-	creds        credentials.TransportCredentials
-	started      atomic.Bool
-	slots        chan struct{}
+	cfg      service.Server
+	register func(*grpc.Server)
+	options  serverOptions
+	started  atomic.Bool
+	slots    chan struct{}
 }
 
 func NewServer(c service.LocalConfig, register func(*grpc.Server), opts ...ServerOption) (*Server, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
-	return newServer(c.Server(), nil, nil, register, opts)
+	return newServer(c.Server(), register, serverOptions{}, opts)
 }
 
 type TLS = rpctls.TLS
@@ -129,7 +128,10 @@ func NewTLSServer(c service.Server, files TLS, allowedPeers []string, register f
 	if err != nil {
 		return nil, err
 	}
-	return newServer(c, peers, creds, register, opts)
+	return newServer(c, register, serverOptions{
+		creds: creds,
+		unary: []grpc.UnaryServerInterceptor{authenticatePeer(peers)},
+	}, opts)
 }
 
 func NewServiceServer(c service.Server, files TLS, access ServiceAccess, register func(*grpc.Server), opts ...ServerOption) (*Server, error) {
@@ -137,39 +139,38 @@ func NewServiceServer(c service.Server, files TLS, access ServiceAccess, registe
 	if err != nil {
 		return nil, err
 	}
-	s, err := NewTLSServer(c, files, slices.Collect(maps.Keys(grants)), register, opts...)
-	if err != nil {
-		return nil, err
-	}
-	s.options.unary = slices.Insert(s.options.unary, 0, grants.interceptor())
-	for _, methods := range grants {
-		s.options.requiredUnaryMethods = append(s.options.requiredUnaryMethods, methods...)
-	}
-	return s, nil
+	names := slices.Collect(maps.Keys(grants))
+	opts = append([]ServerOption{grants.configure}, opts...)
+	return NewTLSServer(c, files, names, register, opts...)
 }
 
-func newServer(c service.Server, allowedPeers *rpctls.PeerSet, creds credentials.TransportCredentials, register func(*grpc.Server), serverOpts []ServerOption) (*Server, error) {
+func (a ServiceAccess) configure(o *serverOptions) error {
+	o.unary = append(o.unary, a.authorize)
+	for _, methods := range a {
+		o.requiredUnaryMethods = append(o.requiredUnaryMethods, methods...)
+	}
+	return nil
+}
+
+func newServer(c service.Server, register func(*grpc.Server), base serverOptions, opts []ServerOption) (*Server, error) {
 	if register == nil {
 		return nil, fmt.Errorf("RPC service requires a registration function: %w", configerr.ErrAssembly)
 	}
-	var parsed serverOptions
-	for _, opt := range serverOpts {
+	for _, opt := range opts {
 		if opt == nil {
 			return nil, fmt.Errorf("RPC server option must not be nil: %w", configerr.ErrAssembly)
 		}
-		if err := opt(&parsed); err != nil {
+		if err := opt(&base); err != nil {
 			return nil, err
 		}
 	}
 	oteltrace.Configure()
 
 	return &Server{
-		cfg:          c,
-		register:     register,
-		options:      parsed,
-		allowedPeers: allowedPeers,
-		creds:        creds,
-		slots:        make(chan struct{}, c.MaxConcurrent),
+		cfg:      c,
+		register: register,
+		options:  base,
+		slots:    make(chan struct{}, c.MaxConcurrent),
 	}, nil
 }
 
@@ -211,12 +212,12 @@ func (s *Server) newGRPCServer(ctx context.Context) (*grpc.Server, error) {
 		grpc.MaxConcurrentStreams(uint32(min(cap(s.slots), math.MaxInt32)) + refusalStreamHeadroom),
 		grpc.StatsHandler(tapStatsHandler{handler, unaryMethods}),
 		grpc.UnknownServiceHandler(rejectUnsupported),
-		grpc.UnaryInterceptor(unaryServer(s.slots, draining, s.allowedPeers)),
+		grpc.UnaryInterceptor(unaryServer(s.slots, draining)),
 		grpc.ChainUnaryInterceptor(s.options.unary...),
 		grpc.ChainStreamInterceptor(disableStream),
 	}
-	if s.creds != nil {
-		opts = append(opts, grpc.Creds(s.creds))
+	if s.options.creds != nil {
+		opts = append(opts, grpc.Creds(s.options.creds))
 	}
 	g := grpc.NewServer(opts...)
 	healthpb.RegisterHealthServer(g, &readinessHealthServer{ready: s.options.ready, draining: draining})

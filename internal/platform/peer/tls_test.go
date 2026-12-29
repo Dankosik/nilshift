@@ -145,7 +145,7 @@ func TestServiceOnlyInterceptor(t *testing.T) {
 			t.Fatalf("accepted invalid methods %v", methods)
 		}
 	}
-	interceptor := ServiceAccess{"worker.test": {allowedMethod}}.interceptor()
+	interceptor := ServiceAccess{"worker.test": {allowedMethod}}.authorize
 	info := &grpc.UnaryServerInfo{FullMethod: allowedMethod}
 	called := false
 	next := func(context.Context, any) (any, error) {
