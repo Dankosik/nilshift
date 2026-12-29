@@ -3,6 +3,8 @@ package main
 import (
 	"net/http"
 
+	"github.com/redis/go-redis/v9/logging"
+
 	"example.com/backend/internal/platform/managedhttp"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/redis"
@@ -16,6 +18,7 @@ type config struct {
 }
 
 func main() {
+	logging.Disable()
 	managedhttp.MainLocal("notes", "tests/integration/notes/cmd/display/display.yaml", mount)
 }
 
