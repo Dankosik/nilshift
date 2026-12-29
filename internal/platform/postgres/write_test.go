@@ -132,12 +132,17 @@ func TestWriteObserverPhasesAndErrorMapping(t *testing.T) {
 		t.Fatalf("begin failure err = %v, want mapped unavailable", err)
 	}
 
-	if _, err := write(t.Context(), t.Context(), connWith(stubTx{
-		rollback: func(context.Context) error { return context.DeadlineExceeded },
+	op, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if _, err := write(op, op, connWith(stubTx{
+		rollback: func(context.Context) error {
+			cancel()
+			return context.DeadlineExceeded
+		},
 	}, nil), defaultWriteOptions, obs, func(context.Context, pgx.Tx) (int, bool, error) {
 		return 0, false, pgconn.ErrConnClosed
 	}); !errors.Is(err, sentinel) {
-		t.Fatalf("write failure err = %v, want mapped unavailable", err)
+		t.Fatalf("write failure after cancellation during rollback = %v, want mapped unavailable", err)
 	}
 
 	if v, err := write(t.Context(), t.Context(), connWith(stubTx{
