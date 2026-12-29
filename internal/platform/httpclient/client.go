@@ -32,6 +32,11 @@ func validBaseURL(u *url.URL) bool {
 	return validURL(u) && endpoint.ValidURLHost(u) && u.RawQuery == "" && !u.ForceQuery
 }
 
+func validURL(u *url.URL) bool {
+	return u != nil && u.Scheme == "https" && u.User == nil && u.Opaque == "" &&
+		!u.OmitHost && u.Fragment == "" && u.RawFragment == ""
+}
+
 type Limits struct {
 	Timeout          time.Duration
 	MaxResponseBytes int64
@@ -50,20 +55,20 @@ func New(baseURL url.URL, roots *x509.CertPool, limits Limits) (*http.Client, er
 		ResponseHeaderTimeout: limits.Timeout,
 		IdleConnTimeout:       time.Minute,
 	}
-	return Restrict(baseURL, base, limits.Timeout, limits.MaxResponseBytes)
+	return Restrict(baseURL, base, limits)
 }
 
-func Restrict(baseURL url.URL, base http.RoundTripper, timeout time.Duration, maxResponseBytes int64) (*http.Client, error) {
+func Restrict(baseURL url.URL, base http.RoundTripper, limits Limits) (*http.Client, error) {
 	if !validBaseURL(&baseURL) {
 		return nil, errBaseURL
 	}
-	if base == nil || timeout <= 0 || maxResponseBytes <= 0 {
+	if base == nil || limits.Timeout <= 0 || limits.MaxResponseBytes <= 0 {
 		return nil, errors.New("missing transport or invalid HTTP limits")
 	}
 	target := net.JoinHostPort(baseURL.Hostname(), cmp.Or(baseURL.Port(), "443"))
 	return &http.Client{
-		Transport:     &transport{base: base, target: target, maxBytes: maxResponseBytes},
-		Timeout:       timeout,
+		Transport:     &transport{base: base, target: target, maxBytes: limits.MaxResponseBytes},
+		Timeout:       limits.Timeout,
 		CheckRedirect: NoRedirect,
 	}, nil
 }
@@ -73,11 +78,6 @@ func NoRedirect(next *http.Request, _ []*http.Request) error {
 		_ = next.Body.Close()
 	}
 	return http.ErrUseLastResponse
-}
-
-func validURL(u *url.URL) bool {
-	return u != nil && u.Scheme == "https" && u.User == nil && u.Opaque == "" &&
-		!u.OmitHost && u.Fragment == "" && u.RawFragment == ""
 }
 
 type transport struct {
@@ -98,8 +98,9 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, errors.New("HTTP destination not allowed")
 	}
 	if req.GetBody != nil {
-		req = req.Clone(req.Context())
-		req.GetBody = nil
+		out := *req
+		out.GetBody = nil
+		req = &out
 	}
 	resp, err := t.base.RoundTrip(req)
 	if err != nil {

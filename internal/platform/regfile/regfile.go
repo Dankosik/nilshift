@@ -17,19 +17,20 @@ func Read(path string, maxBytes int64) ([]byte, error) {
 	if path == "" || maxBytes <= 0 {
 		return nil, ErrRead
 	}
-	info, err := os.Stat(path)
+	pathInfo, err := os.Stat(path)
 	if err != nil {
 		return nil, ErrRead
 	}
-	if !info.Mode().IsRegular() {
+	if !pathInfo.Mode().IsRegular() {
 		return nil, ErrNotRegular
 	}
+
 	f, err := os.Open(path) //nolint:gosec // G304: operator-configured regular file path
 	if err != nil {
 		return nil, ErrRead
 	}
 	defer func() { _ = f.Close() }()
-	info, err = f.Stat()
+	info, err := f.Stat()
 	if err != nil {
 		return nil, ErrRead
 	}
@@ -43,14 +44,16 @@ func Read(path string, maxBytes int64) ([]byte, error) {
 	if size < 0 || size == math.MaxInt64 {
 		return nil, ErrRead
 	}
+
 	data, err := io.ReadAll(io.LimitReader(f, size+1))
 	if err != nil {
 		return nil, ErrRead
 	}
-	if int64(len(data)) > maxBytes {
+	readSize := int64(len(data))
+	if readSize > maxBytes {
 		return nil, ErrTooLarge
 	}
-	if int64(len(data)) != size {
+	if readSize != size {
 		return nil, ErrRead
 	}
 	return data, nil
