@@ -670,6 +670,26 @@ func (b *redirectBody) Close() error {
 	return nil
 }
 
+func TestTrustClientRejectsPlainHTTP(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		calls.Add(1)
+	}))
+	defer server.Close()
+	client := bearertest.NewIssuer(t).Trust(t).Client(time.Second)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL, http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.Do(req)
+	if resp != nil {
+		resp.Body.Close()
+	}
+	if err == nil || calls.Load() != 0 {
+		t.Fatal("trust client sent a request over HTTP")
+	}
+}
+
 func TestClientClosesDeclinedRedirectBody(t *testing.T) {
 	iss := bearertest.NewIssuer(t)
 	iss.SetTokenHandler(func(w http.ResponseWriter, r *http.Request) {
@@ -722,6 +742,32 @@ func TestClientPreservesRequestCancellation(t *testing.T) {
 	iss.PublishKeys(iss.Key.Public)
 	if err := trust.Ready(t.Context()); err != nil {
 		t.Fatalf("request cancellation affected trust: %v", err)
+	}
+}
+
+func TestTokenResponseUsesCallerBudget(t *testing.T) {
+	issuer := bearertest.NewIssuer(t)
+	trust := issuer.Trust(t, func(c *identity.Config) { c.Timeout = 200 * time.Millisecond })
+	issuer.SetTokenHandler(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(400 * time.Millisecond):
+			w.WriteHeader(http.StatusNoContent)
+		}
+	})
+	ctx, stop := context.WithTimeout(t.Context(), 2*time.Second)
+	defer stop()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, issuer.TokenURL, http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := trust.Client(0).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatal(resp.StatusCode)
 	}
 }
 

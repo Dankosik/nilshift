@@ -60,18 +60,33 @@ func New(baseURL url.URL, roots *x509.CertPool, limits Limits) (*http.Client, er
 }
 
 func Restrict(baseURL url.URL, base http.RoundTripper, limits Limits) (*http.Client, error) {
-	if !validBaseURL(&baseURL) {
-		return nil, errBaseURL
-	}
-	if base == nil || limits.Timeout <= 0 || limits.MaxResponseBytes <= 0 {
+	if limits.Timeout <= 0 || limits.MaxResponseBytes <= 0 {
 		return nil, errors.New("missing transport or invalid HTTP limits")
 	}
-	target := net.JoinHostPort(baseURL.Hostname(), cmp.Or(baseURL.Port(), "443"))
+	pinned, err := pinOrigin(baseURL, base, limits.MaxResponseBytes)
+	if err != nil {
+		return nil, err
+	}
 	return &http.Client{
-		Transport:     &transport{base: base, target: target, maxBytes: limits.MaxResponseBytes},
+		Transport:     pinned,
 		Timeout:       limits.Timeout,
 		CheckRedirect: NoRedirect,
 	}, nil
+}
+
+func StreamingTransport(baseURL url.URL, base http.RoundTripper) (http.RoundTripper, error) {
+	return pinOrigin(baseURL, base, 0)
+}
+
+func pinOrigin(baseURL url.URL, base http.RoundTripper, maxBytes int64) (http.RoundTripper, error) {
+	if !validBaseURL(&baseURL) {
+		return nil, errBaseURL
+	}
+	if base == nil {
+		return nil, errors.New("missing HTTP transport")
+	}
+	target := net.JoinHostPort(baseURL.Hostname(), cmp.Or(baseURL.Port(), "443"))
+	return &transport{base: base, target: target, maxBytes: maxBytes}, nil
 }
 
 func NoRedirect(next *http.Request, _ []*http.Request) error {
@@ -91,28 +106,36 @@ type transport struct {
 	maxBytes int64
 }
 
-func (t *transport) allows(req *http.Request) bool {
-	return validURL(req.URL) &&
-		t.matchesHost(req.URL.Host) &&
-		(req.Host == "" || t.matchesHost(req.Host))
-}
-
 func (t *transport) matchesHost(host string) bool {
 	return host == t.target || host+":443" == t.target
 }
 
 func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if !t.allows(req) {
+	if req.URL == nil || !t.matchesHost(req.URL.Host) || (req.Host != "" && !t.matchesHost(req.Host)) {
 		closeBody(req.Body)
 		return nil, errors.New("HTTP destination not allowed")
 	}
+	resp, err := RoundTripHTTPS(t.base, req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.Body != nil && t.maxBytes > 0 {
+		resp.Body = http.MaxBytesReader(nil, resp.Body, t.maxBytes)
+	}
+	return resp, nil
+}
 
+func RoundTripHTTPS(base http.RoundTripper, req *http.Request) (*http.Response, error) {
+	if !validURL(req.URL) || !endpoint.ValidURLHost(req.URL) {
+		closeBody(req.Body)
+		return nil, errBaseURL
+	}
 	if req.GetBody != nil {
 		out := *req
 		out.GetBody = nil
 		req = &out
 	}
-	resp, err := t.base.RoundTrip(req)
+	resp, err := base.RoundTrip(req)
 	if err != nil {
 		return nil, err
 	}
@@ -120,9 +143,6 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if resp.StatusCode == http.StatusSwitchingProtocols {
 		closeBody(resp.Body)
 		return nil, errors.New("unexpected HTTP protocol switch")
-	}
-	if resp.Body != nil {
-		resp.Body = http.MaxBytesReader(nil, resp.Body, t.maxBytes)
 	}
 	return resp, nil
 }
