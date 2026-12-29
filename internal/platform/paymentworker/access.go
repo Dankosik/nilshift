@@ -30,7 +30,7 @@ func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	return jobs.CheckAccessFor(ctx, pool, "payments_worker", `SELECT (SELECT bool_and(has_column_privilege('app.payments', col, 'SELECT'))
 			FROM unnest(ARRAY['payment_id','tenant_id','reservation_id','order_id','amount_minor','currency',
 				'payment_token','status','dispatch_count','inquiry_count','uncertain_since','pay_by','poll_until',
-				'decline_code','outcome_event_id',
+				'decline_code','outcome_event_id','finalized_at',
 				'provider_name','provider_charge_id','last_error_code','river_job_id','created_at']) AS col)
 		AND has_table_privilege('app.payment_disputes', 'SELECT')
 		AND has_table_privilege('app.payment_disputes', 'INSERT')

@@ -39,6 +39,8 @@ const (
 
 const createWindowSQL = "interval '24 hours'"
 
+var errExpired = errors.New("payment dispatch expired")
+
 type creationTerms struct {
 	amountMinor int64
 	currency    string
@@ -69,13 +71,20 @@ func (e executor) work(ctx context.Context, job *river.Job[payenqueue.StripeArgs
 	}
 	current := initial
 	if initial.action == create {
-		if err := e.createAndBindIntent(ctx, initial.paymentID, initial.terms); err != nil {
-			if errors.Is(err, ErrBindingConflict) {
-				return e.persist(ctx, job, providerObservation{
-					attempt: payworker.DirectAttempt,
-					result:  payworker.ChargeResult{Status: payworker.StatusConflict, ProviderName: "stripe"},
-				})
-			}
+		err = e.createAndBindIntent(ctx, initial.paymentID, initial.terms)
+		switch {
+		case errors.Is(err, stripeclient.ErrAmountRejected):
+			persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), payworker.PersistTimeout)
+			defer cancel()
+			return postgres.Transact(persist, e.pool, func(tx pgx.Tx) error {
+				return payworker.RejectBeforeDispatchTx(persist, tx, initial.paymentID, job.ID, "amount_rejected", e.record)
+			})
+		case errors.Is(err, ErrBindingConflict):
+			return e.persist(ctx, job, providerObservation{
+				attempt: payworker.DirectAttempt,
+				result:  payworker.ChargeResult{Status: payworker.StatusConflict, ProviderName: "stripe"},
+			})
+		case err != nil:
 			return err
 		}
 		current, err = e.claim(ctx, job, &initial.terms)
@@ -94,6 +103,9 @@ func (e executor) work(ctx context.Context, job *river.Job[payenqueue.StripeArgs
 		attempt = payworker.InquiryAttempt
 	default:
 		return nil
+	}
+	if errors.Is(err, context.Canceled) {
+		return err
 	}
 	if err != nil {
 		return payworker.ErrUnconfirmed
@@ -132,7 +144,14 @@ func (e executor) claim(ctx context.Context, job *river.Job[payenqueue.StripeArg
 		if review || status.IsFinal() {
 			return nil
 		}
-		return d.authorizeTx(ctx, tx, job.ID, status, token, originalTerms)
+		err = d.authorizeTx(ctx, tx, job.ID, status, token, originalTerms)
+		if !errors.Is(err, errExpired) {
+			return err
+		}
+		if status == paymentstate.StatusPending && d.intentID == "" {
+			return payworker.RejectBeforeDispatchTx(ctx, tx, d.paymentID, job.ID, "expired_before_dispatch", e.record)
+		}
+		return stopTx(ctx, tx, d.paymentID, "expired")
 	})
 	return d, err
 }
@@ -162,7 +181,7 @@ func (d *dispatch) authorizeTx(ctx context.Context, tx pgx.Tx, jobID int64, stat
 		}
 	}
 	if expired || windowEnded {
-		return stopTx(ctx, tx, d.paymentID, "expired")
+		return errExpired
 	}
 	if token != payenqueue.StripeTestToken || (originalTerms != nil &&
 		(originalTerms.amountMinor != d.terms.amountMinor || originalTerms.currency != d.terms.currency || !originalTerms.payBy.Equal(d.terms.payBy))) {
@@ -186,22 +205,28 @@ func (d *dispatch) authorizeCreateTx(ctx context.Context, tx pgx.Tx, jobID int64
 		return err
 	}
 	if tag.RowsAffected() != 1 {
-		return stopTx(ctx, tx, d.paymentID, "expired")
+		return errExpired
 	}
 	d.action = create
 	return nil
 }
 
 func (d *dispatch) authorizeConfirmTx(ctx context.Context, tx pgx.Tx, jobID int64) error {
-	tag, err := tx.Exec(ctx, `UPDATE app.stripe_dispatch SET confirm_authorized_at=clock_timestamp()
-            WHERE payment_id=$1 AND confirm_authorized_at IS NULL AND stop_reason IS NULL
-            AND EXISTS (SELECT FROM app.payments WHERE payment_id=$1 AND pay_by>clock_timestamp()
-            AND status='uncertain' AND dispatch_count=0)`, d.paymentID)
+	var authorized bool
+	err := tx.QueryRow(ctx, `UPDATE app.stripe_dispatch d
+            SET confirm_authorized_at=CASE WHEN p.pay_by > claim.at THEN claim.at END
+            FROM app.payments p, (SELECT clock_timestamp() AS at) claim
+            WHERE d.payment_id=$1 AND d.confirm_authorized_at IS NULL AND d.stop_reason IS NULL
+            AND p.payment_id=d.payment_id AND p.status='uncertain' AND p.dispatch_count=0
+            RETURNING d.confirm_authorized_at IS NOT NULL`, d.paymentID).Scan(&authorized)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return river.JobCancel(payworker.ErrRejected)
+	}
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() != 1 {
-		return river.JobCancel(payworker.ErrRejected)
+	if !authorized {
+		return errExpired
 	}
 	d.action = confirm
 	_, err = tx.Exec(ctx, `UPDATE app.payments SET dispatch_count=dispatch_count+1, river_job_id=$2 WHERE payment_id=$1`, d.paymentID, jobID)
@@ -221,6 +246,9 @@ func stopTx(ctx context.Context, tx pgx.Tx, id, reason string) error {
 
 func (e executor) createAndBindIntent(ctx context.Context, paymentID string, terms creationTerms) error {
 	intent, err := e.client.Create(ctx, paymentID, terms.amountMinor, terms.currency)
+	if errors.Is(err, stripeclient.ErrAmountRejected) || errors.Is(err, context.Canceled) {
+		return err
+	}
 	if err != nil {
 		return payworker.ErrUnconfirmed
 	}

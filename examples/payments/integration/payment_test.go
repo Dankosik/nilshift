@@ -392,14 +392,14 @@ func TestPaymentsInquiryBeforeRetryAndIdempotency(t *testing.T) {
 			if tc.name != "omitted" {
 				request["pay_by_seconds"] = tc.value
 			}
-			before := time.Now().Truncate(time.Microsecond)
+			var before time.Time
+			check(t, admin.QueryRow(t.Context(), "SELECT clock_timestamp()").Scan(&before))
 			status, _, _ := postPayment(t, baseURL, uuid.NewV7().String(), request)
-			after := time.Now()
 			if status != http.StatusAccepted {
 				t.Fatalf("%s dispatch deadline returned %d", tc.name, status)
 			}
-			var deadline time.Time
-			check(t, admin.QueryRow(t.Context(), "SELECT pay_by FROM app.payments WHERE reservation_id=$1", reservation).Scan(&deadline))
+			var deadline, after time.Time
+			check(t, admin.QueryRow(t.Context(), "SELECT pay_by, clock_timestamp() FROM app.payments WHERE reservation_id=$1", reservation).Scan(&deadline, &after))
 			if deadline.Before(before.Add(tc.want)) || deadline.After(after.Add(tc.want)) {
 				t.Fatalf("%s dispatch deadline %v outside [%v, %v]", tc.name, deadline, before.Add(tc.want), after.Add(tc.want))
 			}

@@ -104,6 +104,14 @@ func TestScopedTestKeys(t *testing.T) {
 			t.Fatalf("create: %v", err)
 		}
 		if writer {
+			stopping, cancel := context.WithCancel(ctx)
+			cancel()
+			if _, err := client.Create(stopping, id, 1200, "USD"); !errors.Is(err, context.Canceled) {
+				t.Errorf("interrupted create: %v", err)
+			}
+			if _, err := client.Confirm(stopping, id, "pi_order"); !errors.Is(err, context.Canceled) {
+				t.Errorf("interrupted confirm: %v", err)
+			}
 			intent, err := client.Create(ctx, otherID, 1201, "USD")
 			if err != nil || intent == nil || intent.ID != "pi_order" {
 				t.Fatalf("create failed to return provider response: %v", err)

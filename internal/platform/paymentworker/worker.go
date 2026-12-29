@@ -97,6 +97,9 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[payenqueue.Args]) erro
 	s := w.settlement()
 	if row.status == paymentstate.StatusUncertain || row.status == paymentstate.StatusProcessing {
 		res, exists, err := inquire(ctx, s.callTimeout, Inquiry{PaymentID: row.id, AmountMinor: row.amountMinor, Currency: row.currency}, s.status)
+		if interrupted(ctx, err) {
+			return context.Canceled
+		}
 		if err != nil || !exists {
 			res = ChargeResult{Status: StatusInsufficient}
 		}
@@ -125,10 +128,17 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[payenqueue.Args]) erro
 		PaymentToken:  row.token,
 	})
 	cancel()
+	if interrupted(ctx, chargeErr) {
+		return context.Canceled
+	}
 	if chargeErr != nil {
 		res = ChargeResult{Status: StatusInsufficient}
 	}
 	return s.persist(ctx, row.id, res, providerWrite(DirectAttempt), &job.ID)
+}
+
+func interrupted(ctx context.Context, err error) bool {
+	return ctx.Err() == context.Canceled && (errors.Is(err, context.Canceled) || errors.Is(err, context.Cause(ctx)))
 }
 
 func (w *Worker) loadRow(ctx context.Context, id string) (paymentRow, error) {

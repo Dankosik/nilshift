@@ -36,6 +36,15 @@ func ApplyInquiryTx(ctx context.Context, tx pgx.Tx, paymentID string, result Cha
 	return applyTx(ctx, tx, paymentID, result, providerWrite(InquiryAttempt), record)
 }
 
+func RejectBeforeDispatchTx(ctx context.Context, tx pgx.Tx, paymentID string, jobID int64, code string, record *SettlementRecorder) error {
+	if jobID <= 0 || !strict.CleanBounded(code, MaxDeclineCodeBytes) {
+		return ErrRejected
+	}
+	_, err := applyTx(ctx, tx, paymentID, ChargeResult{Status: StatusDeclined, DeclineCode: code},
+		settlementWrite{evidenceSource: EvidencePreSendRejected, jobID: &jobID}, record)
+	return err
+}
+
 func ApplyProviderResultForJobTx(ctx context.Context, tx pgx.Tx, paymentID string, result ChargeResult, record *SettlementRecorder, jobID int64, attempt ProviderAttempt) (Decision, error) {
 	if jobID <= 0 || (attempt != DirectAttempt && attempt != InquiryAttempt) {
 		return Decision{}, ErrRejected
@@ -114,12 +123,18 @@ func applyTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, write 
 
 func (p lockedPayment) decide(res ChargeResult, write settlementWrite) DecisionKind {
 	if write.evidenceSource == EvidencePreSendRejected {
-		if !p.beforeFirstDispatch() || p.underReview || p.eventID != "" {
+		if p.dispatchCount != 0 || p.underReview || p.eventID != "" ||
+			(p.status != paymentstate.StatusPending && p.status != paymentstate.StatusUncertain) {
 			return DecisionStale
 		}
 		return DecisionReady
 	}
 	switch res.Status {
+	case StatusInsufficient:
+		if p.eventID != "" {
+			return DecisionStale
+		}
+		return DecisionInsufficient
 	case StatusProcessing, StatusSucceeded:
 		if res.DeclineCode != "" || !ValidProviderProof(res.ProviderName, res.ProviderChargeID) {
 			return DecisionInsufficient
@@ -200,16 +215,15 @@ func finalizeTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, wri
 	o := Outcome{
 		EventID: uuid.NewV7().String(), PaymentID: id, Status: res.Status, ProviderName: res.ProviderName,
 		ProviderChargeID: res.ProviderChargeID, DeclineCode: res.DeclineCode, EvidenceSource: write.evidenceSource,
-		DecidedAt: time.Now().UTC().Truncate(time.Microsecond),
 	}
 	err := tx.QueryRow(ctx, `UPDATE app.payments
 		SET status = @status, payment_token = NULL, provider_name = @provider_name,
 			inquiry_count = inquiry_count + @inquiry_increment,
 			provider_charge_id = @provider_charge_id, decline_code = @decline_code,
 			evidence_source = @evidence_source, outcome_event_id = @outcome_event_id,
-			last_error_code = NULL, river_job_id = COALESCE(@river_job_id, river_job_id), finalized_at = @finalized_at
+			last_error_code = NULL, river_job_id = COALESCE(@river_job_id, river_job_id), finalized_at = clock_timestamp()
 		WHERE payment_id = @payment_id
-		RETURNING tenant_id::text, reservation_id::text, order_id::text`, pgx.StrictNamedArgs{
+		RETURNING tenant_id::text, reservation_id::text, order_id::text, finalized_at`, pgx.StrictNamedArgs{
 		"status":             string(o.Status),
 		"inquiry_increment":  write.inquiryIncrement,
 		"provider_name":      nullableText(o.ProviderName),
@@ -218,9 +232,8 @@ func finalizeTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, wri
 		"evidence_source":    o.EvidenceSource,
 		"outcome_event_id":   o.EventID,
 		"river_job_id":       write.jobID,
-		"finalized_at":       o.DecidedAt,
 		"payment_id":         o.PaymentID,
-	}).Scan(&o.TenantID, &o.ReservationID, &o.OrderID)
+	}).Scan(&o.TenantID, &o.ReservationID, &o.OrderID, &o.DecidedAt)
 	if err != nil {
 		return "", err
 	}

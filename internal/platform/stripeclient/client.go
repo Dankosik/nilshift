@@ -1,6 +1,7 @@
 package stripeclient
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -21,8 +22,9 @@ import (
 )
 
 var (
-	ErrAccount     = errors.New("unexpected Stripe account")
-	ErrUnavailable = errors.New("unable to query Stripe")
+	ErrAmountRejected = errors.New("payment amount rejected by Stripe")
+	ErrAccount        = errors.New("unexpected Stripe account")
+	ErrUnavailable    = errors.New("unable to query Stripe")
 )
 
 type Key struct {
@@ -134,10 +136,7 @@ func (c *Client) Retrieve(ctx context.Context, intentID string) (*stripe.Payment
 	}
 	intent, err := c.sdk.V1PaymentIntents.Retrieve(ctx, intentID, nil)
 	if err != nil || intent.LastResponse.StatusCode != http.StatusOK {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, ErrUnavailable
+		return nil, cmp.Or(ctx.Err(), ErrUnavailable)
 	}
 	return intent, nil
 }
@@ -162,7 +161,11 @@ func (c *Client) Create(ctx context.Context, paymentID string, amount int64, cur
 	params.SetIdempotencyKey("create:" + paymentID)
 	intent, err := c.sdk.V1PaymentIntents.Create(ctx, params)
 	if err != nil {
-		return nil, ErrUnavailable
+		if failure, ok := errors.AsType[*stripe.Error](err); ok && failure.HTTPStatusCode == http.StatusBadRequest &&
+			(failure.Code == stripe.ErrorCodeAmountTooLarge || failure.Code == stripe.ErrorCodeAmountTooSmall) {
+			return nil, ErrAmountRejected
+		}
+		return nil, cmp.Or(ctx.Err(), ErrUnavailable)
 	}
 	return intent, nil
 }
@@ -180,7 +183,7 @@ func (c *Client) Confirm(ctx context.Context, paymentID, intentID string) (*stri
 	params.SetIdempotencyKey("confirm:" + paymentID)
 	intent, err := c.sdk.V1PaymentIntents.Confirm(ctx, intentID, params)
 	if err != nil {
-		return nil, ErrUnavailable
+		return nil, cmp.Or(ctx.Err(), ErrUnavailable)
 	}
 	return intent, nil
 }

@@ -2,6 +2,8 @@
 
 Use a fixed test card and automatic capture for one unique reservation. Supply authenticated owner, immutable price, currency and deadline. Define release and dispute authority. Partial capture, customer actions, refunds and live credentials require separate agreements and rules.
 
+Use `tok_stripe_visa` as the payment token for the local Stripe command. Check [card amount limits](https://docs.stripe.com/currencies#minimum-and-maximum-charge-amounts) for the account and currency before accepting a reservation. The producer rejects amounts beyond the card ceiling. A provider refusal still consumes the original reservation payment.
+
 ## Assemble the roles
 
 Isolate database and credentials from ordinary payments. Fix account, history and settlement mode (local or events) at setup. Run the migrator separately, record approved account and verify grants before workers start.
@@ -28,6 +30,8 @@ Match settlement mode everywhere. Event mode needs an outcome encoder. Deploy re
 ## Respond to interruption
 
 Use distinct stable identities for creation and confirmation. Retry lost creation replies only for the same unconfirmed creation within original deadline and deduplication window. Once confirmation is authorized, only read intent even after pre-send crashes. Hold reservations for review on missing results or required customer action.
+
+Expiry before the first creation attempt and an explicit amount rejection during creation can settle as pre-send declines while dispatch remains unauthorized. Expiry with an existing intent or an uncertain earlier creation goes to review. A timeout alone never proves rejection.
 
 Share one settlement plan across direct replies, inquiries, notice workers and operator-assisted resolution. Conflicting charges hold reservations before settlement. After settlement preserve fact and publication for investigation. Duplicates leave committed effects intact. Retain receipt, binding, job and decision history through replay and restore. Investigate inconclusive inquiries under review against the original intent before requesting another.
 

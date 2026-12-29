@@ -27,6 +27,12 @@ AND NOT has_table_privilege(current_database() || '_worker', 'app.payment_facts'
 AND NOT has_any_column_privilege(current_database() || '_app', 'app.payment_facts', 'SELECT,INSERT,UPDATE')
 AND NOT has_table_privilege(current_database() || '_app', 'app.payment_facts', 'DELETE,TRUNCATE')
 AND has_table_privilege(current_database() || '_worker', 'app.payment_disputes', 'SELECT')
+AND EXISTS (
+    SELECT FROM pg_catalog.pg_attribute AS a
+    JOIN pg_catalog.pg_attrdef AS d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+    WHERE a.attrelid = 'app.payment_disputes'::regclass AND a.attname = 'opened_at'
+      AND pg_get_expr(d.adbin, d.adrelid) = 'clock_timestamp()'
+)
 AND has_table_privilege(current_database() || '_worker', 'app.payment_disputes', 'INSERT')
 AND NOT has_any_column_privilege(current_database() || '_worker', 'app.payment_disputes', 'UPDATE')
 AND NOT has_table_privilege(current_database() || '_worker', 'app.payment_disputes', 'DELETE,TRUNCATE')
