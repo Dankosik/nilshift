@@ -467,7 +467,6 @@ func TestBearerTrustFailuresAndRecovery(t *testing.T) {
 
 func TestBearerReadinessDuringSlowRefresh(t *testing.T) {
 	reader := oteltest.RecordMetrics(t)
-	logs := oteltest.CaptureLogs(t)
 	issuer := newBearerIssuer(t)
 	trust := issuer.Trust(t, func(c *identity.Config) {
 		c.Timeout = time.Second
@@ -492,10 +491,24 @@ func TestBearerReadinessDuringSlowRefresh(t *testing.T) {
 	})
 	issuer.Clock.Add(61)
 	api.request(t, 503, "GET", "/readyz", "", nil)
+	pipe, writer := io.Pipe()
+	defer pipe.Close()
+	defer writer.Close()
+	oteltest.SetLogOutput(t, writer)
 	unblock()
-	if err := trust.Ready(t.Context()); err != nil {
-		t.Fatal(err)
+	probe, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	stop := context.AfterFunc(probe, func() { _ = pipe.Close() })
+	defer stop()
+	if err := trust.Ready(probe); err != nil {
+		t.Fatalf("cached trust waited for the diagnostic sink: %v", err)
 	}
+	line, err := bufio.NewReader(pipe).ReadString('\n')
+	if err != nil || !strings.Contains(line, `"msg":"identity trust refresh","outcome":"source_unavailable"`) ||
+		strings.Contains(line, issuer.URL) || strings.Contains(line, "private-jwks-error") {
+		t.Fatalf("unexpected refresh telemetry: %s (%v)", line, err)
+	}
+	logs := oteltest.CaptureLogs(t)
 	api.request(t, 200, "GET", "/readyz", "", nil)
 	auth := issuer.signBearer(t, issuer.claims("a"))
 	api.post(t, 200, auth)
@@ -503,9 +516,8 @@ func TestBearerReadinessDuringSlowRefresh(t *testing.T) {
 	if got := issuer.JWKSRequests.Load(); got != 2 {
 		t.Fatalf("JWKS requests = %d, want warmup and one failed refresh", got)
 	}
-	if got := logs.String(); strings.Count(got, `"msg":"identity trust refresh","outcome":"source_unavailable"`) != 1 ||
-		strings.Contains(got, issuer.URL) || strings.Contains(got, "private-jwks-error") {
-		t.Fatalf("unexpected refresh telemetry: %s", got)
+	if strings.Contains(logs.String(), "identity trust refresh") {
+		t.Fatal("cached requests repeated the refresh warning")
 	}
 	if got, ok := oteltest.CollectMetrics(t, reader)["auth_source_errors_total"]; ok {
 		t.Fatalf("successful cached access recorded a request source error: %+v", got)
