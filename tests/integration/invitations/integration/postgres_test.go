@@ -27,7 +27,7 @@ import (
 	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/telemetry/correlation"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -822,8 +822,8 @@ func (s *invitationsDBSuite) testRollbackPanicReleasesSlot(t *testing.T) {
 	}{
 		{"write", func(ctx context.Context, pool *pgxpool.Pool) {
 			db := postgres.Operation{Pool: pool, AcquireTimeout: time.Second}
-			_, _ = db.Write(ctx, nil, func(context.Context, pgx.Tx) (int, bool, error) {
-				return 0, false, nil
+			_, _ = db.Write(ctx, nil, func(context.Context, pgx.Tx) (int, postgres.Decision, error) {
+				return 0, postgres.ReturnExisting, nil
 			})
 		}},
 		{"transact", func(ctx context.Context, pool *pgxpool.Pool) {
@@ -1147,7 +1147,7 @@ func (s *invitationsDBSuite) testAcquireDiagnosticPanicReleasesSlot(t *testing.T
 	func() {
 		prev := slog.Default()
 		defer slog.SetDefault(prev)
-		slog.SetDefault(service.NewLogger(panickingLogWriter{}))
+		slog.SetDefault(correlation.NewLogger(panickingLogWriter{}))
 		defer func() { caught = recover() }()
 		conn, err := observer.Acquire(ctx, time.Second, 0)
 		check(t, err)

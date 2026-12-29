@@ -83,7 +83,11 @@ func Prepare(c Config, scope *proc.Scope) (bearerapi.BuildAPI, error) {
 			acceptUploads: *c.AcceptUploads, lifetime: time.Duration(c.UploadLifetimeSeconds) * time.Second,
 			maxBytes: c.MaxBytes, newUploadBytes: c.NewUploadBytes,
 		}
-		s.upload = fileflow.Upload(files, s.uploadTarget, s.finishUpload, fileProblem)
+		upload, err := fileflow.Upload(files, s.uploadTarget, s.finishUpload, fileProblem)
+		if err != nil {
+			return bearerapi.API{}, err
+		}
+		s.upload = upload
 		routes := web.Routes{Register: api.Register(s), Policies: map[string]web.RoutePolicy{
 			api.OperationCreateUpload: s.writes.Route(), api.OperationGetUpload: s.reads.Route(),
 			api.OperationConfirmUpload:      s.writes.Route(),
