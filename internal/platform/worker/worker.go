@@ -252,8 +252,11 @@ func runProcess(ctx context.Context, opts Options, borrowed *pgxpool.Pool, prepa
 			service.LogRuntime(ctx, "worker")
 		}
 	})
-	if starting && borrowed == nil && ctx.Err() == nil && startup.Err() == context.DeadlineExceeded {
-		return errors.Join(ErrStartupTimeout, err)
+	if starting {
+		if borrowed == nil && ctx.Err() == nil && startup.Err() == context.DeadlineExceeded {
+			return errors.Join(ErrStartupTimeout, err)
+		}
+		return proc.CheckStartup(startup, err)
 	}
 	return err
 }

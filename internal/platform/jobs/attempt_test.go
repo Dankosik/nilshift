@@ -179,11 +179,11 @@ func TestAttemptMiddlewareOutcomesAndRedaction(t *testing.T) {
 		row := *job
 		row.Attempt = row.MaxAttempts
 		err := mw.Work(t.Context(), &row, func(context.Context) error { return postgres.ErrCommitUnknown })
-		if err == nil || err.Error() != "job_commit_unknown" || !strings.Contains(logs.String(), `"exhausted":false`) {
+		if err == nil || err.Error() != "job_commit_unknown" || !strings.Contains(logs.String(), `"exhausted":true`) {
 			t.Fatalf("unknown commit on last attempt: %v, %s", err, logs.String())
 		}
 		attrs := attribute.NewSet(spans.Ended()[0].Attributes()...)
-		if got, _ := attrs.Value("job.exhausted"); got != attribute.BoolValue(false) {
+		if got, _ := attrs.Value("job.exhausted"); got != attribute.BoolValue(true) {
 			t.Fatalf("exhausted = %v", got)
 		}
 	})

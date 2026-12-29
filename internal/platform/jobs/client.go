@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
+	"math"
 	"slices"
 	"time"
 
@@ -142,7 +143,10 @@ func (r *Registry) Validate() error {
 
 func validatePeriodicInsert(args river.JobArgs, opts *river.InsertOpts) error {
 	validated := errors.New("stop before insert")
-	stop := river.HookInsertBeginFunc(func(context.Context, *rivertype.JobInsertParams) error {
+	stop := river.HookInsertBeginFunc(func(_ context.Context, job *rivertype.JobInsertParams) error {
+		if job.MaxAttempts < 1 || job.MaxAttempts > math.MaxInt16 {
+			return registryError("invalid_periodic_options")
+		}
 		return validated
 	})
 	client, err := river.NewClient(riverpgxv5.New(nil), &river.Config{
@@ -188,7 +192,7 @@ func (r *Registry) newProcess(pool *pgxpool.Pool) (*riverProcess, error) {
 	}
 	client, err := river.NewClient(riverpgxv5.New(pool), &river.Config{
 		Schema:                      "app",
-		Logger:                      slog.New(slog.DiscardHandler),
+		Logger:                      slog.New(riverErrors{}),
 		MaxAttempts:                 enqueue.MaxAttempts,
 		JobTimeout:                  DefaultJobTimeout,
 		RescueStuckJobsAfter:        time.Minute,
@@ -200,7 +204,7 @@ func (r *Registry) newProcess(pool *pgxpool.Pool) (*riverProcess, error) {
 		FetchOnlyKnownKinds:         true,
 		Workers:                     workers,
 		Queues:                      maps.Clone(r.queues),
-		Plugins:                     []rivertype.Plugin{enqueue.TracePlugin(), river.JobInsertMiddlewareFunc(reportInsertFailure), attemptMiddleware()},
+		Plugins:                     []rivertype.Plugin{enqueue.TracePlugin(), attemptMiddleware()},
 	})
 	if err != nil {
 		return nil, registryError("invalid_river_config")
@@ -211,11 +215,17 @@ func (r *Registry) newProcess(pool *pgxpool.Pool) (*riverProcess, error) {
 	return &riverProcess{client: client, pool: pool, totalDrain: totalDrain}, nil
 }
 
-func reportInsertFailure(ctx context.Context, batch []*rivertype.JobInsertParams, insert func(context.Context) ([]*rivertype.JobInsertResult, error)) ([]*rivertype.JobInsertResult, error) {
-	results, err := insert(ctx)
-	if err != nil {
-		_, outcome, cause := postgres.TechnicalOutcome(ctx, err)
-		slog.ErrorContext(ctx, "river insert failed", "jobs", len(batch), "outcome", outcome, "cause", cause)
+type riverErrors struct{}
+
+func (riverErrors) Enabled(_ context.Context, level slog.Level) bool { return level >= slog.LevelError }
+func (h riverErrors) WithAttrs([]slog.Attr) slog.Handler             { return h }
+func (h riverErrors) WithGroup(string) slog.Handler                  { return h }
+
+func (riverErrors) Handle(ctx context.Context, record slog.Record) error {
+	operation := "unknown"
+	if source := record.Source(); source != nil {
+		operation = source.Function
 	}
-	return results, err
+	slog.ErrorContext(ctx, "river internal error", "operation", operation)
+	return nil
 }

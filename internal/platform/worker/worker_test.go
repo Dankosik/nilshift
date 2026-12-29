@@ -403,6 +403,24 @@ func TestManagedStartupAndCleanup(t *testing.T) {
 	}
 }
 
+func TestManagedLaunchCancelledBeforeStartup(t *testing.T) {
+	isolateTelemetry(t)
+	opts := offlineWorker(postgrestest.WriteFixture(t, "valid-test-password\n"))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	err := worker.RunManaged(ctx, opts, func(context.Context, *proc.Scope) (worker.Assemble, error) {
+		return func(context.Context, *pgxpool.Pool, *proc.Scope) (worker.Launch, error) {
+			return func(context.Context, func()) error {
+				cancel()
+				return nil
+			}, nil
+		}, nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled startup returned %v", err)
+	}
+}
+
 func TestManagedCleanupFailurePreservesLaunchPhase(t *testing.T) {
 	isolateTelemetry(t)
 	fix := postgrestest.WriteFixture(t, "valid-test-password\n")

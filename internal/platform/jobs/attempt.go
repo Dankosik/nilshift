@@ -79,8 +79,7 @@ func attemptMiddleware() rivertype.Plugin {
 				result = classifyFailure(spanCtx, err)
 			}
 			err = result.err
-			exhausted := job.MaxAttempts > 0 && job.Attempt >= job.MaxAttempts &&
-				(result.outcome == outcomeFailed || result.outcome == outcomePanic) && !errors.Is(err, errCommitUnknown)
+			exhausted := job.MaxAttempts > 0 && job.Attempt >= job.MaxAttempts && (result.outcome == outcomeFailed || result.outcome == outcomePanic)
 			if result.outcome == outcomePanic {
 				slog.LogAttrs(spanCtx, slog.LevelError, "river job panic",
 					slog.Int64("job_id", job.ID),
@@ -98,6 +97,11 @@ func attemptMiddleware() rivertype.Plugin {
 			)
 			if result.failed {
 				span.SetStatus(otelcodes.Error, result.reason)
+				if result.outcome == outcomeCancelled && isControlSignal(context.Cause(ctx), rivertype.ErrJobCancelledRemotely) {
+					if setErr := river.MetadataSet(ctx, "cancelled_failure", map[string]any{"attempt": job.Attempt, "reason": result.reason}); setErr != nil {
+						slog.ErrorContext(ctx, "river cancellation metadata unavailable", "job_id", job.ID)
+					}
+				}
 			}
 			span.End()
 			jobtelemetry.RecordAttempt(spanCtx, job, jobtelemetry.Attempt{
@@ -147,11 +151,13 @@ func safeReason(err error) error {
 	return nil
 }
 
+type joinedError interface {
+	error
+	Unwrap() []error
+}
+
 func isControlSignal(err, target error) bool {
-	if joined, ok := errors.AsType[interface {
-		error
-		Unwrap() []error
-	}](err); ok {
+	if joined, ok := errors.AsType[joinedError](err); ok {
 		causes := joined.Unwrap()
 		return len(causes) == 1 && isControlSignal(causes[0], target)
 	}
@@ -195,10 +201,7 @@ func interrupted(ctx context.Context, err error) bool {
 	if ctx.Err() != context.Canceled {
 		return false
 	}
-	if joined, multi := errors.AsType[interface {
-		error
-		Unwrap() []error
-	}](err); multi {
+	if joined, multi := errors.AsType[joinedError](err); multi {
 		causes := joined.Unwrap()
 		for _, cause := range causes {
 			if !interrupted(ctx, cause) {
