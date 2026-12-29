@@ -109,7 +109,7 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[mailenqueue.Args]) err
 		}
 		sendErr = mail.ErrRetryable
 	}
-	return w.handleSendError(ctx, job, ready.deliveryRow, sendErr)
+	return w.handleSendError(ctx, job, ready, sendErr)
 }
 
 func (*Worker) NextRetry(job *river.Job[mailenqueue.Args]) time.Time {
@@ -291,39 +291,73 @@ func recordSentTx(ctx context.Context, tx pgx.Tx, deliveryID string, jobID int64
 	return err
 }
 
-func (w *Worker) handleSendError(ctx context.Context, job *river.Job[mailenqueue.Args], row deliveryRow, sendErr error) error {
-	deliveryID, jobID := row.delivery.ID, job.ID
+func (w *Worker) handleSendError(ctx context.Context, job *river.Job[mailenqueue.Args], row *readyDelivery, sendErr error) error {
 	if ctx.Err() == context.Canceled && errors.Is(sendErr, context.Canceled) {
 		return context.Canceled
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), persistTimeout)
 	defer cancel()
-	if errors.Is(sendErr, mail.ErrPermanent) {
-		if err := postgres.Transact(ctx, w.Pool, func(tx pgx.Tx) error { return failTx(ctx, tx, deliveryID, jobID, mail.ErrPermanent) }); err != nil {
-			return err
-		}
-		return river.JobCancel(mail.ErrPermanent)
+	deadline := row.dbSendBy
+	if limit := row.prepared.sourceSendDeadline; !limit.IsZero() && limit.Before(row.localSendBy) {
+		deadline = deadline.Add(limit.Sub(row.localSendBy))
 	}
-	if errors.Is(sendErr, mail.ErrInProgress) {
-		return w.deferSubmission(ctx, job, inProgressDelay, nil)
-	}
-	if limit, ok := errors.AsType[*mail.RateLimitError](sendErr); ok && limit != nil {
+	code := safeReason(sendErr, mail.ErrRetryable)
+	var delay time.Duration
+	var reset *mail.RateLimitError
+	switch limit, _ := errors.AsType[*mail.RateLimitError](sendErr); {
+	case errors.Is(sendErr, mail.ErrPermanent):
+		code = mail.ErrPermanent
+	case errors.Is(sendErr, mail.ErrInProgress):
+		delay = inProgressDelay
+	case limit != nil:
 		now := time.Now()
-		remaining := max(0, row.dbSendBy.Sub(now))
+		remaining := max(0, deadline.Sub(now))
 		switch {
 		case !limit.QuotaResetAt.IsZero():
-			job.Args.RetryAt = resetWake(now, row.dbSendBy, limit)
-			return w.deferSubmission(ctx, job, 0, limit)
+			job.Args.RetryAt = resetWake(now, deadline, limit)
+			reset = limit
 		case limit.RetryAfter > 0:
 			job.Args.RetryAt = now.Add(min(limit.RetryAfter, remaining))
 			if limit.Kind == mail.RequestRate {
-				return w.deferSubmission(ctx, job, limit.RetryAfter, nil)
+				delay = limit.RetryAfter
 			}
 		}
 	}
-	code := safeReason(sendErr, mail.ErrRetryable)
-	if err := postgres.Transact(ctx, w.Pool, func(tx pgx.Tx) error { return recordAttemptTx(ctx, tx, deliveryID, jobID, code) }); err != nil {
+	lastError := code.Error()
+	if delay > 0 {
+		lastError = ""
+	}
+	var status string
+	var attempts int64
+	var sendBy, now time.Time
+	err := postgres.Transact(ctx, w.Pool, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `UPDATE app.mail_deliveries SET
+			attempt_count=attempt_count+1, river_job_id=$2,
+			last_error_code=CASE WHEN status='pending' THEN NULLIF($3,'') ELSE last_error_code END,
+			status=CASE WHEN status='pending' AND $4 THEN 'failed' ELSE status END,
+			finalized_at=CASE WHEN status='pending' AND $4 THEN now() ELSE finalized_at END
+			WHERE delivery_id=$1
+			RETURNING status, attempt_count, send_by, clock_timestamp()`,
+			row.delivery.ID, job.ID, lastError, code == mail.ErrPermanent).Scan(&status, &attempts, &sendBy, &now)
+	})
+	if err != nil {
 		return err
+	}
+	if status == "failed" {
+		return river.JobCancel(mail.ErrPermanent)
+	}
+	if status != "pending" {
+		return nil
+	}
+	if sendBy.Before(deadline) {
+		deadline = sendBy
+	}
+	if reset != nil {
+		return river.JobSnooze(max(0, time.Until(resetWake(now, deadline, reset))))
+	}
+	if delay > 0 {
+		delay = max(delay, time.Second<<min(attempts-1, 4))
+		return river.JobSnooze(max(0, min(delay, deadline.Sub(now))))
 	}
 	return code
 }
@@ -335,33 +369,6 @@ func resetWake(now, deadline time.Time, limit *mail.RateLimitError) time.Time {
 	}
 	window := min(30*time.Second, deadline.Sub(wake)/2)
 	return wake.Add(window - rand.N(window/2+1)) //nolint:gosec // G404: non-security retry jitter
-}
-
-func (w *Worker) deferSubmission(ctx context.Context, job *river.Job[mailenqueue.Args], delay time.Duration, reset *mail.RateLimitError) error {
-	var code *string
-	if reset != nil {
-		code = new(reset.JobReason())
-	}
-	var attempts int64
-	var created, deadline, now time.Time
-	err := postgres.Transact(ctx, w.Pool, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `UPDATE app.mail_deliveries
-			SET attempt_count = attempt_count + 1, last_error_code = $3, river_job_id = $2
-			WHERE delivery_id = $1 AND status = 'pending'
-			RETURNING attempt_count, created_at, send_by, clock_timestamp()`, job.Args.DeliveryID, job.ID, code).Scan(&attempts, &created, &deadline, &now)
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	deadline = w.sendBy(created, deadline)
-	if reset != nil {
-		return river.JobSnooze(max(0, time.Until(resetWake(now, deadline, reset))))
-	}
-	delay = max(delay, time.Second<<min(attempts-1, 4))
-	return river.JobSnooze(max(0, min(delay, deadline.Sub(now))))
 }
 
 type rowQuerier interface {

@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/mail/resend"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/webhook/resendhook"
@@ -58,7 +59,7 @@ func (t Tracker) assess(ctx context.Context, tx pgx.Tx, event resendhook.Notice)
 	n := event.Delivery
 	if t.Recipients == nil || event.SourceID == "" || event.SourceID != t.Recipients.SourceID() ||
 		(event.Type != resendhook.Sent && event.Type != resendhook.Delivered) ||
-		n.OccurredAt.IsZero() || !resendhook.ValidEmailID(n.EmailID) || len(n.Recipient) == 0 ||
+		n.OccurredAt.IsZero() || !mail.ValidResendEmailID(n.EmailID) || len(n.Recipient) == 0 ||
 		(n.DeliveryID != "" && !strict.ValidUUID(n.DeliveryID)) {
 		return Decision{Outcome: Blocked, Reason: ReasonInvalidSourceOrProjection}, nil
 	}
@@ -164,7 +165,7 @@ func (t Tracker) record(ctx context.Context, tx pgx.Tx, a acceptance) (bool, err
 		finalized_at=CASE WHEN status='pending' THEN now() ELSE finalized_at END,
 		attempt_count=attempt_count + CASE WHEN $4::bigint IS NULL THEN 0 ELSE 1 END,
 		river_job_id=coalesce($4,river_job_id)
-		WHERE delivery_id=$1 AND (status='pending' OR provider_message_id IS NULL)`,
+		WHERE delivery_id=$1 AND (provider_message_id IS NULL OR provider_message_id=$2)`,
 		a.deliveryID, a.emailID, resend.ProviderName, a.jobID)
 	if err != nil {
 		return false, err
