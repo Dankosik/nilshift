@@ -30,8 +30,9 @@ func TestClassification(t *testing.T) {
 		t.Fatal("sent event lost the authorized recipient or identifiers")
 	}
 	ignored, err := verify(e, `{"type":"email.opened","data":"unrelated"}`)
-	if err != nil || ignored.Type != "email.opened" || ignored.SourceID != source || ignored.EventID != "msg_123" || ignored.Delivery.Recipient != nil {
-		t.Fatal("foreign event lost identity")
+	if !errors.Is(err, resendhook.ErrUnsubscribed) || ignored.Type != "email.opened" ||
+		ignored.SourceID != source || ignored.EventID != "msg_123" || ignored.Delivery.Recipient != nil {
+		t.Fatal("unexpected subscription decision")
 	}
 	for _, invalid := range []string{"{}", delivered + "{}", `{"type":"email.delivered","type":"email.sent"}`, `{"type":"email.sent","data":{"key":1,"key":2}}`} {
 		n, err := verify(e, invalid)

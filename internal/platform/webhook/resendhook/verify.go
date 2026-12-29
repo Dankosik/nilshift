@@ -24,6 +24,7 @@ func SupportsEventType(eventType string) bool {
 
 var (
 	ErrEnvelope     = errors.New("invalid Resend event envelope")
+	ErrUnsubscribed = errors.New("unsubscribed Resend event type")
 	ErrIncompatible = errors.New("unsupported Resend delivery format")
 )
 
@@ -77,7 +78,7 @@ func (e *Endpoint) Verify(headers http.Header, body []byte) (Notice, error) {
 	}
 	n := Notice{SourceID: id.SourceID, EventID: id.EventID, Type: envelope.Type}
 	if !SupportsEventType(n.Type) {
-		return n, nil
+		return n, ErrUnsubscribed
 	}
 	n.Delivery, err = e.recipients.delivery(body)
 	return n, err

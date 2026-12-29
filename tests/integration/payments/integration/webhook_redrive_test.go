@@ -65,8 +65,8 @@ func TestStripeRedrive(t *testing.T) {
 			}
 			got, err := ingest.Redrive(ctx, op, f.source.ID(), command)
 			check(t, err)
-			if got != "retried" {
-				t.Fatalf("unexpected recovery %s", got)
+			if got.Decision != "retried" {
+				t.Fatalf("unexpected recovery %v", got)
 			}
 			if tc.event == "evt_missing_fact" {
 				exec("UPDATE app.payment_facts SET provider_charge_id='ch_mismatch'")
@@ -75,8 +75,8 @@ func TestStripeRedrive(t *testing.T) {
 			f.serve(t, payworker.LocalSettlement(), inquiryTransport(t, func(w http.ResponseWriter, _ *http.Request) {
 				stripeReply(w, "succeeded", tc.charge)
 			}))
-			pgtest.AwaitSQL(t, f.db, 15*time.Second, 25*time.Millisecond, `SELECT j.state='completed'
-				FROM app.webhook_events e JOIN app.river_job j ON j.id=e.river_job_id WHERE e.id=$1`, command.ReceiptID)
+			pgtest.AwaitSQL(t, f.db, 15*time.Second, 25*time.Millisecond, `SELECT j.state='completed' AND j.id=$2
+				FROM app.webhook_events e JOIN app.river_job j ON j.id=e.river_job_id WHERE e.id=$1`, command.ReceiptID, got.RiverJobID)
 			var result string
 			check(t, f.db.QueryRow(ctx, "SELECT coalesce(outcome,blocked_reason) FROM app.webhook_events WHERE id=$1", command.ReceiptID).Scan(&result))
 			if result != tc.want {

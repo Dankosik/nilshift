@@ -33,20 +33,25 @@ type Review struct {
 	Action                                         Action
 }
 
-func Redrive(ctx context.Context, pool *pgxpool.Pool, sourceID string, review Review) (string, error) {
+type ReviewResult struct {
+	Decision   string
+	RiverJobID int64
+}
+
+func Redrive(ctx context.Context, pool *pgxpool.Pool, sourceID string, review Review) (ReviewResult, error) {
 	if pool == nil || sourceID == "" || !review.valid() {
-		return "", ErrReview
+		return ReviewResult{}, ErrReview
 	}
-	var decision string
+	var result ReviewResult
 	err := postgres.Transact(ctx, pool, func(tx pgx.Tx) error {
 		var err error
-		decision, err = review.redriveTx(ctx, tx, sourceID)
+		result, err = review.redriveTx(ctx, tx, sourceID)
 		return err
 	})
 	if err != nil {
-		return "", err
+		return ReviewResult{}, err
 	}
-	return decision, nil
+	return result, nil
 }
 
 func (r Review) valid() bool {
@@ -76,7 +81,7 @@ func (r Review) permitted(state string) bool {
 	}
 }
 
-func (r Review) redriveTx(ctx context.Context, tx pgx.Tx, sourceID string) (string, error) {
+func (r Review) redriveTx(ctx context.Context, tx pgx.Tx, sourceID string) (ReviewResult, error) {
 	var state string
 	var jobID int64
 	err := tx.QueryRow(ctx, `SELECT e.state,coalesce(e.river_job_id,0)
@@ -84,27 +89,28 @@ func (r Review) redriveTx(ctx context.Context, tx pgx.Tx, sourceID string) (stri
         WHERE e.id=$1 AND e.source_id=$2 AND o.login=session_user AND current_user=session_user
         FOR UPDATE OF e`, r.ReceiptID, sourceID).Scan(&state, &jobID)
 	if errors.Is(err, pgx.ErrNoRows) || postgres.IsInsufficientPrivilege(err) {
-		return "", ErrReview
+		return ReviewResult{}, ErrReview
 	}
 	if err != nil {
-		return "", err
+		return ReviewResult{}, err
 	}
-	decision, err := r.replay(ctx, tx)
-	if err != nil || decision != "" {
-		return decision, err
+	result, err := r.replay(ctx, tx)
+	if err != nil || result.Decision != "" {
+		return result, err
 	}
 	if !r.permitted(state) {
-		return "", ErrReview
+		return ReviewResult{}, ErrReview
 	}
-	decision, jobID, err = r.transition(ctx, tx, state, jobID)
+	decision, jobID, err := r.transition(ctx, tx, state, jobID)
 	if err != nil {
-		return "", err
+		return ReviewResult{}, err
 	}
 	err = tx.QueryRow(ctx, `INSERT INTO app.webhook_actions
         (operation_id,receipt_id,conflict_id,evidence_id,action,decision,river_job_id)
-        VALUES($1,$2,nullif($3,'')::uuid,$4,$5,$6,nullif($7::bigint,0)) RETURNING decision`, r.OperationID,
-		r.ReceiptID, r.ConflictID, r.EvidenceID, r.Action, decision, jobID).Scan(&decision)
-	return decision, err
+        VALUES($1,$2,nullif($3,'')::uuid,$4,$5,$6,nullif($7::bigint,0))
+        RETURNING decision,coalesce(river_job_id,0)`, r.OperationID,
+		r.ReceiptID, r.ConflictID, r.EvidenceID, r.Action, decision, jobID).Scan(&result.Decision, &result.RiverJobID)
+	return result, err
 }
 
 func (r Review) transition(ctx context.Context, tx pgx.Tx, state string, jobID int64) (string, int64, error) {
@@ -145,22 +151,23 @@ func (r Review) transition(ctx context.Context, tx pgx.Tx, state string, jobID i
 	return decision, jobID, nil
 }
 
-func (r Review) replay(ctx context.Context, db pgx.Tx) (string, error) {
-	var decision string
+func (r Review) replay(ctx context.Context, db pgx.Tx) (ReviewResult, error) {
+	var result ReviewResult
 	var same bool
-	err := db.QueryRow(ctx, `SELECT decision, receipt_id=$2 AND evidence_id=$3 AND action=$4
+	err := db.QueryRow(ctx, `SELECT decision,coalesce(river_job_id,0),receipt_id=$2 AND evidence_id=$3 AND action=$4
         AND conflict_id IS NOT DISTINCT FROM nullif($5,'')::uuid AND actor=session_user
-        FROM app.webhook_actions WHERE operation_id=$1`, r.OperationID, r.ReceiptID, r.EvidenceID, r.Action, r.ConflictID).Scan(&decision, &same)
+        FROM app.webhook_actions WHERE operation_id=$1`, r.OperationID, r.ReceiptID, r.EvidenceID, r.Action, r.ConflictID).
+		Scan(&result.Decision, &result.RiverJobID, &same)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
+		return ReviewResult{}, nil
 	}
 	if err != nil {
-		return "", err
+		return ReviewResult{}, err
 	}
 	if !same {
-		return "", ErrReview
+		return ReviewResult{}, ErrReview
 	}
-	return decision, nil
+	return result, nil
 }
 
 func (r Review) checkPriorJob(ctx context.Context, tx pgx.Tx, id int64) (replacementAttempts int, err error) {

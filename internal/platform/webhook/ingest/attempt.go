@@ -3,6 +3,7 @@ package ingest
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -75,16 +76,21 @@ func attemptArgs(job *river.Job[Args]) pgx.StrictNamedArgs {
 	}
 }
 
-func LoadForAttempt(ctx context.Context, pool *pgxpool.Pool, job *river.Job[Args]) (Receipt, error) {
+type Attempt struct {
+	Receipt Receipt
+	run     func(func(pgx.Tx) (Decision, error)) error
+}
+
+func LoadForAttempt(ctx context.Context, pool *pgxpool.Pool, job *river.Job[Args]) (Attempt, error) {
 	if job == nil || job.JobRow == nil || job.AttemptedAt == nil {
-		return Receipt{}, ErrAttempt
+		return Attempt{}, ErrAttempt
 	}
 	marker := [2]int64{int64(job.Attempt), job.AttemptedAt.UnixMicro()}
 	if err := river.MetadataSet(ctx, "webhook_attempt", marker); err != nil {
-		return Receipt{}, err
+		return Attempt{}, err
 	}
 	if pool == nil || job.State != rivertype.JobStateRunning || job.Kind != Kind {
-		return Receipt{}, ErrAttempt
+		return Attempt{}, ErrAttempt
 	}
 	var r Receipt
 	err := pool.QueryRow(ctx, `SELECT id,source_id,provider_event_id,event_type,occurred_at,projection_version,projection
@@ -93,18 +99,31 @@ func LoadForAttempt(ctx context.Context, pool *pgxpool.Pool, job *river.Job[Args
             AND EXISTS (SELECT FROM app.river_job WHERE `+runningAttempt+`)`, attemptArgs(job)).
 		Scan(&r.ID, &r.SourceID, &r.EventID, &r.Type, &r.OccurredAt, &r.Version, &r.Projection)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Receipt{}, river.JobCancel(ErrAttempt)
+		return Attempt{}, river.JobCancel(ErrAttempt)
 	}
 	if err != nil {
-		return Receipt{}, err
+		return Attempt{}, err
 	}
-	return r, nil
+	var started atomic.Bool
+	return Attempt{
+		Receipt: r,
+		run: func(apply func(pgx.Tx) (Decision, error)) error {
+			if started.Swap(true) {
+				return ErrAttempt
+			}
+			return runAttempt(ctx, pool, job, apply)
+		},
+	}, nil
+}
+
+func (a Attempt) Run(apply func(pgx.Tx) (Decision, error)) error {
+	if a.run == nil || apply == nil {
+		return ErrAttempt
+	}
+	return a.run(apply)
 }
 
 func checkAttemptTx(ctx context.Context, tx pgx.Tx, job *river.Job[Args]) error {
-	if tx == nil || job == nil || job.JobRow == nil || job.AttemptedAt == nil {
-		return ErrAttempt
-	}
 	var state string
 	err := tx.QueryRow(ctx, `SELECT state FROM app.webhook_events
         WHERE id=$1 AND river_job_id=$2 FOR UPDATE`, job.Args.ReceiptID, job.ID).Scan(&state)
@@ -125,10 +144,7 @@ func checkAttemptTx(ctx context.Context, tx pgx.Tx, job *river.Job[Args]) error 
 	return err
 }
 
-func RunAttempt(ctx context.Context, pool *pgxpool.Pool, job *river.Job[Args], apply func(pgx.Tx) (Decision, error)) error {
-	if apply == nil {
-		return ErrAttempt
-	}
+func runAttempt(ctx context.Context, pool *pgxpool.Pool, job *river.Job[Args], apply func(pgx.Tx) (Decision, error)) error {
 	var retryErr error
 	err := postgres.Transact(ctx, pool, func(tx pgx.Tx) error {
 		if err := checkAttemptTx(ctx, tx, job); err != nil {

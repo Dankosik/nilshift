@@ -29,7 +29,7 @@ func (d *delivery[T]) register(ctx context.Context, db postgres.Operation, clien
 		}
 	}
 
-	return db.Write(ctx, nil, func(ctx context.Context, tx pgx.Tx) (string, bool, error) {
+	return db.Write(ctx, nil, func(ctx context.Context, tx pgx.Tx) (string, postgres.Decision, error) {
 		if d.Status == Incompatible {
 			return d.redelivery(ctx, tx, nil)
 		}
@@ -39,62 +39,62 @@ func (d *delivery[T]) register(ctx context.Context, db postgres.Operation, clien
             VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (source_id,provider_event_id) DO NOTHING`,
 			id, d.SourceID, d.EventID, d.Type, d.hash, d.OccurredAt, d.Version, projection)
 		if err != nil {
-			return "", false, err
+			return "", 0, err
 		}
 		if tag.RowsAffected() == 0 {
 			return d.redelivery(ctx, tx, projection)
 		}
 		if err := enqueueTx(ctx, tx, client, id); err != nil {
-			return "", false, err
+			return "", 0, err
 		}
-		return "accepted", true, nil
+		return "accepted", postgres.CommitChanges, nil
 	})
 }
 
-func (d *delivery[T]) redelivery(ctx context.Context, tx pgx.Tx, projection []byte) (outcome string, shouldCommit bool, err error) {
+func (d *delivery[T]) redelivery(ctx context.Context, tx pgx.Tx, projection []byte) (outcome string, decision postgres.Decision, err error) {
 	var id, eventType string
 	var prior evidence
 	err = tx.QueryRow(ctx, `SELECT id,event_type,body_hash,projection_version,projection FROM app.webhook_events
         WHERE source_id=$1 AND provider_event_id=$2 FOR UPDATE`, d.SourceID, d.EventID).
 		Scan(&id, &eventType, &prior.hash, &prior.version, &prior.projection)
 	if errors.Is(err, pgx.ErrNoRows) && d.Status == Incompatible {
-		return "incompatible", false, nil
+		return "incompatible", postgres.ReturnExisting, nil
 	}
 	if err != nil {
-		return "", false, err
+		return "", 0, err
 	}
 	reason := "projection_changed"
 	switch {
 	case eventType != d.Type:
 		reason = "type_changed"
 	case d.Status == Incompatible:
-		return "incompatible", false, nil
+		return "incompatible", postgres.ReturnExisting, nil
 	case d.matches(prior):
-		return "duplicate", false, nil
+		return "duplicate", postgres.ReturnExisting, nil
 	}
 
 	known, err := d.knownConflict(ctx, tx, id)
 	if err != nil {
-		return "", false, err
+		return "", 0, err
 	}
 	if known {
-		return "conflict_repeat", false, nil
+		return "conflict_repeat", postgres.ReturnExisting, nil
 	}
 	tag, err := tx.Exec(ctx, `INSERT INTO app.webhook_conflicts
         (id,receipt_id,reason,event_type,body_hash,projection_version,projection)
         VALUES ($1,$2,$3,$4,$5,nullif($6::bigint,0),$7)`,
 		uuid.NewV7().String(), id, reason, d.Type, d.hash, d.Version, projection)
 	if err != nil {
-		return "", false, err
+		return "", 0, err
 	}
 	if tag.RowsAffected() != 1 {
-		return "", false, ErrAttempt
+		return "", 0, ErrAttempt
 	}
 	if _, err := tx.Exec(ctx, `UPDATE app.webhook_events SET state='blocked', blocked_reason='conflict'
         WHERE id=$1 AND state='pending'`, id); err != nil {
-		return "", false, err
+		return "", 0, err
 	}
-	return "conflict", true, nil
+	return "conflict", postgres.CommitChanges, nil
 }
 
 func enqueueTx(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], id string) error {

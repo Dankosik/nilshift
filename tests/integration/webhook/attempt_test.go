@@ -57,10 +57,12 @@ func (db database) attempts(t *testing.T) {
 			reg := jobs.NewRegistry()
 			jobs.RegisterWorker(reg, 1, river.WorkFunc(func(ctx context.Context, job *river.Job[ingest.Args]) error {
 				process := func() error {
-					r, err := ingest.LoadForAttempt(ctx, db.worker, job)
+					attempt, err := ingest.LoadForAttempt(ctx, db.worker, job)
 					if err != nil {
 						return err
 					}
+					r := attempt.Receipt
+					attempt.Receipt = ingest.Receipt{}
 					loaded <- r
 					select {
 					case <-proceed:
@@ -70,7 +72,7 @@ func (db database) attempts(t *testing.T) {
 					if scenario == "stale_error" {
 						return errors.New("late_failure")
 					}
-					return ingest.RunAttempt(ctx, db.worker, job, func(tx pgx.Tx) (ingest.Decision, error) {
+					return attempt.Run(func(tx pgx.Tx) (ingest.Decision, error) {
 						if scenario == "applied_first" {
 							if _, err := tx.Exec(ctx, "SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='5s'"); err != nil {
 								return ingest.Decision{}, err
@@ -210,17 +212,23 @@ func TestAttemptDecisions(t *testing.T) {
 			}
 			result := make(chan error, 1)
 			stop := db.run(t, func(ctx context.Context, job *river.Job[ingest.Args]) error {
-				receipt, err := ingest.LoadForAttempt(ctx, db.worker, job)
+				attempt, err := ingest.LoadForAttempt(ctx, db.worker, job)
 				if err != nil {
 					return err
 				}
+				if err := attempt.Run(nil); !errors.Is(err, ingest.ErrAttempt) {
+					t.Errorf("missing callback = %v", err)
+				}
 				apply := func(tx pgx.Tx) (ingest.Decision, error) {
-					if _, err := tx.Exec(ctx, "INSERT INTO app.attempt_effects VALUES ($1)", receipt.ID); err != nil {
+					if _, err := tx.Exec(ctx, "INSERT INTO app.attempt_effects VALUES ($1)", attempt.Receipt.ID); err != nil {
 						return ingest.Decision{}, err
 					}
 					return tc.decision, tc.applyErr
 				}
-				err = ingest.RunAttempt(ctx, db.worker, job, apply)
+				err = attempt.Run(apply)
+				if again := attempt.Run(apply); !errors.Is(again, ingest.ErrAttempt) {
+					t.Errorf("reused attempt = %v", again)
+				}
 				result <- err
 				return err
 			})

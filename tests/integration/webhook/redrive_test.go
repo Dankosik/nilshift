@@ -125,7 +125,7 @@ func TestRedrive(t *testing.T) {
 			for range 2 {
 				go func() {
 					result, err := ingest.Redrive(ctx, operator, scope, command)
-					if err == nil && result != want {
+					if err == nil && (result.Decision != want || result.RiverJobID <= 0) {
 						err = errors.New("wrong replay outcome")
 					}
 					results <- err
@@ -146,9 +146,10 @@ func TestRedrive(t *testing.T) {
 			db.exec(t, "UPDATE app.river_job SET state='cancelled',finalized_at=now()")
 			got, err := ingest.Redrive(ctx, operator, scope, command)
 			check(t, err)
-			if got != want {
-				t.Fatalf("replayed %s", got)
+			if got.Decision != want {
+				t.Fatalf("replayed %v", got)
 			}
+			db.assert(t, "SELECT river_job_id=$2 FROM app.webhook_actions WHERE operation_id=$1", command.OperationID, got.RiverJobID)
 			changed := command
 			changed.EvidenceID = uuid.NewV7().String()
 			if _, err := ingest.Redrive(ctx, operator, scope, changed); !errors.Is(err, ingest.ErrReview) {
@@ -156,8 +157,36 @@ func TestRedrive(t *testing.T) {
 			}
 			db.assert(t, "SELECT count(*)=1 AND bool_and(state='cancelled') FROM app.river_job")
 			db.lostReply(t, operator, id, want)
+			if want == "replaced" {
+				db.assert(t, "SELECT river_job_id<>$2 FROM app.webhook_events WHERE id=$1", id, got.RiverJobID)
+				again, err := ingest.Redrive(ctx, operator, scope, command)
+				check(t, err)
+				if again != got {
+					t.Fatal("review followed a later replacement")
+				}
+			}
 		})
 	}
+	t.Run("archived_decision", func(t *testing.T) {
+		review := retry(id)
+		_, err := operator.Exec(ctx, `INSERT INTO app.webhook_actions
+            (operation_id,receipt_id,evidence_id,action,decision)
+            VALUES ($1,$2,$3,'retry','unbound')`, review.OperationID, id, review.EvidenceID)
+		check(t, err)
+		got, err := ingest.Redrive(ctx, operator, scope, review)
+		check(t, err)
+		if got != (ingest.ReviewResult{Decision: "unbound"}) {
+			t.Fatalf("changed archived decision: %v", got)
+		}
+		_, err = db.admin.Exec(ctx, "DELETE FROM app.webhook_operators WHERE login='hooks_operator' AND source_id=$1", scope)
+		check(t, err)
+		got, err = ingest.Redrive(ctx, operator, scope, review)
+		if !errors.Is(err, ingest.ErrReview) || got != (ingest.ReviewResult{}) {
+			t.Fatalf("replayed after revocation: %v, %v", got, err)
+		}
+		_, err = db.admin.Exec(ctx, "INSERT INTO app.webhook_operators (login,source_id) VALUES ('hooks_operator',$1)", scope)
+		check(t, err)
+	})
 	t.Run("resolve", func(t *testing.T) {
 		first := strings.Replace(body, "pi_123", "pi_first", 1)
 		expect(t, s, request(ctx, s, first), 200, "")
@@ -168,9 +197,10 @@ func TestRedrive(t *testing.T) {
 		for range 2 {
 			got, err := ingest.Redrive(ctx, operator, scope, review)
 			check(t, err)
-			if got != "conflict" {
-				t.Fatalf("new conflict missed during review: %s", got)
+			if got.Decision != "conflict" {
+				t.Fatalf("new conflict missed during review: %v", got)
 			}
+			db.assert(t, "SELECT river_job_id=$2 FROM app.webhook_events WHERE id=$1", review.ReceiptID, got.RiverJobID)
 		}
 		db.assert(t, `SELECT e.state='blocked' AND j.state='cancelled' FROM app.webhook_events e JOIN app.river_job j ON j.id=e.river_job_id`)
 		for _, action := range []ingest.Action{ingest.Resume, ingest.Close} {
@@ -240,10 +270,11 @@ func TestRedrive(t *testing.T) {
                 FROM app.webhook_events e WHERE e.provider_event_id=$1 AND j.id=e.river_job_id
                 RETURNING e.id,j.id`, event, tc.limit).Scan(&receipt, &prior))
 			stop := db.run(t, func(ctx context.Context, job *river.Job[ingest.Args]) error {
-				if _, err := ingest.LoadForAttempt(ctx, db.worker, job); err != nil {
+				attempt, err := ingest.LoadForAttempt(ctx, db.worker, job)
+				if err != nil {
 					return err
 				}
-				return ingest.RunAttempt(ctx, db.worker, job, func(pgx.Tx) (ingest.Decision, error) {
+				return attempt.Run(func(pgx.Tx) (ingest.Decision, error) {
 					if job.ID == prior {
 						return ingest.Blocked("review", ""), nil
 					}
@@ -254,21 +285,24 @@ func TestRedrive(t *testing.T) {
 				"SELECT state='blocked' FROM app.webhook_events WHERE id=$1", receipt)
 			review := retry(receipt)
 			review.Action = ingest.Resume
-			for range 2 {
-				got, err := ingest.Redrive(ctx, operator, scope, review)
-				check(t, err)
-				if got != "replaced" {
-					t.Fatalf("completed job resumed in place: %s", got)
-				}
+			first, err := ingest.Redrive(ctx, operator, scope, review)
+			check(t, err)
+			if first.Decision != "replaced" || first.RiverJobID <= 0 || first.RiverJobID == prior {
+				t.Fatalf("missing replacement job: %v", first)
+			}
+			again, err := ingest.Redrive(ctx, operator, scope, review)
+			check(t, err)
+			if again != first {
+				t.Fatal("review replay changed the recorded job")
 			}
 			pgtest.AwaitSQL(t, db.admin, 10*time.Second, 20*time.Millisecond,
 				"SELECT state='completed' FROM app.webhook_events WHERE id=$1", receipt)
 			stop()
-			db.assert(t, `SELECT j.id<>$2 AND j.state='completed' AND j.max_attempts=$3
+			db.assert(t, `SELECT j.id<>$2 AND j.state='completed' AND j.max_attempts=$3 AND a.river_job_id=$4
                 AND (SELECT state='completed' AND attempt=1 FROM app.river_job WHERE id=$2)
                 FROM app.webhook_events e JOIN app.river_job j ON j.id=e.river_job_id
                 JOIN app.webhook_actions a ON a.river_job_id=j.id WHERE a.operation_id=$1`,
-				review.OperationID, prior, tc.remaining)
+				review.OperationID, prior, tc.remaining, first.RiverJobID)
 		}
 	})
 	t.Run("retention", func(t *testing.T) {
@@ -308,7 +342,13 @@ func (db database) lostReply(t *testing.T, operator *pgxpool.Pool, id, want stri
         SELECT pg_advisory_lock(103)`)
 	command := retry(id)
 	done := make(chan error, 1)
-	go func() { _, err := ingest.Redrive(ctx, pool, scope, command); done <- err }()
+	go func() {
+		result, err := ingest.Redrive(ctx, pool, scope, command)
+		if result != (ingest.ReviewResult{}) {
+			t.Errorf("reported a decision before commit confirmation: %v", result)
+		}
+		done <- err
+	}()
 	pgtest.AwaitSQL(t, db.admin, 3*time.Second, 5*time.Millisecond, `SELECT EXISTS (
         SELECT FROM pg_stat_activity WHERE usename='hooks_operator' AND lower(query)='commit' AND wait_event='advisory')`)
 	gate.Hold()
@@ -323,9 +363,11 @@ func (db database) lostReply(t *testing.T, operator *pgxpool.Pool, id, want stri
         UPDATE app.river_job SET state='cancelled',finalized_at=now()`)
 	got, err := ingest.Redrive(ctx, operator, scope, command)
 	check(t, err)
-	if got != want {
-		t.Fatalf("replayed %s after lost reply", got)
+	if got.Decision != want {
+		t.Fatalf("replayed %v after lost reply", got)
 	}
+	db.assert(t, `SELECT count(*)=1 AND bool_and(river_job_id=$2)
+        FROM app.webhook_actions WHERE operation_id=$1`, command.OperationID, got.RiverJobID)
 	db.assert(t, "SELECT count(*)=1 AND bool_and(state='cancelled') FROM app.river_job")
 }
 
@@ -367,7 +409,8 @@ func (db database) late(t *testing.T, operator *pgxpool.Pool, id, mode string) {
 		release := make(chan struct{})
 		result := make(chan error, 1)
 		finish := db.run(t, func(ctx context.Context, job *river.Job[ingest.Args]) error {
-			if _, err := ingest.LoadForAttempt(ctx, db.worker, job); err != nil {
+			attempt, err := ingest.LoadForAttempt(ctx, db.worker, job)
+			if err != nil {
 				return err
 			}
 			close(started)
@@ -376,7 +419,7 @@ func (db database) late(t *testing.T, operator *pgxpool.Pool, id, mode string) {
 				return ctx.Err()
 			case <-release:
 			}
-			err := ingest.RunAttempt(ctx, db.worker, job, func(tx pgx.Tx) (ingest.Decision, error) {
+			err = attempt.Run(func(tx pgx.Tx) (ingest.Decision, error) {
 				_, err := tx.Exec(ctx, "INSERT INTO app.effects(id) VALUES ($1)", id)
 				return ingest.Completed(outcome, ""), err
 			})
@@ -411,15 +454,15 @@ func (db database) late(t *testing.T, operator *pgxpool.Pool, id, mode string) {
 	}
 	got, err := ingest.Redrive(ctx, operator, scope, retry(id))
 	check(t, err)
-	if got != mode {
-		t.Fatalf("unexpected recovery %s", got)
+	if got.Decision != mode {
+		t.Fatalf("unexpected recovery %v", got)
 	}
 	releaseNew, stopNew := pause("applied")
 	releaseOld()
 	stopOld()
-	db.assert(t, `SELECT e.state='pending' AND j.state='running' AND j.attempt=$2
+	db.assert(t, `SELECT e.state='pending' AND j.state='running' AND j.attempt=$2 AND j.id=$3
  AND NOT EXISTS(SELECT FROM app.effects WHERE id=$1)
- FROM app.webhook_events e JOIN app.river_job j ON j.id=e.river_job_id WHERE e.id=$1`, id, map[string]int{"retried": 3, "replaced": 1}[mode])
+ FROM app.webhook_events e JOIN app.river_job j ON j.id=e.river_job_id WHERE e.id=$1`, id, map[string]int{"retried": 3, "replaced": 1}[mode], got.RiverJobID)
 	releaseNew()
 	pgtest.AwaitSQL(t, db.admin, 10*time.Second, 20*time.Millisecond, `SELECT e.state='completed' AND e.outcome='applied' AND j.state='completed'
  AND EXISTS(SELECT FROM app.effects WHERE id=$1)
