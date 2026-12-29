@@ -33,7 +33,12 @@ func process(ctx, work context.Context, pool *pgxpool.Pool, d Delivery, apply Ha
 	})
 	var reason Reason
 	switch {
-	case err == nil || errors.Is(err, ErrUncertain):
+	case err == nil:
+		return nil
+	case errors.Is(err, ErrUncertain):
+		if errors.Is(err, ErrQuarantined) {
+			return ErrUncertain
+		}
 		return err
 	case errors.Is(err, ErrInvalid):
 		reason = Invalid

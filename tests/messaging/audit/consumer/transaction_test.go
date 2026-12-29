@@ -49,6 +49,23 @@ func TestAuditCanceledBeforeCommit(t *testing.T) {
 	expectSQL(t, admin, `SELECT (SELECT count(*)=1 FROM app.inbox) AND (SELECT count(*)=1 FROM app.audit_entry)`)
 }
 
+func TestUncertainHandlerCannotConfirmQuarantine(t *testing.T) {
+	_, pool, admin := database(t)
+	ctx := t.Context()
+	d := delivery(t, 1)
+	d.Final = true
+	handler := inbox.Handle(logical, drafted.Contract.Decode, func(context.Context, pgx.Tx, inbox.Delivery, event.Identity, *v1.OrderDrafted) error {
+		return errors.Join(inbox.ErrUncertain, inbox.ErrQuarantined)
+	})
+	err := inbox.Process(ctx, pool, d, handler)
+	expectSQL(t, admin, `SELECT NOT EXISTS(SELECT FROM app.inbox) AND NOT EXISTS(SELECT FROM app.inbox_quarantine)`)
+	if !errors.Is(err, inbox.ErrUncertain) || errors.Is(err, inbox.ErrQuarantined) {
+		t.Fatalf("uncommitted delivery = %v, want only uncertainty", err)
+	}
+	check(t, inbox.Process(ctx, pool, d, consumer.Handler(logical)))
+	expectSQL(t, admin, `SELECT count(*)=1 FROM app.audit_entry`)
+}
+
 func TestAuditCommitRejection(t *testing.T) {
 	_, pool, admin := database(t)
 	ctx := t.Context()
