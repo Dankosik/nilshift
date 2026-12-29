@@ -3,7 +3,6 @@ package postgres_test
 import (
 	"context"
 	"errors"
-	"math"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -14,37 +13,10 @@ import (
 	"example.com/backend/internal/platform/service/budget"
 )
 
-func TestWriteBudget(t *testing.T) {
-	b := postgres.DefaultWriteBudget()
-	if b.ValidateTimeout(600) == nil || b.ValidateTimeout(601) != nil ||
-		b.ValidateTimeout(math.MaxInt64) == nil || b.Reserve() != 600*time.Millisecond {
-		t.Fatal("incorrect write deadline")
-	}
-	b.CommitReserve = 551*time.Millisecond - time.Nanosecond
-	if b.ValidateTimeout(601) != nil {
-		t.Fatal("lost positive fractional work budget")
-	}
-	b.CommitReserve++
-	if b.ValidateTimeout(601) == nil {
-		t.Fatal("accepted empty work budget")
-	}
-	for _, invalid := range []func(*postgres.WriteBudget){
-		func(b *postgres.WriteBudget) { b.AcquireTimeout = 0 },
-		func(b *postgres.WriteBudget) { b.SlowAcquireThreshold = 0 },
-		func(b *postgres.WriteBudget) { b.CommitReserve = 0 },
-		func(b *postgres.WriteBudget) { b.Timeout = b.CommitReserve },
-		func(b *postgres.WriteBudget) { b.Timeout = math.MaxInt64 },
-		func(b *postgres.WriteBudget) { b.CommitReserve = math.MaxInt64 },
-	} {
-		b := postgres.DefaultWriteBudget()
-		invalid(&b)
-		if b.ValidateTimeout(2000) == nil {
-			t.Errorf("accepted invalid profile %+v", b)
-		}
-	}
-}
-
 func TestOperationBudget(t *testing.T) {
+	if op := (postgres.WriteBudget{}).Operation(postgres.Observer{Message: "orders"}); op.Pool != nil || op.Message != "" || op.WriteBudget != (postgres.WriteBudget{}) {
+		t.Fatalf("invalid WriteBudget.Operation returned %+v, want zero", op)
+	}
 	synctest.Test(t, func(t *testing.T) {
 		db := postgres.DefaultWriteBudget().Operation(postgres.Observer{})
 		if db.AcquireTimeout != 50*time.Millisecond || db.SlowAcquireThreshold != 10*time.Millisecond {

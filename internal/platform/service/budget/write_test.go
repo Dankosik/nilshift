@@ -36,3 +36,19 @@ func TestWriteValidationIdentifiesFirstInvalidField(t *testing.T) {
 		})
 	}
 }
+
+func TestWriteTimeoutReserveBoundary(t *testing.T) {
+	b := budget.DefaultWrite()
+	if b.ValidateTimeout(600) == nil || b.ValidateTimeout(601) != nil ||
+		b.ValidateTimeout(math.MaxInt64) == nil || b.Reserve() != 600*time.Millisecond {
+		t.Fatal("incorrect write deadline")
+	}
+	b.CommitReserve = 551*time.Millisecond - time.Nanosecond
+	if b.ValidateTimeout(601) != nil {
+		t.Fatal("lost positive fractional work budget")
+	}
+	b.CommitReserve++
+	if b.ValidateTimeout(601) == nil {
+		t.Fatal("accepted empty work budget")
+	}
+}
