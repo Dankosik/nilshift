@@ -106,9 +106,16 @@ func (d Delivery) Match(ctx context.Context, tx pgx.Tx, msg inbox.Delivery) (boo
 	if d.decode == nil || tx == nil || msg.LogicalConsumer != d.handler.Consumer() {
 		return false, configerr.ErrAssembly
 	}
+	envelope, err := event.Parse(msg.Message)
+	if err != nil {
+		return false, err
+	}
 	id, spec, err := d.decode(msg.Message)
 	if err != nil {
 		return false, err
+	}
+	if id != envelope {
+		return false, inbox.ErrConflict
 	}
 	found, err := msg.Match(ctx, tx, id)
 	if err != nil {
