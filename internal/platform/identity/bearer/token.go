@@ -26,7 +26,7 @@ func (t *Trust) DelegatedAccess(ctx context.Context, raw string, p DelegatedProf
 }
 
 func (t *Trust) access(ctx context.Context, raw, clientID, audience string, delegated bool) (Access, error) {
-	payload, err := t.verifyJWS(ctx, raw, "at+jwt")
+	payload, err := t.verifyJWS(ctx, raw, accessJWTType)
 	if err != nil {
 		return Access{}, err
 	}

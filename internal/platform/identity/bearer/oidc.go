@@ -41,7 +41,7 @@ func (t *Trust) VerifyLoginID(ctx context.Context, raw string, want IDBinding) (
 	if !ValidStrictName(want.ClientID) || want.Nonce == "" {
 		return Principal{}, ErrInvalid
 	}
-	payload, err := t.verifyJWS(ctx, raw, "JWT")
+	payload, err := t.verifyJWS(ctx, raw, loginJWTType)
 	if err != nil {
 		return Principal{}, err
 	}
@@ -76,7 +76,7 @@ func (t *Trust) VerifyLogout(ctx context.Context, raw, clientID string) (Princip
 	if !ValidStrictName(clientID) {
 		return Principal{}, ErrInvalid
 	}
-	payload, err := t.verifyJWS(ctx, raw, "logout+jwt")
+	payload, err := t.verifyJWS(ctx, raw, logoutJWTType)
 	if err != nil {
 		return Principal{}, err
 	}

@@ -43,7 +43,7 @@ func (SubjectToken) MarshalText() ([]byte, error) {
 func (t SubjectToken) Raw() string { return t.raw }
 
 func Caller(ctx context.Context) (Access, bool) {
-	subj, ok := ctx.Value(subjectKey{}).(SubjectToken)
+	subj, ok := SubjectTokenFromContext(ctx)
 	return subj.Access, ok
 }
 
