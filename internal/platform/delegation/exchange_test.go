@@ -208,6 +208,7 @@ func TestExchangerSuccessLocalGuardsAndRedaction(t *testing.T) {
 		slog.Any("ex", ex),
 		slog.Any("nil_ex", nilEx),
 		slog.Any("cfg", cfg),
+		slog.Any("targets", []delegation.ExchangerConfig{cfg}),
 		slog.Any("delegated", tok),
 	)
 	if !strings.Contains(logs.String(), `"ex":"[redacted]"`) ||

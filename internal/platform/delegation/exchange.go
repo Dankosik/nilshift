@@ -35,7 +35,7 @@ var (
 
 type ExchangerConfig struct {
 	ClientID     string
-	ClientSecret string
+	ClientSecret string `json:"-"`
 	Timeout      time.Duration
 	MaxBytes     int64
 	Name         string
