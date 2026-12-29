@@ -52,6 +52,9 @@ func TestPutAndRead(t *testing.T) {
 	t.Setenv("AWS_REGION", "other")
 	t.Setenv("HTTPS_PROXY", "https://invalid.invalid")
 	store := openStore(t, cfg)
+	if store.Client() == nil {
+		t.Fatal("missing native S3 client")
+	}
 	input := []byte("abc")
 	got, err := store.PutVerified(t.Context(), want.Key, input)
 	clear(input)
@@ -156,11 +159,13 @@ func TestRejectUnexpectedStorageResult(t *testing.T) {
 		name   string
 		status int
 		header string
+		body   string
 		want   error
 	}{
-		{"conflict", 409, "", s3store.ErrUnavailable},
-		{"versioning", 200, "X-Amz-Version-Id", s3store.ErrIntegrity},
-		{"checksum", 200, "X-Amz-Checksum-Sha256", s3store.ErrIntegrity},
+		{"conflict", 409, "", "", s3store.ErrUnavailable},
+		{"bad_digest", 400, "", "<Error><Code>BadDigest</Code></Error>", s3store.ErrIntegrity},
+		{"versioning", 200, "X-Amz-Version-Id", "", s3store.ErrIntegrity},
+		{"checksum", 200, "X-Amz-Checksum-Sha256", "", s3store.ErrIntegrity},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			store := openStore(t, config(t, func(w http.ResponseWriter, r *http.Request) {
@@ -171,6 +176,9 @@ func TestRejectUnexpectedStorageResult(t *testing.T) {
 					w.Header().Set(test.header, "unexpected")
 				}
 				w.WriteHeader(test.status)
+				if test.body != "" {
+					_, _ = io.WriteString(w, test.body)
+				}
 			}))
 			if obj, err := store.PutVerified(t.Context(), "key", []byte("abc")); obj != (s3store.Object{}) || !errors.Is(err, test.want) {
 				t.Fatalf("invalid result: %v", err)
@@ -210,11 +218,12 @@ func TestReadbackFailures(t *testing.T) {
 	want := reference()
 	for _, tc := range []struct {
 		name, length, body string
+		wantErr            error
 	}{
-		{"false length", "4", "abc"},
-		{"truncated", "3", "ab"},
-		{"extra byte", "", "abcd"},
-		{"wrong hash", "3", "xyz"},
+		{"false length", "4", "abc", s3store.ErrIntegrity},
+		{"truncated", "3", "ab", s3store.ErrUnavailable},
+		{"extra byte", "", "abcd", s3store.ErrIntegrity},
+		{"wrong hash", "3", "xyz", s3store.ErrIntegrity},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var gets atomic.Int32
@@ -233,11 +242,11 @@ func TestReadbackFailures(t *testing.T) {
 				}
 				_, _ = io.WriteString(w, tc.body)
 			}))
-			if obj, err := store.PutVerified(t.Context(), want.Key, []byte("abc")); obj != (s3store.Object{}) || err == nil {
-				t.Fatal("published despite readback failure")
+			if obj, err := store.PutVerified(t.Context(), want.Key, []byte("abc")); obj != (s3store.Object{}) || !errors.Is(err, tc.wantErr) {
+				t.Fatalf("PutVerified = (%v, %v), want %v", obj, err, tc.wantErr)
 			}
-			if body, err := store.ReadVerified(t.Context(), want, 10); body != nil || err == nil || gets.Load() != 2 {
-				t.Fatal("returned bytes or retried invalid GET")
+			if body, err := store.ReadVerified(t.Context(), want, 10); body != nil || !errors.Is(err, tc.wantErr) || gets.Load() != 2 {
+				t.Fatalf("ReadVerified = (%q, %v) gets=%d, want %v", body, err, gets.Load(), tc.wantErr)
 			}
 		})
 	}
