@@ -31,7 +31,7 @@ func Start(t *testing.T, migrator string) *Database {
 
 func (c *Cluster) provision(t *testing.T, path string) *Database {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), path, "--plan") //nolint:gosec // G204: the product migrator just built in a private test directory.
+	cmd := exec.CommandContext(t.Context(), path, "--plan")
 	cmd.Dir = c.dir
 	cmd.Env = []string{}
 	out := runMigration(t, cmd, "--plan")
