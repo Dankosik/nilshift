@@ -430,17 +430,26 @@ func TestMailSourceReader(t *testing.T) {
 		stopServe()
 		t.Fatalf("reader never became ready: %v (serve=%v)", err, <-done)
 	}
-	_, err = admin.Exec(readerCtx, "GRANT SELECT(email) ON app.invitations TO invitations_reader")
-	check(t, err)
-	if got := probe.Get(readerCtx, base+"/readyz", 4096); got.Err != nil || got.Status != http.StatusServiceUnavailable {
-		stopServe()
-		t.Fatalf("reader readyz with excess grants = %d, %v (serve=%v)", got.Status, got.Err, <-done)
-	}
-	_, err = admin.Exec(readerCtx, "REVOKE SELECT(email) ON app.invitations FROM invitations_reader")
-	check(t, err)
-	if got := probe.Get(readerCtx, base+"/readyz", 4096); got.Err != nil || got.Status != http.StatusOK {
-		stopServe()
-		t.Fatalf("reader readyz after restoring grants = %d, %v (serve=%v)", got.Status, got.Err, <-done)
+	for _, step := range []struct {
+		sql  string
+		want int
+	}{
+		{"GRANT SELECT(email) ON app.invitations TO invitations_reader", http.StatusServiceUnavailable},
+		{"REVOKE SELECT(email) ON app.invitations FROM invitations_reader", http.StatusOK},
+		{"REVOKE USAGE ON SCHEMA app FROM invitations_reader", http.StatusServiceUnavailable},
+		{"GRANT USAGE ON SCHEMA app TO invitations_reader", http.StatusOK},
+		{"GRANT CREATE ON SCHEMA app TO invitations_reader", http.StatusServiceUnavailable},
+		{"REVOKE CREATE ON SCHEMA app FROM invitations_reader", http.StatusOK},
+		{"GRANT USAGE ON SCHEMA migrations TO invitations_reader", http.StatusServiceUnavailable},
+		{"REVOKE USAGE ON SCHEMA migrations FROM invitations_reader", http.StatusOK},
+		{"GRANT CREATE ON SCHEMA migrations TO invitations_reader", http.StatusServiceUnavailable},
+		{"REVOKE CREATE ON SCHEMA migrations FROM invitations_reader", http.StatusOK},
+	} {
+		_, err = admin.Exec(readerCtx, step.sql)
+		check(t, err)
+		if got := probe.Get(readerCtx, base+"/readyz", 4096); got.Err != nil || got.Status != step.want {
+			t.Errorf("reader readyz after %s = %d, %v, want %d", step.sql, got.Status, got.Err, step.want)
+		}
 	}
 	blocked.Store(true)
 	if got := probe.Get(readerCtx, base+"/readyz", 4096); got.Err != nil || got.Status != http.StatusServiceUnavailable {

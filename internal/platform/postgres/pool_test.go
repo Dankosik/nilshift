@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"maps"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -195,7 +196,14 @@ func TestNewMigrationPoolRequiresOneMigratorSession(t *testing.T) {
 	if stats := db.Stat(); stats.MaxConns() != 1 || stats.TotalConns() != 0 {
 		t.Fatalf("expected a lazy single-session migration handle, got %+v", stats)
 	}
-	params := db.Config().ConnConfig.RuntimeParams
+	poolCfg := db.Config()
+	if poolCfg.MaxConnLifetime != 0 || poolCfg.MaxConnIdleTime != math.MaxInt64 {
+		t.Fatalf("single session subject to rotation: lifetime=%v idle=%v", poolCfg.MaxConnLifetime, poolCfg.MaxConnIdleTime)
+	}
+	params := poolCfg.ConnConfig.RuntimeParams
+	if _, set := params["idle_in_transaction_session_timeout"]; set {
+		t.Fatal("migration pool overrode the server idle transaction limit without an explicit setting")
+	}
 	if params["lock_timeout"] != "25ms" || params["statement_timeout"] != "5s" {
 		t.Fatalf("migration lock timeout %q, statement timeout %q", params["lock_timeout"], params["statement_timeout"])
 	}
@@ -521,12 +529,8 @@ func TestConfigCustomAndInvalidTimeouts(t *testing.T) {
 	}
 	defer migPool.Close()
 	migParams := migPool.Config().ConnConfig.RuntimeParams
-	wantMigParams := map[string]string{
-		"lock_timeout":      "150ms",
-		"statement_timeout": "1500ms",
-	}
-	if !maps.Equal(migParams, wantMigParams) {
-		t.Fatalf("migration params=%v, want %v", migParams, wantMigParams)
+	if !maps.Equal(migParams, wantParams) {
+		t.Fatalf("migration params=%v, want %v", migParams, wantParams)
 	}
 
 	for _, tc := range []struct {
