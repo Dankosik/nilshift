@@ -40,6 +40,23 @@ func OperationRef(ctx context.Context) string {
 	return ref
 }
 
+type TraceparentOnly struct{}
+
+func (TraceparentOnly) Inject(ctx context.Context, carrier propagation.TextMapCarrier) {
+	if parent := Traceparent(ctx); parent != "" {
+		carrier.Set("traceparent", parent)
+	}
+}
+
+func (TraceparentOnly) Extract(ctx context.Context, carrier propagation.TextMapCarrier) context.Context {
+	parent := traceparentCarrier{parent: carrier.Get("traceparent")}
+	return propagation.TraceContext{}.Extract(ctx, &parent)
+}
+
+func (TraceparentOnly) Fields() []string {
+	return []string{"traceparent"}
+}
+
 type traceparentCarrier struct {
 	parent string
 }

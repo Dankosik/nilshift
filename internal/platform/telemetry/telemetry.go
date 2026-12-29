@@ -237,11 +237,21 @@ func (h *Handle) startExport(ctx context.Context, serviceName string, cfg Config
 	return nil
 }
 
+type shutdownError struct{ cause error }
+
+func (shutdownError) Error() string      { return "telemetry shutdown failed" }
+func (e shutdownError) GoString() string { return e.Error() }
+func (e shutdownError) Unwrap() error    { return e.cause }
+
 func (h *Handle) Shutdown(ctx context.Context, timeout time.Duration) error {
 	if h == nil {
 		return nil
 	}
-	h.shutdownOnce.Do(func() { h.shutdownErr = h.shutdown(ctx, timeout) })
+	h.shutdownOnce.Do(func() {
+		if err := h.shutdown(ctx, timeout); err != nil {
+			h.shutdownErr = shutdownError{cause: err}
+		}
+	})
 	return h.shutdownErr
 }
 
@@ -258,22 +268,21 @@ func (h *Handle) shutdown(parent context.Context, timeout time.Duration) error {
 			metricErr = h.meterProvider.Shutdown(ctx)
 		})
 	}
-	var err error
+	var traceErr error
 	if h.tracerProvider != nil {
-		err = h.tracerProvider.Shutdown(ctx)
-		if err != nil && h.traceExporter != nil {
-			err = errors.Join(err, h.traceExporter.Shutdown(ctx))
+		traceErr = h.tracerProvider.Shutdown(ctx)
+		if traceErr != nil && h.traceExporter != nil {
+			traceErr = errors.Join(traceErr, h.traceExporter.Shutdown(ctx))
 		}
 	}
 	wg.Wait()
 	if h.unregisterRuntimeObservers != nil {
 		h.unregisterRuntimeObservers()
 	}
-	err = errors.Join(metricErr, err)
 	if h.client != nil {
 		h.client.CloseIdleConnections()
 	}
-	return err
+	return errors.Join(metricErr, traceErr)
 }
 
 func ValidServiceName(name string) bool {
