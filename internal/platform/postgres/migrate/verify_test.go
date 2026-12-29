@@ -30,12 +30,13 @@ func TestPlanChecks(t *testing.T) {
 	if _, err := migrate.Run(t.Context(), invalid); !errors.Is(err, migrate.ErrSources) || strings.Contains(err.Error(), "redaction-canary") {
 		t.Fatalf("invalid owner run = %v, want redacted ErrSources", err)
 	}
-	if err != nil || plan.Owner != "lab" || !slices.Equal(plan.Checks, []string{"runtime_roles", "Base.VerifySQL", "Extra[1].VerifySQL", "catalog.keys"}) {
+	if err != nil || plan.Owner != "lab" || !slices.Equal(plan.Checks, []string{"app_indexes", "runtime_roles", "Base.VerifySQL", "Extra[1].VerifySQL", "catalog.keys"}) {
 		t.Fatalf("plan: %+v, %v", plan, err)
 	}
 	for _, c := range []migrate.Check{
 		{Name: "catalog.keys", SQL: "SELECT false"},
 		{Name: "runtime_roles", SQL: "SELECT true"},
+		{Name: "app_indexes", SQL: "SELECT true"},
 		{Name: "redaction-canary\nsecret", SQL: "SELECT true"},
 		{Name: "blank", SQL: " "},
 		{Name: "catalog..keys", SQL: "SELECT true"},

@@ -62,10 +62,11 @@ func (o Options) Plan() (Plan, error) {
 		names[i] = s.Name
 	}
 	plan := Plan{
-		Owner: o.Owner,
-		Roles: slices.Clone(o.Roles),
-		River: o.River != nil,
-		Files: names,
+		Owner:  o.Owner,
+		Roles:  slices.Clone(o.Roles),
+		River:  o.River != nil,
+		Files:  names,
+		Checks: []string{indexCheckName},
 	}
 	for _, check := range o.verifyQueries() {
 		plan.Checks = append(plan.Checks, check.Name)
@@ -143,17 +144,25 @@ func withSQLState(safe, cause error) error {
 	return safe
 }
 
+type unlockError struct {
+	primary error
+	unlock  error
+}
+
+func (e unlockError) Error() string   { return failureDiagnostic(e) }
+func (e unlockError) Unwrap() []error { return []error{e.primary, e.unlock} }
+
 func failureDiagnostic(err error) string {
+	both, unlockFailed := errors.AsType[unlockError](err)
+	if unlockFailed {
+		err = both.primary
+	}
 	message := "migration_failed"
+	if pg, ok := errors.AsType[*pgconn.PgError](err); ok && pg != nil && pg.SeverityUnlocalized == "FATAL" && unlockFailed {
+		message = errSession.Error()
+	}
+	cleanup := errors.Is(err, errSession)
 	switch {
-	case errors.Is(err, errSession):
-		message = "migration_session"
-	case errors.Is(err, postgres.ErrConfig):
-		return "postgres_config"
-	case errors.Is(err, postgres.ErrTarget):
-		return "postgres_target"
-	case errors.Is(err, ErrSources):
-		return "migration_sources"
 	case errors.Is(err, ErrHistory):
 		message = "migration_history"
 	case errors.Is(err, ErrPostconditions):
@@ -163,6 +172,15 @@ func failureDiagnostic(err error) string {
 		}
 	case errors.Is(err, context.DeadlineExceeded):
 		message = "migration_timeout"
+	case cleanup:
+		message = errSession.Error()
+		cleanup = false
+	case errors.Is(err, postgres.ErrConfig):
+		return "postgres_config"
+	case errors.Is(err, postgres.ErrTarget):
+		return "postgres_target"
+	case errors.Is(err, ErrSources):
+		message = "migration_sources"
 	}
 	if failure, ok := errors.AsType[stageError](err); ok {
 		message += " stage=" + failure.stage
@@ -174,6 +192,9 @@ func failureDiagnostic(err error) string {
 	}
 	if code := sqlState(err); code != "" {
 		message += " sqlstate=" + code
+	}
+	if cleanup || unlockFailed {
+		message += " cleanup=migration_session"
 	}
 	return message
 }
@@ -205,7 +226,14 @@ func Run(ctx context.Context, o Options) (applied int, err error) {
 	if err := lockSession(ctx, db, locker); err != nil {
 		return 0, err
 	}
-	defer func() { err = errors.Join(err, unlockSession(ctx, db, locker)) }()
+	defer func() {
+		unlock := unlockSession(ctx, db, locker)
+		if unlock != nil && err != nil {
+			err = unlockError{err, unlock}
+			return
+		}
+		err = errors.Join(err, unlock)
+	}()
 
 	store, err := database.NewStore(database.DialectPostgres, journalTable)
 	if err != nil {
@@ -250,15 +278,12 @@ func applyGoose(ctx context.Context, db *sql.DB, store database.Store, sources [
 		return 0, ErrSources
 	}
 	for applied := 0; ; applied++ {
-		result, err := provider.UpByOne(ctx)
+		_, err := provider.UpByOne(ctx)
 		if errors.Is(err, goose.ErrNoNextVersion) {
 			return applied, nil
 		}
 		if err != nil {
 			return applied, stageError{"goose", err}
-		}
-		if result.Empty || result.Source == nil {
-			return applied, ErrSources
 		}
 	}
 }

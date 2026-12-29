@@ -8,9 +8,14 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"example.com/backend/internal/platform/postgres"
 )
 
+const indexCheckName = "app_indexes"
+
 func checkValidIndexes(ctx context.Context, db *sql.DB) error {
+	check := Check{Name: indexCheckName}
 	var valid bool
 	err := db.QueryRowContext(ctx, `SELECT NOT EXISTS (
 		SELECT 1 FROM pg_catalog.pg_index i
@@ -19,10 +24,10 @@ func checkValidIndexes(ctx context.Context, db *sql.DB) error {
 		WHERE n.nspname = 'app' AND NOT i.indisvalid
 	)`).Scan(&valid)
 	if err != nil {
-		return cmp.Or(ctx.Err(), withSQLState(fmt.Errorf("query app index validity: %w", ErrPostconditions), err))
+		return cmp.Or(ctx.Err(), withSQLState(check.failure("query failed"), err))
 	}
 	if !valid {
-		return cmp.Or(ctx.Err(), fmt.Errorf("invalid index in app schema: %w", ErrPostconditions))
+		return cmp.Or(ctx.Err(), check.failure("invalid index in app schema"))
 	}
 	return nil
 }
@@ -55,19 +60,12 @@ func (o Options) verifyQueries() []Check {
 	checks := []Check{{
 		Name: "runtime_roles",
 		SQL: `WITH declared AS (
-			SELECT to_regrole(current_database() || '_' || role) AS login
+			SELECT to_regrole(current_database() || '_' || role) AS login, false AS is_migrator
 			FROM unnest($1::text[]) AS role
 		)
-		SELECT count(*) = cardinality($1::text[]) AND bool_and(CASE WHEN login IS NULL THEN false ELSE
-			has_schema_privilege(login, 'app', 'USAGE')
-			AND NOT has_schema_privilege(login, 'app', 'CREATE')
-			AND NOT has_schema_privilege(login, 'migrations', 'USAGE,CREATE')
-			AND rolcanlogin
-			AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)
-			AND NOT has_database_privilege(login, current_database(), 'CREATE,TEMPORARY')
-			AND NOT EXISTS (SELECT FROM pg_catalog.pg_auth_members WHERE member = login)
-		END)
-		FROM declared LEFT JOIN pg_catalog.pg_roles ON oid = login`,
+		SELECT count(*) = cardinality($1::text[]) AND bool_and(` + postgres.RoleScopeSQL + `)
+		FROM declared JOIN pg_catalog.pg_roles r ON r.oid = login
+		JOIN pg_catalog.pg_database d ON d.datname = current_database()`,
 		args: []any{slices.Clone(o.Roles)},
 	}}
 	add := func(source, query string) {

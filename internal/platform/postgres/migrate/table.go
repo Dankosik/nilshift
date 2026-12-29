@@ -48,11 +48,10 @@ func RequiredColumn(table, column, typ string) Check {
 		Name: name,
 		args: []any{table, column, typ},
 		SQL: `SELECT EXISTS (
- SELECT FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_constraint c
- ON c.conrelid=a.attrelid AND c.conkey=ARRAY[a.attnum]
+ SELECT FROM pg_catalog.pg_attribute a
  WHERE a.attrelid=$1::regclass AND a.attname=$2 AND a.atttypid=$3::regtype
  AND a.attnum>0 AND NOT a.attisdropped AND a.attnotnull
- AND c.contype='n' AND c.convalidated AND c.conenforced)`,
+ AND ` + ValidatedNotNullSQL + `)`,
 	}
 }
 

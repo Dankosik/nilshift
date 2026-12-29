@@ -59,7 +59,7 @@ Budget cluster connections across overlapping replicas, workers, dedicated liste
 
 Exit 1 reports the category first on stderr. In `migration_failed stage=goose version=2 sqlstate=42703`, migration 2 references an undefined column. Match version to the filename prefix in that binary's offline `--plan`. Earlier changes may have committed.
 
-Stages identify setup (`connect`), advisory locking (`lock`, `unlock`), queue schema (`river`) and service SQL (`goose`). Output excludes SQL, values, paths and server messages. Unidentified versions and invalid or unavailable server codes are omitted. Postconditions can report SQLSTATE even on no-op runs.
+Stages identify setup (`connect`), advisory locking (`lock`, `unlock`), queue schema (`river`) and service SQL (`goose`). Output excludes SQL, values, paths and server messages. Unidentified versions and invalid or unavailable server codes are omitted. Postconditions can report SQLSTATE even on no-op runs. If session cleanup also fails, `cleanup=migration_session` accompanies the original failure. Confirm lock release before retrying.
 
 A session or history error can name a version without proving commit. Inspect history and nontransactional effects. Preserve applied snapshots. Rebuild after correcting unapplied files. Retry with migrator credentials. Never replay as administrator for diagnosis.
 

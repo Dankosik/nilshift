@@ -55,6 +55,8 @@ func TestLabReceiptUpgrade(t *testing.T) {
 	rolesOnly := migrate.Options{Owner: "lab", Roles: []string{"app"}, Base: base, Config: c.Config("lab_migrator")}
 	for _, drift := range []struct{ change, repair string }{
 		{"GRANT CREATE ON SCHEMA app TO lab_app", "REVOKE CREATE ON SCHEMA app FROM lab_app"},
+		{"GRANT CREATE ON SCHEMA public TO lab_app", "REVOKE CREATE ON SCHEMA public FROM lab_app"},
+		{"CREATE TABLE app.stray(id int); ALTER TABLE app.stray OWNER TO lab_app", "DROP TABLE app.stray"},
 		{"ALTER ROLE lab_app NOLOGIN", "ALTER ROLE lab_app LOGIN"},
 		{"ALTER ROLE lab_app BYPASSRLS", "ALTER ROLE lab_app NOBYPASSRLS"},
 		{"GRANT TEMPORARY ON DATABASE lab TO lab_app", "REVOKE TEMPORARY ON DATABASE lab FROM lab_app"},

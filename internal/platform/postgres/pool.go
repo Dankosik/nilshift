@@ -375,6 +375,19 @@ func connectionConfig(ctx context.Context, owner, user string, cfg Config) (*pgx
 	return pool, nil
 }
 
+const RoleScopeSQL = `r.rolcanlogin AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
+	AND NOT EXISTS (SELECT FROM pg_catalog.pg_auth_members m WHERE m.member = r.oid)
+	AND d.datdba <> r.oid AND NOT has_database_privilege(r.oid, d.oid, 'CREATE,TEMPORARY')
+	AND (is_migrator OR NOT EXISTS (SELECT FROM pg_catalog.pg_shdepend dep
+		WHERE dep.dbid = d.oid AND dep.refclassid = 'pg_catalog.pg_authid'::regclass
+		AND dep.refobjid = r.oid AND dep.deptype = 'o'))
+	AND NOT EXISTS (SELECT FROM pg_catalog.pg_namespace n
+		WHERE n.nspowner = r.oid OR (n.nspname NOT IN ('app', 'migrations') AND has_schema_privilege(r.oid, n.oid, 'CREATE')))
+	AND has_schema_privilege(r.oid, 'app', 'USAGE')
+	AND has_schema_privilege(r.oid, 'app', 'CREATE') = is_migrator
+	AND has_schema_privilege(r.oid, 'migrations', 'USAGE') = is_migrator
+	AND has_schema_privilege(r.oid, 'migrations', 'CREATE') = is_migrator`
+
 func checkTarget(database, user string, profile sessionProfile) func(context.Context, *pgx.Conn) error {
 	return func(parent context.Context, conn *pgx.Conn) error {
 		ctx, cancel := context.WithTimeoutCause(parent, 250*time.Millisecond, errSessionTimeout)
@@ -385,21 +398,11 @@ func checkTarget(database, user string, profile sessionProfile) func(context.Con
 			AND current_setting('search_path') = 'app, pg_temp'
 			AND current_schemas(false) = ARRAY['app']::name[]
 			AND `+PrimarySQL+` AND ($4 OR `+transactionWritableSQL+`)
-			AND r.rolcanlogin AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
-			AND NOT EXISTS (SELECT FROM pg_catalog.pg_auth_members m WHERE m.member = r.oid)
-			AND d.datdba <> r.oid AND has_database_privilege(d.oid, 'CONNECT')
-			AND ($3 OR NOT EXISTS (SELECT FROM pg_catalog.pg_shdepend dep
-				WHERE dep.dbid = d.oid AND dep.refclassid = 'pg_catalog.pg_authid'::regclass
-				AND dep.refobjid = r.oid AND dep.deptype = 'o'))
-			AND NOT has_database_privilege(d.oid, 'CREATE,TEMPORARY')
-			AND NOT EXISTS (SELECT FROM pg_catalog.pg_namespace n
-				WHERE n.nspowner = r.oid OR (n.nspname NOT IN ('app', 'migrations') AND has_schema_privilege(n.oid, 'CREATE')))
-			AND has_schema_privilege('app', 'USAGE')
-			AND has_schema_privilege('app', 'CREATE') = $3
-			AND has_schema_privilege('migrations', 'USAGE') = $3
-			AND has_schema_privilege('migrations', 'CREATE') = $3
+			AND has_database_privilege(d.oid, 'CONNECT')
+			AND `+RoleScopeSQL+`
 			FROM pg_catalog.pg_roles r
 			JOIN pg_catalog.pg_database d ON d.datname = current_database()
+			CROSS JOIN (VALUES ($3::boolean)) AS profile(is_migrator)
 			WHERE r.rolname = session_user`, database, user, profile == migratePrimary, profile == readPrimary).Scan(&ok)
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			if errors.Is(context.Cause(ctx), errSessionTimeout) {
