@@ -221,9 +221,10 @@ func finalizeTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, wri
 			inquiry_count = inquiry_count + @inquiry_increment,
 			provider_charge_id = @provider_charge_id, decline_code = @decline_code,
 			evidence_source = @evidence_source, outcome_event_id = @outcome_event_id,
-			last_error_code = NULL, river_job_id = COALESCE(@river_job_id, river_job_id), finalized_at = clock_timestamp()
+			last_error_code = NULL, river_job_id = COALESCE(@river_job_id, river_job_id), finalized_at = decision.at
+		FROM (SELECT clock_timestamp() AS at) decision
 		WHERE payment_id = @payment_id
-		RETURNING tenant_id::text, reservation_id::text, order_id::text, finalized_at`, pgx.StrictNamedArgs{
+		RETURNING tenant_id::text, reservation_id::text, order_id::text, decision.at`, pgx.StrictNamedArgs{
 		"status":             string(o.Status),
 		"inquiry_increment":  write.inquiryIncrement,
 		"provider_name":      nullableText(o.ProviderName),
