@@ -61,6 +61,13 @@ type ServerOptions struct {
 	readerView string
 }
 
+func (o ServerOptions) checkReader(ctx context.Context, pool *pgxpool.Pool) error {
+	if o.readerView == "" {
+		return nil
+	}
+	return postgres.CheckReaderAccess(ctx, pool, o.readerView)
+}
+
 func Run(ctx context.Context, c Config, opts Options, readinessCheck Check, register Register) error {
 	common := ServerOptions{Postgres: c.Postgres, Name: opts.Name, Open: postgres.NewPool, Preflight: opts.Preflight, Telemetry: c.Telemetry}
 	if view := opts.Database.view; strings.TrimSpace(view) != "" {
@@ -92,21 +99,8 @@ func RunServer(ctx context.Context, opts ServerOptions, readinessCheck Check, re
 		err              error
 	)
 	mount := func(g *grpc.Server) { register(g, pool) }
-	checkDatabase := func(ctx context.Context, preflight Check) error {
-		if opts.readerView != "" {
-			if err := postgres.CheckReaderAccess(ctx, pool, opts.readerView); err != nil {
-				return err
-			}
-		}
-		if preflight != nil {
-			if err := preflight(ctx, pool); err != nil {
-				return err
-			}
-		}
-		return readinessCheck(ctx, pool)
-	}
 	ready := peer.WithReadiness(func(ctx context.Context) bool {
-		return resources.CheckAccess(ctx) == nil && checkDatabase(ctx, nil) == nil
+		return resources.CheckAccess(ctx) == nil && opts.checkReader(ctx, pool) == nil && readinessCheck(ctx, pool) == nil
 	})
 	drain := peer.WithDrainSignal(func(end time.Time) {
 		shutdownDeadline = end
@@ -137,7 +131,15 @@ func RunServer(ctx context.Context, opts ServerOptions, readinessCheck Check, re
 		if tel != nil {
 			stopMetrics = postgres.ObservePool(pool, poolRole(pool))
 		}
-		return checkDatabase(startup, opts.Preflight)
+		if err := opts.checkReader(startup, pool); err != nil {
+			return err
+		}
+		if opts.Preflight != nil {
+			if err := opts.Preflight(startup, pool); err != nil {
+				return err
+			}
+		}
+		return readinessCheck(startup, pool)
 	})
 	if err == nil {
 		err = resources.CheckStartupAccess(startup)
