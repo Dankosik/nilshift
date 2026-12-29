@@ -55,6 +55,7 @@ func TestSupersededRelayCannotRescheduleAcknowledgedPublication(t *testing.T) {
 	if err := jobs.Run(ctx, pool, setup.Registry(pool, broker.Publish(pub))); !errors.Is(err, denied) {
 		t.Fatalf("CheckAccess error = %v, want %v", err, denied)
 	}
+	check((rehearsal.Store{Pool: app}).CheckReplay(ctx))
 	check(rehearsal.Save(ctx, app, uuid.New().String()))
 
 	start := func(send bool) (chan struct{}, func()) {
