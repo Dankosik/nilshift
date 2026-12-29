@@ -92,11 +92,21 @@ func New(cfg Config) (*Store, error) {
 		Credentials: credentials.NewStaticCredentialsProvider(access, secret, ""),
 		Retryer:     aws.NopRetryer{}, Logger: logging.Nop{},
 		HTTPClient: &http.Client{
-			Transport: transport, Timeout: timeout,
+			Transport: boundedErrors{transport}, Timeout: timeout,
 			CheckRedirect: httpclient.NoRedirect,
 		},
 	})
 	return &Store{sdk: sdk, transport: transport, bucket: cfg.Bucket, timeout: timeout}, nil
+}
+
+type boundedErrors struct{ *http.Transport }
+
+func (t boundedErrors) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.Transport.RoundTrip(req)
+	if err == nil && (resp.StatusCode < 200 || resp.StatusCode >= 300) {
+		resp.Body = http.MaxBytesReader(nil, resp.Body, 64<<10)
+	}
+	return resp, err
 }
 
 func readCredentialToken(path string) (string, error) {

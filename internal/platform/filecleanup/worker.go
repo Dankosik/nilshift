@@ -3,6 +3,7 @@ package filecleanup
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"time"
 
@@ -66,17 +67,19 @@ func Register[T river.JobArgs](registry *jobs.Registry, queue string, pool *pgxp
 	w := *worker
 	w.pool = pool
 	registry.Require(func(ctx context.Context) error { return w.checkAccess(ctx, pool) })
-	registry.SetStopBudget(jobs.DefaultJobTimeout, jobs.DefaultJobTimeout+2*time.Second)
 	jobs.Register(registry, queue, 1, river.WorkFunc(func(ctx context.Context, job *river.Job[T]) error {
 		report, err := w.Run(ctx, 64)
 		outcome := "ok"
 		if err != nil {
 			outcome = err.Error()
 		}
+		var age slog.Attr
+		if w.store != nil {
+			age = slog.Float64("oldest_due_seconds", report.OldestDueSeconds)
+		}
 		slog.InfoContext(ctx, "attachment cleanup",
 			"job_id", job.ID, "attempt", job.Attempt, "outcome", outcome, "deleting", w.store != nil,
-			"expired", report.Expired, "candidates", report.Candidates, "deleted", report.Deleted,
-			"oldest_due_seconds", report.OldestDueSeconds)
+			"expired", report.Expired, "candidates", report.Candidates, "deleted", report.Deleted, age)
 		return err
 	}))
 	jobs.RegisterPeriodic[T](registry, queue, time.Minute)
@@ -112,6 +115,7 @@ func (e failure) JobReason() string { return string(e) }
 
 const (
 	errDatabase      failure = "attachment_database_failure"
+	ErrDeleteDenied  failure = "attachment_delete_denied"
 	ErrDeleteUnknown failure = "attachment_delete_unknown"
 )
 
@@ -134,9 +138,17 @@ func (w *Worker) Run(ctx context.Context, limit int) (Report, error) {
 	if w.store == nil {
 		return w.preview(ctx)
 	}
+	deadline, _ := ctx.Deadline()
+	canStart := time.Until(deadline) >= w.store.RequestTimeout()
 	report, err := w.expire(ctx)
 	if err != nil {
 		return Report{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return report, err
+	}
+	if !canStart {
+		return report, context.DeadlineExceeded
 	}
 	return w.deleteDue(ctx, report, limit)
 }
@@ -150,10 +162,7 @@ func (w *Worker) preview(ctx context.Context) (Report, error) {
 		return tx.QueryRow(ctx, w.policy.PreviewSQL).Scan(&report.Candidates)
 	})
 	if err != nil {
-		if ctx.Err() != nil {
-			return Report{}, ctx.Err()
-		}
-		return Report{}, errDatabase
+		return Report{}, databaseFailure(ctx, err)
 	}
 	return report, nil
 }
@@ -166,15 +175,19 @@ func (w *Worker) expire(ctx context.Context) (Report, error) {
 		return err
 	})
 	if err != nil {
-		if errors.Is(err, postgres.ErrCommitUnknown) {
-			return Report{}, postgres.ErrCommitUnknown
-		}
-		if ctx.Err() != nil {
-			return Report{}, ctx.Err()
-		}
-		return Report{}, errDatabase
+		return Report{}, databaseFailure(ctx, err)
 	}
 	return report, nil
+}
+
+func databaseFailure(ctx context.Context, err error) error {
+	if errors.Is(err, postgres.ErrCommitUnknown) {
+		return postgres.ErrCommitUnknown
+	}
+	if cause := ctx.Err(); cause != nil && errors.Is(err, cause) {
+		return cause
+	}
+	return errDatabase
 }
 
 func (w *Worker) deleteDue(ctx context.Context, report Report, limit int) (Report, error) {
@@ -184,10 +197,7 @@ func (w *Worker) deleteDue(ctx context.Context, report Report, limit int) (Repor
 		if ctx.Err() != nil {
 			return report, ctx.Err()
 		}
-		if time.Until(deadline) < w.store.RequestTimeout() {
-			if report.Candidates == 0 {
-				return report, context.DeadlineExceeded
-			}
+		if report.Candidates > 0 && time.Until(deadline) < w.store.RequestTimeout() {
 			break
 		}
 		var key string
@@ -203,10 +213,16 @@ func (w *Worker) deleteDue(ctx context.Context, report Report, limit int) (Repor
 			break
 		}
 		if err != nil {
-			return report, errDatabase
+			return report, databaseFailure(ctx, err)
 		}
 		report.Candidates++
 		if err := w.store.Delete(ctx, key); err != nil {
+			if errors.Is(err, fs.ErrPermission) {
+				if outcome == nil {
+					outcome = ErrDeleteDenied
+				}
+				continue
+			}
 			outcome = ErrDeleteUnknown
 			if ctx.Err() != nil {
 				break
@@ -216,7 +232,7 @@ func (w *Worker) deleteDue(ctx context.Context, report Report, limit int) (Repor
 		report.Deleted++
 		if _, err := w.pool.Exec(ctx, `UPDATE app.file_cleanup SET next_cleanup_at=clock_timestamp()+interval '1 day'
     WHERE object_key=$1 AND next_cleanup_at=$2`, key, retry); err != nil {
-			return report, errDatabase
+			return report, databaseFailure(ctx, err)
 		}
 	}
 	return report, outcome

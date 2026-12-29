@@ -6,7 +6,7 @@ PostgreSQL owns acceptance, confirmation and expiry. Before storage access reser
 
 ## What a product reuses
 
-* **Storage.** The adapter configures the official client, creates only absent objects, verifies collisions, bounds reads and deletes by key. Reuse inputs after return. Direct SDK callers close bodies and translate errors before logging or returning.
+* **Storage.** The adapter configures the official client, creates only absent objects, verifies collisions, bounds reads and deletes by key. Error responses have a separate byte limit so a gateway failure cannot force the SDK to buffer an entire oversized reply. Reuse inputs after return. Direct SDK callers close bodies and use the adapter's safe error categories before logging or returning.
 * **HTTP upload.** Require a nonempty binary body of known length. Startup checks body limits, read capacity and storage time before final write and reply. Slow bodies can consume that time. Release database connections before transfer or storage access.
 * **Acceptance.** Load the authorized target before transfer. Recheck access, ownership, database time and state under lock even on mismatch. Compare against locked target. Fail closed on changed bindings or lost acceptance. For matching bytes, record acceptance if pending or return success without another write if already accepted. Report mismatches only after authorization so revocation prevails.
 * **Download.** Verify every byte against authorized key, length and digest. Repeat query and withhold data on change. Later revocations apply next request. Serve private binary downloads under a fixed filename. HEAD checks identically without body. Custom responses use verified buffers before success headers.
@@ -33,8 +33,9 @@ Only authors confirm verified ticket uploads before expiry. Staff need confirmat
 1. Before worker upgrade install grants and an updatable invoker-rights view. Expose one unique immutable key and next deletion time per terminal object. Workers read both and update only schedules. Enforce irreversible expiry and simultaneous scheduling in PostgreSQL. Index due work. Preserve table and schedules on rollback.
 2. Supply bounded expiry, preview query and underlying privilege checks. Workers own periodic registration, claims, retry and progress. Keep job identity stable without file keys.
 3. Default cleanup off. Verify continuous ownership outside the database before either mode. Deployment approval cannot prove restore completeness. Stop and revoke old workers before switching. Preview counts expirations and deletion attempts without writes or storage calls.
-4. Commit expiry even during outages. Stop on uncertainty. Only terminal expired rows authorize deletion. Claim one due row and schedule retry before releasing the connection. Lost replies preserve retry. Postpone after success only for current claims.
-5. Keep deleting expired keys because uploads can finish late. Removal needs writes to stop and workers to revisit with storage available. No fixed deadline applies. Monitor oldest overdue age, backlog and recurring costs. Reconcile unknown objects and missing confirmed files separately against authorized inventory.
+4. Commit expiry even during outages. Stop on uncertainty. Only terminal expired rows authorize deletion. Check the first deletion budget at entry so successful expiry work can share the attempt deadline with storage. Reserve a full request window before each additional claim.
+5. Claim one due row and schedule retry before releasing the connection. Distinguish denied access from a lost reply. Both preserve retry. Postpone after success only for current claims.
+6. Keep deleting expired keys because uploads can finish late. Removal needs writes to stop and workers to revisit with storage available. No fixed deadline applies. Monitor oldest overdue age in deletion mode, backlog and recurring costs. Reconcile unknown objects and missing confirmed files separately against authorized inventory.
 
 ## Rollout and rollback
 

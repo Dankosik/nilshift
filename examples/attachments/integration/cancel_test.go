@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -14,11 +15,57 @@ import (
 	"example.com/backend/tests/fixtures/seaweed"
 )
 
+func TestCleanupScheduleCancellation(t *testing.T) {
+	db := newDatabase(t)
+	due := object{key: "attachments/schedule", body: "payload"}
+	due.seed(t, db, "verified", true)
+	db.exec(t, `CREATE FUNCTION app.hold_schedule() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN
+   PERFORM pg_advisory_xact_lock((NEW.next_cleanup_at > now()+interval '1 hour')::int);
+   RETURN NEW;
+ END $$;
+ CREATE TRIGGER hold_schedule BEFORE UPDATE OF next_cleanup_at ON app.attachment_upload
+ FOR EACH ROW EXECUTE FUNCTION app.hold_schedule()`)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(srv.Close)
+	cfg := cleanupHTTPConfig(t, db, srv)
+	cfg.Postgres.LockTimeoutMillis = 5000
+	cfg.Postgres.StatementTimeoutMillis = 8000
+	worker := openCleanup(t, cfg)
+	observer := connect(t, db.cluster.AdminDSN("attachments"))
+	for deleted, stage := range []string{"claim", "postpone"} {
+		t.Run(stage, func(t *testing.T) {
+			db.exec(t, "UPDATE app.attachment_upload SET next_cleanup_at=now() WHERE state='expired'")
+			lock := begin(t, db.admin)
+			_, err := lock.Exec(t.Context(), "SELECT pg_advisory_xact_lock($1)", deleted)
+			check(t, err)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan error, 1)
+			var report filecleanup.Report
+			go func() {
+				var runErr error
+				report, runErr = worker.Run(ctx, 1)
+				done <- runErr
+			}()
+			pgtest.AwaitSQL(t, observer, 3*time.Second, 5*time.Millisecond, `SELECT EXISTS(SELECT FROM pg_stat_activity
+ WHERE usename='attachments_worker' AND $1::bigint=ANY(pg_blocking_pids(pid)))`, int64(db.admin.PgConn().PID()))
+			cancel()
+			if err := <-done; !errors.Is(err, context.Canceled) || report.Deleted != deleted {
+				t.Fatalf("interrupted %s: %+v %v", stage, report, err)
+			}
+		})
+	}
+}
+
 func TestCleanupCancellation(t *testing.T) {
 	db := newDatabase(t)
 	bucket := seaweed.Start(t)
 	cfg := cleanupConfig(t, db, bucket)
 	cfg.DeleteObjects = true
+	cfg.S3.RequestTimeoutMillis = 9999
 	due := uploadObject(t, bucket, "attachments/cancel")
 	due.seed(t, db, "verified", true)
 	ctx, cancel := context.WithCancel(t.Context())
