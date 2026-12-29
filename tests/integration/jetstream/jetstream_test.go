@@ -555,6 +555,49 @@ func TestDrain(t *testing.T) {
 	}
 }
 
+func TestReconnectAfterPublisherMappingRestored(t *testing.T) {
+	s := broker.Start(t)
+	pub := open(t, s, broker.Publisher)
+	refused := make(chan struct{}, 2)
+	handler := pub.Conn.ErrorHandler()
+	pub.Conn.SetErrorHandler(func(c *nats.Conn, sub *nats.Subscription, err error) {
+		handler(c, sub, err)
+		if errors.Is(err, nats.ErrAuthorization) {
+			select {
+			case refused <- struct{}{}:
+			default:
+			}
+		}
+	})
+	status := pub.Conn.StatusChanged(nats.CONNECTED, nats.CLOSED)
+	defer pub.Conn.RemoveStatusListener(status)
+	path := filepath.Join(filepath.Dir(s.Config(broker.Publisher).CAFile), "nats.conf")
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restart := func(config string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s.Restart(t)
+	}
+	restart(strings.Replace(string(original), "CN=orders_pub", "CN=retired", 1))
+	for range 2 {
+		select {
+		case <-refused:
+		case <-time.After(8 * time.Second):
+			t.Fatal("publisher did not encounter the missing mapping")
+		}
+	}
+	restart(string(original))
+	waitStatus(t, status, nats.CONNECTED)
+	if ack, err := broker.Publish(pub)(t.Context(), stream, message("restored")); err != nil || ack.Sequence != 1 {
+		t.Fatalf("publication after restoring publisher = %v, %v", ack, err)
+	}
+}
+
 func TestOpenReconnectOutlivesStartupDeadline(t *testing.T) {
 	s := broker.Start(t)
 	startup, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)

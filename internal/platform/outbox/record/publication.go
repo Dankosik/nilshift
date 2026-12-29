@@ -44,6 +44,9 @@ type Publication struct {
 }
 
 func ValidStream(name string) bool {
+	if len(name) > 255 {
+		return false
+	}
 	return name != "" && strict.CleanText(name) && !strings.ContainsAny(name, ".*>/\\") && !strings.ContainsFunc(name, unicode.IsSpace)
 }
 

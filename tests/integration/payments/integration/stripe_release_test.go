@@ -80,7 +80,7 @@ func exerciseStripeRelease(t *testing.T, events bool) {
 			t.Fatal("relay accepted a database without publication bindings")
 		}
 		applied, err := migrate.Run(ctx, plan)
-		if err != nil || applied != 4 {
+		if err != nil || applied != 5 {
 			t.Fatalf("events expansion applied %d migrations: %v", applied, err)
 		}
 		remaining = 0

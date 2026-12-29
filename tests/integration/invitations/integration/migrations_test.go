@@ -104,7 +104,7 @@ func TestPreviousMailSource(t *testing.T) {
 	check(t, app.QueryRow(t.Context(), `INSERT INTO app.invitations (team_id,id,created_by,email)
 		VALUES(gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),'old@example.test') RETURNING id::text`).Scan(&id))
 	out, err := c.Migration(t, "../events", "invitations").CombinedOutput()
-	if err != nil || string(out) != "applied=2\n" {
+	if err != nil || string(out) != "applied=3\n" {
 		t.Fatalf("upgrade: %v %s", err, out)
 	}
 	c.ProvisionReader(t, "invitations", "invitation_mail_source")

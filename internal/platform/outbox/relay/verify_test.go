@@ -261,6 +261,7 @@ func TestSetupRegistryValidation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			called := false
 			setup := tc.setup
+			setup.CheckAccess = func(context.Context, *pgxpool.Pool) error { return nil }
 			setup.Configure = func(_ *jobs.Registry, w *relay.Worker) {
 				called = true
 				w.Verify = noopVerify
@@ -271,16 +272,16 @@ func TestSetupRegistryValidation(t *testing.T) {
 			}
 			if err := jobs.Run(t.Context(), pool, reg); !errors.Is(err, jobs.ErrRegistry) {
 				t.Fatalf("accepted invalid setup: %v", err)
+			} else if err.Error() == "job_registry_invalid reason=missing_access_check" {
+				t.Fatalf("misreported invalid setup: %v", err)
 			}
 		})
 	}
 
 	configured := false
-	sentinel := errors.New("access denied")
 	reg := relay.Setup{
-		MaxWorkers:  1,
-		Verify:      noopVerify,
-		CheckAccess: func(context.Context, *pgxpool.Pool) error { return sentinel },
+		MaxWorkers: 1,
+		Verify:     noopVerify,
 		Configure: func(_ *jobs.Registry, w *relay.Worker) {
 			configured = w != nil && w.Pool == pool
 		},
@@ -288,7 +289,7 @@ func TestSetupRegistryValidation(t *testing.T) {
 	if !configured {
 		t.Fatal("Configure was not invoked")
 	}
-	if err := jobs.Run(t.Context(), pool, reg); !errors.Is(err, sentinel) {
-		t.Fatalf("CheckAccess error = %v, want %v", err, sentinel)
+	if err := reg.Validate(); err != nil {
+		t.Fatal(err)
 	}
 }

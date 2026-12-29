@@ -82,6 +82,9 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[outbox.PublishEvent]) 
 		if errors.Is(err, nats.ErrReconnectBufExceeded) || errors.Is(err, js.ErrNoStreamResponse) {
 			return ErrUnavailable
 		}
+		if errors.Is(err, nats.ErrMaxPayload) {
+			return ErrRejected
+		}
 		if api, ok := errors.AsType[*js.APIError](err); ok && api.Code >= 400 && api.Code < 500 && api.ErrorCode != 0 {
 			return ErrRejected
 		}

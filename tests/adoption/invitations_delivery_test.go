@@ -33,7 +33,7 @@ func TestInvitationObligations(t *testing.T) {
 			applied := "applied=7"
 			extensionRevoke, extensionGrant := "REVOKE SELECT ON app.invitation_mail_source FROM invitations_worker", "GRANT SELECT ON app.invitation_mail_source TO invitations_worker"
 			if profile == "events" {
-				applied = "applied=5"
+				applied = "applied=6"
 				extensionRevoke, extensionGrant = "REVOKE SELECT ON app.river_queue FROM invitations_worker", "GRANT SELECT ON app.river_queue TO invitations_worker"
 			}
 			i.migrate(t, "invitations", applied)

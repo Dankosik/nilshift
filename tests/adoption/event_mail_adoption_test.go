@@ -146,7 +146,11 @@ func TestInvitationEventMailAdoption(t *testing.T) {
 	cluster.Prepare(t, "mail", "worker")
 	for _, owner := range []string{"invitations", "mail"} {
 		migrate := filepath.Join(binDir, owner+"-migrate")
-		runAdoptedMigrate(t, migrate, dir, cluster.Config(owner+"_migrator"), "applied=5")
+		applied := "applied=5"
+		if owner == "invitations" {
+			applied = "applied=6"
+		}
+		runAdoptedMigrate(t, migrate, dir, cluster.Config(owner+"_migrator"), applied)
 		runAdoptedMigrate(t, migrate, dir, cluster.Config(owner+"_migrator"), "applied=0")
 	}
 	invitations := adoptionAdmin(t, cluster, "invitations")

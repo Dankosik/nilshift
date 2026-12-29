@@ -89,6 +89,7 @@ func TestRelayRefusesUnconfirmedOrUnauthorizedPublication(t *testing.T) {
 		{name: "zero sequence", ack: &js.PubAck{Stream: "METERS", Duplicate: true}, want: relay.ErrUnconfirmed, reason: "publication_unconfirmed"},
 		{name: "uncertain", ack: &js.PubAck{Stream: "METERS", Sequence: 1}, err: errors.New("private marker"), want: relay.ErrUnconfirmed, reason: "publication_unconfirmed"},
 		{name: "rejected", err: &js.APIError{Code: 400, ErrorCode: 10060}, want: relay.ErrRejected, reason: "publication_rejected"},
+		{name: "payload exceeds broker limit", err: nats.ErrMaxPayload, want: relay.ErrRejected, reason: "publication_rejected"},
 		{name: "wrapped rejection", err: fmt.Errorf("private marker: %w", &js.APIError{Code: 400, ErrorCode: 10060}), want: relay.ErrRejected, reason: "publication_rejected"},
 		{name: "unavailable", err: js.ErrNoStreamResponse, want: relay.ErrUnavailable, reason: "publication_unavailable"},
 		{name: "cancelled in publisher", err: context.Canceled, want: relay.ErrUnconfirmed, reason: "publication_unconfirmed"},

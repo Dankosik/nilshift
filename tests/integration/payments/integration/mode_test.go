@@ -53,13 +53,13 @@ func TestPaymentsSettlementMode(t *testing.T) {
 	env := slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "PG") })
 
 	for _, tc := range []struct {
-		name             string
-		mode, opposite   migrate.Options
-		worker, wrong    string
-		wantPublications int
+		name                             string
+		mode, opposite                   migrate.Options
+		worker, wrong                    string
+		wantMigrations, wantPublications int
 	}{
-		{"local", payments.LocalMigrations(), payments.EventsMigrations(), local, events, 0},
-		{"events", payments.EventsMigrations(), payments.LocalMigrations(), events, local, 1},
+		{"local", payments.LocalMigrations(), payments.EventsMigrations(), local, events, 3, 0},
+		{"events", payments.EventsMigrations(), payments.LocalMigrations(), events, local, 5, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -74,7 +74,7 @@ func TestPaymentsSettlementMode(t *testing.T) {
 					t.Fatalf("applied=%d, want %d, err=%v", n, want, err)
 				}
 			}
-			apply(opts, 3+tc.wantPublications)
+			apply(opts, tc.wantMigrations)
 			db := connectAdmin(t, ctx, cluster.AdminDSN("payments"))
 			app := openPool(t, "payments", cluster.Config("payments_app"))
 			worker := openWorkerPool(t, "payments", cluster.Config("payments_worker"))

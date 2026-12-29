@@ -313,17 +313,14 @@ func (e *runnerEnv) testIteratorStartup(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(previous) })
 	spec := e.baseSpec
-	var ready func(context.Context) bool
-	spec.BeforeIntake = func(startup context.Context, probe func(context.Context) bool) error {
-		ready = probe
-		if ready(startup) {
-			t.Fatal("ready after bind, before opening iterator")
-		}
-		return nil
+	spec.BeforeIntake = func(context.Context, func(context.Context) bool) error {
+		return errors.New("incompatible consumer reached intake preparation")
 	}
-	if err := spec.Run(ctx, e.baseCfg); !errors.Is(err, inbox.ErrPull) || strings.Contains(logs.String(), "msg=audit_ready") ||
-		strings.Contains(logs.String(), "msg=process_runtime") || ready == nil || ready(ctx) {
-		t.Fatalf("iterator startup = %v, want pull error without readiness: %s", err, logs.String())
+	err = spec.Run(ctx, e.baseCfg)
+	if detail, ok := configerr.Details(err); !errors.Is(err, jetstream.ErrConsumer) || !ok ||
+		detail.Field != "PriorityGroups" || strings.Contains(logs.String(), "msg=audit_ready") ||
+		strings.Contains(logs.String(), "msg=process_runtime") {
+		t.Fatalf("iterator startup = %v, want priority group rejection before readiness: %s", err, logs.String())
 	}
 	e.awaitReleased(t, 0, func(int64) bool { return true })
 	_, err = prov.JS.UpdateConsumer(ctx, drafted.Destination, cfg)
