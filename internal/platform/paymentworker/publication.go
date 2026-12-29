@@ -79,10 +79,10 @@ func (plan SettlementPlan) Recorder() (*SettlementRecorder, error) {
 	if plan.publication == nil {
 		return &SettlementRecorder{after: plan.AfterSettlementRecordedTx}, nil
 	}
-	p := *plan.publication
-	if !outbox.ValidStream(p.Stream) || p.Encode == nil {
+	if !plan.valid() {
 		return nil, jobs.ErrRegistry
 	}
+	p := *plan.publication
 	client, err := enqueue.NewInserter()
 	if err != nil {
 		return nil, err

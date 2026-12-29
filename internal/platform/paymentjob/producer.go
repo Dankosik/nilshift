@@ -53,7 +53,7 @@ func (p *Producer) CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
 		}
 		profile = "has_column_privilege('app.payments','stripe_account','INSERT')"
 	}
-	return postgres.CheckAccess(ctx, pool, "SELECT "+profile+" AND "+postgres.WritableSQL+" AND "+InsertAccessSQL)
+	return postgres.CheckWriteAccess(ctx, pool, profile+" AND "+InsertAccessSQL)
 }
 
 func (p *Producer) AcceptsToken(token string) bool {

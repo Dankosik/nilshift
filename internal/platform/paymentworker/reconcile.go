@@ -20,7 +20,11 @@ type Observation[T any] struct {
 	Proof  T
 }
 
-func Reconcile[T any](ctx context.Context, pool *pgxpool.Pool, job *river.Job[payenqueue.ReconcileArgs], record *SettlementRecorder, status func(context.Context, Inquiry) (Observation[T], bool, error), verifyTx func(context.Context, pgx.Tx, T) error) error {
+func Reconcile[T any](
+	ctx context.Context, pool *pgxpool.Pool, job *river.Job[payenqueue.ReconcileArgs], record *SettlementRecorder,
+	status func(context.Context, Inquiry) (Observation[T], bool, error),
+	verifyTx func(context.Context, pgx.Tx, T) error,
+) error {
 	if pool == nil || job == nil || record == nil || status == nil || verifyTx == nil {
 		return jobs.ErrRegistry
 	}
@@ -36,7 +40,11 @@ func (s settlement) reconcile(ctx context.Context, job *river.Job[payenqueue.Rec
 	return reconcilePayment(ctx, s, job, status, nil)
 }
 
-func reconcilePayment[T any](ctx context.Context, s settlement, job *river.Job[payenqueue.ReconcileArgs], status func(context.Context, Inquiry) (Observation[T], bool, error), verifyTx func(context.Context, pgx.Tx, T) error) error {
+func reconcilePayment[T any](
+	ctx context.Context, s settlement, job *river.Job[payenqueue.ReconcileArgs],
+	status func(context.Context, Inquiry) (Observation[T], bool, error),
+	verifyTx func(context.Context, pgx.Tx, T) error,
+) error {
 	id := job.Args.PaymentID
 	if id != "" && !strict.ValidUUID(id) {
 		return river.JobCancel(ErrRejected)
@@ -61,7 +69,7 @@ func reconcilePayment[T any](ctx context.Context, s settlement, job *river.Job[p
 			return verifyTx(ctx, tx, obs.Proof)
 		}
 	}
-	return s.persist(ctx, expected.PaymentID, obs.Result, write, nil)
+	return s.persist(ctx, expected.PaymentID, obs.Result, write)
 }
 
 func (s settlement) beginReviewInquiry(ctx context.Context, args payenqueue.ReconcileArgs) (Inquiry, error) {
@@ -73,17 +81,17 @@ func (s settlement) beginReviewInquiry(ctx context.Context, args payenqueue.Reco
 			}
 		}
 		return tx.QueryRow(ctx, `UPDATE app.payments p
-		SET last_error_code = '`+paymentstate.ReviewCode+`', inquiry_count = inquiry_count + 1
+		SET last_error_code = $3, inquiry_count = inquiry_count + 1
 		WHERE `+paymentstate.ReconcilableStatusSQL+`
 		AND `+paymentstate.NoDisputeSQL+`
 		AND (NOT $2::boolean OR (`+paymentstate.OverdueWithoutActiveJobSQL+`))
 		AND payment_id = COALESCE($1::uuid, (
 			SELECT p.payment_id FROM app.payments p
 			WHERE `+paymentstate.ReconcilableStatusSQL+` AND `+paymentstate.OverdueWithoutActiveJobSQL+`
-				AND p.last_error_code IS DISTINCT FROM '`+paymentstate.ReviewCode+`'
+				AND p.last_error_code IS DISTINCT FROM $3
 			ORDER BY p.created_at, p.payment_id LIMIT 1 FOR UPDATE SKIP LOCKED
 		))
-		RETURNING payment_id::text, amount_minor, currency`, nullableText(args.PaymentID), args.OverdueOnly).
+		RETURNING payment_id::text, amount_minor, currency`, nullableText(args.PaymentID), args.OverdueOnly, paymentstate.ReviewCode).
 			Scan(&payment.PaymentID, &payment.AmountMinor, &payment.Currency)
 	})
 	return payment, err

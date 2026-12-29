@@ -10,39 +10,32 @@ import (
 	"example.com/backend/internal/platform/postgres"
 )
 
-const paymentSchemaSQL = `WITH required(rel, col, kind) AS (VALUES
-		('app.payments'::regclass, 'payment_id', 'uuid'::regtype),
-		('app.payments'::regclass, 'tenant_id', 'uuid'::regtype),
-		('app.payments'::regclass, 'principal_id', 'uuid'::regtype),
-		('app.payments'::regclass, 'reservation_id', 'uuid'::regtype),
-		('app.payments'::regclass, 'order_id', 'uuid'::regtype),
-		('app.payments'::regclass, 'currency', 'text'::regtype),
-		('app.payments'::regclass, 'payment_token', 'text'::regtype),
-		('app.payments'::regclass, 'status', 'text'::regtype),
-		('app.payments'::regclass, 'last_error_code', 'text'::regtype),
-		('app.payments'::regclass, 'amount_minor', 'bigint'::regtype),
-		('app.payments'::regclass, 'pay_by', 'timestamptz'::regtype),
-		('app.payments'::regclass, 'created_at', 'timestamptz'::regtype),
-		('app.payments'::regclass, 'finalized_at', 'timestamptz'::regtype)
+const paymentSchemaSQL = `WITH required(col, kind) AS (VALUES
+		('payment_id', 'uuid'::regtype),
+		('tenant_id', 'uuid'::regtype),
+		('principal_id', 'uuid'::regtype),
+		('reservation_id', 'uuid'::regtype),
+		('order_id', 'uuid'::regtype),
+		('currency', 'text'::regtype),
+		('payment_token', 'text'::regtype),
+		('status', 'text'::regtype),
+		('last_error_code', 'text'::regtype),
+		('amount_minor', 'bigint'::regtype),
+		('pay_by', 'timestamptz'::regtype),
+		('created_at', 'timestamptz'::regtype),
+		('finalized_at', 'timestamptz'::regtype)
 	)
-	SELECT ` + paymentstate.InitialPaymentDefaultsSQL + ` AND count(*) = (SELECT count(*) FROM required) FROM pg_catalog.pg_attribute
-		WHERE NOT attisdropped AND (
-			(attrelid = 'app.payments'::regclass AND attname IN ('payment_token','last_error_code','finalized_at'))
+	SELECT ` + paymentstate.InitialPaymentDefaultsSQL + ` AND ` + paymentstate.ReservationUniquenessSQL + `
+		AND count(*) = (SELECT count(*) FROM required)
+	FROM pg_catalog.pg_attribute a
+	JOIN required r ON r.col = a.attname AND r.kind = a.atttypid
+	WHERE a.attrelid = 'app.payments'::regclass AND NOT a.attisdropped
+		AND (a.attname IN ('payment_token','last_error_code','finalized_at')
 			OR EXISTS (
 				SELECT FROM pg_catalog.pg_constraint
-				WHERE conrelid = attrelid AND conkey = ARRAY[attnum]
+				WHERE conrelid = a.attrelid AND conkey = ARRAY[a.attnum]
 					AND contype = 'n' AND conenforced AND convalidated
 			)
-		) AND EXISTS (
-			SELECT FROM required WHERE rel = attrelid AND col = attname AND kind = atttypid
-		) AND EXISTS (
-			SELECT FROM pg_catalog.pg_index i
-			WHERE i.indrelid='app.payments'::regclass
-			AND i.indexrelid=to_regclass('app.payments_reservation_unique_idx')
-			AND i.indisunique AND i.indisvalid AND i.indimmediate AND i.indpred IS NULL
-			AND i.indnkeyatts=2
-			AND pg_get_indexdef(i.indexrelid, 1, false)='tenant_id'
-			AND pg_get_indexdef(i.indexrelid, 2, false)='reservation_id'
 		)`
 
 func (p *Producer) CheckSchema(ctx context.Context, db postgres.Operation) error {

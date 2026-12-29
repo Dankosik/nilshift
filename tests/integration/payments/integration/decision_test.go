@@ -82,10 +82,37 @@ func TestPaymentDecisions(t *testing.T) {
 					assertIncompleteSettlement(t, db, pool, &payworker.SettlementRecorder{}, jobs.ErrRegistry)
 				})
 			}
-			t.Run("interrupted_provider_calls", func(t *testing.T) {
-				id, jobID := seedDispatched(t, db)
-				_, err := db.Exec(ctx, "UPDATE app.payments SET status='pending', dispatch_count=0, uncertain_since=NULL WHERE payment_id=$1", id)
+			t.Run("concurrent_dispatch", func(t *testing.T) {
+				id, jobID := seedPending(t, db)
+				gw := newStubGateway()
+				result := payworker.ChargeResult{Status: payworker.StatusSucceeded, ProviderName: "stub", ProviderChargeID: "ref_1"}
+				gw.chargeFn = func(payworker.ChargeRequest) (payworker.ChargeResult, error) { return result, nil }
+				gw.statusFn = func(context.Context, payworker.Inquiry) (payworker.ChargeResult, bool, error) {
+					return result, true, nil
+				}
+				worker := payworker.Worker{Pool: pool, Gateway: gw, Recorder: onSettled}
+				job := &river.Job[payenqueue.Args]{JobRow: &rivertype.JobRow{ID: jobID}, Args: payenqueue.Args{PaymentID: id}}
+				attempt := func(ctx context.Context) error { return worker.Work(ctx, job) }
+
+				lock, err := db.Begin(ctx)
 				check(t, err)
+				defer func() { _ = postgres.Rollback(ctx, lock) }()
+				_, err = lock.Exec(ctx, "LOCK TABLE app.payments IN EXCLUSIVE MODE")
+				check(t, err)
+				_, first, _ := startBackground(t, ctx, attempt)
+				_, second, _ := startBackground(t, ctx, attempt)
+				pgtest.AwaitSQL(t, db, 2*time.Second, 10*time.Millisecond, `SELECT count(DISTINCT pid)=2
+					FROM pg_locks WHERE relation='app.payments'::regclass AND NOT granted
+					AND pg_backend_pid()=ANY(pg_blocking_pids(pid))`)
+				check(t, lock.Commit(ctx))
+				check(t, first())
+				check(t, second())
+				if charges, inquiries := gw.counts(id); charges != 1 || inquiries != 0 {
+					t.Fatalf("concurrent attempts made %d charges and %d inquiries, want 1 and 0", charges, inquiries)
+				}
+			})
+			t.Run("interrupted_provider_calls", func(t *testing.T) {
+				id, jobID := seedPending(t, db)
 				gw := newStubGateway()
 				worker := payworker.Worker{Pool: pool, Gateway: gw, Recorder: onSettled}
 				job := &river.Job[payenqueue.Args]{JobRow: &rivertype.JobRow{ID: jobID}, Args: payenqueue.Args{PaymentID: id}}
@@ -206,6 +233,15 @@ func assertIncompleteSettlement(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool, 
 
 func seedDispatched(t *testing.T, db *pgx.Conn) (string, int64) {
 	t.Helper()
+	id, jobID := seedPending(t, db)
+	_, err := db.Exec(t.Context(), `UPDATE app.payments SET status='uncertain', dispatch_count=1,
+		uncertain_since=now() WHERE payment_id=$1`, id)
+	check(t, err)
+	return id, jobID
+}
+
+func seedPending(t *testing.T, db *pgx.Conn) (string, int64) {
+	t.Helper()
 	id := uuid.NewV7().String()
 	var jobID int64
 	check(t, db.QueryRow(t.Context(), `WITH job AS (
@@ -214,9 +250,9 @@ func seedDispatched(t *testing.T, db *pgx.Conn) (string, int64) {
 		RETURNING id)
 		INSERT INTO app.payments
 			(payment_id, tenant_id, principal_id, reservation_id, order_id, amount_minor, currency,
-			 payment_token, status, dispatch_count, uncertain_since, pay_by, river_job_id)
+			 payment_token, pay_by, river_job_id)
 		SELECT $1, gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 100,
-			'USD', 'tok_test', 'uncertain', 1, now(), now()+interval '5 minutes', id FROM job RETURNING river_job_id`, id).Scan(&jobID))
+			'USD', 'tok_test', now()+interval '5 minutes', id FROM job RETURNING river_job_id`, id).Scan(&jobID))
 	return id, jobID
 }
 
@@ -263,9 +299,13 @@ func raceDecisions(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool, id string, jo
 	if second.Kind != payworker.DecisionAlreadyApplied || second.EventID != decision.EventID {
 		t.Fatalf("second decision = %+v, want original event %s", second, decision.EventID)
 	}
-	for _, missing := range []payworker.ChargeResult{{Status: payworker.StatusInsufficient}, {Status: payworker.StatusSucceeded}} {
+	for _, inconclusive := range []payworker.ChargeResult{
+		{Status: payworker.StatusInsufficient},
+		{Status: payworker.StatusSucceeded},
+		{Status: payworker.StatusSucceeded, ProviderName: "stub", ProviderChargeID: "ref_1", DeclineCode: "declined"},
+	} {
 		check(t, postgres.Transact(ctx, pool, func(tx pgx.Tx) error {
-			late, err := payworker.ApplyProviderResultForJobTx(ctx, tx, id, missing, onSettled, jobID, payworker.InquiryAttempt)
+			late, err := payworker.ApplyProviderResultForJobTx(ctx, tx, id, inconclusive, onSettled, jobID, payworker.InquiryAttempt)
 			if err != nil {
 				return err
 			}

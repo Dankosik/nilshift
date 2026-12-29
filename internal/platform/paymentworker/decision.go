@@ -33,7 +33,7 @@ type Decision struct {
 }
 
 func ApplyInquiryTx(ctx context.Context, tx pgx.Tx, paymentID string, result ChargeResult, record *SettlementRecorder) (Decision, error) {
-	return applyTx(ctx, tx, paymentID, result, providerWrite(InquiryAttempt), record)
+	return applyTx(ctx, tx, paymentID, result, providerWrite(InquiryAttempt, nil), record)
 }
 
 func RejectBeforeDispatchTx(ctx context.Context, tx pgx.Tx, paymentID string, jobID int64, code string, record *SettlementRecorder) error {
@@ -45,18 +45,18 @@ func RejectBeforeDispatchTx(ctx context.Context, tx pgx.Tx, paymentID string, jo
 	return err
 }
 
-func ApplyProviderResultForJobTx(ctx context.Context, tx pgx.Tx, paymentID string, result ChargeResult, record *SettlementRecorder, jobID int64, attempt ProviderAttempt) (Decision, error) {
+func ApplyProviderResultForJobTx(
+	ctx context.Context, tx pgx.Tx, paymentID string, result ChargeResult,
+	record *SettlementRecorder, jobID int64, attempt ProviderAttempt,
+) (Decision, error) {
 	if jobID <= 0 || (attempt != DirectAttempt && attempt != InquiryAttempt) {
 		return Decision{}, ErrRejected
 	}
-	write := providerWrite(attempt)
-	write.jobID = &jobID
-	return applyTx(ctx, tx, paymentID, result, write, record)
+	return applyTx(ctx, tx, paymentID, result, providerWrite(attempt, &jobID), record)
 }
 
 type lockedPayment struct {
 	dispatchSnapshot
-	underReview                              bool
 	provider, chargeID, declineCode, eventID string
 }
 
@@ -92,22 +92,13 @@ func applyTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, write 
 			return Decision{Kind: DecisionBlocked}, nil
 		}
 	}
-	kind := p.decide(res, write)
-	decision := Decision{Kind: kind, EventID: p.eventID}
-	switch kind {
+	decision := Decision{Kind: p.decide(res, write.evidenceSource), EventID: p.eventID}
+	switch decision.Kind {
 	case DecisionConflict:
 		err = disputeTx(ctx, tx, id, res, write, p.eventID)
 	case DecisionInsufficient:
-		if p.eventID != "" {
-			return Decision{Kind: DecisionStale, EventID: p.eventID}, nil
-		}
 		decision.insufficientReason = insufficientReason(res)
-		if write.jobID != nil && !p.underReview {
-			_, err = tx.Exec(ctx, `UPDATE app.payments SET inquiry_count=inquiry_count+$2,
-				last_error_code=$3, river_job_id=$4 WHERE payment_id=$1`, id, write.inquiryIncrement, string(decision.insufficientReason), write.jobID)
-		} else if write.inquiryIncrement != 0 {
-			_, err = tx.Exec(ctx, "UPDATE app.payments SET inquiry_count=inquiry_count+$2 WHERE payment_id=$1", id, write.inquiryIncrement)
-		}
+		err = p.recordInsufficientTx(ctx, tx, id, write, decision.insufficientReason)
 	case DecisionReady:
 		if res.Status == StatusProcessing {
 			decision.pollAfter = res.PollAfter
@@ -126,46 +117,51 @@ func applyTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, write 
 	return decision, nil
 }
 
-func (p lockedPayment) decide(res ChargeResult, write settlementWrite) DecisionKind {
-	if write.evidenceSource == EvidencePreSendRejected {
-		if !p.beforeFirstDispatch() || p.underReview || p.eventID != "" {
+func (p lockedPayment) decide(res ChargeResult, source string) DecisionKind {
+	hasOutcome := p.eventID != ""
+	if source == EvidencePreSendRejected {
+		if !p.beforeFirstDispatch() || p.underReview || hasOutcome {
 			return DecisionStale
 		}
 		return DecisionReady
 	}
-	switch res.Status {
-	case StatusProcessing, StatusSucceeded:
-		if res.DeclineCode != "" || !ValidProviderProof(res.ProviderName, res.ProviderChargeID) {
-			return DecisionInsufficient
-		}
-	case StatusDeclined:
-		if !ValidProviderProof(res.ProviderName, res.ProviderChargeID) || !strict.CleanBounded(res.DeclineCode, MaxDeclineCodeBytes) {
-			return DecisionInsufficient
-		}
-	case StatusConflict:
-		if res.DeclineCode != "" || !ValidProviderName(res.ProviderName) ||
-			(res.ProviderChargeID != "" && !strict.CleanBounded(res.ProviderChargeID, MaxProviderChargeIDBytes)) {
-			return DecisionInsufficient
-		}
-		return DecisionConflict
-	default:
-		return DecisionInsufficient
-	}
-	matches := p.provider == res.ProviderName && p.chargeID == res.ProviderChargeID
-	hasOutcome := p.eventID != ""
-	if !matches && (hasOutcome || p.status == paymentstate.StatusProcessing) {
-		return DecisionConflict
-	}
-	if hasOutcome {
-		if res.Status == StatusProcessing {
+	if !res.hasProviderEvidence() {
+		if hasOutcome {
 			return DecisionStale
 		}
-		if p.status == paymentstate.Status(res.Status) && p.declineCode == res.DeclineCode {
-			return DecisionAlreadyApplied
-		}
+		return DecisionInsufficient
+	}
+	if res.Status == StatusConflict {
 		return DecisionConflict
 	}
-	return DecisionReady
+	sameCharge := p.provider == res.ProviderName && p.chargeID == res.ProviderChargeID
+	if !sameCharge && (hasOutcome || p.status == paymentstate.StatusProcessing) {
+		return DecisionConflict
+	}
+	if !hasOutcome {
+		return DecisionReady
+	}
+	if res.Status == StatusProcessing {
+		return DecisionStale
+	}
+	if p.status == paymentstate.Status(res.Status) && p.declineCode == res.DeclineCode {
+		return DecisionAlreadyApplied
+	}
+	return DecisionConflict
+}
+
+func (p lockedPayment) recordInsufficientTx(ctx context.Context, tx pgx.Tx, id string, write settlementWrite, reason reasonError) error {
+	if write.jobID != nil && !p.underReview {
+		_, err := tx.Exec(ctx, `UPDATE app.payments SET inquiry_count=inquiry_count+$2,
+			last_error_code=$3, river_job_id=$4 WHERE payment_id=$1`,
+			id, write.inquiryIncrement, string(reason), write.jobID)
+		return err
+	}
+	if write.inquiryIncrement == 0 {
+		return nil
+	}
+	_, err := tx.Exec(ctx, "UPDATE app.payments SET inquiry_count=inquiry_count+$2 WHERE payment_id=$1", id, write.inquiryIncrement)
+	return err
 }
 
 func disputeTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, write settlementWrite, eventID string) error {
