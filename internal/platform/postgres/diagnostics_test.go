@@ -23,8 +23,14 @@ import (
 
 func TestRequiredAccessError(t *testing.T) {
 	ctx := t.Context()
+	if !postgres.IsAccessDenied(postgres.ErrTarget) {
+		t.Fatal("negative predicate must deny access")
+	}
 	for _, code := range []string{"42501", "42P01", "42703", "42704", "42883", "3F000", "42P10", "42804", "25006"} {
 		err := &pgconn.PgError{Code: code, Message: "private schema"}
+		if postgres.IsAccessDenied(err) != (code == "42501") {
+			t.Errorf("unexpected access denial classification for %s", code)
+		}
 		if got := postgres.RequiredAccessError(ctx, err); !errors.Is(got, postgres.ErrTarget) || got.Error() != "postgres_target" {
 			t.Errorf("startup SQLSTATE %s returned %v", code, got)
 		}
