@@ -57,7 +57,11 @@ func Attach(scope *proc.Scope, cfg s3store.Config, server service.Server, write 
 	if err := scope.OwnClose(store.CloseIdleConnections); err != nil {
 		return nil, err
 	}
-	return &Files{store: store, limits: limits, bindReserve: max(write.Reserve(), write.FullReserve())}, nil
+	return &Files{
+		store:       store,
+		limits:      limits,
+		bindReserve: max(write.Reserve(), write.FullReserve()),
+	}, nil
 }
 
 func (f *Files) ReadAuthorized(ctx context.Context, visible func(context.Context) (s3store.Object, error)) ([]byte, error) {
@@ -98,11 +102,12 @@ func (f *Files) Download(w http.ResponseWriter, r *http.Request,
 		problem(r.Context(), w, err)
 		return
 	}
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
-	w.Header().Set("Content-Disposition", `attachment; filename="attachment.bin"`)
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
+	header := w.Header()
+	header.Set("Content-Type", "application/octet-stream")
+	header.Set("Content-Length", strconv.Itoa(len(data)))
+	header.Set("Content-Disposition", `attachment; filename="attachment.bin"`)
+	header.Set("Cache-Control", "no-store")
+	header.Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 	if r.Method != http.MethodHead {
 		_, _ = w.Write(data)
@@ -124,7 +129,8 @@ func (Observation) GoString() string     { return "fileflow.Observation{[redacte
 func (Observation) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 func (o Observation) ShouldBind(current Target) (bool, error) {
-	if o.target.Key == "" || current.Object != o.target.Object || o.target.AlreadyAccepted && !current.AlreadyAccepted {
+	lostAcceptance := o.target.AlreadyAccepted && !current.AlreadyAccepted
+	if o.target.Key == "" || current.Object != o.target.Object || lostAcceptance {
 		return false, ErrBindingChanged
 	}
 	return o.matches && !current.AlreadyAccepted, nil
@@ -156,10 +162,12 @@ func Upload[A any](files *Files,
 		if !ok {
 			return
 		}
-		seen := Observation{target: target, matches: int64(len(body)) == target.Size && sha256.Sum256(body) == target.SHA256}
+		seen := Observation{
+			target:  target,
+			matches: int64(len(body)) == target.Size && sha256.Sum256(body) == target.SHA256,
+		}
 		if seen.matches && !target.AlreadyAccepted {
-			_, err = files.put(ctx, target.Key, body)
-			if err != nil {
+			if err := files.putBeforeBinding(ctx, target.Key, body); err != nil {
 				problem(ctx, w, errors.Join(ErrStorage, err))
 				return
 			}
@@ -176,8 +184,9 @@ func Upload[A any](files *Files,
 	}
 }
 
-func (f *Files) put(ctx context.Context, key string, body []byte) (s3store.Object, error) {
+func (f *Files) putBeforeBinding(ctx context.Context, key string, body []byte) error {
 	ctx, cancel := budget.OperationContextWithReserve(ctx, f.store.RequestTimeout(), f.bindReserve)
 	defer cancel()
-	return f.store.PutVerified(ctx, key, body)
+	_, err := f.store.PutVerified(ctx, key, body)
+	return err
 }
