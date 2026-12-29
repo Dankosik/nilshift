@@ -101,7 +101,8 @@ func (s authSuite) testIdleAndAbsoluteExpiryAndSelectiveCleanup(t *testing.T) {
 		t.Fatalf("cleanup = %+v, %v", result, err)
 	}
 	f.count(t, "SELECT count(*) FROM identity_sessions", 1)
-	f.count(t, "SELECT count(*) FROM identity_session_revocations", 1)
+	f.count(t, "SELECT count(*) FROM identity_session_revocations", 4)
+	f.count(t, "SELECT count(*) FROM identity_session_revocations WHERE expires_at <= statement_timestamp()", 0)
 	f.count(t, "SELECT count(*) FROM identity_session_revocations WHERE sid='recent'", 1)
 	checkSession(t, f.api, live)
 	expect(t, f.api, post(confirm, live, `{"value":6}`), http.StatusOK)

@@ -63,6 +63,7 @@ func TestClosedByDefault(t *testing.T) {
 		func(c *browser.Config) { c.Scope = "openid" },
 		func(c *browser.Config) { c.Origin = "http://accounts.example" },
 		func(c *browser.Config) { c.Origin = "https://APP.EXAMPLE.TEST" },
+		func(c *browser.Config) { c.Origin = "https://app.example.test:443" },
 		func(c *browser.Config) { c.Origin = "https://app.example.test:0443" },
 		func(c *browser.Config) { c.Origin = "https://app.example.test:00443" },
 		func(c *browser.Config) { c.Origin = "https://[2001:DB8::1]:8443" },
@@ -164,6 +165,24 @@ func TestClosedByDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Run("direct_handler_interrupted", func(t *testing.T) {
+		deadline, stop := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+		defer stop()
+		canceled, cancel := context.WithCancel(t.Context())
+		cancel()
+		for _, tc := range []struct {
+			ctx  context.Context
+			want int
+		}{{deadline, http.StatusServiceUnavailable}, {canceled, http.StatusInternalServerError}} {
+			r := httptest.NewRequestWithContext(tc.ctx, http.MethodGet, "/auth/session", http.NoBody)
+			r.AddCookie(&http.Cookie{Name: identity.SessionCookie, Value: "session"})
+			w := httptest.NewRecorder()
+			auth.Handler(nil).ServeHTTP(w, r)
+			if w.Code != tc.want || w.Header().Get("Content-Type") != "application/problem+json" {
+				t.Errorf("interrupted session check returned %d, want problem %d", w.Code, tc.want)
+			}
+		}
+	})
 	wantBasic := base64.StdEncoding.EncodeToString([]byte(url.QueryEscape(cfg.ClientID) + ":" + url.QueryEscape(cfg.ClientSecret)))
 	formatted := fmt.Sprintf("%v %+v %#v %v %+v %#v", auth, auth, auth, *auth, *auth, *auth)
 	if strings.Contains(fmt.Sprintf("%v %+v %#v", cfg, cfg, cfg), cfg.ClientSecret) {

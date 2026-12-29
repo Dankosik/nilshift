@@ -49,7 +49,7 @@ func KnownStartupReason(err error) (StartupDiagnostic, bool) {
 		return StartupDiagnostic{Text: ErrAccess.Error()}, true
 	case errors.Is(err, context.Canceled):
 		return StartupDiagnostic{Text: "startup_canceled"}, true
-	case errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, worker.ErrStartupTimeout):
 		return StartupDiagnostic{Text: "startup_timeout"}, true
 	case errors.Is(err, ErrStartup), errors.Is(err, worker.ErrStartup):
 		return StartupDiagnostic{Text: ErrStartup.Error()}, true

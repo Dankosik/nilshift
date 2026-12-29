@@ -158,5 +158,5 @@ func buildAEADs(primary []byte, previous [][]byte) ([]cipher.AEAD, error) {
 
 func validOrigin(raw string) bool {
 	u, err := url.Parse(raw)
-	return err == nil && raw == "https://"+u.Host && endpoint.ValidURLHost(u)
+	return err == nil && raw == "https://"+u.Host && u.Port() != "443" && endpoint.ValidURLHost(u)
 }

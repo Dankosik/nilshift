@@ -170,13 +170,20 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		rejectUnavailable(w, r, "login", err)
 		return
 	}
+	if st, ok := s.readState(r); ok && st.Flow == loginFlow {
+		if err := s.cancelLogin(r.Context(), st, ""); err != nil {
+			rejectUnavailable(w, r, "login", err)
+			return
+		}
+	}
 	state, verifier, nonce := rand.Text(), oauth2.GenerateVerifier(), rand.Text()
 	var prev []byte
 	if previous != "" {
 		prev = cookieHash(previous)
 	}
 	if err := s.sealState(w, authState{
-		Flow: loginFlow, State: state, Verifier: verifier, Nonce: nonce, PreviousSessionCookieHash: prev,
+		Flow: loginFlow, State: state, Verifier: verifier, Nonce: nonce,
+		Session: rand.Text(), PreviousSessionCookieHash: prev,
 	}); err != nil {
 		reject(w, r, "login", http.StatusServiceUnavailable)
 		return
@@ -219,14 +226,11 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 	oauthCfg := s.oauthConfig(ep)
 	token, err := oauthCfg.Exchange(context.WithValue(exchangeCtx, oauth2.HTTPClient, s.client), authorizationCode, oauth2.VerifierOption(st.Verifier))
 	if err != nil {
-		if isCanceled(ctx, err) {
-			return
-		}
-		code := http.StatusServiceUnavailable
 		if e, ok := errors.AsType[*oauth2.RetrieveError](err); ok && e.ErrorCode == "invalid_grant" {
-			code = http.StatusBadRequest
+			reject(w, r, "exchange", http.StatusBadRequest)
+		} else {
+			rejectUnavailable(w, r, "exchange", err)
 		}
-		reject(w, r, "exchange", code)
 		return
 	}
 	principal, ok := s.verifyCallbackTokens(w, r, token, st.Nonce)
@@ -317,7 +321,12 @@ func (s *Server) endSession(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	web.CloseUnread(w, r)
-	if err := s.deleteSession(r.Context(), cookie); err != nil {
+	if st, ok := s.readState(r); ok && st.Flow == loginFlow {
+		err = s.cancelLogin(r.Context(), st, cookie)
+	} else {
+		err = s.deleteSession(r.Context(), cookie)
+	}
+	if err != nil {
 		rejectUnavailable(w, r, "logout", err)
 		return false
 	}
@@ -452,19 +461,18 @@ func rejectErr(w http.ResponseWriter, r *http.Request, action string, err error)
 }
 
 func rejectUnavailable(w http.ResponseWriter, r *http.Request, action string, err error) {
-	if !isCanceled(r.Context(), err) {
-		reject(w, r, action, http.StatusServiceUnavailable)
+	if r.Context().Err() == context.Canceled && errors.Is(err, context.Canceled) {
+		web.CloseUnread(w, r)
+		web.Problem(w, http.StatusInternalServerError)
+		return
 	}
+	reject(w, r, action, http.StatusServiceUnavailable)
 }
 
 func record(ctx context.Context, action, outcome string) {
 	slog.LogAttrs(ctx, slog.LevelInfo, "browser authentication", slog.String("action", action), slog.String("outcome", outcome))
 	trace.SpanFromContext(ctx).AddEvent("browser authentication", trace.WithAttributes(
 		attribute.String("action", action), attribute.String("outcome", outcome)))
-}
-
-func isCanceled(ctx context.Context, err error) bool {
-	return ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
 }
 
 func reject(w http.ResponseWriter, r *http.Request, action string, code int) {

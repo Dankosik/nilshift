@@ -53,7 +53,7 @@ func TestAttachmentRestore(t *testing.T) {
 	operator.exec(t, "ALTER DATABASE attachments RENAME TO confirmed_copy")
 	operator.exec(t, "CREATE DATABASE attachments TEMPLATE verified_copy ALLOW_CONNECTIONS false")
 	s.openRestoredDatabase(t, operator)
-	s.config.AcceptUploads = false
+	s.config.AcceptUploads = new(false)
 	t.Logf("Attachments owner protecting the entire fixture bucket and database pending history from %s through %s", from, through)
 	pgtest.AwaitSQL(t, s.admin, 15*time.Second, 50*time.Millisecond,
 		"SELECT bool_and(expires_at <= clock_timestamp()) FROM app.attachment_upload")
