@@ -2,9 +2,11 @@ package postgres
 
 import (
 	"context"
-	"slices"
+	"errors"
 	"strings"
 
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -22,9 +24,16 @@ type TableAccess struct {
 }
 
 func (a TableAccess) Valid() bool {
-	return a.Table != "" && strings.TrimSpace(a.Table) == a.Table &&
-		(a.Select || a.Insert || len(a.Update) != 0) &&
-		!slices.ContainsFunc(a.Update, func(col string) bool { return col == "" || strings.TrimSpace(col) != col })
+	validName := func(name string) bool { return name != "" && strings.TrimSpace(name) == name }
+	if !validName(a.Table) {
+		return false
+	}
+	for _, column := range a.Update {
+		if !validName(column) {
+			return false
+		}
+	}
+	return a.Select || a.Insert || len(a.Update) > 0
 }
 
 func (a TableAccess) CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
@@ -67,4 +76,30 @@ func CheckAccess(ctx context.Context, pool *pgxpool.Pool, query string, args ...
 		return ErrTarget
 	}
 	return nil
+}
+
+func IsInsufficientPrivilege(err error) bool {
+	pg, _ := errors.AsType[*pgconn.PgError](err)
+	return pg != nil && pg.Code == pgerrcode.InsufficientPrivilege
+}
+
+func RequiredAccessError(ctx context.Context, err error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	if _, connecting := errors.AsType[*pgconn.ConnectError](err); connecting {
+		return err
+	}
+	pg, _ := errors.AsType[*pgconn.PgError](err)
+	if pg == nil {
+		return err
+	}
+	switch pg.Code {
+	case pgerrcode.InsufficientPrivilege, pgerrcode.ReadOnlySQLTransaction, pgerrcode.InvalidColumnReference,
+		pgerrcode.UndefinedColumn, pgerrcode.UndefinedObject, pgerrcode.UndefinedFunction,
+		pgerrcode.UndefinedTable, pgerrcode.InvalidSchemaName, pgerrcode.DatatypeMismatch:
+		return ErrTarget
+	default:
+		return err
+	}
 }

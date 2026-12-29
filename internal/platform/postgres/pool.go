@@ -13,9 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/endpoint"
@@ -192,15 +190,14 @@ func acquire(ctx context.Context, pool *pgxpool.Pool, maxWait time.Duration) (*p
 		return nil, acquireError(ctx, wait)
 	}
 	conn, err := pool.Acquire(wait)
-	if err != nil {
-		if ctx.Err() != nil || wait.Err() != nil {
-			return nil, acquireError(ctx, wait)
-		}
-		return nil, poolAcquireError{err: err}
-	}
 	if ctx.Err() != nil || wait.Err() != nil {
-		conn.Release()
+		if conn != nil {
+			conn.Release()
+		}
 		return nil, acquireError(ctx, wait)
+	}
+	if err != nil {
+		return nil, poolAcquireError{err: err}
 	}
 	return conn, nil
 }
@@ -249,11 +246,6 @@ func prepareRuntimePool(ctx context.Context, owner, login string, profile sessio
 		}
 		return pgxpool.NewWithConfig(ctx, poolCfg)
 	}, nil
-}
-
-func IsInsufficientPrivilege(err error) bool {
-	pg, ok := errors.AsType[*pgconn.PgError](err)
-	return ok && pg != nil && pg.Code == pgerrcode.InsufficientPrivilege
 }
 
 func NewMigrationPool(ctx context.Context, owner string, cfg Config) (*pgxpool.Pool, error) {

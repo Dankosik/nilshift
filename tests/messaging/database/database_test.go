@@ -359,6 +359,24 @@ func TestOperationSingleConnection(t *testing.T) {
 		}
 		check(t, pool.Ping(ctx))
 	})
+	t.Run("canceled before lookup", func(t *testing.T) {
+		call, cancel := context.WithCancel(ctx)
+		defer cancel()
+		oteltest.SetLogOutput(t, cancelOnAcquireLog(cancel))
+		writer := db
+		writer.Message = "write"
+		_, err := writer.Write(call, func(context.Context, *pgx.Conn) (int, bool, error) {
+			t.Fatal("canceled write reached the lookup")
+			return 0, false, nil
+		}, func(context.Context, pgx.Tx) (int, bool, error) {
+			t.Fatal("canceled write reached the transaction")
+			return 0, false, nil
+		})
+		if !errors.Is(err, context.Canceled) || pool.Stat().AcquiredConns() != 0 {
+			t.Fatalf("canceled write: %v, held: %d", err, pool.Stat().AcquiredConns())
+		}
+		check(t, pool.Ping(ctx))
+	})
 	lookup := func(work context.Context, conn *pgx.Conn) (int, bool, error) {
 		var id int
 		err := conn.QueryRow(work, "SELECT id FROM app.effects WHERE id = 1").Scan(&id)
@@ -402,6 +420,18 @@ func TestOperationSingleConnection(t *testing.T) {
 		}
 	}
 	assert(t, admin, "SELECT array_agg(id ORDER BY id) = ARRAY[1,2] FROM app.effects")
+	t.Run("completed replay survives cancellation", func(t *testing.T) {
+		call, cancel := context.WithCancel(ctx)
+		defer cancel()
+		got, err := db.Write(call, func(work context.Context, conn *pgx.Conn) (int, bool, error) {
+			id, found, err := lookup(work, conn)
+			cancel()
+			return id, found, err
+		}, nil)
+		if err != nil || got != 1 || pool.Stat().AcquiredConns() != 0 {
+			t.Fatalf("replay returned (%d, %v), held: %d", got, err, pool.Stat().AcquiredConns())
+		}
+	})
 	t.Run("canceled_lookup_miss_preserves_session", func(t *testing.T) {
 		attempt, cancel := context.WithCancel(ctx)
 		defer cancel()

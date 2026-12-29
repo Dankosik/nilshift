@@ -165,6 +165,9 @@ func TestTechnicalOutcomeAndObserver(t *testing.T) {
 		Pool:    pool,
 		Message: "ledger postgres",
 		MapError: func(ctx context.Context, err error) postgres.Result {
+			if err == nil {
+				t.Fatal("successful operation reached the error mapper")
+			}
 			kind, outcome, cause := postgres.TechnicalOutcome(ctx, err)
 			if kind == postgres.Unavailable {
 				return postgres.Result{Outcome: outcome, Cause: cause, Err: sentinel}

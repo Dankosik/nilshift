@@ -89,8 +89,8 @@ func IsConnectionTimeout(err error) bool {
 	if errors.Is(err, errSessionTimeout) {
 		return true
 	}
-	connect, ok := errors.AsType[*pgconn.ConnectError](err)
-	return ok && connect != nil && pgconn.Timeout(connect)
+	connect, _ := errors.AsType[*pgconn.ConnectError](err)
+	return connect != nil && pgconn.Timeout(connect)
 }
 
 func StartupCause(err error) string {
@@ -131,7 +131,7 @@ func classifyError(err error) (Kind, string) {
 	case errors.Is(err, pgconn.ErrConnClosed), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
 		return Unavailable, CauseConnection
 	}
-	if pg, ok := errors.AsType[*pgconn.PgError](err); ok && pg != nil {
+	if pg, _ := errors.AsType[*pgconn.PgError](err); pg != nil {
 		switch pg.Code {
 		case pgerrcode.SerializationFailure, pgerrcode.DeadlockDetected, pgerrcode.ReadOnlySQLTransaction,
 			pgerrcode.InsufficientPrivilege, pgerrcode.UndefinedTable, pgerrcode.UndefinedColumn,
@@ -225,20 +225,14 @@ func (o Observer) Observe(ctx context.Context, phase string, start time.Time, er
 }
 
 func (o Observer) observe(ctx context.Context, phase string, elapsed time.Duration, err error) error {
-	res := o.classify(ctx, err)
+	var res Result
+	if err != nil && o.MapError != nil {
+		res = o.MapError(ctx, err)
+	} else {
+		_, res.Outcome, res.Cause = TechnicalOutcome(ctx, err)
+	}
 	o.emit(ctx, phase, elapsed, res.Outcome, res.Cause)
 	return cmp.Or(res.Err, err)
-}
-
-func (o Observer) classify(ctx context.Context, err error) Result {
-	if err == nil {
-		return Result{Outcome: "ok", Cause: "none"}
-	}
-	if o.MapError != nil {
-		return o.MapError(ctx, err)
-	}
-	_, outcome, cause := TechnicalOutcome(ctx, err)
-	return Result{Outcome: outcome, Cause: cause, Err: err}
 }
 
 type operationMetrics struct {
