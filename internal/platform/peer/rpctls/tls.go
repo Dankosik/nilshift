@@ -140,7 +140,7 @@ func (f TLS) baseConfig(peers []string, usage x509.ExtKeyUsage) (*tls.Config, *x
 	}
 	ca, err := regfile.Read(f.CAFile, maxTLSFileBytes)
 	if err != nil {
-		return nil, nil, fmt.Errorf("cannot read RPC CAFile: %w", ErrConfig.Field("CAFile", configerr.Unreadable))
+		return nil, nil, configerr.Validation(errors.Join(ErrConfig.Field("CAFile", configerr.Unreadable), err))
 	}
 	now := time.Now()
 	roots := trustBundle(ca, now)

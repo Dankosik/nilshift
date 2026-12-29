@@ -17,7 +17,7 @@ Share command, principal, normalized key and receipt across direct and delegated
 | Valid complete result or documented rejection | Return decision. Interpret preconditions as key mismatch only where specified |
 | Lost ACK, duplicate or conflicting trailers, unreadable receipt, invalid success or unexplained failure | Unknown. Reconcile original key and intent with the same owner within retention |
 
-Classify errors at transaction boundaries. Infer rollback only where possible commits always report success or uncertainty. Query and reply construction failures cannot prove rollback. Report unconfirmable commits as unknown. Use this attempt's status and evidence because transport strips private errors. Stop responding on disconnect.
+Classify errors at transaction boundaries. Infer rollback only where possible commits always report success or uncertainty. Let one layer report a known refusal or rollback exactly once, even when the owner's local deadline expires while the caller can still receive the result. Query and reply construction failures cannot prove rollback. Report unconfirmable commits as unknown. Preserve a completed decision if the caller's timer fires afterward. Stop responding on disconnect.
 
 ## When may a read be omitted?
 

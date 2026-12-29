@@ -138,7 +138,7 @@ func checkLogs(t *testing.T, tc scenario, logs []byte) {
 		var event struct {
 			Msg    string `json:"msg"`
 			Method string `json:"method"`
-			Code   string `json:"code"`
+			Code   string `json:"handler_code"`
 			Trace  string `json:"trace_id"`
 			Span   string `json:"span_id"`
 		}

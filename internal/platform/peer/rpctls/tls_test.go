@@ -15,6 +15,7 @@ import (
 
 	"example.com/backend/internal/platform/peer/peertest"
 	"example.com/backend/internal/platform/peer/rpctls"
+	"example.com/backend/internal/platform/regfile"
 	"example.com/backend/internal/platform/service/configerr"
 )
 
@@ -121,6 +122,11 @@ func TestCredentialsValidationAndTrustBundle(t *testing.T) {
 		}
 		if _, err := makeCreds(files(role), "peer.test"); err != nil {
 			t.Fatalf("valid %s credentials rejected: %v", role, err)
+		}
+		badMount := files(role)
+		badMount.CAFile = dir
+		if _, err := makeCreds(badMount, "peer.test"); !errors.Is(err, regfile.ErrNotRegular) || strings.Contains(err.Error(), dir) {
+			t.Errorf("%s CA directory: %v", role, err)
 		}
 		for _, invalid := range []struct {
 			name, want string

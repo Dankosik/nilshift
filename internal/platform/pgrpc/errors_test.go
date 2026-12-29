@@ -3,6 +3,7 @@ package pgrpc_test
 import (
 	"context"
 	"errors"
+	"net"
 	"testing"
 	"time"
 
@@ -11,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	health "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
@@ -18,6 +21,7 @@ import (
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/pgrpc"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/service"
 )
 
 type commitStream struct {
@@ -89,6 +93,58 @@ func TestRPCErrorCommitClassification(t *testing.T) {
 				t.Fatalf("got (%s, %q) trailer=%v, want (%s, %q) uncommitted=%t", st.Code(), st.Message(), stream.trailer, tc.code, tc.msg, tc.uncommitted)
 			}
 		})
+	}
+}
+
+func TestOwnerDeadlinePreservesTransactionEvidence(t *testing.T) {
+	lis, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lis.Close()
+	addr := lis.Addr().String()
+	cfg := service.LocalConfig{Profile: "local", ListenOn: addr, TimeoutMillis: 250, MaxBytes: 4096, MaxConcurrent: 2}
+	server, err := peer.NewServer(cfg, func(*grpc.Server) {}, peer.WithUnaryInterceptors(
+		func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, _ grpc.UnaryHandler) (any, error) {
+			<-ctx.Done()
+			cause := postgres.ErrCommitAborted
+			if check, ok := req.(*health.HealthCheckRequest); ok && check.GetService() == "unknown" {
+				cause = postgres.ErrCommitUnknown
+			}
+			return nil, pgrpc.Errors{}.TransactionError(ctx, cause)
+		}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, stop := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- server.ServeOn(run, lis) }()
+	defer func() {
+		stop()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	conn, err := grpc.NewClient("passthrough:///"+addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	for _, tc := range []struct {
+		name    string
+		code    codes.Code
+		aborted bool
+	}{
+		{"aborted", codes.DeadlineExceeded, true},
+		{"unknown", codes.Internal, false},
+	} {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		var trailer metadata.MD
+		_, err := health.NewHealthClient(conn).Check(ctx, &health.HealthCheckRequest{Service: tc.name}, grpc.Trailer(&trailer))
+		if ctx.Err() != nil || status.Code(err) != tc.code || peer.Uncommitted(trailer) != tc.aborted {
+			t.Errorf("%s: %v, trailer=%v, caller=%v", tc.name, err, trailer, ctx.Err())
+		}
+		cancel()
 	}
 }
 

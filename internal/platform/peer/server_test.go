@@ -119,7 +119,7 @@ func TestServerReturnsAndLogsOnlyPublicStatus(t *testing.T) {
 		}
 		var event struct {
 			Method string `json:"method"`
-			Code   string `json:"code"`
+			Code   string `json:"handler_code"`
 		}
 		if err := json.Unmarshal(logs.Bytes(), &event); err != nil {
 			t.Fatalf("want one event: %v", err)
@@ -184,6 +184,9 @@ func TestServerHoldsCapacityUntilExpiredHandlerExits(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 		check(ctx, codes.Canceled, false)
+		expiredCtx, expire := context.WithTimeout(t.Context(), 0)
+		defer expire()
+		check(expiredCtx, codes.DeadlineExceeded, true)
 		draining.Store(true)
 		check(t.Context(), codes.Unavailable, true)
 	})
@@ -358,6 +361,7 @@ func TestServerOtelProvidersAndMeterIsolation(t *testing.T) {
 	discardLogs(t)
 
 	t.Run("explicit_providers", func(t *testing.T) {
+		logs := oteltest.CaptureLogs(t)
 		sr := tracetest.NewSpanRecorder()
 		tp := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.AlwaysSample()), sdktrace.WithSpanProcessor(sr))
 		t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
@@ -385,17 +389,30 @@ func TestServerOtelProvidersAndMeterIsolation(t *testing.T) {
 		if _, err := healthpb.NewHealthClient(rawConn).Check(t.Context(), &healthpb.HealthCheckRequest{}, grpc.WaitForReady(true)); err != nil {
 			t.Fatal(err)
 		}
+		const unknown = "/private.v1.Unregistered/Call"
+		if err := rawConn.Invoke(t.Context(), unknown, &healthpb.HealthCheckRequest{}, new(healthpb.HealthCheckResponse)); status.Code(err) != codes.Unimplemented {
+			t.Fatal(err)
+		}
 		_ = rawConn.Close()
 		stop()
-		if len(sr.Ended()) != 1 {
-			t.Fatalf("explicit tracer recorded %d spans, want 1", len(sr.Ended()))
+		if out := logs.String(); strings.Contains(out, unknown) || !strings.Contains(out, `"method":"_OTHER"`) || !strings.Contains(out, `"handler_code":"Unimplemented"`) {
+			t.Errorf("unmatched RPC log = %s", out)
+		}
+		if spans := sr.Ended(); len(spans) != 2 || (spans[0].Name() != "_OTHER" && spans[1].Name() != "_OTHER") {
+			t.Errorf("expected health check and bounded unmatched span, got %d spans", len(spans))
 		}
 		var total uint64
+		var unmatched uint64
 		for _, dp := range oteltest.HistogramPoints(t, oteltest.CollectMetrics(t, mr), "rpc.server.call.duration") {
 			total += dp.Count
+			method, _ := dp.Attributes.Value(attribute.Key("rpc.method"))
+			code, _ := dp.Attributes.Value(attribute.Key("rpc.status_code"))
+			if method.AsString() == "_OTHER" && code.AsString() == "UNIMPLEMENTED" {
+				unmatched += dp.Count
+			}
 		}
-		if total != 1 {
-			t.Fatalf("explicit meter recorded %d calls, want 1", total)
+		if total != 2 || unmatched != 1 {
+			t.Fatalf("explicit meter recorded %d calls (%d unmatched), want 2 (1 unmatched)", total, unmatched)
 		}
 	})
 
@@ -678,15 +695,19 @@ func TestServerLifecycleAndErrors(t *testing.T) {
 	t.Run("occupiedPort", func(t *testing.T) {
 		occupied := listenLocal(t)
 		defer occupied.Close()
+		var deadlines []time.Time
 		s, err := NewServer(service.LocalConfig{
 			Profile: "local", ListenOn: occupied.Addr().String(),
 			TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 2,
-		}, func(*grpc.Server) {})
+		}, func(*grpc.Server) {}, WithDrainSignal(func(end time.Time) { deadlines = append(deadlines, end) }))
 		if err != nil {
 			t.Fatal(err)
 		}
 		if err := s.Serve(t.Context()); !errors.Is(err, ErrListen) {
 			t.Fatalf("Serve on occupied port = %v, want ErrListen", err)
+		}
+		if len(deadlines) != 1 || !deadlines[0].After(time.Now()) {
+			t.Fatalf("startup abort drain deadlines = %v", deadlines)
 		}
 	})
 
@@ -742,13 +763,14 @@ func TestServerLifecycleAndErrors(t *testing.T) {
 		}
 
 		midCtx, cancelMid := context.WithCancel(t.Context())
+		var signals int
 		lis := listenLocal(t)
 		s3, err := NewServer(service.LocalConfig{
 			Profile: "local", ListenOn: lis.Addr().String(),
 			TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 2,
 		}, func(*grpc.Server) {
 			cancelMid()
-		})
+		}, WithDrainSignal(func(time.Time) { signals++ }))
 		if err != nil {
 			_ = lis.Close()
 			t.Fatal(err)
@@ -758,6 +780,9 @@ func TestServerLifecycleAndErrors(t *testing.T) {
 		}
 		if _, err := lis.Accept(); err == nil {
 			t.Fatal("listener remained open after startup interruption")
+		}
+		if signals != 1 {
+			t.Fatalf("drain signals after interrupted startup = %d", signals)
 		}
 	})
 }
@@ -819,6 +844,16 @@ func testBlockedDrain(t *testing.T, blockLog bool) {
 	case <-entered:
 	case <-time.After(3 * time.Second):
 		t.Fatal("RPC never entered")
+	}
+	if blockLog {
+		for range 2 {
+			short, expire := context.WithTimeout(t.Context(), 250*time.Millisecond)
+			err := conn.Invoke(short, workRunFullMethod, &healthpb.HealthCheckRequest{}, new(healthpb.HealthCheckResponse))
+			expire()
+			if status.Code(err) != codes.DeadlineExceeded {
+				t.Fatalf("call behind blocked logger = %v", err)
+			}
+		}
 	}
 	cancel()
 	select {
@@ -1515,7 +1550,7 @@ func TestServerEnforcesMaxConcurrentStreamsAndHeaderLimit(t *testing.T) {
 }
 
 func TestServerEnforcesMaxRecvAndSendMsgSizeWithBareClient(t *testing.T) {
-	discardLogs(t)
+	logs := oteltest.CaptureLogs(t)
 	const maxBytes = 512
 	exactPayload := strings.Repeat("a", maxBytes-3)
 	overPayload := strings.Repeat("b", maxBytes-2)
@@ -1592,8 +1627,12 @@ func TestServerEnforcesMaxRecvAndSendMsgSizeWithBareClient(t *testing.T) {
 		t.Fatalf("MaxBytes send = (%dB, %v), want %dB payload", len(exactReply.GetService()), err, len(exactPayload))
 	}
 
+	logs.Reset()
 	if err := bareConn.Invoke(t.Context(), echoFullMethod, &healthpb.HealthCheckRequest{Service: "send-over"}, new(healthpb.HealthCheckRequest)); status.Code(err) != codes.ResourceExhausted {
 		t.Fatalf("MaxBytes+1 send = %v, want ResourceExhausted", err)
+	}
+	if out := logs.String(); strings.Contains(out, `"code":"OK"`) || !strings.Contains(out, `"handler_code":"OK"`) {
+		t.Errorf("handler success must be scoped to the handler: %s", out)
 	}
 }
 

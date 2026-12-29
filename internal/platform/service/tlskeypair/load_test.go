@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"example.com/backend/internal/platform/regfile"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/service/tlskeypair"
 )
@@ -29,10 +30,16 @@ func TestLoadReportsFirstFailureAndReadsReplacedFiles(t *testing.T) {
 		}
 	}
 	checkFailure("configuration_invalid component=transport field=CertFile reason=unreadable")
+	if _, err := tlskeypair.Load(certFile, keyFile, component); !errors.Is(err, regfile.ErrRead) {
+		t.Errorf("missing certificate: %v", err)
+	}
 	if err := os.WriteFile(certFile, []byte("private-invalid-certificate"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	checkFailure("configuration_invalid component=transport field=KeyFile reason=unreadable")
+	if _, err := tlskeypair.Load(certFile, dir, component); !errors.Is(err, regfile.ErrNotRegular) {
+		t.Errorf("key directory: %v", err)
+	}
 
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -52,15 +59,24 @@ func TestLoadReportsFirstFailureAndReadsReplacedFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+	leaf := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	if err := os.WriteFile(certFile, bytes.Repeat(leaf, 2), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	pair, err := tlskeypair.Load(certFile, keyFile, component)
-	if err != nil || pair.PrivateKey == nil || len(pair.Certificate) != 1 || !bytes.Equal(pair.Certificate[0], der) {
+	if err != nil || pair.PrivateKey == nil || len(pair.Certificate) != 2 || !bytes.Equal(pair.Certificate[0], der) {
 		t.Fatalf("Load did not return the replacement pair: %v", err)
 	}
+	broken := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("private-broken-der")})
+	if err := os.WriteFile(certFile, append(leaf, broken...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checkFailure("configuration_invalid component=transport field=CertFile reason=invalid")
 	if err := os.Truncate(keyFile, (4<<20)+1); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := tlskeypair.Load(certFile, keyFile, component); !errors.Is(err, regfile.ErrTooLarge) {
+		t.Errorf("oversized key: %v", err)
 	}
 	checkFailure("configuration_invalid component=transport field=KeyFile reason=unreadable")
 }

@@ -74,7 +74,7 @@ func TestClientReservesTimeForCaller(t *testing.T) {
 				}
 				remaining = time.Until(deadline)
 				<-ctx.Done()
-				return nil
+				return status.FromContextError(ctx.Err()).Err()
 			})
 			if remaining != tc.want || status.Code(err) != codes.DeadlineExceeded || parent.Err() != nil {
 				t.Errorf("parent %s: budget %s, error %v, parent error %v", tc.parent, remaining, err, parent.Err())
@@ -218,6 +218,7 @@ func TestClientExpiredStageBeforeDispatch(t *testing.T) {
 }
 
 func TestClientHealthLimitsAndCancellation(t *testing.T) {
+	logs := oteltest.CaptureLogs(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	observed := make(chan error, 1)
@@ -269,8 +270,12 @@ func TestClientHealthLimitsAndCancellation(t *testing.T) {
 		t.Fatalf("at limit: %v", err)
 	}
 	req.Service += "x"
+	logs.Reset()
 	if _, err := client.Check(t.Context(), req); status.Code(err) != codes.ResourceExhausted {
 		t.Fatalf("oversized request: %v", err)
+	}
+	if !strings.Contains(logs.String(), `"outcome":"resource_exhausted"`) {
+		t.Errorf("local size refusal mislabeled: %s", logs.String())
 	}
 	if _, err := client.List(t.Context(), &healthpb.HealthListRequest{}); status.Code(err) != codes.ResourceExhausted {
 		t.Fatalf("oversized response: %v", err)
@@ -648,6 +653,30 @@ func localHealthClient(t *testing.T, intercept grpc.UnaryServerInterceptor) heal
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	return healthpb.NewHealthClient(conn)
+}
+
+func TestCompletedCallSurvivesCancellationAtFinish(t *testing.T) {
+	client := localHealthClient(t, func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
+		if check, ok := req.(*healthpb.HealthCheckRequest); ok && check.GetService() == "occupied" {
+			return nil, status.Error(codes.AlreadyExists, "private")
+		}
+		return next(ctx, req)
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	_, err := client.Check(ctx, &healthpb.HealthCheckRequest{Service: "occupied"}, grpc.OnFinish(func(error) { cancel() }))
+	if ctx.Err() == nil || status.Code(err) != codes.AlreadyExists || strings.Contains(err.Error(), "private") {
+		t.Errorf("completed rejection = %v, caller = %v", err, ctx.Err())
+	}
+
+	read, stop := context.WithCancel(t.Context())
+	defer stop()
+	reply, err := Read(read, func(ctx context.Context, req *healthpb.HealthCheckRequest, opts ...grpc.CallOption) (*healthpb.HealthCheckResponse, error) {
+		return client.Check(ctx, req, append(opts, grpc.OnFinish(func(error) { stop() }))...)
+	}, &healthpb.HealthCheckRequest{})
+	if read.Err() == nil || err != nil || reply.GetStatus() != healthpb.HealthCheckResponse_SERVING {
+		t.Errorf("completed read = %v, %v, caller = %v", reply, err, read.Err())
+	}
 }
 
 func TestClientRejectsOversizedServerHeaders(t *testing.T) {
