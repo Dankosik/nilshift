@@ -25,15 +25,15 @@ var create = command.JSON[string, api.Created]{
 }
 
 func databaseError(ctx context.Context, err error) postgres.Result {
-	kind, outcome, cause := postgres.TechnicalOutcome(ctx, err)
-	if kind == postgres.Other {
-		switch {
-		case errors.Is(err, forbidden):
-			outcome, cause = "denied", "denied"
-		case errors.Is(err, idempotency.ErrMismatch):
-			outcome, cause = "mismatch", "mismatch"
-		}
+	switch {
+	case errors.Is(err, idempotency.ErrUnresolved):
+		return postgres.Result{Outcome: "outcome_unknown", Cause: "unresolved", Err: err}
+	case errors.Is(err, forbidden):
+		return postgres.Result{Outcome: "denied", Cause: "denied", Err: err}
+	case errors.Is(err, idempotency.ErrMismatch):
+		return postgres.Result{Outcome: "mismatch", Cause: "mismatch", Err: err}
 	}
+	_, outcome, cause := postgres.TechnicalOutcome(ctx, err)
 	return postgres.Result{Outcome: outcome, Cause: cause, Err: err}
 }
 
