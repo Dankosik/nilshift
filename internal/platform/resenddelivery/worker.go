@@ -84,12 +84,12 @@ func eventNotice(receipt ingest.Receipt) resendhook.Notice {
 }
 
 func (s *subscriber) Work(ctx context.Context, job *river.Job[ingest.Args]) error {
-	receipt, err := ingest.LoadForAttempt(ctx, s.pool, job)
+	attempt, err := ingest.LoadForAttempt(ctx, s.pool, job)
 	if err != nil {
 		return err
 	}
-	notice := eventNotice(receipt)
-	return ingest.RunAttempt(ctx, s.pool, job, func(tx pgx.Tx) (ingest.Decision, error) {
+	notice := eventNotice(attempt.Receipt)
+	return attempt.Run(func(tx pgx.Tx) (ingest.Decision, error) {
 		d, err := s.tracker.ApplyTx(ctx, tx, notice)
 		if err != nil {
 			return ingest.Decision{}, err
