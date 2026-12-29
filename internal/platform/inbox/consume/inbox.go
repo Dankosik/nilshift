@@ -65,7 +65,7 @@ func Handle[T any](consumer string,
 	decode func(event.Message) (event.Identity, T, error),
 	effect func(context.Context, pgx.Tx, Delivery, event.Identity, T) error,
 ) Handler {
-	return handle(consumer, decode, effect, nil)
+	return actions[T]{decode: decode, effect: effect}.bind(consumer)
 }
 
 func HandleVerified[T any](consumer string,
@@ -76,64 +76,76 @@ func HandleVerified[T any](consumer string,
 	if verify == nil {
 		return Handler{}
 	}
-	return handle(consumer, decode, effect, verify)
+	return actions[T]{decode: decode, effect: effect, verify: verify}.bind(consumer)
 }
 
-func handle[T any](consumer string,
-	decode func(event.Message) (event.Identity, T, error),
-	effect func(context.Context, pgx.Tx, Delivery, event.Identity, T) error,
-	verify func(context.Context, pgx.Tx, T) (bool, error),
-) Handler {
-	if !ValidSubscriptionName(consumer) || decode == nil || effect == nil {
+type actions[T any] struct {
+	decode func(event.Message) (event.Identity, T, error)
+	effect func(context.Context, pgx.Tx, Delivery, event.Identity, T) error
+	verify func(context.Context, pgx.Tx, T) (bool, error)
+}
+
+func (a actions[T]) bind(consumer string) Handler {
+	if !ValidSubscriptionName(consumer) || a.decode == nil || a.effect == nil {
 		return Handler{}
-	}
-	decodeChecked := func(m event.Message, id event.Identity) (T, error) {
-		decoded, fact, err := decode(m)
-		if err == nil && decoded != id {
-			return fact, ErrConflict
-		}
-		return fact, err
-	}
-	applyOnce := func(ctx context.Context, tx pgx.Tx, d Delivery, id event.Identity) (T, error) {
-		fact, err := decodeChecked(d.Message, id)
-		if err != nil {
-			return fact, err
-		}
-		inserted, err := recordReceiptTx(ctx, tx, d, id)
-		if err != nil {
-			return fact, err
-		}
-		if !inserted {
-			deliveryLogger(d).InfoContext(ctx, "inbox_duplicate", slog.String("event_id", id.ID))
-			return fact, nil
-		}
-		return fact, effect(ctx, tx, d, id, fact)
 	}
 	return Handler{
 		consumer: consumer,
 		validate: func(m event.Message, id event.Identity) error {
-			_, err := decodeChecked(m, id)
+			_, err := a.decodeChecked(m, id)
 			return err
 		},
 		apply: func(ctx context.Context, tx pgx.Tx, d Delivery, id event.Identity) error {
-			_, err := applyOnce(ctx, tx, d, id)
+			_, err := a.applyOnce(ctx, tx, d, id)
 			return err
 		},
-		redrive: func(ctx context.Context, tx pgx.Tx, d Delivery, id event.Identity) error {
-			fact, err := applyOnce(ctx, tx, d, id)
-			if err != nil {
-				return err
-			}
-			matched, err := d.Match(ctx, tx, id)
-			if err == nil && matched && verify != nil {
-				matched, err = verify(ctx, tx, fact)
-			}
-			if err == nil && !matched {
-				return ErrConflict
-			}
-			return err
-		},
+		redrive: a.redrive,
 	}
+}
+
+func (a actions[T]) decodeChecked(m event.Message, id event.Identity) (T, error) {
+	decoded, fact, err := a.decode(m)
+	if err == nil && decoded != id {
+		return fact, ErrConflict
+	}
+	return fact, err
+}
+
+func (a actions[T]) applyOnce(ctx context.Context, tx pgx.Tx, d Delivery, id event.Identity) (T, error) {
+	fact, err := a.decodeChecked(d.Message, id)
+	if err != nil {
+		return fact, err
+	}
+	inserted, err := d.recordReceiptTx(ctx, tx, id)
+	if err != nil {
+		return fact, err
+	}
+	if !inserted {
+		deliveryLogger(d).InfoContext(ctx, "inbox_duplicate", slog.String("event_id", id.ID))
+		return fact, nil
+	}
+	return fact, a.effect(ctx, tx, d, id, fact)
+}
+
+func (a actions[T]) redrive(ctx context.Context, tx pgx.Tx, d Delivery, id event.Identity) error {
+	fact, err := a.applyOnce(ctx, tx, d, id)
+	if err != nil {
+		return err
+	}
+	if err := requireMatch(d.Match(ctx, tx, id)); err != nil {
+		return err
+	}
+	if a.verify == nil {
+		return nil
+	}
+	return requireMatch(a.verify(ctx, tx, fact))
+}
+
+func requireMatch(matched bool, err error) error {
+	if err == nil && !matched {
+		return ErrConflict
+	}
+	return err
 }
 
 func deliveryLogger(d Delivery) *slog.Logger {
@@ -144,12 +156,12 @@ func deliveryLogger(d Delivery) *slog.Logger {
 		slog.Uint64("sequence", d.Sequence))
 }
 
-func recordReceiptTx(ctx context.Context, tx pgx.Tx, d Delivery, id event.Identity) (bool, error) {
+func (d Delivery) recordReceiptTx(ctx context.Context, tx pgx.Tx, id event.Identity) (bool, error) {
 	tag, err := tx.Exec(ctx, `INSERT INTO app.inbox
-        (logical_consumer, event_id, subject, entity_id, payload_sha256,
-        stream, stream_generation, stream_sequence)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-        ON CONFLICT (logical_consumer, event_id) DO NOTHING`,
+		(logical_consumer, event_id, subject, entity_id, payload_sha256,
+		 stream, stream_generation, stream_sequence)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		ON CONFLICT (logical_consumer, event_id) DO NOTHING`,
 		d.LogicalConsumer, id.ID, id.Subject, id.Entity, id.DigestHex(),
 		d.Stream, d.Generation, d.Sequence)
 	if err != nil {
@@ -158,14 +170,7 @@ func recordReceiptTx(ctx context.Context, tx pgx.Tx, d Delivery, id event.Identi
 	if tag.RowsAffected() == 1 {
 		return true, nil
 	}
-	found, err := d.Match(ctx, tx, id)
-	if err != nil {
-		return false, err
-	}
-	if !found {
-		return false, pgx.ErrNoRows
-	}
-	return false, nil
+	return false, d.checkReceipt(ctx, tx, id)
 }
 
 type RowQuerier interface {
@@ -173,17 +178,20 @@ type RowQuerier interface {
 }
 
 func (d Delivery) Match(ctx context.Context, db RowQuerier, id event.Identity) (bool, error) {
-	var same bool
-	err := db.QueryRow(ctx, `SELECT subject=$3 AND entity_id=$4 AND payload_sha256=$5
- FROM app.inbox WHERE logical_consumer=$1 AND event_id=$2`, d.LogicalConsumer, id.ID, id.Subject, id.Entity, id.DigestHex()).Scan(&same)
+	err := d.checkReceipt(ctx, db, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
-	if err != nil {
-		return false, err
+	return err == nil, err
+}
+
+func (d Delivery) checkReceipt(ctx context.Context, db RowQuerier, id event.Identity) error {
+	var same bool
+	err := db.QueryRow(ctx, `SELECT subject=$3 AND entity_id=$4 AND payload_sha256=$5
+		FROM app.inbox WHERE logical_consumer=$1 AND event_id=$2`,
+		d.LogicalConsumer, id.ID, id.Subject, id.Entity, id.DigestHex()).Scan(&same)
+	if err == nil && !same {
+		return ErrConflict
 	}
-	if !same {
-		return false, ErrConflict
-	}
-	return true, nil
+	return err
 }
