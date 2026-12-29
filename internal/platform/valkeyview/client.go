@@ -26,7 +26,7 @@ type Client struct {
 	raw          *goredis.Client
 	timeouts     Timeouts
 	stopping     <-chan struct{}
-	lookupFailed atomic.Bool
+	lookupOutage atomic.Bool
 }
 
 func Attach(life *proc.Scope, cfg *redis.Config) (*Client, error) {
@@ -54,61 +54,65 @@ func AttachWithTimeouts(life *proc.Scope, cfg *redis.Config, timeouts Timeouts) 
 }
 
 type copies[V any] struct {
-	*Client
-	ttl time.Duration
+	client *Client
+	ttl    time.Duration
 }
 
 func JSON[V any](c *Client, ttl time.Duration) sharedread.Copies[V] {
 	if c == nil {
 		return nil
 	}
-	return copies[V]{c, ttl}
+	return copies[V]{client: c, ttl: ttl}
 }
 
 func (c copies[V]) Check(loadTimeout time.Duration) error {
-	if c.raw == nil {
+	if c.client.raw == nil {
 		return sharedread.ErrConfig
 	}
 	if c.ttl < time.Millisecond || c.ttl%time.Millisecond != 0 {
 		return errors.Join(sharedread.ErrConfig, configuration.Field("TTL", configerr.Invalid))
 	}
-	if c.timeouts.Get >= loadTimeout {
+	if c.client.timeouts.Get >= loadTimeout {
 		return errors.Join(sharedread.ErrConfig, configuration.Field("Get", configerr.Conflict))
 	}
 	return nil
 }
 
-func (c copies[V]) Get(parent context.Context, raw string, validate func(V) error) (value V, lookup sharedread.Lookup) {
-	ctx, cancel := context.WithTimeout(parent, c.timeouts.Get)
+func (c copies[V]) Get(parent context.Context, key string, validate func(V) error) (V, sharedread.Lookup) {
+	ctx, cancel := context.WithTimeout(parent, c.client.timeouts.Get)
 	defer cancel()
+
 	start := time.Now()
-	data, err := c.raw.Get(ctx, raw).Bytes()
+	data, err := c.client.raw.Get(ctx, key).Bytes()
 	elapsed := time.Since(start)
+
+	value, lookup, signal := getResult(data, err, validate)
+	c.client.recordCommand(parent, "get", elapsed, signal)
+	return value, lookup
+}
+
+func getResult[V any](data []byte, err error, validate func(V) error) (value V, lookup sharedread.Lookup, signal cacheSignal) {
 	switch {
 	case errors.Is(err, goredis.Nil):
-		c.recordCommand(parent, "get", elapsed, cacheSignal{outcome: "miss"})
-		return value, sharedread.Refill
+		return value, sharedread.Refill, cacheSignal{outcome: "miss"}
 	case err != nil:
-		c.recordCommand(parent, "get", elapsed, commandOutcome(err))
-		return value, sharedread.Bypass
+		return value, sharedread.Bypass, commandOutcome(err)
 	}
+
 	defer func() {
 		if recover() != nil {
-			c.recordCommand(parent, "get", elapsed, cacheSignal{outcome: cacheError, cause: "codec"})
 			lookup = sharedread.Bypass
+			signal = cacheSignal{outcome: cacheError, cause: "codec"}
 		}
 	}()
 	var decoded V
 	if json.Unmarshal(data, &decoded, json.RejectUnknownMembers(true)) != nil {
-		c.recordCommand(parent, "get", elapsed, cacheSignal{outcome: cacheInvalid, cause: "decode"})
-		return value, sharedread.Refill
+		return value, sharedread.Refill, cacheSignal{outcome: cacheInvalid, cause: "decode"}
 	}
 	if validate(decoded) != nil {
-		c.recordCommand(parent, "get", elapsed, cacheSignal{outcome: cacheInvalid, cause: "validation"})
-		return value, sharedread.Refill
+		return value, sharedread.Refill, cacheSignal{outcome: cacheInvalid, cause: "validation"}
 	}
-	c.recordCommand(parent, "get", elapsed, cacheSignal{outcome: "hit"})
-	return decoded, sharedread.Hit
+	return decoded, sharedread.Hit, cacheSignal{outcome: "hit"}
 }
 
 func (c *Client) writable(ctx context.Context) bool {
@@ -120,8 +124,8 @@ func (c *Client) writable(ctx context.Context) bool {
 	}
 }
 
-func (c copies[V]) Set(parent context.Context, raw string, value V) {
-	ctx, cancel := context.WithTimeout(parent, c.timeouts.Write)
+func (c copies[V]) Set(parent context.Context, key string, value V) {
+	ctx, cancel := context.WithTimeout(parent, c.client.timeouts.Write)
 	defer cancel()
 	defer func() {
 		if recover() != nil {
@@ -133,10 +137,11 @@ func (c copies[V]) Set(parent context.Context, raw string, value V) {
 		warn(parent, "set", cacheSignal{outcome: cacheError, cause: "codec"})
 		return
 	}
-	if !c.writable(ctx) {
+	if !c.client.writable(ctx) {
 		return
 	}
+
 	start := time.Now()
-	err = c.raw.Set(ctx, raw, data, c.ttl).Err()
-	c.recordCommand(parent, "set", time.Since(start), commandOutcome(err))
+	err = c.client.raw.Set(ctx, key, data, c.ttl).Err()
+	c.client.recordCommand(parent, "set", time.Since(start), commandOutcome(err))
 }

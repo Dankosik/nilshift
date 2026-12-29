@@ -58,34 +58,47 @@ type View[K comparable, V any] struct {
 }
 
 func New[K comparable, V any](source *Source, p Projection[K, V], copies Copies[V]) (*View[K, V], error) {
-	switch {
-	case source == nil || source.slots == nil:
+	if source == nil || source.slots == nil {
 		return nil, errors.Join(ErrConfig, configuration.Field("Source", configerr.Invalid))
-	case p.Name == "":
-		return nil, errors.Join(ErrConfig, configuration.Field("Name", configerr.Required))
-	case p.Participants <= 0:
-		return nil, errors.Join(ErrConfig, configuration.Field("Participants", configerr.OutOfRange))
-	case p.LoadTimeout <= 0:
-		return nil, errors.Join(ErrConfig, configuration.Field("LoadTimeout", configerr.OutOfRange))
-	case p.SharedKey == nil:
-		return nil, errors.Join(ErrConfig, configuration.Field("SharedKey", configerr.Required))
-	case p.AuthorizeDelivery == nil:
-		return nil, errors.Join(ErrConfig, configuration.Field("AuthorizeDelivery", configerr.Required))
-	case p.Load == nil:
-		return nil, errors.Join(ErrConfig, configuration.Field("Load", configerr.Required))
-	case p.Validate == nil:
-		return nil, errors.Join(ErrConfig, configuration.Field("Validate", configerr.Required))
-	case !immutable(reflect.TypeFor[K]()):
-		return nil, errors.Join(ErrConfig, configuration.Field("KeyType", configerr.Unsupported))
-	case !immutable(reflect.TypeFor[V]()):
-		return nil, errors.Join(ErrConfig, configuration.Field("ValueType", configerr.Unsupported))
+	}
+	if err := p.check(); err != nil {
+		return nil, errors.Join(ErrConfig, err)
 	}
 	if copies != nil {
 		if err := copies.Check(p.LoadTimeout); err != nil {
 			return nil, err
 		}
 	}
-	return &View[K, V]{source: source, projection: p, participants: make(chan struct{}, p.Participants), copies: copies}, nil
+	return &View[K, V]{
+		source:       source,
+		projection:   p,
+		participants: make(chan struct{}, p.Participants),
+		copies:       copies,
+	}, nil
+}
+
+func (p Projection[K, V]) check() error {
+	switch {
+	case p.Name == "":
+		return configuration.Field("Name", configerr.Required)
+	case p.Participants <= 0:
+		return configuration.Field("Participants", configerr.OutOfRange)
+	case p.LoadTimeout <= 0:
+		return configuration.Field("LoadTimeout", configerr.OutOfRange)
+	case p.SharedKey == nil:
+		return configuration.Field("SharedKey", configerr.Required)
+	case p.AuthorizeDelivery == nil:
+		return configuration.Field("AuthorizeDelivery", configerr.Required)
+	case p.Load == nil:
+		return configuration.Field("Load", configerr.Required)
+	case p.Validate == nil:
+		return configuration.Field("Validate", configerr.Required)
+	case !immutable(reflect.TypeFor[K]()):
+		return configuration.Field("KeyType", configerr.Unsupported)
+	case !immutable(reflect.TypeFor[V]()):
+		return configuration.Field("ValueType", configerr.Unsupported)
+	}
+	return nil
 }
 
 func immutable(t reflect.Type) bool {
@@ -111,15 +124,7 @@ func (v *View[K, V]) Get(ctx context.Context, key K) (V, error) {
 	if err := ctx.Err(); err != nil {
 		return zero, err
 	}
-	if v == nil || v.source == nil || !v.source.begin() {
-		return zero, ErrUnavailable
-	}
-	p := v.projection
-	select {
-	case v.participants <- struct{}{}:
-	default:
-		v.source.users.Done()
-		count(ctx, p.Name, "view_rejected")
+	if !v.admit(ctx) {
 		return zero, ErrUnavailable
 	}
 	detached := false
@@ -128,51 +133,43 @@ func (v *View[K, V]) Get(ctx context.Context, key K) (V, error) {
 			v.finish()
 		}
 	}()
-	count(ctx, p.Name, "reader")
-	raw := p.SharedKey(key)
-	if raw == "" {
+
+	count(ctx, v.projection.Name, "reader")
+	sharedKey := v.projection.SharedKey(key)
+	if sharedKey == "" {
 		return zero, ErrConfig
 	}
-	ch := v.load(raw, key)
-	var res singleflight.Result
+	done := v.group.DoChan(sharedKey, func() (any, error) {
+		value, err := v.lookup(sharedKey, key)
+		return loaded[K, V]{key, value}, err
+	})
 	select {
 	case <-ctx.Done():
 		detached = true
-		go v.receive(ch)
-	case res = <-ch:
-	}
-	if access := v.authorizeDelivery(ctx, key); access != nil {
-		return zero, access
-	}
-	result, ok := res.Val.(loaded[K, V])
-	if !ok {
-		return zero, ErrUnavailable
-	}
-	if result.key != key {
-		return zero, ErrConfig
-	}
-	if res.Err != nil {
-		return zero, res.Err
-	}
-	return result.value, nil
-}
-
-func (v *View[K, V]) authorizeDelivery(ctx context.Context, key K) error {
-	canceled := ctx.Err()
-	var access error
-	if canceled == nil {
-		access = v.projection.AuthorizeDelivery(ctx, key)
-		canceled = ctx.Err()
-	}
-	if canceled != nil {
+		go v.finishAfterResult(done)
 		count(ctx, v.projection.Name, "canceled")
-		return canceled
+		return zero, ctx.Err()
+	case result := <-done:
+		return v.deliver(ctx, key, result)
 	}
-	return access
 }
 
-func (v *View[K, V]) receive(ch <-chan singleflight.Result) {
-	<-ch
+func (v *View[K, V]) admit(ctx context.Context) bool {
+	if v == nil || v.source == nil || !v.source.begin() {
+		return false
+	}
+	select {
+	case v.participants <- struct{}{}:
+		return true
+	default:
+		v.source.users.Done()
+		count(ctx, v.projection.Name, "view_rejected")
+		return false
+	}
+}
+
+func (v *View[K, V]) finishAfterResult(done <-chan singleflight.Result) {
+	<-done
 	v.finish()
 }
 
@@ -186,14 +183,34 @@ type loaded[K, V any] struct {
 	value V
 }
 
-func (v *View[K, V]) load(raw string, key K) <-chan singleflight.Result {
-	return v.group.DoChan(raw, func() (any, error) {
-		value, err := v.lookup(raw, key)
-		return loaded[K, V]{key, value}, err
-	})
+func (v *View[K, V]) deliver(ctx context.Context, key K, result singleflight.Result) (V, error) {
+	var zero V
+	var accessErr error
+	if ctx.Err() == nil {
+		accessErr = v.projection.AuthorizeDelivery(ctx, key)
+	}
+	if err := ctx.Err(); err != nil {
+		count(ctx, v.projection.Name, "canceled")
+		return zero, err
+	}
+	if accessErr != nil {
+		return zero, accessErr
+	}
+
+	read, ok := result.Val.(loaded[K, V])
+	if !ok {
+		return zero, ErrUnavailable
+	}
+	if read.key != key {
+		return zero, ErrConfig
+	}
+	if result.Err != nil {
+		return zero, result.Err
+	}
+	return read.value, nil
 }
 
-func (v *View[K, V]) lookup(raw string, key K) (result V, err error) {
+func (v *View[K, V]) lookup(sharedKey string, key K) (result V, err error) {
 	p := v.projection
 	defer func() {
 		if recover() != nil {
@@ -203,10 +220,11 @@ func (v *View[K, V]) lookup(raw string, key K) (result V, err error) {
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), p.LoadTimeout)
 	defer cancel()
+
 	disposition := Bypass
 	if v.copies != nil {
 		var cached V
-		cached, disposition = v.copies.Get(ctx, raw, func(value V) error {
+		cached, disposition = v.copies.Get(ctx, sharedKey, func(value V) error {
 			return p.Validate(key, value)
 		})
 		if disposition == Hit {
@@ -216,7 +234,8 @@ func (v *View[K, V]) lookup(raw string, key K) (result V, err error) {
 			return result, err
 		}
 	}
-	value, err := v.read(ctx, key)
+
+	value, err := v.readSource(ctx, key)
 	if err != nil {
 		return result, err
 	}
@@ -224,12 +243,12 @@ func (v *View[K, V]) lookup(raw string, key K) (result V, err error) {
 		return result, err
 	}
 	if disposition == Refill && ctx.Err() == nil && v.source.allowsCacheWrites() {
-		v.copies.Set(ctx, raw, value)
+		v.copies.Set(ctx, sharedKey, value)
 	}
 	return value, nil
 }
 
-func (v *View[K, V]) read(ctx context.Context, key K) (V, error) {
+func (v *View[K, V]) readSource(ctx context.Context, key K) (V, error) {
 	select {
 	case v.source.slots <- struct{}{}:
 		defer func() { <-v.source.slots }()
