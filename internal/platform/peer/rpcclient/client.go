@@ -196,7 +196,8 @@ func callBudget(peerName string, timeout time.Duration, reserveCaller bool) grpc
 			}
 			outcome = "not_serving"
 		}
-		localDeadlineExpired := code == codes.DeadlineExceeded && ctx.Err() == context.DeadlineExceeded
+		deadline, bounded := ctx.Deadline()
+		localDeadlineExpired := code == codes.DeadlineExceeded && bounded && !time.Now().Before(deadline)
 		logClientCall(ctx, peerName, fullMethod, code, outcome, time.Since(start), localDeadlineExpired)
 		return err
 	}
