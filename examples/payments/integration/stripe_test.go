@@ -196,6 +196,13 @@ func TestStripeBinding(t *testing.T) {
 	}
 	_, err = db.Exec(ctx, "REVOKE SELECT ON app.stripe_intents FROM paystripe_operator")
 	check(t, err)
+	_, err = db.Exec(ctx, "GRANT INSERT ON app.stripe_dispatch TO paystripe_worker")
+	check(t, err)
+	if _, err := migrate.Run(ctx, opts); !errors.Is(err, migrate.ErrPostconditions) {
+		t.Errorf("table-wide dispatch insert accepted: %v", err)
+	}
+	_, err = db.Exec(ctx, "REVOKE INSERT ON app.stripe_dispatch FROM paystripe_worker; GRANT INSERT (payment_id) ON app.stripe_dispatch TO paystripe_worker")
+	check(t, err)
 	cfg := cluster.Config("paystripe_worker")
 	cfg.LockTimeoutMillis, cfg.StatementTimeoutMillis, cfg.IdleInTxTimeoutMillis = 3000, 5000, 5000
 	pool := openWorkerPool(t, "paystripe", cfg)

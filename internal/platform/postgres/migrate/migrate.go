@@ -144,16 +144,22 @@ func withSQLState(safe, cause error) error {
 	return safe
 }
 
+type unlockError struct {
+	primary error
+	unlock  error
+}
+
+func (e unlockError) Error() string   { return failureDiagnostic(e) }
+func (e unlockError) Unwrap() []error { return []error{e.primary, e.unlock} }
+
 func failureDiagnostic(err error) string {
+	both, unlockFailed := errors.AsType[unlockError](err)
+	if unlockFailed {
+		err = both.primary
+	}
 	message := "migration_failed"
-	session := errors.Is(err, errSession)
+	cleanup := errors.Is(err, errSession)
 	switch {
-	case errors.Is(err, postgres.ErrConfig):
-		return "postgres_config"
-	case errors.Is(err, postgres.ErrTarget):
-		return "postgres_target"
-	case errors.Is(err, ErrSources):
-		return "migration_sources"
 	case errors.Is(err, ErrHistory):
 		message = "migration_history"
 	case errors.Is(err, ErrPostconditions):
@@ -163,17 +169,17 @@ func failureDiagnostic(err error) string {
 		}
 	case errors.Is(err, context.DeadlineExceeded):
 		message = "migration_timeout"
-	case session:
+	case cleanup:
 		message = errSession.Error()
+		cleanup = false
+	case errors.Is(err, postgres.ErrConfig):
+		return "postgres_config"
+	case errors.Is(err, postgres.ErrTarget):
+		return "postgres_target"
+	case errors.Is(err, ErrSources):
+		message = "migration_sources"
 	}
-	cleanup := session && message != errSession.Error()
 	if failure, ok := errors.AsType[stageError](err); ok {
-		if cleanup && failure.stage == "unlock" {
-			if cause, ok := errors.AsType[sqlStateError](err); ok && !errors.Is(cause, errSession) {
-				message += " sqlstate=" + cause.code
-			}
-			return message + " cleanup=migration_session"
-		}
 		message += " stage=" + failure.stage
 		err = failure.err
 		if partial, ok := errors.AsType[*goose.PartialError](err); ok && failure.stage == "goose" {
@@ -184,7 +190,7 @@ func failureDiagnostic(err error) string {
 	if code := sqlState(err); code != "" {
 		message += " sqlstate=" + code
 	}
-	if cleanup {
+	if cleanup || unlockFailed {
 		message += " cleanup=migration_session"
 	}
 	return message
@@ -217,7 +223,14 @@ func Run(ctx context.Context, o Options) (applied int, err error) {
 	if err := lockSession(ctx, db, locker); err != nil {
 		return 0, err
 	}
-	defer func() { err = errors.Join(err, unlockSession(ctx, db, locker)) }()
+	defer func() {
+		unlock := unlockSession(ctx, db, locker)
+		if _, failed := errors.AsType[stageError](unlock); failed && err != nil {
+			err = unlockError{err, unlock}
+			return
+		}
+		err = errors.Join(err, unlock)
+	}()
 
 	store, err := database.NewStore(database.DialectPostgres, journalTable)
 	if err != nil {
