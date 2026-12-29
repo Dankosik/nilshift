@@ -114,6 +114,10 @@ func save(ctx context.Context, tx pgx.Tx, member Member, edit Edit) (EditResult,
 }
 
 func commandFailure(ctx context.Context, err error) error {
+	if errors.Is(err, ErrPayloadMismatch) || errors.Is(err, ErrVersionConflict) || errors.Is(err, ErrOutcomeUnknown) ||
+		errors.Is(err, ErrPermission) || errors.Is(err, ErrNotFound) {
+		return err
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
