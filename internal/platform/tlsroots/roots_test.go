@@ -138,6 +138,7 @@ func TestLoadFileRejectsDamagedRotation(t *testing.T) {
 		"-----BEGIN CERTIFICATE----\nAQID\n-----END CERTIFICATE-----\n",
 		"-----BEGIN CERTIFICATE----\nAQID\n-----END CERTIFICATE----\n",
 		"-----BEGIN\tCERTIFICATE-----\nAQID\n-----END\tCERTIFICATE-----\n",
+		"-----BEGIN  CERTIFICATE-----\nAQID\n-----END  CERTIFICATE-----\n",
 		"  -----BEGIN CERTIFICATE-----\nAQID\n  -----END CERTIFICATE-----\n",
 	} {
 		if err := os.WriteFile(path, slices.Concat(good, []byte(bad), good), 0o600); err != nil {
