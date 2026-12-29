@@ -64,6 +64,10 @@ func TestPutAndRead(t *testing.T) {
 func TestErrorBodyLimitDoesNotLimitObjects(t *testing.T) {
 	data := strings.Repeat("a", 1<<20)
 	store := openStore(t, config(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut || r.Method == http.MethodDelete {
+			_, _ = io.WriteString(w, strings.Repeat(" ", 1<<20))
+			return
+		}
 		if r.URL.Path == "/private-bucket/large" {
 			_, _ = io.WriteString(w, data)
 			return
@@ -77,6 +81,12 @@ func TestErrorBodyLimitDoesNotLimitObjects(t *testing.T) {
 	obj := s3store.Object{Key: "large", Size: 1 << 20, SHA256: sha256.Sum256([]byte(data))}
 	if body, err := store.ReadVerified(t.Context(), obj, obj.Size); err != nil || string(body) != data {
 		t.Fatalf("large object: %v", err)
+	}
+	if _, err := store.PutVerified(t.Context(), "key", []byte("abc")); !errors.Is(err, s3store.ErrUnavailable) {
+		t.Errorf("oversized PUT response: %v", err)
+	}
+	if err := store.Delete(t.Context(), "key"); !errors.Is(err, s3store.ErrUnavailable) {
+		t.Errorf("oversized DELETE response: %v", err)
 	}
 	for key, want := range map[string]error{"missing": s3store.ErrNotFound, "oversized": s3store.ErrUnavailable} {
 		obj.Key = key

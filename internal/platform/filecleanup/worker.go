@@ -1,6 +1,7 @@
 package filecleanup
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io/fs"
@@ -68,13 +69,13 @@ func Register[T river.JobArgs](registry *jobs.Registry, queue string, pool *pgxp
 	w.pool = pool
 	registry.Require(func(ctx context.Context) error { return w.checkAccess(ctx, pool) })
 	jobs.Register(registry, queue, 1, river.WorkFunc(func(ctx context.Context, job *river.Job[T]) error {
-		report, err := w.Run(ctx, 64)
+		report, err := w.run(ctx, 64, jobs.DefaultJobTimeout)
 		outcome := "ok"
 		if err != nil {
 			outcome = err.Error()
 		}
 		var age slog.Attr
-		if w.store != nil {
+		if w.store != nil && (err == nil || report != (Report{})) {
 			age = slog.Float64("oldest_due_seconds", report.OldestDueSeconds)
 		}
 		slog.InfoContext(ctx, "attachment cleanup",
@@ -133,13 +134,19 @@ func (w *Worker) Run(ctx context.Context, limit int) (Report, error) {
 	if w == nil || w.pool == nil || limit < 1 {
 		return Report{}, jobs.ErrConfig
 	}
+	budget := jobs.DefaultJobTimeout
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = min(budget, time.Until(deadline))
+	}
 	ctx, cancel := context.WithTimeout(ctx, jobs.DefaultJobTimeout)
 	defer cancel()
+	return w.run(ctx, limit, budget)
+}
+
+func (w *Worker) run(ctx context.Context, limit int, budget time.Duration) (Report, error) {
 	if w.store == nil {
 		return w.preview(ctx)
 	}
-	deadline, _ := ctx.Deadline()
-	canStart := time.Until(deadline) >= w.store.RequestTimeout()
 	report, err := w.expire(ctx)
 	if err != nil {
 		return Report{}, err
@@ -147,7 +154,7 @@ func (w *Worker) Run(ctx context.Context, limit int) (Report, error) {
 	if err := ctx.Err(); err != nil {
 		return report, err
 	}
-	if !canStart {
+	if budget < w.store.RequestTimeout() {
 		return report, context.DeadlineExceeded
 	}
 	return w.deleteDue(ctx, report, limit)
@@ -195,7 +202,7 @@ func (w *Worker) deleteDue(ctx context.Context, report Report, limit int) (Repor
 	var outcome error
 	for range limit {
 		if ctx.Err() != nil {
-			return report, ctx.Err()
+			return report, cmp.Or(outcome, ctx.Err())
 		}
 		if report.Candidates > 0 && time.Until(deadline) < w.store.RequestTimeout() {
 			break
@@ -213,7 +220,7 @@ func (w *Worker) deleteDue(ctx context.Context, report Report, limit int) (Repor
 			break
 		}
 		if err != nil {
-			return report, databaseFailure(ctx, err)
+			return report, cmp.Or(outcome, databaseFailure(ctx, err))
 		}
 		report.Candidates++
 		if err := w.store.Delete(ctx, key); err != nil {
@@ -232,7 +239,7 @@ func (w *Worker) deleteDue(ctx context.Context, report Report, limit int) (Repor
 		report.Deleted++
 		if _, err := w.pool.Exec(ctx, `UPDATE app.file_cleanup SET next_cleanup_at=clock_timestamp()+interval '1 day'
     WHERE object_key=$1 AND next_cleanup_at=$2`, key, retry); err != nil {
-			return report, databaseFailure(ctx, err)
+			return report, cmp.Or(outcome, databaseFailure(ctx, err))
 		}
 	}
 	return report, outcome

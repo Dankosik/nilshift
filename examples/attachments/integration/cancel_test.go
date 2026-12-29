@@ -25,8 +25,11 @@ func TestCleanupScheduleCancellation(t *testing.T) {
    RETURN NEW;
  END $$;
  CREATE TRIGGER hold_schedule BEFORE UPDATE OF next_cleanup_at ON app.attachment_upload
- FOR EACH ROW EXECUTE FUNCTION app.hold_schedule()`)
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+ FOR EACH ROW WHEN (NEW.object_key='attachments/schedule') EXECUTE FUNCTION app.hold_schedule()`)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/"+seaweed.Bucket+"/attachments/lost" {
+			panic(http.ErrAbortHandler)
+		}
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(srv.Close)
@@ -35,11 +38,25 @@ func TestCleanupScheduleCancellation(t *testing.T) {
 	cfg.Postgres.StatementTimeoutMillis = 8000
 	worker := openCleanup(t, cfg)
 	observer := connect(t, db.cluster.AdminDSN("attachments"))
-	for deleted, stage := range []string{"claim", "postpone"} {
-		t.Run(stage, func(t *testing.T) {
+	for _, tc := range []struct {
+		stage   string
+		deleted int
+		want    error
+	}{
+		{"claim", 0, context.Canceled},
+		{"postpone", 1, context.Canceled},
+		{"after lost reply", 0, filecleanup.ErrDeleteUnknown},
+	} {
+		t.Run(tc.stage, func(t *testing.T) {
 			db.exec(t, "UPDATE app.attachment_upload SET next_cleanup_at=now() WHERE state='expired'")
+			if errors.Is(tc.want, filecleanup.ErrDeleteUnknown) {
+				lost := object{key: "attachments/lost", body: "payload"}
+				lost.seed(t, db, "verified", true)
+				db.exec(t, "UPDATE app.attachment_upload SET state='expired' WHERE object_key=$1", lost.key)
+				db.exec(t, "UPDATE app.attachment_upload SET next_cleanup_at=now()-interval '1 hour' WHERE object_key=$1", lost.key)
+			}
 			lock := begin(t, db.admin)
-			_, err := lock.Exec(t.Context(), "SELECT pg_advisory_xact_lock($1)", deleted)
+			_, err := lock.Exec(t.Context(), "SELECT pg_advisory_xact_lock($1)", tc.deleted)
 			check(t, err)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -47,14 +64,14 @@ func TestCleanupScheduleCancellation(t *testing.T) {
 			var report filecleanup.Report
 			go func() {
 				var runErr error
-				report, runErr = worker.Run(ctx, 1)
+				report, runErr = worker.Run(ctx, 2)
 				done <- runErr
 			}()
 			pgtest.AwaitSQL(t, observer, 3*time.Second, 5*time.Millisecond, `SELECT EXISTS(SELECT FROM pg_stat_activity
  WHERE usename='attachments_worker' AND $1::bigint=ANY(pg_blocking_pids(pid)))`, int64(db.admin.PgConn().PID()))
 			cancel()
-			if err := <-done; !errors.Is(err, context.Canceled) || report.Deleted != deleted {
-				t.Fatalf("interrupted %s: %+v %v", stage, report, err)
+			if err := <-done; !errors.Is(err, tc.want) || report.Deleted != tc.deleted {
+				t.Fatalf("interrupted %s: %+v %v", tc.stage, report, err)
 			}
 		})
 	}
@@ -65,7 +82,6 @@ func TestCleanupCancellation(t *testing.T) {
 	bucket := seaweed.Start(t)
 	cfg := cleanupConfig(t, db, bucket)
 	cfg.DeleteObjects = true
-	cfg.S3.RequestTimeoutMillis = 9999
 	due := uploadObject(t, bucket, "attachments/cancel")
 	due.seed(t, db, "verified", true)
 	ctx, cancel := context.WithCancel(t.Context())

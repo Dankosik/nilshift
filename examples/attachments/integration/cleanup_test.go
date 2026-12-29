@@ -294,6 +294,7 @@ func TestAttachmentCleanup(t *testing.T) {
 	due.expect(t, bucket, true)
 	pgtest.AwaitSQL(t, db.admin, time.Second, time.Millisecond, "SELECT state='verified' AND next_cleanup_at IS NULL FROM app.attachment_upload WHERE object_key=$1", due.key)
 	cfg.DeleteObjects = true
+	cfg.S3.RequestTimeoutMillis = 9999
 	var dropped atomic.Bool
 	proxy := bucket.Proxy(t, func(res *http.Response) error {
 		if res.Request.Method != http.MethodDelete || res.Request.URL.Query().Has("versionId") {
