@@ -56,7 +56,7 @@ func validatePruneCutoff(cutoff time.Time) error {
 
 func validatePruneBatchSize(batchSize int) error {
 	if batchSize < 1 || batchSize > maxPruneBatchSize {
-		return fmt.Errorf("%w: batch size must be between 1 and 10000", ErrPruneConfig)
+		return fmt.Errorf("%w: batch size must be between 1 and %d", ErrPruneConfig, maxPruneBatchSize)
 	}
 	return nil
 }

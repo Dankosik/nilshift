@@ -78,7 +78,9 @@ func TestLocalDiagnostics(t *testing.T) {
 			t.Fatalf("%s returned %d, %v", path, res.StatusCode, err)
 		}
 	}
-	err = local(ctx, config{&cfg}, func(life context.Context, bindDiagnostics worker.BeforeIntake) error {
+	diagnostics := cfg
+	err = local(ctx, config{&diagnostics}, func(life context.Context, bindDiagnostics worker.BeforeIntake) error {
+		diagnostics.ListenOn = ""
 		r := worker.NewReadiness(life)
 		defer r.Close()
 		startup, stop := context.WithCancel(life)

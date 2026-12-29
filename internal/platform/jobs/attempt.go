@@ -71,59 +71,63 @@ func guardAttempt(ctx context.Context, job *rivertype.JobRow, next func(context.
 	return next(ctx)
 }
 
-func attemptMiddleware() rivertype.Plugin {
-	return river.WorkerMiddlewareFunc(func(ctx context.Context, job *rivertype.JobRow, next func(context.Context) error) (err error) {
-		start := time.Now()
-		var meta enqueue.TraceMetadata
-		if len(job.Metadata) > 0 {
-			_ = json.Unmarshal(job.Metadata, &meta)
+func observeAttempt(ctx context.Context, job *rivertype.JobRow, next func(context.Context) error) (err error) {
+	start := time.Now()
+	var meta enqueue.TraceMetadata
+	if len(job.Metadata) > 0 {
+		_ = json.Unmarshal(job.Metadata, &meta)
+	}
+	if correlation.ValidOperationRef(meta.OperationRef) {
+		ctx = correlation.WithOperationRef(ctx, meta.OperationRef)
+	}
+	spanCtx, span := startJobSpan(ctx, job, meta.Traceparent, correlation.OperationRef(ctx))
+	defer func() {
+		result := attemptResult{outcome: outcomeSuccess}
+		if recover() != nil {
+			result = attemptWithError(outcomePanic, errPanic)
+		} else if err != nil {
+			result = classifyFailure(spanCtx, err)
 		}
-		if correlation.ValidOperationRef(meta.OperationRef) {
-			ctx = correlation.WithOperationRef(ctx, meta.OperationRef)
+		err = result.err
+		if result.failed && result.outcome == outcomeCancelled && isControlSignal(context.Cause(ctx), rivertype.ErrJobCancelledRemotely) {
+			failure := map[string]any{"attempt": job.Attempt, "reason": result.reason}
+			if setErr := river.MetadataSet(ctx, "cancelled_failure", failure); setErr != nil {
+				slog.ErrorContext(ctx, "river cancellation metadata unavailable", "job_id", job.ID)
+			}
 		}
-		spanCtx, span := startJobSpan(ctx, job, meta.Traceparent, correlation.OperationRef(ctx))
-		defer func() {
-			result := attemptResult{outcome: outcomeSuccess}
-			if recover() != nil {
-				result = attemptWithError(outcomePanic, errPanic)
-			} else if err != nil {
-				result = classifyFailure(spanCtx, err)
-			}
-			err = result.err
-			exhausted := job.MaxAttempts > 0 && job.Attempt >= job.MaxAttempts && (result.outcome == outcomeFailed || result.outcome == outcomePanic)
-			if result.outcome == outcomePanic {
-				slog.LogAttrs(spanCtx, slog.LevelError, "river job panic",
-					slog.Int64("job_id", job.ID),
-					slog.String("queue", job.Queue),
-					slog.String("kind", job.Kind),
-					slog.Int("attempt", job.Attempt),
-					slog.Int("max_attempts", job.MaxAttempts),
-					slog.Bool("exhausted", exhausted),
-				)
-			}
-			span.SetAttributes(
-				attribute.String("job.outcome", string(result.outcome)),
-				attribute.String("job.reason", result.reason),
-				attribute.Bool("job.exhausted", exhausted),
-			)
-			if result.failed {
-				span.SetStatus(otelcodes.Error, result.reason)
-				if result.outcome == outcomeCancelled && isControlSignal(context.Cause(ctx), rivertype.ErrJobCancelledRemotely) {
-					if setErr := river.MetadataSet(ctx, "cancelled_failure", map[string]any{"attempt": job.Attempt, "reason": result.reason}); setErr != nil {
-						slog.ErrorContext(ctx, "river cancellation metadata unavailable", "job_id", job.ID)
-					}
-				}
-			}
-			span.End()
-			jobtelemetry.RecordAttempt(spanCtx, job, jobtelemetry.Attempt{
-				Start:     start,
-				Elapsed:   time.Since(start),
-				Outcome:   string(result.outcome),
-				Reason:    result.reason,
-				Exhausted: exhausted,
-			})
-		}()
-		return next(spanCtx)
+		result.record(spanCtx, job, span, start)
+	}()
+	return next(spanCtx)
+}
+
+func (result attemptResult) record(ctx context.Context, job *rivertype.JobRow, span trace.Span, start time.Time) {
+	exhausted := job.MaxAttempts > 0 && job.Attempt >= job.MaxAttempts &&
+		(result.outcome == outcomeFailed || result.outcome == outcomePanic)
+	if result.outcome == outcomePanic {
+		slog.LogAttrs(ctx, slog.LevelError, "river job panic",
+			slog.Int64("job_id", job.ID),
+			slog.String("queue", job.Queue),
+			slog.String("kind", job.Kind),
+			slog.Int("attempt", job.Attempt),
+			slog.Int("max_attempts", job.MaxAttempts),
+			slog.Bool("exhausted", exhausted),
+		)
+	}
+	span.SetAttributes(
+		attribute.String("job.outcome", string(result.outcome)),
+		attribute.String("job.reason", result.reason),
+		attribute.Bool("job.exhausted", exhausted),
+	)
+	if result.failed {
+		span.SetStatus(otelcodes.Error, result.reason)
+	}
+	span.End()
+	jobtelemetry.RecordAttempt(ctx, job, jobtelemetry.Attempt{
+		Start:     start,
+		Elapsed:   time.Since(start),
+		Outcome:   string(result.outcome),
+		Reason:    result.reason,
+		Exhausted: exhausted,
 	})
 }
 
