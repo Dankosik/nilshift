@@ -5,7 +5,9 @@ CREATE TABLE app.export_runs (
     user_id uuid NOT NULL CHECK (user_id <> '00000000-0000-0000-0000-000000000000'),
     intent_version bigint NOT NULL CHECK (intent_version > 0),
     input jsonb NOT NULL CHECK (
-        octet_length(input::text) <= 16384 AND input ?& ARRAY['filter','lifetime_us']
+        octet_length(input::text) <= 16384
+        AND jsonb_typeof(input) = 'object'
+        AND input ?& ARRAY['filter','lifetime_us']
         AND jsonb_typeof(input->'filter') = 'object'
         AND jsonb_typeof(input->'lifetime_us') = 'number'
         AND (input->>'lifetime_us')::bigint BETWEEN 1 AND 9223372036854775

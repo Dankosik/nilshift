@@ -57,6 +57,7 @@ func TestExportPublication(t *testing.T) {
 	t.Run("stale_first_claim", l.staleClaim)
 	t.Run("denied_at_read", l.denied)
 	t.Run("revoked_after_read", l.revoke)
+	t.Run("publication_reserve", l.publicationReserve)
 	t.Run("snapshot_changes", l.snapshot)
 	t.Run("consistent_reads", l.consistentReads)
 	t.Run("lost_commit", func(t *testing.T) { l.lostReply(t, false) })

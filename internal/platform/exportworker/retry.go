@@ -22,10 +22,13 @@ type ExhaustedAttempt struct {
 	Attempt  int
 }
 
+func (a ExhaustedAttempt) valid() bool {
+	return strict.ValidUUID(a.Owner.TenantID) && strict.ValidUUID(a.Owner.UserID) &&
+		strict.ValidUUID(a.ExportID) && a.JobID > 0 && a.Attempt > 0
+}
+
 func (w Workers[T]) RetryExhausted(ctx context.Context, target ExhaustedAttempt, approveSnapshot func(context.Context, pgx.Tx, T) error) error {
-	if !w.Profile.Valid() || w.LockPermission == nil || approveSnapshot == nil ||
-		!strict.ValidUUID(target.Owner.TenantID) || !strict.ValidUUID(target.Owner.UserID) ||
-		!strict.ValidUUID(target.ExportID) || target.JobID <= 0 || target.Attempt <= 0 {
+	if !w.Profile.Valid() || w.LockPermission == nil || approveSnapshot == nil || !target.valid() {
 		return postgres.ErrTarget
 	}
 	client, err := enqueue.NewInserter()
@@ -35,13 +38,17 @@ func (w Workers[T]) RetryExhausted(ctx context.Context, target ExhaustedAttempt,
 	return postgres.TransactWithWriteTimeouts(ctx, w.Pool, func(tx pgx.Tx) error {
 		var version int64
 		var raw []byte
-		err := tx.QueryRow(ctx, `SELECT e.intent_version,e.input
+		err := tx.QueryRow(ctx, `SELECT e.intent_version, e.input
 			FROM app.export_runs e JOIN app.river_job j ON j.id=e.river_job_id
-			WHERE `+matches+` AND e.export_id=$3 AND e.tenant_id=$4 AND e.user_id=$5
-			AND e.status='failed' AND e.failure_code='attempts_exhausted'
-			AND j.id=$6 AND j.state='discarded' AND j.attempt=$7 AND j.attempt=j.max_attempts
-			FOR UPDATE OF e,j`, exportjob.GenerateArgs{}.Kind(), w.Profile.Queue,
-			target.ExportID, target.Owner.TenantID, target.Owner.UserID, target.JobID, target.Attempt).Scan(&version, &raw)
+			WHERE `+generationMatch+`
+				AND e.export_id=@export AND e.tenant_id=@tenant AND e.user_id=@user
+				AND e.status='failed' AND e.failure_code='attempts_exhausted'
+				AND j.id=@job AND j.state='discarded' AND j.attempt=@attempt AND j.attempt=j.max_attempts
+			FOR UPDATE OF e, j`, pgx.StrictNamedArgs{
+			"kind": exportjob.GenerateArgs{}.Kind(), "queue": w.Profile.Queue,
+			"export": target.ExportID, "tenant": target.Owner.TenantID, "user": target.Owner.UserID,
+			"job": target.JobID, "attempt": target.Attempt,
+		}).Scan(&version, &raw)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrRetryConflict
 		}
