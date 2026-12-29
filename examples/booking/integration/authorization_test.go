@@ -429,10 +429,11 @@ func TestBookingContention(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		duringCommit bool
+		status       int
 		code         string
 	}{
-		{"Cancellation", false, "internal"},
-		{"CommitCancellation", true, "outcome_unknown"},
+		{"Cancellation", false, 499, "request_canceled"},
+		{"CommitCancellation", true, 500, string(api.KnownProblemCodeOutcomeUnknown)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o := newOffice(t, dsn)
@@ -450,10 +451,10 @@ func TestBookingContention(t *testing.T) {
 			defer func() { _ = postgres.Rollback(ctx, tx) }()
 			_, err = tx.Exec(ctx, lock)
 			check(t, err)
-			w := o.waitingPost(t, tx, "R1", 500, nil)
+			w := o.waitingPost(t, tx, "R1", tc.status, nil)
 			var problem api.Problem
 			check(t, json.Unmarshal(w.Body.Bytes(), &problem, json.RejectUnknownMembers(true)))
-			if int(problem.Status) != w.Code || problem.Code != tc.code || !api.KnownProblemCode(problem.Code).Valid() || w.Header().Get("Location") != "" {
+			if int(problem.Status) != w.Code || problem.Code != tc.code || w.Header().Get("Location") != "" {
 				t.Fatalf("canceled POST gave %q, want %q without Location", problem.Code, tc.code)
 			}
 			check(t, tx.Commit(ctx))

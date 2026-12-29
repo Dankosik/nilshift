@@ -434,10 +434,10 @@ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION hold_confirmation();
 			Status int    `json:"status"`
 			Code   string `json:"code"`
 		}
-		if w.Code != http.StatusInternalServerError ||
+		if w.Code != 499 ||
 			json.Unmarshal(w.Body.Bytes(), &problem) != nil ||
-			problem.Status != http.StatusInternalServerError || problem.Code != "internal" {
-			t.Fatalf("canceled confirm returned %d (%s), want 500 internal", w.Code, w.Body.String())
+			problem.Status != 499 || problem.Code != "request_canceled" {
+			t.Fatalf("canceled confirm returned %d (%s), want 499 request_canceled", w.Code, w.Body.String())
 		}
 	})
 }
