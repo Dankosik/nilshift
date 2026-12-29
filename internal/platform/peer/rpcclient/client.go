@@ -186,12 +186,7 @@ func callBudget(peerName string, timeout time.Duration, reserveCaller bool) grpc
 			logClientCall(parent, peerName, fullMethod, code, budgetExhausted, time.Since(start))
 			return stoppedBeforeDispatchError{err}
 		}
-		err := invoke(ctx, fullMethod, req, reply, conn, opts...)
-		if ctxErr := ctx.Err(); ctxErr != nil && (err != nil || reply == nil) {
-			err = status.FromContextError(ctxErr).Err()
-		} else {
-			err = rpcstatus.Public(err)
-		}
+		err := rpcstatus.Public(invoke(ctx, fullMethod, req, reply, conn, opts...))
 		code := status.Code(err)
 		logClientCall(ctx, peerName, fullMethod, code, false, time.Since(start))
 		return err
@@ -215,7 +210,7 @@ func rpcOutcome(code codes.Code, budgetExhausted bool) string {
 	case codes.Canceled:
 		return "canceled"
 	case codes.ResourceExhausted:
-		return "overloaded"
+		return "resource_exhausted"
 	default:
 		return "failed"
 	}
@@ -242,6 +237,9 @@ func Read[Q, R any](ctx context.Context, invoke func(context.Context, *Q, ...grp
 	if invoke == nil {
 		return nil, configerr.ErrAssembly
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var trailer metadata.MD
 	reply, err := invoke(ctx, req, grpc.Trailer(&trailer))
 	if err := readError(ctx, err, trailer); err != nil {
@@ -251,10 +249,10 @@ func Read[Q, R any](ctx context.Context, invoke func(context.Context, *Q, ...grp
 }
 
 func readError(ctx context.Context, err error, trailer metadata.MD) error {
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
 	code := status.Code(err)
+	if code == codes.Canceled && errors.Is(ctx.Err(), context.Canceled) {
+		return context.Canceled
+	}
 	if code == codes.DeadlineExceeded {
 		return context.DeadlineExceeded
 	}

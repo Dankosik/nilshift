@@ -68,19 +68,6 @@ func (a ServiceAccess) freeze() (ServiceAccess, error) {
 	return grants, nil
 }
 
-func checkRegistration(g *grpc.Server, methods []string) error {
-	services := g.GetServiceInfo()
-	for _, method := range methods {
-		service, name, _ := strings.Cut(method[1:], "/")
-		if !slices.ContainsFunc(services[service].Methods, func(m grpc.MethodInfo) bool {
-			return m.Name == name && !m.IsClientStream && !m.IsServerStream
-		}) {
-			return rpctls.ErrConfig.Field("AllowedMethods", configerr.Conflict)
-		}
-	}
-	return nil
-}
-
 func (a ServiceAccess) interceptor() grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (any, error) {
 		name, ok := Identity(ctx)

@@ -29,6 +29,14 @@ func withTapTimeout(timeout time.Duration) tap.ServerInHandle {
 
 type tapStatsHandler struct {
 	stats.Handler
+	unaryMethods map[string]bool
+}
+
+func (h tapStatsHandler) TagRPC(ctx context.Context, info *stats.RPCTagInfo) context.Context {
+	if !h.unaryMethods[info.FullMethodName] {
+		info = &stats.RPCTagInfo{FullMethodName: "/_OTHER"}
+	}
+	return h.Handler.TagRPC(ctx, info)
 }
 
 func (h tapStatsHandler) HandleRPC(ctx context.Context, st stats.RPCStats) {
@@ -40,8 +48,13 @@ func (h tapStatsHandler) HandleRPC(ctx context.Context, st stats.RPCStats) {
 	h.Handler.HandleRPC(ctx, st)
 }
 
-func disableStream(any, grpc.ServerStream, *grpc.StreamServerInfo, grpc.StreamHandler) error {
-	return status.Error(codes.Unimplemented, "streaming is disabled")
+func disableStream(srv any, stream grpc.ServerStream, _ *grpc.StreamServerInfo, _ grpc.StreamHandler) error {
+	return rejectUnsupported(srv, stream)
+}
+
+func rejectUnsupported(_ any, stream grpc.ServerStream) error {
+	slog.InfoContext(stream.Context(), "rpc", "method", "_OTHER", "handler_code", codes.Unimplemented.String())
+	return status.Error(codes.Unimplemented, "unsupported RPC")
 }
 
 func unaryServer(slots chan struct{}, isDraining func() bool, allowedPeers *rpctls.PeerSet) grpc.UnaryServerInterceptor {
@@ -60,7 +73,7 @@ func unaryServer(slots chan struct{}, isDraining func() bool, allowedPeers *rpct
 			}
 			slog.LogAttrs(ctx, slog.LevelInfo, "rpc",
 				slog.String("method", info.FullMethod),
-				slog.String("code", status.Code(err).String()),
+				slog.String("handler_code", status.Code(err).String()),
 				slog.Duration("duration", time.Since(start)),
 			)
 		}()
@@ -74,8 +87,11 @@ func unaryServer(slots chan struct{}, isDraining func() bool, allowedPeers *rpct
 			return nil, status.Error(codes.ResourceExhausted, "busy")
 		}
 
-		if ctx.Err() != nil {
-			return nil, status.FromContextError(ctx.Err()).Err()
+		if cause := ctx.Err(); cause != nil {
+			if cause == context.DeadlineExceeded {
+				MarkUncommitted(ctx)
+			}
+			return nil, status.FromContextError(cause).Err()
 		}
 		ctx, err = authenticatePeer(ctx, allowedPeers)
 		if err != nil {

@@ -8,6 +8,7 @@ import (
 	"math"
 	"net"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -114,6 +115,7 @@ type Server struct {
 	options      serverOptions
 	allowedPeers *rpctls.PeerSet
 	access       ServiceAccess
+	unaryMethods map[string]bool
 	creds        credentials.TransportCredentials
 	started      atomic.Bool
 	slots        chan struct{}
@@ -179,6 +181,7 @@ func newServer(c service.Server, allowedPeers *rpctls.PeerSet, creds credentials
 		register:     register,
 		options:      parsed,
 		allowedPeers: allowedPeers,
+		unaryMethods: make(map[string]bool),
 		creds:        creds,
 		slots:        make(chan struct{}, c.MaxConcurrent),
 	}, nil
@@ -225,6 +228,12 @@ func (s *Server) serve(ctx context.Context, open func() (net.Listener, error)) e
 	if s.started.Swap(true) {
 		return errors.New("RPC server already started")
 	}
+	notify := sync.OnceFunc(func() {
+		if s.options.onDrain != nil {
+			s.options.onDrain(time.Now().Add(time.Duration(s.cfg.ShutdownWaitMillis) * time.Millisecond))
+		}
+	})
+	defer notify()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -256,9 +265,7 @@ func (s *Server) serve(ctx context.Context, open func() (net.Listener, error)) e
 	}
 	drain()
 	start := time.Now()
-	if s.options.onDrain != nil {
-		s.options.onDrain(start.Add(time.Duration(s.cfg.ShutdownWaitMillis) * time.Millisecond))
-	}
+	notify()
 	select {
 	case <-served:
 	case <-time.After(wrapUpWait):
@@ -266,20 +273,29 @@ func (s *Server) serve(ctx context.Context, open func() (net.Listener, error)) e
 	drained := make(chan struct{})
 	go func() {
 		g.GracefulStop()
+		<-served
 		close(drained)
 	}()
 	timeout := time.Duration(s.cfg.TimeoutMillis) * time.Millisecond
 	remaining := max(wrapUpWait, timeout) - time.Since(start)
-	var unfinished bool
 	select {
 	case <-drained:
 	case <-time.After(max(remaining, 0) + minForceStopWait):
-		unfinished = len(s.slots) != 0
-		g.Stop()
-	}
-	<-served
-	if unfinished {
-		return errors.Join(ErrServe, ErrDrainTimeout)
+		unfinished := len(s.slots) != 0
+		stopped := make(chan struct{})
+		go func() {
+			g.Stop()
+			<-drained
+			close(stopped)
+		}()
+		select {
+		case <-stopped:
+		case <-time.After(minForceStopWait):
+			return errors.Join(ErrServe, ErrDrainTimeout)
+		}
+		if unfinished {
+			return errors.Join(ErrServe, ErrDrainTimeout)
+		}
 	}
 	if err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 		return ErrServe
@@ -294,8 +310,17 @@ func (s *Server) registerServices(g *grpc.Server) (err error) {
 		}
 	}()
 	s.register(g)
-	if methods := s.options.requiredUnaryMethods; len(methods) != 0 {
-		return checkRegistration(g, methods)
+	for service, info := range g.GetServiceInfo() {
+		for _, method := range info.Methods {
+			if !method.IsClientStream && !method.IsServerStream {
+				s.unaryMethods["/"+service+"/"+method.Name] = true
+			}
+		}
+	}
+	for _, method := range s.options.requiredUnaryMethods {
+		if !s.unaryMethods[method] {
+			return rpctls.ErrConfig.Field("AllowedMethods", configerr.Conflict)
+		}
 	}
 	return nil
 }
@@ -318,7 +343,8 @@ func (s *Server) newGRPCServer(ctx context.Context) *grpc.Server {
 		grpc.MaxRecvMsgSize(int(c.MaxBytes)),
 		grpc.MaxSendMsgSize(int(c.MaxBytes)),
 		grpc.MaxConcurrentStreams(uint32(min(cap(s.slots), math.MaxInt32)) + refusalStreamHeadroom),
-		grpc.StatsHandler(tapStatsHandler{handler}),
+		grpc.StatsHandler(tapStatsHandler{handler, s.unaryMethods}),
+		grpc.UnknownServiceHandler(rejectUnsupported),
 		grpc.ChainUnaryInterceptor(unary...),
 		grpc.ChainStreamInterceptor(disableStream),
 	}
