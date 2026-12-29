@@ -173,7 +173,7 @@ func (s Subscriber) serve(runCtx, startup context.Context, pool *pgxpool.Pool, c
 }
 
 func classifyAccessError(ctx, startup context.Context, err error) error {
-	if errors.Is(err, postgres.ErrTarget) || postgres.IsInsufficientPrivilege(err) {
+	if postgres.IsRequiredAccessFailure(err) {
 		err = ErrAccess
 	}
 	return classifyStartupError(ctx, startup, err)
@@ -203,7 +203,7 @@ func (s Subscriber) reason(err error) string {
 		return diagnostic
 	}
 	switch {
-	case errors.Is(err, ErrAccess), errors.Is(err, postgres.ErrTarget), postgres.IsInsufficientPrivilege(err):
+	case errors.Is(err, ErrAccess), postgres.IsRequiredAccessFailure(err):
 		return ErrAccess.Error()
 	case errors.Is(err, jetstream.ErrConsumer):
 		return jetstream.ErrConsumer.Error()

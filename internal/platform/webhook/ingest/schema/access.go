@@ -2,7 +2,7 @@ package schema
 
 import (
 	"context"
-	"errors"
+	"fmt"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -11,9 +11,10 @@ import (
 )
 
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
-	err := postgres.CheckAccess(ctx, pool, "SELECT "+AccessSQL)
-	if errors.Is(err, postgres.ErrTarget) || postgres.IsInsufficientPrivilege(err) {
-		return enqueue.ErrAccess
+	observer := postgres.Observer{Pool: pool}
+	err := observer.CheckAccess(ctx, "webhook_access", "SELECT "+AccessSQL)
+	if postgres.IsRequiredAccessFailure(err) {
+		return fmt.Errorf("%w: %w", enqueue.ErrAccess, postgres.ErrTarget)
 	}
 	return err
 }

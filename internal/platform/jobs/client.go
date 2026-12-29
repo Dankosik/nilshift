@@ -43,11 +43,8 @@ func CheckAccess(ctx context.Context, pool *pgxpool.Pool, query string, args ...
 }
 
 func mapAccessError(err error) error {
-	if postgres.IsInsufficientPrivilege(err) {
+	if !errors.Is(err, ErrAccess) && postgres.IsRequiredAccessFailure(err) {
 		return databaseError{ErrAccess, err}
-	}
-	if errors.Is(err, postgres.ErrTarget) {
-		return ErrAccess
 	}
 	return err
 }
@@ -112,7 +109,7 @@ func startupError(ctx context.Context, err error) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
 	}
-	if postgres.IsInsufficientPrivilege(err) {
+	if postgres.IsRequiredAccessFailure(err) {
 		return databaseError{ErrAccess, err}
 	}
 	return databaseError{ErrStartup, err}

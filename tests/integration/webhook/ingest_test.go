@@ -4,6 +4,7 @@ package webhook_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"testing"
 	"time"
@@ -11,7 +12,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"example.com/backend/internal/platform/jobs/enqueue"
 	jobsmigrate "example.com/backend/internal/platform/jobs/migrate"
+	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/webhook/ingest/schema"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -66,6 +69,13 @@ func setup(t *testing.T) database {
 func TestWebhook(t *testing.T) {
 	db := setup(t)
 	t.Run("separate_permissions", func(t *testing.T) {
+		check(t, schema.CheckAccess(t.Context(), db.app))
+		db.exec(t, "ALTER TABLE app.webhook_conflicts RENAME TO missing_conflicts")
+		err := schema.CheckAccess(t.Context(), db.app)
+		db.exec(t, "ALTER TABLE app.missing_conflicts RENAME TO webhook_conflicts")
+		if phase, cause := pgapi.Failure(err); !errors.Is(err, enqueue.ErrAccess) || phase != "startup" || cause != "postgres_target" {
+			t.Errorf("missing conflicts table: %v, %s %s", err, phase, cause)
+		}
 		check(t, postgres.CheckAccess(t.Context(), db.app, "SELECT "+schema.AccessSQL))
 		check(t, postgres.CheckAccess(t.Context(), db.worker, "SELECT "+schema.WorkerAccessSQL))
 		check(t, postgres.CheckAccess(t.Context(), db.app, `SELECT has_table_privilege('app.webhook_events','SELECT')
