@@ -176,7 +176,7 @@ func TestAttemptDecisions(t *testing.T) {
 	}{
 		{name: "retry_after_commit", decision: ingest.RetryAfterCommit(ingest.ErrAttempt), wantErr: ingest.ErrAttempt, wantReason: "webhook_attempt_inactive", wantEffect: true},
 		{name: "callback_failure", decision: ingest.RetryAfterCommit(ingest.ErrAttempt), applyErr: writeFailure, wantErr: writeFailure, wantReason: "job_failed"},
-		{name: "commit_failure", decision: ingest.RetryAfterCommit(ingest.ErrAttempt), wantErr: postgres.ErrCommitUnknown, wantReason: "job_commit_unknown", rejectCommit: true},
+		{name: "commit_failure", decision: ingest.RetryAfterCommit(ingest.ErrAttempt), wantErr: postgres.ErrCommitAborted, wantReason: "job_failed", rejectCommit: true},
 		{name: "empty_decision", wantReason: "job_failed"},
 		{name: "empty_completion", decision: ingest.Completed("", ""), wantReason: "job_failed"},
 		{name: "empty_block", decision: ingest.Blocked("", ""), wantReason: "job_failed"},

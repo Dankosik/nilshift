@@ -18,6 +18,17 @@ import (
 	"example.com/backend/internal/platform/postgres"
 )
 
+func TestReplayDecisionAfterWorkDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 0)
+	defer cancel()
+	if got := mapError(ctx, idempotency.ErrMismatch); !errors.Is(got.Err, idempotency.ErrMismatch) || got.Outcome != "mismatch" {
+		t.Fatalf("mismatched email after deadline = %+v", got)
+	}
+	if got := mapError(ctx, ErrReplayDenied); !errors.Is(got.Err, ErrReplayDenied) || got.Outcome != "denied" {
+		t.Fatalf("revoked access after deadline = %+v", got)
+	}
+}
+
 func TestCanceledReplayPreservesUnresolvedReceipt(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
