@@ -650,6 +650,23 @@ func localHealthClient(t *testing.T, intercept grpc.UnaryServerInterceptor) heal
 	return healthpb.NewHealthClient(conn)
 }
 
+func TestClientReturnsCompletedReplyAfterCancellation(t *testing.T) {
+	client := localHealthClient(t, func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (any, error) {
+		return handle(ctx, req)
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	reply, err := client.Check(ctx, &healthpb.HealthCheckRequest{}, grpc.OnFinish(func(err error) {
+		if err == nil {
+			cancel()
+		}
+	}))
+	if ctx.Err() != context.Canceled || err != nil || reply.GetStatus() != healthpb.HealthCheckResponse_SERVING {
+		t.Fatalf("completed health check = (%v, %v), context error = %v", reply, err, ctx.Err())
+	}
+}
+
 func TestClientRejectsOversizedServerHeaders(t *testing.T) {
 	client := localHealthClient(t, func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (any, error) {
 		_ = grpc.SetHeader(ctx, metadata.Pairs("x-pad", strings.Repeat("a", 10<<10)))

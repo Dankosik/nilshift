@@ -187,8 +187,8 @@ func callBudget(peerName string, timeout time.Duration, reserveCaller bool) grpc
 			return stoppedBeforeDispatchError{err}
 		}
 		err := invoke(ctx, fullMethod, req, reply, conn, opts...)
-		if ctx.Err() != nil {
-			err = status.FromContextError(ctx.Err()).Err()
+		if ctxErr := ctx.Err(); ctxErr != nil && (err != nil || reply == nil) {
+			err = status.FromContextError(ctxErr).Err()
 		} else {
 			err = rpcstatus.Public(err)
 		}
