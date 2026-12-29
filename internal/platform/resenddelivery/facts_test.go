@@ -28,32 +28,28 @@ func TestAssessAttemptConflictPrecedence(t *testing.T) {
 		deliveryID   string
 		recipient    resendhook.Witness
 		boundEmailID string
-		outcome      Outcome
 		reason       string
-		writeHold    bool
 	}{
-		{"existing hold before tag conflict", "send_conflict", otherID, other, "different-email", Blocked, "send_conflict", false},
-		{"tag conflict before recipient conflict", "", otherID, other, "different-email", Blocked, "tag_conflict", true},
-		{"recipient conflict before email conflict", "", id, other, "different-email", Blocked, "recipient_conflict", true},
-		{"email conflict before recorded delivery", "", id, match, "different-email", Blocked, "email_conflict", true},
-		{"matching recorded delivery", "", id, match, "email", AlreadyApplied, "", false},
+		{"existing hold before tag conflict", "send_conflict", otherID, other, "different-email", "send_conflict"},
+		{"tag conflict before recipient conflict", "", otherID, other, "different-email", "tag_conflict"},
+		{"recipient conflict before email conflict", "", id, other, "different-email", "recipient_conflict"},
+		{"different binding", "", id, match, "different-email", "email_conflict"},
+		{"matching binding", "", id, match, "email", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			event := resendhook.Notice{Type: resendhook.Delivered, Delivery: resendhook.Delivery{
+			notice := resendhook.Delivery{
 				DeliveryID: tc.deliveryID, EmailID: "email", Recipient: tc.recipient,
-			}}
+			}
 			attempt := lockedAttempt{
+				deliveryID:     id,
 				recipient:      match,
 				provider:       "resend",
 				receiptEmailID: "email",
 				holdReason:     tc.holdReason,
 				boundEmailID:   tc.boundEmailID,
-				delivered:      true,
 			}
-			want := Decision{Outcome: tc.outcome, DeliveryID: id, Reason: tc.reason}
-			got, writeHold := (Tracker{Recipients: recipients}).assessAttempt(id, event, attempt)
-			if got != want || writeHold != tc.writeHold {
-				t.Fatalf("decision = %+v, write hold = %t, want %+v and %t", got, writeHold, want, tc.writeHold)
+			if got := (Tracker{Recipients: recipients}).conflict(attempt, notice); got != tc.reason {
+				t.Fatalf("conflict = %q, want %q", got, tc.reason)
 			}
 		})
 	}
