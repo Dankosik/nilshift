@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel/codes"
 
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry/correlation"
@@ -29,7 +30,7 @@ func Redrive(ctx context.Context, pool *pgxpool.Pool, quarantineID uuid.UUID, ap
 	})
 }
 
-func RedriveTx(ctx context.Context, tx pgx.Tx, quarantineID uuid.UUID, apply Handler) error {
+func RedriveTx(ctx context.Context, tx pgx.Tx, quarantineID uuid.UUID, apply Handler) (err error) {
 	if !apply.Valid() {
 		return configerr.ErrAssembly
 	}
@@ -48,7 +49,12 @@ func RedriveTx(ctx context.Context, tx pgx.Tx, quarantineID uuid.UUID, apply Han
 		return ErrConflict
 	}
 	ctx, span := correlation.StartAttempt(ctx, correlation.Attempt{Scope: "messaging", Name: "inbox.redrive", Parent: target.parent, Retry: true})
-	defer span.End()
+	defer func() {
+		if err != nil && (!errors.Is(err, context.Canceled) || errors.Is(err, ErrUncertain)) {
+			span.SetStatus(codes.Error, "inbox_redrive_failed")
+		}
+		span.End()
+	}()
 	if err := apply.apply(ctx, tx, d, &id); err != nil {
 		return err
 	}

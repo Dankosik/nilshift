@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
 
 	"example.com/backend/examples/messaging/audit/internal/consumer"
 	"example.com/backend/examples/messaging/internal/drafted"
@@ -344,6 +345,7 @@ func TestRedriveTx(t *testing.T) {
 		d := newDelivery(t, 2, uuid.New().String())
 		qID := captureQuarantine(t, pool, d, inbox.Exhausted)
 		sentinel := errors.New("apply failed")
+		spans := oteltest.RecordSpans(t)
 
 		err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 			return inbox.RedriveTx(ctx, tx, qID, inbox.Handle("audit.order_drafted", drafted.Contract.Decode, func(context.Context, pgx.Tx, inbox.Delivery, event.Identity, *v1.OrderDrafted) error {
@@ -352,6 +354,10 @@ func TestRedriveTx(t *testing.T) {
 		})
 		if !errors.Is(err, sentinel) {
 			t.Fatalf("RedriveTx apply failure = %v, want %v", err, sentinel)
+		}
+		ended := spans.Ended()
+		if len(ended) != 1 || ended[0].Name() != "inbox.redrive" || ended[0].Status().Code != codes.Error {
+			t.Fatal("failed replay missing error status on inbox.redrive")
 		}
 		verify(t, pool, `SELECT (SELECT resolution_state='investigating' FROM app.inbox_quarantine WHERE quarantine_id=$1)
 			AND NOT EXISTS (SELECT FROM app.inbox WHERE stream_sequence=2)`, qID)

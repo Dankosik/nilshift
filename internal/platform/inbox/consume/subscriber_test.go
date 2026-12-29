@@ -64,12 +64,15 @@ func (c *cachedConsumer) CachedInfo() *js.ConsumerInfo {
 func TestSubscriberUsesValidatedConsumerInfo(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	valid := &js.ConsumerInfo{Config: js.ConsumerConfig{
+	valid := &js.ConsumerInfo{Name: "ORDERS_CREATED", Config: js.ConsumerConfig{
+		Durable:            "ORDERS_CREATED",
+		FilterSubject:      "orders.created.v1",
+		AckWait:            HandlerBudget,
 		MaxDeliver:         3,
 		MaxRequestMaxBytes: 1024,
 		MaxRequestExpires:  time.Second,
 	}}
-	unlimited := &js.ConsumerInfo{Config: valid.Config}
+	unlimited := &js.ConsumerInfo{Name: valid.Name, Config: valid.Config}
 	unlimited.Config.MaxDeliver = -1
 	apply := Handler{consumer: "orders.created", apply: func(context.Context, pgx.Tx, Delivery, *event.Identity) error { return nil }}
 	subscriber := &Subscriber{pool: &pgxpool.Pool{}}
@@ -103,6 +106,20 @@ func TestSubscriberUsesValidatedConsumerInfo(t *testing.T) {
 	}
 	if consumer.reads != 1 {
 		t.Fatalf("Run with an invalid first snapshot read %d snapshots, want 1", consumer.reads)
+	}
+	for name, change := range map[string]func(*js.ConsumerConfig){
+		"cumulative":   func(c *js.ConsumerConfig) { c.AckPolicy = js.AckAllPolicy },
+		"headers_only": func(c *js.ConsumerConfig) { c.HeadersOnly = true },
+		"new_only":     func(c *js.ConsumerConfig) { c.DeliverPolicy = js.DeliverNewPolicy },
+		"short_ack":    func(c *js.ConsumerConfig) { c.AckWait = time.Second },
+	} {
+		t.Run(name, func(t *testing.T) {
+			info := *valid
+			change(&info.Config)
+			if err := subscriber.Run(ctx, &cachedConsumer{info: &info}, "orders.created", "g1", apply); !errors.Is(err, ErrConfig) {
+				t.Fatalf("unsafe consumer = %v, want ErrConfig", err)
+			}
+		})
 	}
 }
 
@@ -150,6 +167,9 @@ func TestSubscriberClassifiesPullFailures(t *testing.T) {
 		Stream: "ORDERS",
 		Name:   "ORDERS_CREATED",
 		Config: js.ConsumerConfig{
+			Durable:            "ORDERS_CREATED",
+			FilterSubject:      "orders.created.v1",
+			AckWait:            HandlerBudget,
 			MaxDeliver:         3,
 			MaxRequestMaxBytes: 1024,
 			MaxRequestExpires:  time.Second,

@@ -32,7 +32,22 @@ func (c *Client) Bind(ctx context.Context, spec ConsumerSpec) (js.Consumer, erro
 	}
 	consumer, err := c.JS.Consumer(ctx, spec.Stream, spec.Durable)
 	if err != nil {
-		return nil, ErrUnavailable
+		switch {
+		case errors.Is(err, js.ErrInvalidConsumerName):
+			return nil, ErrConfig.Field("Durable", configerr.Invalid)
+		case errors.Is(err, js.ErrInvalidStreamName), errors.Is(err, js.ErrStreamNameRequired):
+			return nil, ErrConfig.Field("Stream", configerr.Invalid)
+		case errors.Is(err, js.ErrConsumerNotFound), errors.Is(err, js.ErrNotPullConsumer), errors.Is(err, js.ErrStreamNotFound):
+			return nil, ErrConsumer
+		case errors.Is(err, context.Canceled):
+			return nil, context.Canceled
+		case c.denied.Load():
+			return nil, ErrPermission
+		case errors.Is(err, context.DeadlineExceeded):
+			return nil, context.DeadlineExceeded
+		default:
+			return nil, ErrUnavailable
+		}
 	}
 	info := consumer.CachedInfo()
 	if info == nil {
@@ -70,39 +85,17 @@ func (spec ConsumerSpec) CheckDelivery(stream js.StreamConfig, consumer *js.Cons
 }
 
 func checkConsumer(cfg js.ConsumerConfig, spec ConsumerSpec) error {
-	switch {
-	case spec.Durable == "" || cfg.Durable != spec.Durable:
+	if spec.Durable == "" || cfg.Durable != spec.Durable {
 		return ErrConfig.Field("Durable", configerr.Conflict)
-	case cfg.MemoryStorage:
-		return ErrConfig.Field("MemoryStorage", configerr.Unsupported)
-	case spec.Subject == "" || cfg.FilterSubject != spec.Subject || len(cfg.FilterSubjects) > 0:
+	}
+	if spec.Subject == "" || cfg.FilterSubject != spec.Subject {
 		return ErrConfig.Field("FilterSubject", configerr.Conflict)
-	case cfg.AckPolicy != js.AckExplicitPolicy:
-		return ErrConfig.Field("AckPolicy", configerr.Unsupported)
-	case cfg.DeliverPolicy != js.DeliverAllPolicy:
-		return ErrConfig.Field("DeliverPolicy", configerr.Unsupported)
-	case cfg.HeadersOnly:
-		return ErrConfig.Field("HeadersOnly", configerr.Unsupported)
-	case cfg.InactiveThreshold != 0:
-		return ErrConfig.Field("InactiveThreshold", configerr.Unsupported)
 	}
-	return checkLimits(cfg, spec)
+	_, err := checkPullProfile(cfg, spec.HandlerBudget)
+	return err
 }
 
-func checkPullLimits(cfg js.ConsumerConfig) (uint64, error) {
-	limit := cfg.MaxDeliver
-	switch {
-	case limit < 1:
-		return 0, ErrConfig.Field("MaxDeliver", configerr.OutOfRange)
-	case cfg.MaxRequestMaxBytes < 0:
-		return 0, ErrConfig.Field("MaxRequestMaxBytes", configerr.OutOfRange)
-	case cfg.MaxRequestExpires < PullExpiry:
-		return 0, ErrConfig.Field("MaxRequestExpires", configerr.OutOfRange)
-	}
-	return uint64(limit), nil
-}
-
-func CheckedPullInfo(consumer js.Consumer) (info *js.ConsumerInfo, maxDeliver uint64) {
+func CheckedPullInfo(consumer js.Consumer, handlerBudget time.Duration) (info *js.ConsumerInfo, maxDeliver uint64) {
 	if consumer == nil {
 		return nil, 0
 	}
@@ -110,30 +103,48 @@ func CheckedPullInfo(consumer js.Consumer) (info *js.ConsumerInfo, maxDeliver ui
 	if info == nil {
 		return nil, 0
 	}
-	maxDeliver, err := checkPullLimits(info.Config)
+	maxDeliver, err := checkPullProfile(info.Config, handlerBudget)
 	if err != nil {
 		return nil, 0
 	}
 	return info, maxDeliver
 }
 
-func checkLimits(cfg js.ConsumerConfig, spec ConsumerSpec) error {
-	if _, err := checkPullLimits(cfg); err != nil {
-		return err
-	}
-	if spec.HandlerBudget <= 0 {
-		return ErrConfig.Field("HandlerBudget", configerr.OutOfRange)
-	}
-	if len(cfg.BackOff) > cfg.MaxDeliver || len(cfg.BackOff) != 0 && cfg.AckWait != cfg.BackOff[0] {
-		return ErrConfig.Field("BackOff", configerr.Conflict)
+func checkPullProfile(cfg js.ConsumerConfig, handlerBudget time.Duration) (uint64, error) {
+	limit := cfg.MaxDeliver
+	switch {
+	case cfg.Durable == "":
+		return 0, ErrConfig.Field("Durable", configerr.Required)
+	case cfg.MemoryStorage:
+		return 0, ErrConfig.Field("MemoryStorage", configerr.Unsupported)
+	case cfg.FilterSubject == "" || len(cfg.FilterSubjects) > 0:
+		return 0, ErrConfig.Field("FilterSubject", configerr.Conflict)
+	case cfg.AckPolicy != js.AckExplicitPolicy:
+		return 0, ErrConfig.Field("AckPolicy", configerr.Unsupported)
+	case cfg.DeliverPolicy != js.DeliverAllPolicy:
+		return 0, ErrConfig.Field("DeliverPolicy", configerr.Unsupported)
+	case cfg.HeadersOnly:
+		return 0, ErrConfig.Field("HeadersOnly", configerr.Unsupported)
+	case cfg.InactiveThreshold != 0:
+		return 0, ErrConfig.Field("InactiveThreshold", configerr.Unsupported)
+	case limit < 1:
+		return 0, ErrConfig.Field("MaxDeliver", configerr.OutOfRange)
+	case cfg.MaxRequestMaxBytes < 0:
+		return 0, ErrConfig.Field("MaxRequestMaxBytes", configerr.OutOfRange)
+	case cfg.MaxRequestExpires < PullExpiry:
+		return 0, ErrConfig.Field("MaxRequestExpires", configerr.OutOfRange)
+	case handlerBudget <= 0:
+		return 0, ErrConfig.Field("HandlerBudget", configerr.OutOfRange)
+	case len(cfg.BackOff) > limit || len(cfg.BackOff) != 0 && cfg.AckWait != cfg.BackOff[0]:
+		return 0, ErrConfig.Field("BackOff", configerr.Conflict)
 	}
 	for _, interval := range cfg.BackOff {
-		if interval < spec.HandlerBudget {
-			return ErrConfig.Field("BackOff", configerr.OutOfRange)
+		if interval < handlerBudget {
+			return 0, ErrConfig.Field("BackOff", configerr.OutOfRange)
 		}
 	}
-	if cfg.AckWait < spec.HandlerBudget {
-		return ErrConfig.Field("AckWait", configerr.OutOfRange)
+	if cfg.AckWait < handlerBudget {
+		return 0, ErrConfig.Field("AckWait", configerr.OutOfRange)
 	}
-	return nil
+	return uint64(limit), nil
 }
