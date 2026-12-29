@@ -150,16 +150,55 @@ func serveCatalog(t *testing.T) (*controlledCatalog, string) {
 	return catalog, listener.Addr().String()
 }
 
-func TestExpiryEnqueueFailure(t *testing.T) {
-	ctx := t.Context()
+func TestOrdersHandler(t *testing.T) {
 	cluster := pgtest.Start(t)
 	cluster.Provision(t, "../..", "orders", "app,worker")
-	_, target := serveCatalog(t)
-	_, serve := mount(t, cluster, target, "")
-	admin, err := pgx.Connect(ctx, cluster.AdminDSN("orders"))
+	admin, err := pgx.Connect(t.Context(), cluster.AdminDSN("orders"))
 	check(t, err)
-	defer func() { _ = admin.Close(ctx) }()
-	_, err = admin.Exec(ctx, `CREATE FUNCTION app.hold_expiry() RETURNS trigger LANGUAGE plpgsql AS $$
+	t.Cleanup(func() {
+		cleanCtx, stop := cleanupContext(t)
+		defer stop()
+		_ = admin.Close(cleanCtx)
+	})
+	catalog, target := serveCatalog(t)
+
+	reset := func(t *testing.T) {
+		t.Helper()
+		_, err := admin.Exec(t.Context(), "TRUNCATE app.order_draft, app.draft_request, app.river_job RESTART IDENTITY CASCADE")
+		check(t, err)
+		catalog.reply.Store(nil)
+		for {
+			select {
+			case <-catalog.next:
+			default:
+				return
+			}
+		}
+	}
+
+	for _, tc := range []struct {
+		name string
+		run  func(*testing.T, *pgtest.Cluster, *pgx.Conn, *controlledCatalog, string)
+	}{
+		{"expiry_enqueue_failure", testExpiryEnqueueFailure},
+		{"replay_product_access", testOrdersReplayProductAccess},
+		{"catalog_deadline", testOrdersCatalogDeadline},
+		{"replay_read_only_primary", testOrdersReplayReadOnlyPrimary},
+		{"connection_ownership", testOrdersConnectionOwnership},
+		{"commit_loss", testOrdersCommitLoss},
+		{"replay", testOrdersReplay},
+	} {
+		reset(t)
+		t.Run(tc.name, func(t *testing.T) {
+			tc.run(t, cluster, admin, catalog, target)
+		})
+	}
+}
+
+func testExpiryEnqueueFailure(t *testing.T, cluster *pgtest.Cluster, admin *pgx.Conn, _ *controlledCatalog, target string) {
+	ctx := t.Context()
+	_, serve := mount(t, cluster, target, "")
+	_, err := admin.Exec(ctx, `CREATE FUNCTION app.hold_expiry() RETURNS trigger LANGUAGE plpgsql AS $$
 		BEGIN
 			PERFORM pg_advisory_xact_lock(777);
 			RETURN NEW;
@@ -168,6 +207,13 @@ func TestExpiryEnqueueFailure(t *testing.T) {
 			WHEN (NEW.kind = 'order_draft_expiry_v1') EXECUTE FUNCTION app.hold_expiry();
 		SELECT pg_advisory_lock(777)`)
 	check(t, err)
+	t.Cleanup(func() {
+		cleanCtx, stop := cleanupContext(t)
+		defer stop()
+		_, _ = admin.Exec(cleanCtx, `SELECT pg_advisory_unlock_all();
+			DROP TRIGGER IF EXISTS hold_expiry ON app.river_job;
+			DROP FUNCTION IF EXISTS app.hold_expiry()`)
+	})
 	blocked := post(ctx, serve, body, key)
 	checkDrafts(t, cluster, 0)
 	problem(t, blocked, 503, "dependency_unavailable")
@@ -184,10 +230,7 @@ func TestExpiryEnqueueFailure(t *testing.T) {
 	checkDrafts(t, cluster, 1)
 }
 
-func TestOrdersReplayProductAccess(t *testing.T) {
-	cluster := pgtest.Start(t)
-	cluster.Provision(t, "../..", "orders", "app,worker")
-	catalog, target := serveCatalog(t)
+func testOrdersReplayProductAccess(t *testing.T, cluster *pgtest.Cluster, _ *pgx.Conn, catalog *controlledCatalog, target string) {
 	service, original := mount(t, cluster, target, "")
 	other := uuid.New()
 	changed := strings.Replace(body, product, other.String(), 1)
@@ -277,10 +320,7 @@ func TestOrdersReplayProductAccess(t *testing.T) {
 	checkDrafts(t, cluster, 3)
 }
 
-func TestOrdersCatalogDeadline(t *testing.T) {
-	cluster := pgtest.Start(t)
-	cluster.Provision(t, "../..", "orders", "app,worker")
-	catalog, target := serveCatalog(t)
+func testOrdersCatalogDeadline(t *testing.T, cluster *pgtest.Cluster, _ *pgx.Conn, catalog *controlledCatalog, target string) {
 	_, a := mount(t, cluster, target, "")
 	_, b := mount(t, cluster, target, "")
 	before := catalog.calls.Load()
@@ -347,21 +387,20 @@ func TestOrdersCatalogDeadline(t *testing.T) {
 	checkDrafts(t, cluster, 1)
 }
 
-func TestOrdersReplayReadOnlyPrimary(t *testing.T) {
+func testOrdersReplayReadOnlyPrimary(t *testing.T, cluster *pgtest.Cluster, admin *pgx.Conn, _ *controlledCatalog, target string) {
 	ctx := t.Context()
-	cluster := pgtest.Start(t)
-	cluster.Provision(t, "../..", "orders", "app,worker")
-	_, target := serveCatalog(t)
 	_, writer := mount(t, cluster, target, "")
 	original := post(ctx, writer, body, key)
 	if original.Code != http.StatusCreated {
 		t.Fatalf("create draft returned %d", original.Code)
 	}
-	admin, err := pgx.Connect(ctx, cluster.AdminDSN("orders"))
+	_, err := admin.Exec(ctx, "ALTER DATABASE orders SET default_transaction_read_only = on")
 	check(t, err)
-	defer func() { _ = admin.Close(ctx) }()
-	_, err = admin.Exec(ctx, "ALTER DATABASE orders SET default_transaction_read_only = on")
-	check(t, err)
+	t.Cleanup(func() {
+		cleanCtx, stop := cleanupContext(t)
+		defer stop()
+		_, _ = admin.Exec(cleanCtx, "ALTER DATABASE orders RESET default_transaction_read_only")
+	})
 	replica, serve := mount(t, cluster, target, "")
 	if !replica.Ready(ctx) {
 		t.Fatal("receipt lookup unavailable on read-only primary")
@@ -373,17 +412,8 @@ func TestOrdersReplayReadOnlyPrimary(t *testing.T) {
 	checkDrafts(t, cluster, 1)
 }
 
-func TestOrdersReplay(t *testing.T) {
+func testOrdersReplay(t *testing.T, cluster *pgtest.Cluster, db *pgx.Conn, catalog *controlledCatalog, target string) {
 	ctx := t.Context()
-	cluster := pgtest.Start(t)
-	cluster.Provision(t, "../..", "orders", "app,worker")
-	db, err := pgx.Connect(ctx, cluster.AdminDSN("orders"))
-	check(t, err)
-	t.Cleanup(func() {
-		cleanCtx, stop := cleanupContext(t)
-		defer stop()
-		_ = db.Close(cleanCtx)
-	})
 
 	revoke := func(revokeSQL, grantSQL string) func() {
 		t.Helper()
@@ -401,11 +431,11 @@ func TestOrdersReplay(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	catalog, target := serveCatalog(t)
 	access := dir + "/grant"
 	check(t, os.WriteFile(access, []byte("allow"), 0o600))
 	service, a := mount(t, cluster, target, access)
 	second, b := mount(t, cluster, target, access)
+	beforeInvalid := catalog.calls.Load()
 	for _, keys := range [][]string{nil, {key, key}, {key + ", " + key}, {strings.Trim(key, `"`)}} {
 		problem(t, post(ctx, a, body, keys...), 400, "invalid_request")
 	}
@@ -417,7 +447,7 @@ func TestOrdersReplay(t *testing.T) {
 	} {
 		problem(t, post(ctx, a, bad, key), 400, "invalid_request")
 	}
-	if catalog.calls.Load() != 0 {
+	if catalog.calls.Load() != beforeInvalid {
 		t.Fatal("invalid request reached catalog")
 	}
 	problem(t, post(ctx, a, strings.Replace(body, "100,", "0,", 1), key), 409, "version_conflict")
@@ -531,6 +561,26 @@ func TestOrdersReplay(t *testing.T) {
 	}
 	if replay := post(ctx, b, body, key); replay.Code != 201 || !bytes.Equal(original.Body.Bytes(), replay.Body.Bytes()) {
 		t.Fatal("offline replay did not recover the saved reply")
+	}
+	if !second.Ready(ctx) {
+		t.Fatal("orders API not ready when Catalog is offline")
+	}
+	restoreReplayCols := revoke(
+		`REVOKE SELECT ON app.draft_request FROM orders_app;
+			GRANT SELECT (comparison_version, intent, response_version, http_status, response,
+				tenant_id, principal_id, idempotency_key) ON app.draft_request TO orders_app`,
+		`GRANT SELECT ON app.draft_request TO orders_app`,
+	)
+	if second.Ready(ctx) {
+		t.Fatal("orders API ready without replay filter column privileges")
+	}
+	problem(t, post(ctx, b, body, key), 503, "dependency_unavailable")
+	restoreReplayCols()
+	if !second.Ready(ctx) {
+		t.Fatal("orders API did not recover readiness after restoring replay filter privileges")
+	}
+	if replay := post(ctx, b, body, key); replay.Code != 201 || !bytes.Equal(original.Body.Bytes(), replay.Body.Bytes()) {
+		t.Fatal("replay failed after restoring replay filter privileges")
 	}
 	rawKey := strings.Trim(key, `"`)
 	for _, corrupt := range []struct {
