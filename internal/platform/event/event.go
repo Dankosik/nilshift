@@ -136,10 +136,7 @@ func (s Subject) Decode(m Message) (Identity, []byte, error) {
 	return id, data, nil
 }
 
-func (s Subject) DecodeProto[T any, P interface {
-	*T
-	proto.Message
-}](m Message) (Identity, P, error) {
+func (s Subject) DecodeProto[T any, P messagePointer[T]](m Message) (Identity, P, error) {
 	id, data, err := s.Decode(m)
 	if err != nil {
 		return Identity{}, nil, err

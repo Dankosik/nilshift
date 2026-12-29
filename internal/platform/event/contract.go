@@ -8,10 +8,15 @@ type Contract[P proto.Message] struct {
 	validate   func(Occurrence, P) bool
 }
 
-func Proto[T any, P interface {
+type messagePointer[T any] interface {
 	*T
 	proto.Message
-}](subject Subject, validate func(Occurrence, P) bool) Contract[P] {
+}
+
+func Proto[T any, P messagePointer[T]](subject Subject, validate func(Occurrence, P) bool) Contract[P] {
+	if !subject.Valid() || validate == nil {
+		return Contract[P]{}
+	}
 	return Contract[P]{
 		subject:    subject,
 		newPayload: func() P { return P(new(T)) },
@@ -20,16 +25,20 @@ func Proto[T any, P interface {
 }
 
 func (c Contract[P]) Valid() bool {
-	return c.subject.Valid() && c.validate != nil && c.newPayload != nil
+	return c.validate != nil
+}
+
+func (c Contract[P]) accepts(o Occurrence, payload P) bool {
+	o.OccurredAt = o.OccurredAt.UTC()
+	return c.validate(o, payload)
 }
 
 func (c Contract[P]) Encode(id string, o Occurrence, payload P) (Message, error) {
-	data, err := marshalPayload(payload)
-	if err != nil {
-		return Message{}, err
+	if !c.Valid() {
+		return Message{}, ErrInvalid
 	}
-	o.OccurredAt = o.OccurredAt.UTC()
-	if !c.Valid() || !c.validate(o, payload) {
+	data, err := marshalPayload(payload)
+	if err != nil || !c.accepts(o, payload) {
 		return Message{}, ErrInvalid
 	}
 	return c.subject.Encode(id, o, data)
@@ -56,9 +65,8 @@ func (c Contract[P]) DecodePayload(id Identity, data []byte) (P, error) {
 	if !c.Valid() || id.Subject != string(c.subject) {
 		return zero, ErrInvalid
 	}
-	id.OccurredAt = id.OccurredAt.UTC()
 	p := c.newPayload()
-	if proto.Unmarshal(data, p) != nil || !c.validate(id.Occurrence, p) {
+	if proto.Unmarshal(data, p) != nil || !c.accepts(id.Occurrence, p) {
 		return zero, ErrInvalid
 	}
 	return p, nil
