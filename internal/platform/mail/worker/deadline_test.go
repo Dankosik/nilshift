@@ -18,6 +18,7 @@ func TestFailedDeferralKeepsLocalDeadline(t *testing.T) {
 	source := now.Add(30 * time.Second)
 	row := readyDelivery{
 		prepared:    Prepared{}.LimitSendDeadline(source),
+		dbSendBy:    now.Add(-time.Minute),
 		localSendBy: now.Add(time.Minute),
 	}
 	for _, limit := range []*mail.RateLimitError{
@@ -38,11 +39,11 @@ func TestQuotaDelayUsesRemainingDatabaseWindow(t *testing.T) {
 		limit := &mail.RateLimitError{QuotaResetAt: now.Add(15 * time.Second)}
 		for _, offset := range []time.Duration{-2 * time.Minute, 0, 2 * time.Minute} {
 			dbNow := now.Add(offset)
-			deadline := now.Add(time.Minute)
-			if delay := quotaDelay(deadline, dbNow, dbNow.Add(30*time.Second), limit); delay < 15*time.Second || delay >= 30*time.Second {
+			row := readyDelivery{dbSendBy: dbNow.Add(time.Minute)}
+			if delay := row.retryDelay(dbNow, dbNow.Add(30*time.Second), 0, limit); delay < 15*time.Second || delay >= 30*time.Second {
 				t.Fatalf("database offset %v: retry after %v outside eligible window", offset, delay)
 			}
-			if delay := quotaDelay(deadline, dbNow, dbNow.Add(10*time.Second), limit); delay != 10*time.Second {
+			if delay := row.retryDelay(dbNow, dbNow.Add(10*time.Second), 0, limit); delay != 10*time.Second {
 				t.Fatalf("database offset %v: expiry after %v", offset, delay)
 			}
 		}

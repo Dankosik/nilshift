@@ -128,6 +128,7 @@ func (*Worker) NextRetry(job *river.Job[mailenqueue.Args]) time.Time {
 type deliveryRow struct {
 	status      string
 	delivery    Delivery
+	dbSendBy    time.Time
 	localSendBy time.Time
 }
 
@@ -354,6 +355,9 @@ func (w *Worker) handleSendError(ctx context.Context, job *river.Job[mailenqueue
 		return jobs.LockAttempt(ctx, tx, job.JobRow, rivertype.JobStateRunning)
 	})
 	if err != nil {
+		if errors.Is(err, jobs.ErrAttempt) {
+			job.Args.RetryAt = time.Time{}
+		}
 		return err
 	}
 	if status == "failed" {
@@ -362,20 +366,23 @@ func (w *Worker) handleSendError(ctx context.Context, job *river.Job[mailenqueue
 	if status != "pending" {
 		return nil
 	}
-	if reset != nil {
-		return river.JobSnooze(quotaDelay(deadline, dbNow, sendBy, reset))
-	}
-	if delay > 0 {
+	if reset != nil || delay > 0 {
 		delay = max(delay, time.Second<<min(attempts-1, 4))
-		return river.JobSnooze(max(0, min(delay, time.Until(deadline), sendBy.Sub(dbNow))))
+		return river.JobSnooze(row.retryDelay(dbNow, sendBy, delay, reset))
 	}
 	return code
 }
 
-func quotaDelay(deadline, dbNow, sendBy time.Time, limit *mail.RateLimitError) time.Duration {
+func (r readyDelivery) retryDelay(dbNow, sendBy time.Time, delay time.Duration, reset *mail.RateLimitError) time.Duration {
 	now := time.Now()
-	remaining := min(deadline.Sub(now), sendBy.Sub(dbNow))
-	return max(0, resetWake(now, now.Add(remaining), limit).Sub(now))
+	remaining := min(r.dbSendBy.Sub(dbNow), sendBy.Sub(dbNow))
+	if limit := r.prepared.sourceSendDeadline; !limit.IsZero() {
+		remaining = min(remaining, limit.Sub(now))
+	}
+	if reset != nil {
+		return max(0, resetWake(now, now.Add(remaining), reset).Sub(now))
+	}
+	return max(0, min(delay, remaining))
 }
 
 func resetWake(now, deadline time.Time, limit *mail.RateLimitError) time.Time {
@@ -416,7 +423,7 @@ func (w *Worker) loadDelivery(ctx context.Context, db rowQuerier, id string, loc
 	}
 	dbSendBy = w.sendBy(created, dbSendBy)
 	return deliveryRow{
-		delivery: delivery, status: status,
+		delivery: delivery, status: status, dbSendBy: dbSendBy,
 		localSendBy: queryStart.Add(dbSendBy.Sub(dbStatementStart)),
 	}, nil
 }

@@ -333,8 +333,8 @@ func (s *dispatchSuite) testSupersededRefusal(t *testing.T) {
 		Scan(&old.ID, &old.Kind, &old.Queue, &old.Attempt, &old.AttemptedAt, &old.EncodedArgs))
 	accept, stopCurrent := start(nil)
 	w := mailworker.Worker{Pool: s.pool, Sender: resettingSender{}, Source: mailworker.TxSource(prepare.Prepare)}
-	if err := w.Work(t.Context(), old); !errors.Is(err, platform.ErrAttempt) {
-		t.Errorf("superseded deferral returned %v", err)
+	if err := w.Work(t.Context(), old); !errors.Is(err, platform.ErrAttempt) || !w.NextRetry(old).IsZero() {
+		t.Errorf("superseded deferral returned %v with retry %v", err, w.NextRetry(old))
 	}
 	w.Source = mailworker.RemoteSource(func(context.Context, mailworker.Delivery) (mailworker.Prepared, error) {
 		return mailworker.Retry(mailworker.ErrSourceUnavailable), nil
