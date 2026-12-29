@@ -329,6 +329,9 @@ func TestResendDeliveryFacts(t *testing.T) {
 		s.assertSQL(t, `SELECT hold_reason IS NOT DISTINCT FROM 'tag_conflict' AND email_id=$2
 			FROM app.resend_attempts JOIN app.resend_bindings USING(delivery_id)
 			JOIN app.mail_delivered USING(delivery_id) WHERE delivery_id=$1`, b, emailID)
+
+		applyNotice(t, s.dispatchSuite, tracker, signedDelivery(t, tracker, a, emailID, trackedRecipient), delivery.Blocked)
+		s.assertSQL(t, `SELECT hold_reason='send_conflict' FROM app.resend_attempts WHERE delivery_id=$1`, a)
 	})
 	t.Run("proof requires source tag and recipient", func(t *testing.T) {
 		id, emailID := lostReply(t, s, uuid.New().String())
