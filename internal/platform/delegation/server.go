@@ -45,7 +45,7 @@ type callerKey struct{}
 
 func Caller(ctx context.Context) (VerifiedCaller, bool) {
 	c, ok := ctx.Value(callerKey{}).(VerifiedCaller)
-	return c, ok && c.Peer != "" && c.Access.ClientID != "" && c.Access.Subject != ""
+	return c, ok
 }
 
 type frozenPeer struct {
@@ -100,7 +100,7 @@ func NewServer(trust *identity.Trust, cfg ServerConfig) (*Server, error) {
 	if len(seenClients) == 0 {
 		return nil, identity.ErrConfig.Field("Methods", configerr.Required)
 	}
-	if trust == nil || trust.Issuer() == "" {
+	if trust.Issuer() == "" {
 		return nil, fmt.Errorf("delegation requires an initialized trust source: %w", configerr.ErrAssembly)
 	}
 	return &Server{trust: trust, peers: peers}, nil
@@ -123,10 +123,10 @@ func (s *Server) AllowedPeers() []string {
 func (s *Server) UnaryServerInterceptor() grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (any, error) {
 		peerDNS, ok := peer.Identity(ctx)
-		var policy frozenPeer
-		if s != nil && ok {
-			policy = s.peers[peerDNS]
+		if !ok || s == nil {
+			return nil, status.Error(codes.PermissionDenied, "forbidden")
 		}
+		policy := s.peers[peerDNS]
 		probe := policy.checkHealth && info.FullMethod == health.Health_Check_FullMethodName
 		required := policy.methods[info.FullMethod]
 		if !probe && len(required) == 0 {
@@ -148,32 +148,36 @@ func (s *Server) UnaryServerInterceptor() grpc.UnaryServerInterceptor {
 		}
 		access, err := s.trust.DelegatedAccess(ctx, raw, policy.profile)
 		if err != nil {
-			switch {
-			case ctx.Err() != nil && errors.Is(err, context.Canceled):
-				return nil, status.Error(codes.Canceled, "canceled")
-			case errors.Is(err, context.DeadlineExceeded):
-				peer.MarkUncommitted(ctx)
-				return nil, status.Error(codes.DeadlineExceeded, "deadline exceeded")
-			case errors.Is(err, identity.ErrUnavailable):
-				reason := identity.AuthSourceFailure(err)
-				recordAuthSourceError(ctx, reason, peerDNS, info.FullMethod)
-				peer.MarkUncommitted(ctx)
-				if reason == identity.AuthSourceTimeout {
-					return nil, status.Error(codes.DeadlineExceeded, "deadline exceeded")
-				}
-				return nil, status.Error(codes.Unavailable, "unavailable")
-			default:
-				return nil, status.Error(codes.Unauthenticated, "unauthorized")
-			}
+			return nil, authenticationError(ctx, err, peerDNS, info.FullMethod)
 		}
 		if !access.HasAllScopes(required) {
 			return nil, status.Error(codes.PermissionDenied, "forbidden")
 		}
-		verified := VerifiedCaller{
-			Peer:   peerDNS,
-			Access: access,
+		if err := ctx.Err(); err != nil {
+			return nil, authenticationError(ctx, err, peerDNS, info.FullMethod)
 		}
+		verified := VerifiedCaller{Peer: peerDNS, Access: access}
 		return handle(context.WithValue(ctx, callerKey{}, verified), req)
+	}
+}
+
+func authenticationError(ctx context.Context, err error, peerDNS, method string) error {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return status.Error(codes.Canceled, "canceled")
+	case errors.Is(err, context.DeadlineExceeded):
+		peer.MarkUncommitted(ctx)
+		return status.Error(codes.DeadlineExceeded, "deadline exceeded")
+	case errors.Is(err, identity.ErrUnavailable):
+		reason := identity.AuthSourceFailure(err)
+		recordAuthSourceError(ctx, reason, peerDNS, method)
+		peer.MarkUncommitted(ctx)
+		if reason == identity.AuthSourceTimeout {
+			return status.Error(codes.DeadlineExceeded, "deadline exceeded")
+		}
+		return status.Error(codes.Unavailable, "unavailable")
+	default:
+		return status.Error(codes.Unauthenticated, "unauthorized")
 	}
 }
 

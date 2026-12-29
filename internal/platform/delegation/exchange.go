@@ -2,7 +2,7 @@ package delegation
 
 import (
 	"context"
-	jsonv2 "encoding/json/v2"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -17,7 +17,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc/credentials"
 
-	identity "example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/service/configerr"
 )
 
@@ -56,9 +56,11 @@ var _ credentials.PerRPCCredentials = Credentials{}
 func (Credentials) String() string       { return "[redacted]" }
 func (Credentials) GoString() string     { return "delegation.Credentials{[redacted]}" }
 func (Credentials) LogValue() slog.Value { return slog.StringValue("[redacted]") }
+
 func (Credentials) MarshalText() ([]byte, error) {
 	return nil, errors.New("delegated credentials cannot be marshaled")
 }
+
 func (Credentials) RequireTransportSecurity() bool { return true }
 
 func (c Credentials) GetRequestMetadata(context.Context, ...string) (map[string]string, error) {
@@ -85,7 +87,7 @@ func (Exchanger) GoString() string      { return "delegation.Exchanger{[redacted
 func (*Exchanger) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 func NewExchanger(ctx context.Context, trust *identity.Trust, cfg ExchangerConfig) (*Exchanger, error) {
-	if trust == nil || trust.Issuer() == "" {
+	if trust.Issuer() == "" {
 		return nil, fmt.Errorf("token exchange requires an initialized trust source: %w", configerr.ErrAssembly)
 	}
 	if !identity.ValidStrictName(cfg.ClientID) {
@@ -135,21 +137,8 @@ func (e *Exchanger) Expired(access identity.Access) bool {
 	return !access.ExpiresAt.After(e.trust.Now())
 }
 
-type exchangeResponse struct {
-	AccessToken     string `json:"access_token"`
-	TokenType       string `json:"token_type"`
-	IssuedTokenType string `json:"issued_token_type"`
-	RefreshToken    string `json:"refresh_token"`
-	IDToken         string `json:"id_token"`
-}
-
-type exchangeError struct {
-	Error            string `json:"error"`
-	ErrorDescription string `json:"error_description"`
-}
-
 func (e *Exchanger) Exchange(ctx context.Context, scopes ...string) (Credentials, error) {
-	if e == nil || e.trust == nil || e.client == nil {
+	if e == nil || e.trust == nil {
 		return Credentials{}, identity.ErrUnavailable
 	}
 	delegatedScopes, ok := normalizeScopes(scopes)
@@ -157,143 +146,66 @@ func (e *Exchanger) Exchange(ctx context.Context, scopes ...string) (Credentials
 		e.recordExchange(ctx, "rejected")
 		return Credentials{}, ErrExchangeDenied
 	}
-	subj, ok := identity.SubjectTokenFromContext(ctx)
-	if !ok || subj.Access.Issuer != e.trust.Issuer() {
-		e.recordExchange(ctx, "missing_caller")
-		return Credentials{}, ErrMissingSubject
-	}
-	if !identity.ValidStrictName(subj.Access.SID) {
-		e.recordExchange(ctx, "invalid_subject")
-		return Credentials{}, identity.ErrInvalid
-	}
-	if e.Expired(subj.Access) {
-		e.recordExchange(ctx, "expired_subject")
-		return Credentials{}, identity.ErrExpired
-	}
-	if !subj.Access.HasAllScopes(delegatedScopes) {
-		e.recordExchange(ctx, "scope_denied")
-		return Credentials{}, ErrScopeDenied
-	}
-	if err := ctx.Err(); err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			e.recordExchange(ctx, "timeout")
-		}
+	subject, err := e.authorizeSubject(ctx, delegatedScopes)
+	if err != nil {
 		return Credentials{}, err
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, e.timeout)
 	defer cancel()
-
-	rawToken, err := e.requestExchange(ctx, callCtx, subj.Raw(), delegatedScopes)
+	if err := e.checkDeadline(ctx, callCtx); err != nil {
+		return Credentials{}, err
+	}
+	rawToken, err := e.requestExchange(ctx, callCtx, subject.Raw(), delegatedScopes)
 	if err != nil {
 		return Credentials{}, err
 	}
-
 	access, err := e.trust.DelegatedAccess(callCtx, rawToken, e.profile)
-	if err != nil {
-		switch {
-		case errors.Is(err, context.Canceled) && ctx.Err() != nil:
-			return Credentials{}, context.Canceled
-		case errors.Is(err, context.DeadlineExceeded):
-			e.recordExchange(ctx, "timeout")
-			return Credentials{}, context.DeadlineExceeded
-		case errors.Is(err, identity.ErrUnavailable):
-			identity.RecordAuthSourceError(ctx, identity.AuthSourceFailure(err))
-			e.recordExchange(ctx, "unavailable")
-			return Credentials{}, identity.ErrUnavailable
-		default:
-			e.recordExchange(ctx, "invalid_reply")
-			return Credentials{}, ErrInvalidReply
-		}
-	}
-	if !consistentDelegation(subj.Access, access, delegatedScopes) {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return Credentials{}, context.Canceled
+	case errors.Is(err, context.DeadlineExceeded):
+		e.recordExchange(ctx, "timeout")
+		return Credentials{}, context.DeadlineExceeded
+	case errors.Is(err, identity.ErrUnavailable):
+		identity.RecordAuthSourceError(ctx, identity.AuthSourceFailure(err))
+		e.recordExchange(ctx, "unavailable")
+		return Credentials{}, identity.ErrUnavailable
+	case err != nil || !consistentDelegation(subject.Access, access, delegatedScopes):
 		e.recordExchange(ctx, "invalid_reply")
 		return Credentials{}, ErrInvalidReply
 	}
-	if ctx.Err() != nil || callCtx.Err() != nil {
-		return Credentials{}, e.transportError(ctx, callCtx)
+	if err := e.checkDeadline(ctx, callCtx); err != nil {
+		return Credentials{}, err
 	}
 	e.recordExchange(ctx, "accepted")
 	return Credentials{Access: access, raw: rawToken}, nil
 }
 
-func (e *Exchanger) requestExchange(ctx, callCtx context.Context, subjectRaw string, delegatedScopes []string) (string, error) {
-	form := url.Values{
-		"grant_type":           {tokenExchangeGrant},
-		"subject_token":        {subjectRaw},
-		"subject_token_type":   {accessTokenType},
-		"requested_token_type": {accessTokenType},
-		"audience":             {e.profile.Audience},
-		"scope":                {strings.Join(delegatedScopes, " ")},
+func (e *Exchanger) authorizeSubject(ctx context.Context, scopes []string) (identity.SubjectToken, error) {
+	subject, ok := identity.SubjectTokenFromContext(ctx)
+	switch {
+	case !ok || subject.Access.Issuer != e.trust.Issuer():
+		e.recordExchange(ctx, "missing_caller")
+		return identity.SubjectToken{}, ErrMissingSubject
+	case !identity.ValidStrictName(subject.Access.SID):
+		e.recordExchange(ctx, "invalid_subject")
+		return identity.SubjectToken{}, identity.ErrInvalid
+	case e.Expired(subject.Access):
+		e.recordExchange(ctx, "expired_subject")
+		return identity.SubjectToken{}, identity.ErrExpired
+	case !subject.Access.HasAllScopes(scopes):
+		e.recordExchange(ctx, "scope_denied")
+		return identity.SubjectToken{}, ErrScopeDenied
 	}
-
-	httpReq, err := http.NewRequestWithContext(callCtx, http.MethodPost, e.tokenURL, strings.NewReader(form.Encode()))
-	if err != nil {
-		e.recordExchange(ctx, "unavailable")
-		return "", identity.ErrUnavailable
-	}
-	httpReq.SetBasicAuth(e.escapedClientID, e.escapedClientSecret)
-	httpReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	httpReq.Header.Set("Accept", "application/json")
-
-	resp, err := e.client.Do(httpReq)
-	if err != nil {
-		return "", e.transportError(ctx, callCtx)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if ctx.Err() != nil || callCtx.Err() != nil {
-		return "", e.transportError(ctx, callCtx)
-	}
-	status := resp.StatusCode
-	limit := e.maxBytes
-	switch status {
-	case http.StatusOK:
-	case http.StatusBadRequest, http.StatusForbidden:
-		limit = min(limit, 4<<10)
-	default:
-		e.recordExchange(ctx, "unavailable")
-		return "", identity.ErrUnavailable
-	}
-	if resp.ContentLength > limit {
-		e.recordExchange(ctx, "invalid_reply")
-		return "", ErrInvalidReply
-	}
-	body, err := io.ReadAll(http.MaxBytesReader(nil, resp.Body, limit))
-	if ctx.Err() != nil || callCtx.Err() != nil {
-		return "", e.transportError(ctx, callCtx)
-	}
-	if _, oversized := errors.AsType[*http.MaxBytesError](err); oversized ||
-		(status != http.StatusOK && errors.Is(err, io.ErrUnexpectedEOF)) {
-		e.recordExchange(ctx, "invalid_reply")
-		return "", ErrInvalidReply
-	}
-	if err != nil {
-		return "", e.transportError(ctx, callCtx)
-	}
-	if status != http.StatusOK {
-		outcome, err := classifyExchangeStatus(status, body)
-		e.recordExchange(ctx, outcome)
-		return "", err
-	}
-	rawToken, ok := parseExchangeReply(body)
-	if !ok {
-		e.recordExchange(ctx, "invalid_reply")
-		return "", ErrInvalidReply
-	}
-	return rawToken, nil
+	return subject, nil
 }
 
-func parseExchangeReply(body []byte) (string, bool) {
-	var parsed exchangeResponse
-	if err := jsonv2.Unmarshal(body, &parsed); err != nil ||
-		!strings.EqualFold(parsed.TokenType, "Bearer") ||
-		parsed.AccessToken == "" ||
-		parsed.RefreshToken != "" ||
-		parsed.IDToken != "" ||
-		parsed.IssuedTokenType != accessTokenType {
-		return "", false
-	}
-	return parsed.AccessToken, true
+func consistentDelegation(subject, delegated identity.Access, scopes []string) bool {
+	return delegated.Subject == subject.Subject &&
+		delegated.SID == subject.SID &&
+		!delegated.ExpiresAt.After(subject.ExpiresAt) &&
+		delegated.HasExactScopes(scopes)
 }
 
 func ValidScope(s string) bool {
@@ -316,30 +228,124 @@ func normalizeScopes(in []string) ([]string, bool) {
 	return scopes, true
 }
 
-func consistentDelegation(subject, delegated identity.Access, delegatedScopes []string) bool {
-	if delegated.Subject != subject.Subject ||
-		delegated.SID != subject.SID ||
-		delegated.ExpiresAt.After(subject.ExpiresAt) {
-		return false
+func (e *Exchanger) requestExchange(ctx, callCtx context.Context, subjectRaw string, delegatedScopes []string) (string, error) {
+	form := url.Values{
+		"grant_type":           {tokenExchangeGrant},
+		"subject_token":        {subjectRaw},
+		"subject_token_type":   {accessTokenType},
+		"requested_token_type": {accessTokenType},
+		"audience":             {e.profile.Audience},
+		"scope":                {strings.Join(delegatedScopes, " ")},
 	}
-	return delegated.HasExactScopes(delegatedScopes)
+
+	httpReq, err := http.NewRequestWithContext(callCtx, http.MethodPost, e.tokenURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		e.recordExchange(ctx, "unavailable")
+		return "", identity.ErrUnavailable
+	}
+	httpReq.SetBasicAuth(e.escapedClientID, e.escapedClientSecret)
+	httpReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	httpReq.Header.Set("Accept", "application/json")
+
+	resp, err := e.client.Do(httpReq)
+	if err == nil {
+		defer func() { _ = resp.Body.Close() }()
+	}
+	if stop := e.checkDeadline(ctx, callCtx); stop != nil {
+		return "", stop
+	}
+	if err != nil {
+		e.recordExchange(ctx, "unavailable")
+		return "", identity.ErrUnavailable
+	}
+	body, err := readExchangeBody(resp, e.maxBytes)
+	if stop := e.checkDeadline(ctx, callCtx); stop != nil {
+		return "", stop
+	}
+	if errors.Is(err, ErrInvalidReply) {
+		e.recordExchange(ctx, "invalid_reply")
+		return "", ErrInvalidReply
+	}
+	if err != nil {
+		e.recordExchange(ctx, "unavailable")
+		return "", identity.ErrUnavailable
+	}
+	if resp.StatusCode != http.StatusOK {
+		outcome, err := classifyExchangeStatus(resp.StatusCode, body)
+		e.recordExchange(ctx, outcome)
+		return "", err
+	}
+	rawToken, ok := parseExchangeReply(body)
+	if !ok {
+		e.recordExchange(ctx, "invalid_reply")
+		return "", ErrInvalidReply
+	}
+	return rawToken, nil
 }
 
-func (e *Exchanger) transportError(parent, call context.Context) error {
+func readExchangeBody(resp *http.Response, limit int64) ([]byte, error) {
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusBadRequest, http.StatusForbidden:
+		limit = min(limit, 4<<10)
+	default:
+		return nil, identity.ErrUnavailable
+	}
+	if resp.ContentLength > limit {
+		return nil, ErrInvalidReply
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(nil, resp.Body, limit))
+	if _, oversized := errors.AsType[*http.MaxBytesError](err); oversized ||
+		(resp.StatusCode != http.StatusOK && errors.Is(err, io.ErrUnexpectedEOF)) {
+		return nil, ErrInvalidReply
+	}
+	if err != nil {
+		return nil, identity.ErrUnavailable
+	}
+	return body, nil
+}
+
+func (e *Exchanger) checkDeadline(parent, call context.Context) error {
 	if errors.Is(parent.Err(), context.Canceled) {
 		return context.Canceled
 	}
-	if errors.Is(parent.Err(), context.DeadlineExceeded) || errors.Is(call.Err(), context.DeadlineExceeded) {
+	deadline, ok := call.Deadline()
+	if errors.Is(parent.Err(), context.DeadlineExceeded) || ok && time.Until(deadline) <= 0 {
 		e.recordExchange(parent, "timeout")
 		return context.DeadlineExceeded
 	}
-	e.recordExchange(parent, "unavailable")
-	return identity.ErrUnavailable
+	return nil
+}
+
+type exchangeResponse struct {
+	AccessToken     string `json:"access_token"`
+	TokenType       string `json:"token_type"`
+	IssuedTokenType string `json:"issued_token_type"`
+	RefreshToken    string `json:"refresh_token"`
+	IDToken         string `json:"id_token"`
+}
+
+func parseExchangeReply(body []byte) (string, bool) {
+	var parsed exchangeResponse
+	if err := json.Unmarshal(body, &parsed); err != nil ||
+		!strings.EqualFold(parsed.TokenType, "Bearer") ||
+		parsed.AccessToken == "" ||
+		parsed.RefreshToken != "" ||
+		parsed.IDToken != "" ||
+		parsed.IssuedTokenType != accessTokenType {
+		return "", false
+	}
+	return parsed.AccessToken, true
+}
+
+type exchangeError struct {
+	Error            string `json:"error"`
+	ErrorDescription string `json:"error_description"`
 }
 
 func classifyExchangeStatus(status int, body []byte) (string, error) {
 	var parsed exchangeError
-	if err := jsonv2.Unmarshal(body, &parsed); err != nil || parsed.Error == "" {
+	if err := json.Unmarshal(body, &parsed); err != nil || parsed.Error == "" {
 		return "invalid_reply", ErrInvalidReply
 	}
 	switch parsed.Error {
@@ -354,8 +360,7 @@ func classifyExchangeStatus(status int, body []byte) (string, error) {
 }
 
 func (e *Exchanger) recordExchange(ctx context.Context, outcome string) {
-	name := e.name
-	slog.LogAttrs(ctx, slog.LevelInfo, "delegation exchange", slog.String("outcome", outcome), slog.String("target", name))
+	slog.LogAttrs(ctx, slog.LevelInfo, "delegation exchange", slog.String("outcome", outcome), slog.String("target", e.name))
 	trace.SpanFromContext(ctx).AddEvent("delegation exchange", trace.WithAttributes(
-		attribute.String("outcome", outcome), attribute.String("target", name)))
+		attribute.String("outcome", outcome), attribute.String("target", e.name)))
 }
