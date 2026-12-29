@@ -25,7 +25,7 @@ const paymentSchemaSQL = `WITH required(col, kind) AS (VALUES
 		('created_at', 'timestamptz'::regtype),
 		('finalized_at', 'timestamptz'::regtype)
 	)
-	SELECT ` + paymentstate.InitialPaymentDefaultsSQL + ` AND ` + paymentstate.ReservationUniquenessSQL + `
+	SELECT ` + paymentstate.AcceptanceChecksSQL + `
 		AND count(*) = (SELECT count(*) FROM required)
 	FROM pg_catalog.pg_attribute a
 	JOIN required r ON r.col = a.attname AND r.kind = a.atttypid

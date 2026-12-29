@@ -9,13 +9,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
+	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/service/strict"
 )
 
-const (
-	PersistTimeout                = 1500 * time.Millisecond
-	defaultProcessingPollInterval = 30 * time.Second
-)
+const PersistTimeout = 1500 * time.Millisecond
 
 type settlement struct {
 	pool        *pgxpool.Pool
@@ -37,13 +36,6 @@ func inquire[T any](ctx context.Context, timeout time.Duration, expected Inquiry
 	return status(callCtx, expected)
 }
 
-type settlementWrite struct {
-	evidenceSource   string
-	inquiryIncrement int64
-	jobID            *int64
-	verifyTx         func(context.Context, pgx.Tx) error
-}
-
 type ProviderAttempt string
 
 const (
@@ -51,26 +43,61 @@ const (
 	InquiryAttempt ProviderAttempt = EvidenceProviderInquiry
 )
 
-func providerWrite(attempt ProviderAttempt, jobID *int64) settlementWrite {
-	write := settlementWrite{evidenceSource: string(attempt), jobID: jobID}
+func ApplyInquiryTx(ctx context.Context, tx pgx.Tx, paymentID string, result ChargeResult, record *SettlementRecorder) (Decision, error) {
+	return providerWrite(paymentID, result, InquiryAttempt, nil).applyTx(ctx, tx, record)
+}
+
+func RejectBeforeDispatchTx(ctx context.Context, tx pgx.Tx, paymentID string, jobID int64, code string, record *SettlementRecorder) error {
+	if jobID <= 0 || !strict.CleanBounded(code, MaxDeclineCodeBytes) {
+		return ErrRejected
+	}
+	_, err := preSendRejection(paymentID, jobID, code).applyTx(ctx, tx, record)
+	return err
+}
+
+func ApplyProviderResultForJobTx(
+	ctx context.Context, tx pgx.Tx, paymentID string, result ChargeResult,
+	record *SettlementRecorder, jobID int64, attempt ProviderAttempt,
+) (Decision, error) {
+	if jobID <= 0 || (attempt != DirectAttempt && attempt != InquiryAttempt) {
+		return Decision{}, ErrRejected
+	}
+	return providerWrite(paymentID, result, attempt, &jobID).applyTx(ctx, tx, record)
+}
+
+type settlementWrite struct {
+	paymentID        string
+	result           ChargeResult
+	evidenceSource   string
+	inquiryIncrement int64
+	jobID            *int64
+	verifyTx         func(context.Context, pgx.Tx) error
+}
+
+func providerWrite(id string, result ChargeResult, attempt ProviderAttempt, jobID *int64) settlementWrite {
+	write := settlementWrite{paymentID: id, result: result, evidenceSource: string(attempt), jobID: jobID}
 	if attempt == InquiryAttempt {
 		write.inquiryIncrement = 1
 	}
 	return write
 }
 
-func (s settlement) persist(ctx context.Context, id string, res ChargeResult, write settlementWrite) error {
-	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), PersistTimeout)
+func preSendRejection(id string, jobID int64, code string) settlementWrite {
+	return settlementWrite{
+		paymentID:      id,
+		result:         ChargeResult{Status: StatusDeclined, DeclineCode: code},
+		evidenceSource: EvidencePreSendRejected,
+		jobID:          &jobID,
+	}
+}
+
+func (s settlement) persist(parent context.Context, write settlementWrite) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), PersistTimeout)
 	defer cancel()
 	var decision Decision
-	err := postgres.Transact(persistCtx, s.pool, func(tx pgx.Tx) error {
-		if write.verifyTx != nil {
-			if err := write.verifyTx(persistCtx, tx); err != nil {
-				return err
-			}
-		}
+	err := postgres.Transact(ctx, s.pool, func(tx pgx.Tx) error {
 		var err error
-		decision, err = applyTx(persistCtx, tx, id, res, write, s.record)
+		decision, err = write.applyTx(ctx, tx, s.record)
 		return err
 	})
 	if err != nil {
@@ -82,27 +109,41 @@ func (s settlement) persist(ctx context.Context, id string, res ChargeResult, wr
 	return decision.JobResult()
 }
 
-func (decision Decision) JobResult() error {
-	switch decision.Kind {
-	case DecisionConflict, DecisionBlocked:
-		return river.JobCancel(ErrInvalidReply)
-	case DecisionInsufficient:
-		return decision.insufficientReason
-	default:
-		if remaining := time.Until(decision.pollUntil); remaining > 0 {
-			delay := decision.pollAfter
-			if delay <= 0 {
-				delay = defaultProcessingPollInterval
-			}
-			return river.JobSnooze(min(delay, remaining))
+func (write settlementWrite) applyTx(ctx context.Context, tx pgx.Tx, record *SettlementRecorder) (Decision, error) {
+	if tx == nil || record == nil {
+		return Decision{}, jobs.ErrRegistry
+	}
+	if write.verifyTx != nil {
+		if err := write.verifyTx(ctx, tx); err != nil {
+			return Decision{}, err
 		}
-		return nil
 	}
-}
-
-func insufficientReason(res ChargeResult) reasonError {
-	if res.Status == StatusInsufficient {
-		return ErrUnconfirmed
+	p, err := lockPayment(ctx, tx, write.paymentID)
+	if err != nil {
+		return Decision{}, err
 	}
-	return ErrInvalidReply
+	decision := Decision{Kind: p.decide(write.result, write.evidenceSource), EventID: p.eventID}
+	switch decision.Kind {
+	case DecisionBlocked:
+		return Decision{Kind: DecisionBlocked}, nil
+	case DecisionConflict:
+		err = write.disputeTx(ctx, tx, p.eventID)
+	case DecisionInsufficient:
+		decision.insufficientReason = insufficientReason(write.result)
+		err = write.recordInsufficientTx(ctx, tx, p, decision.insufficientReason)
+	case DecisionReady:
+		if write.result.Status == StatusProcessing {
+			decision.pollAfter = write.result.PollAfter
+			decision.pollUntil, err = write.processingTx(ctx, tx)
+		} else {
+			decision.EventID, err = write.finalizeTx(ctx, tx, record)
+		}
+		decision.Kind = DecisionApplied
+	default:
+		return decision, nil
+	}
+	if err != nil {
+		return Decision{}, err
+	}
+	return decision, nil
 }

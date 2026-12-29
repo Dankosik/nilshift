@@ -10,31 +10,37 @@ import (
 
 func TestSettlementProfiles(t *testing.T) {
 	for _, tc := range []struct {
-		owner         string
-		local, events migrate.Options
+		owner, mode string
+		opts        migrate.Options
 	}{
-		{"payments", paymentschema.LocalMigrations(), paymentschema.EventsMigrations()},
-		{"paystripe", paymentschema.StripeLocalMigrations(), paymentschema.StripeEventsMigrations()},
+		{"payments", "local", paymentschema.LocalMigrations()},
+		{"payments", "events", paymentschema.EventsMigrations()},
+		{"paystripe", "local", paymentschema.StripeLocalMigrations()},
+		{"paystripe", "events", paymentschema.StripeEventsMigrations()},
 	} {
-		for _, o := range []migrate.Options{tc.local, tc.events} {
-			plan, err := o.Plan()
+		t.Run(tc.owner+"/"+tc.mode, func(t *testing.T) {
+			stripe := tc.owner == "paystripe"
 			roles := []string{"app", "worker"}
-			if tc.owner == "paystripe" {
+			if stripe {
 				roles = append(roles, "webhook")
 			}
-			if err != nil || o.Owner != tc.owner || !plan.River || !slices.Equal(plan.Roles, roles) {
-				t.Fatalf("profile %s: plan=%v err=%v", tc.owner, plan, err)
+			plan, err := tc.opts.Plan()
+			if err != nil || plan.Owner != tc.owner || !plan.River || !slices.Equal(plan.Roles, roles) {
+				t.Fatalf("plan=%v err=%v", plan, err)
 			}
-			events := slices.Contains(plan.Files, "00005_events.sql")
-			stripe := tc.owner == "paystripe"
-			if slices.Contains(plan.Files, "00008_stripe_intents.sql") != stripe ||
-				slices.Contains(plan.Files, "00009_stripe_execution.sql") != stripe ||
-				slices.Contains(plan.Files, "00014_webhook_role.sql") != stripe ||
-				events == slices.Contains(plan.Files, "00004_local.sql") ||
-				events != slices.Contains(plan.Files, "00012_publications.sql") ||
-				events != slices.Contains(plan.Files, "00015_job_attempt_guard.sql") {
-				t.Fatalf("incompatible migrations for %s: %v", tc.owner, plan.Files)
+			for file, want := range map[string]bool{
+				"00004_local.sql":             tc.mode == "local",
+				"00005_events.sql":            tc.mode == "events",
+				"00008_stripe_intents.sql":    stripe,
+				"00009_stripe_execution.sql":  stripe,
+				"00012_publications.sql":      tc.mode == "events",
+				"00014_webhook_role.sql":      stripe,
+				"00015_job_attempt_guard.sql": tc.mode == "events",
+			} {
+				if slices.Contains(plan.Files, file) != want {
+					t.Errorf("want %s present=%t in %v", file, want, plan.Files)
+				}
 			}
-		}
+		})
 	}
 }

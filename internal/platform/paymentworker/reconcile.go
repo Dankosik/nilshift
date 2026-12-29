@@ -63,13 +63,17 @@ func reconcilePayment[T any](
 	if err != nil || !found {
 		return river.JobCancel(ErrUnconfirmed)
 	}
-	write := settlementWrite{evidenceSource: EvidenceProviderInquiry}
+	write := settlementWrite{
+		paymentID:      expected.PaymentID,
+		result:         obs.Result,
+		evidenceSource: EvidenceProviderInquiry,
+	}
 	if verifyTx != nil {
 		write.verifyTx = func(ctx context.Context, tx pgx.Tx) error {
 			return verifyTx(ctx, tx, obs.Proof)
 		}
 	}
-	return s.persist(ctx, expected.PaymentID, obs.Result, write)
+	return s.persist(ctx, write)
 }
 
 func (s settlement) beginReviewInquiry(ctx context.Context, args payenqueue.ReconcileArgs) (Inquiry, error) {

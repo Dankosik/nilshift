@@ -57,7 +57,14 @@ func (p *Producer) CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
 }
 
 func (p *Producer) AcceptsToken(token string) bool {
-	return p.Valid() && ValidPaymentToken(token) && (p.stripeAccount == "" || token == StripeTestToken)
+	return p.Valid() && p.validToken(token)
+}
+
+func (p *Producer) validToken(token string) bool {
+	if p != nil && p.stripeAccount != "" {
+		return token == StripeTestToken
+	}
+	return ValidPaymentToken(token)
 }
 
 func (p *Producer) StartTx(ctx context.Context, tx pgx.Tx, spec Spec) (string, error) {
