@@ -2,8 +2,14 @@ package correlation_test
 
 import (
 	"bytes"
+	"context"
+	"encoding/json/v2"
+	"log/slog"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"testing/slogtest"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
@@ -15,63 +21,70 @@ import (
 
 func TestTraceparentPropagatesOnlyTheParent(t *testing.T) {
 	const parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa01234567-03"
-	ctx := propagation.TraceContext{}.Extract(t.Context(), propagation.MapCarrier{
+	var prop correlation.TraceparentOnly
+	if !slices.Equal(prop.Fields(), []string{"traceparent"}) {
+		t.Fatalf("Fields() = %v", prop.Fields())
+	}
+	ctx := prop.Extract(t.Context(), propagation.MapCarrier{
 		"traceparent": parent,
 		"tracestate":  "vendor=private",
 	})
-	if got := correlation.Traceparent(ctx); got != parent {
-		t.Fatalf("traceparent = %q, want %q", got, parent)
+	if sc := trace.SpanContextFromContext(ctx); sc.TraceState().Len() != 0 || correlation.Traceparent(ctx) != parent {
+		t.Fatalf("extracted span context = %+v, traceparent = %q", sc, correlation.Traceparent(ctx))
 	}
-	if got := correlation.Traceparent(t.Context()); got != "" {
-		t.Fatalf("traceparent without a span = %q", got)
+	out := propagation.MapCarrier{}
+	prop.Inject(ctx, out)
+	if out["traceparent"] != parent || len(out) != 1 {
+		t.Fatalf("injected carrier = %v", out)
+	}
+	empty := propagation.MapCarrier{}
+	prop.Inject(t.Context(), empty)
+	if len(empty) != 0 || correlation.Traceparent(t.Context()) != "" {
+		t.Fatalf("unexpected injection without span: carrier=%v traceparent=%q", empty, correlation.Traceparent(t.Context()))
 	}
 }
 
 func TestParseTraceparentMatchesOTelExtractor(t *testing.T) {
-	cases := []struct {
+	const (
+		traceID = "4bf92f3577b34da6a3ce929d0e0e4736"
+		spanID  = "00f067aa01234567"
+	)
+	for _, tc := range []struct {
 		raw   string
-		valid bool
+		flags trace.TraceFlags
 	}{
-		{"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa01234567-01", true},
-		{"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa01234567-00", true},
-		{"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa01234567-02", true},
-		{"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa01234567-03", true},
-		{"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa01234567-04", false},
-		{"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa01234567-ff", false},
-		{"00-4BF92F3577B34DA6A3CE929D0E0E4736-00f067aa01234567-01", false},
-		{"00-4bf92f3577b34da6a3ce929d0e0e4736-00F067AA01234567-01", false},
-		{"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa01234567-0A", false},
-		{"00-00000000000000000000000000000000-00f067aa01234567-01", false},
-		{"00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01", false},
-		{"01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa01234567-01", false},
-		{"00_4bf92f3577b34da6a3ce929d0e0e4736-00f067aa01234567-01", false},
-		{"00-4bf92f3577b34da6a3ce929d0e0e4736_00f067aa01234567-01", false},
-		{"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa01234567_01", false},
-		{"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa01234567-01-extra", false},
-		{"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa01234567-01-", false},
-		{"", false},
-		{"invalid", false},
-	}
-	for _, tc := range cases {
+		{"00-" + traceID + "-" + spanID + "-00", 0x00},
+		{"00-" + traceID + "-" + spanID + "-01", trace.FlagsSampled},
+		{"00-" + traceID + "-" + spanID + "-02", 0x02},
+		{"00-" + traceID + "-" + spanID + "-03", 0x03},
+	} {
 		got := correlation.ParseTraceparent(tc.raw)
-		if got.IsValid() != tc.valid {
-			t.Errorf("ParseTraceparent(%q).IsValid() = %t, want %t", tc.raw, got.IsValid(), tc.valid)
-		}
-		var want trace.SpanContext
-		if len(tc.raw) == 55 && tc.raw[:3] == "00-" {
-			want = trace.SpanContextFromContext(
-				propagation.TraceContext{}.Extract(t.Context(), propagation.MapCarrier{"traceparent": tc.raw}),
-			)
-		}
-		if !got.Equal(want) {
-			t.Errorf("ParseTraceparent(%q) = %+v, want %+v", tc.raw, got, want)
+		if !got.IsValid() || !got.IsRemote() ||
+			got.TraceID().String() != traceID ||
+			got.SpanID().String() != spanID ||
+			got.TraceFlags() != tc.flags {
+			t.Errorf("ParseTraceparent(%q) = %+v", tc.raw, got)
 		}
 	}
-	parsed := correlation.ParseTraceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa01234567-01")
-	if !parsed.IsRemote() || !parsed.IsSampled() ||
-		parsed.TraceID().String() != "4bf92f3577b34da6a3ce929d0e0e4736" ||
-		parsed.SpanID().String() != "00f067aa01234567" {
-		t.Fatalf("parsed traceparent = %+v", parsed)
+	for _, raw := range []string{
+		"00-" + traceID + "-" + spanID + "-04",
+		"00-" + traceID + "-" + spanID + "-ff",
+		"00-4BF92F3577B34DA6A3CE929D0E0E4736-" + spanID + "-01",
+		"00-" + traceID + "-00F067AA01234567-01",
+		"00-" + traceID + "-" + spanID + "-0A",
+		"00-00000000000000000000000000000000-" + spanID + "-01",
+		"00-" + traceID + "-0000000000000000-01",
+		"01-" + traceID + "-" + spanID + "-01",
+		"00_" + traceID + "-" + spanID + "-01",
+		"00-" + traceID + "_" + spanID + "-01",
+		"00-" + traceID + "-" + spanID + "_01",
+		"00-" + traceID + "-" + spanID + "-01-extra",
+		"",
+		"invalid",
+	} {
+		if got := correlation.ParseTraceparent(raw); got.IsValid() {
+			t.Errorf("ParseTraceparent(%q) unexpectedly accepted: %+v", raw, got)
+		}
 	}
 }
 
@@ -134,5 +147,84 @@ func TestWithOperationRefValidationAndLogging(t *testing.T) {
 	}
 	if strings.Contains(logs.String(), "op_ref") || strings.Contains(logs.String(), marker) {
 		t.Fatalf("invalid op_ref leaked into logs: %s", logs.String())
+	}
+}
+
+func parseJSONLines(t *testing.T, raw []byte) []map[string]any {
+	t.Helper()
+	var entries []map[string]any
+	for line := range bytes.Lines(raw) {
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) == 0 {
+			continue
+		}
+		var entry map[string]any
+		if err := json.Unmarshal(trimmed, &entry); err != nil {
+			t.Fatalf("unmarshal log line %q: %v", trimmed, err)
+		}
+		entries = append(entries, entry)
+	}
+	return entries
+}
+
+func TestHandlerPassesSlogtest(t *testing.T) {
+	var buf bytes.Buffer
+	if err := slogtest.TestHandler(correlation.NewHandler(&buf), func() []map[string]any {
+		return parseJSONLines(t, buf.Bytes())
+	}); err != nil {
+		t.Fatalf("slogtest.TestHandler failed: %v", err)
+	}
+}
+
+func TestContextHandlerCorrelatesAcrossConcurrentGroups(t *testing.T) {
+	const (
+		wantTrace = "0123456789abcdef0123456789abcdef"
+		wantSpan  = "0123456789abcdef"
+		wantRef   = "fedcba9876543210"
+	)
+	sc := correlation.ParseTraceparent("00-" + wantTrace + "-" + wantSpan + "-01")
+	ctx := correlation.WithOperationRef(trace.ContextWithSpanContext(t.Context(), sc), wantRef)
+
+	var buf oteltest.LogBuffer
+	base := correlation.NewLogger(&buf)
+	withAttrs := base.With(slog.String("service", "orders"))
+	grouped := withAttrs.WithGroup("http").With(slog.String("route", "/v1/orders"))
+	nested := grouped.WithGroup("auth")
+
+	var wg sync.WaitGroup
+	wg.Go(func() { base.InfoContext(ctx, "root") })
+	wg.Go(func() { withAttrs.InfoContext(ctx, "attrs") })
+	wg.Go(func() { grouped.InfoContext(ctx, "grouped", slog.Int("status", 200)) })
+	wg.Go(func() { nested.InfoContext(ctx, "nested", slog.String("scope", "orders:write")) })
+	wg.Go(func() { grouped.InfoContext(context.Background(), "no_ctx") })
+	wg.Wait()
+
+	entries := parseJSONLines(t, buf.Bytes())
+	if len(entries) != 5 {
+		t.Fatalf("got %d entries, want 5", len(entries))
+	}
+	byMsg := make(map[string]map[string]any, len(entries))
+	for _, entry := range entries {
+		msg, _ := entry["msg"].(string)
+		byMsg[msg] = entry
+	}
+	for _, msg := range []string{"root", "attrs", "grouped", "nested"} {
+		e := byMsg[msg]
+		if e["trace_id"] != wantTrace || e["span_id"] != wantSpan || e["op_ref"] != wantRef {
+			t.Fatalf("%s correlation = %v", msg, e)
+		}
+	}
+	if httpObj, ok := byMsg["grouped"]["http"].(map[string]any); !ok || byMsg["grouped"]["service"] != "orders" || httpObj["route"] != "/v1/orders" || httpObj["status"] != float64(200) {
+		t.Fatalf("unexpected grouped entry: %v", byMsg["grouped"])
+	}
+	nestedHTTP, _ := byMsg["nested"]["http"].(map[string]any)
+	if authObj, ok := nestedHTTP["auth"].(map[string]any); !ok || authObj["scope"] != "orders:write" {
+		t.Fatalf("unexpected nested entry: %v", byMsg["nested"])
+	}
+	if _, hasTrace := byMsg["no_ctx"]["trace_id"]; hasTrace {
+		t.Fatalf("no_ctx included trace_id: %v", byMsg["no_ctx"])
+	}
+	if _, hasRef := byMsg["no_ctx"]["op_ref"]; hasRef {
+		t.Fatalf("no_ctx included op_ref: %v", byMsg["no_ctx"])
 	}
 }

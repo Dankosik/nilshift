@@ -2,7 +2,6 @@ package service_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/json/v2"
 	"log/slog"
 	"math"
@@ -10,9 +9,7 @@ import (
 	"runtime/debug"
 	"runtime/metrics"
 	"strings"
-	"sync"
 	"testing"
-	"testing/slogtest"
 
 	"go.opentelemetry.io/otel/trace"
 
@@ -54,180 +51,47 @@ func parseJSONLines(t *testing.T, raw []byte) []map[string]any {
 	return entries
 }
 
-func TestHandlerPassesSlogtest(t *testing.T) {
-	var buf bytes.Buffer
-	err := slogtest.TestHandler(correlation.NewHandler(&buf), func() []map[string]any {
-		return parseJSONLines(t, buf.Bytes())
-	})
-	if err != nil {
-		t.Fatalf("slogtest.TestHandler failed: %v", err)
-	}
-}
-
 func TestLoggerRedactsSecretsAndCorrelatesContext(t *testing.T) {
-	t.Run("nil_writer_discards_without_panic", func(t *testing.T) {
-		logger := service.NewLogger(nil)
-		logger.InfoContext(t.Context(), "discarded", slog.String("invoice_id", "inv-0"))
-	})
+	service.NewLogger(nil).InfoContext(t.Context(), "discarded")
 
-	t.Run("domain_fields_preserved_and_debug_filtered", func(t *testing.T) {
-		var buf bytes.Buffer
-		logger := service.NewLogger(&buf)
-		logger.DebugContext(t.Context(), "ignored_debug", slog.String("invoice_id", "inv-debug"))
-		logger.InfoContext(t.Context(), "invoice_created",
-			slog.String("invoice_id", "inv-123"),
-			slog.String("tenant_plan", "enterprise"),
-			slog.Int("line_items", 4),
-			slog.Bool("autopay", true),
-		)
+	const (
+		wantTrace = "0123456789abcdef0123456789abcdef"
+		wantSpan  = "0123456789abcdef"
+		wantRef   = "fedcba9876543210"
+		canary    = "struct-secret-canary"
+	)
+	sc := correlation.ParseTraceparent("00-" + wantTrace + "-" + wantSpan + "-01")
+	ctx := correlation.WithOperationRef(trace.ContextWithSpanContext(t.Context(), sc), wantRef)
 
-		entries := parseJSONLines(t, buf.Bytes())
-		if len(entries) != 1 {
-			t.Fatalf("got %d log lines, want 1: %s", len(entries), buf.String())
-		}
-		entry := entries[0]
-		if entry["level"] != "INFO" || entry["msg"] != "invoice_created" ||
-			entry["invoice_id"] != "inv-123" || entry["tenant_plan"] != "enterprise" ||
-			entry["line_items"] != float64(4) || entry["autopay"] != true {
-			t.Fatalf("unexpected log entry: %v", entry)
-		}
-	})
+	var nilPtr *redactedPointerSecret
+	var buf bytes.Buffer
+	logger := service.NewLogger(&buf).WithGroup("http")
+	logger.DebugContext(ctx, "ignored_debug", slog.String("invoice_id", "inv-debug"))
+	logger.InfoContext(ctx, "invoice_created",
+		slog.String("invoice_id", "inv-123"),
+		slog.Any("val", redactedSecret{Raw: canary + "-val"}),
+		slog.Any("ptr", &redactedPointerSecret{Raw: canary + "-ptr"}),
+		slog.Any("nil_ptr", nilPtr),
+	)
 
-	t.Run("business_fields_preserved_inside_session", func(t *testing.T) {
-		var buf bytes.Buffer
-		logger := service.NewLogger(&buf).WithGroup("session").With(slog.Int("token_count", 3))
-		logger.InfoContext(t.Context(), "refreshed", slog.String("outcome", "accepted"))
-
-		entries := parseJSONLines(t, buf.Bytes())
-		if len(entries) != 1 {
-			t.Fatalf("got %d entries, want 1", len(entries))
-		}
-		group, ok := entries[0]["session"].(map[string]any)
-		if !ok || group["token_count"] != float64(3) || group["outcome"] != "accepted" {
-			t.Fatalf("lost session diagnostics: %v", entries[0])
-		}
-	})
-
-	t.Run("log_valuer_structs_and_typed_nil_redacted", func(t *testing.T) {
-		const canary = "struct-secret-canary"
-		var nilPtr *redactedPointerSecret
-		var buf bytes.Buffer
-		logger := service.NewLogger(&buf)
-		logger.InfoContext(t.Context(), "provider_loaded",
-			slog.Any("val", redactedSecret{Raw: canary + "-val"}),
-			slog.Any("ptr", &redactedPointerSecret{Raw: canary + "-ptr"}),
-			slog.Any("nil_ptr", nilPtr),
-		)
-
-		out := buf.String()
-		if strings.Contains(out, canary) || strings.Contains(out, "PANIC") {
-			t.Fatalf("LogValuer leaked canary or panicked: %s", out)
-		}
-		entries := parseJSONLines(t, buf.Bytes())
-		if len(entries) != 1 {
-			t.Fatalf("got %d entries, want 1", len(entries))
-		}
-		entry := entries[0]
-		for _, k := range []string{"val", "ptr", "nil_ptr"} {
-			if entry[k] != "[redacted]" {
-				t.Fatalf("%s = %v, want [redacted]", k, entry[k])
-			}
-		}
-	})
-
-	t.Run("context_correlation_preserved_across_with_attrs_and_with_group", func(t *testing.T) {
-		const (
-			wantTrace = "0123456789abcdef0123456789abcdef"
-			wantSpan  = "0123456789abcdef"
-			wantRef   = "fedcba9876543210"
-			canary    = "grouped-secret-canary"
-		)
-		sc := correlation.ParseTraceparent("00-" + wantTrace + "-" + wantSpan + "-01")
-		if !sc.IsValid() {
-			t.Fatal("failed to construct valid span context")
-		}
-		ctx := trace.ContextWithSpanContext(t.Context(), sc)
-		ctx = correlation.WithOperationRef(ctx, wantRef)
-
-		var buf oteltest.LogBuffer
-		base := service.NewLogger(&buf)
-		withAttrs := base.With(slog.String("service", "orders"))
-		grouped := withAttrs.WithGroup("http").With(
-			slog.String("route", "/v1/orders"),
-			slog.Any("authorization", redactedSecret{Raw: canary}),
-		)
-		nestedGroup := grouped.WithGroup("auth")
-
-		var wg sync.WaitGroup
-		wg.Go(func() {
-			base.InfoContext(ctx, "root_event", slog.String("invoice_id", "inv-1"))
-		})
-		wg.Go(func() {
-			withAttrs.InfoContext(ctx, "attrs_event", slog.String("tenant_plan", "scale"))
-		})
-		wg.Go(func() {
-			grouped.InfoContext(ctx, "grouped_event", slog.Any("token", redactedSecret{Raw: canary}))
-		})
-		wg.Go(func() {
-			nestedGroup.InfoContext(ctx, "nested_event", slog.String("scope", "orders:write"))
-		})
-		wg.Go(func() {
-			grouped.InfoContext(context.Background(), "no_ctx_event", slog.String("tenant_plan", "free"))
-		})
-		wg.Wait()
-
-		out := string(buf.Bytes())
-		if strings.Contains(out, canary) {
-			t.Fatalf("canary leaked in grouped logger output: %s", out)
-		}
-		entries := parseJSONLines(t, buf.Bytes())
-		if len(entries) != 5 {
-			t.Fatalf("got %d entries, want 5: %s", len(entries), out)
-		}
-		byMsg := make(map[string]map[string]any, len(entries))
-		for _, entry := range entries {
-			msg, _ := entry["msg"].(string)
-			byMsg[msg] = entry
-		}
-
-		for _, msg := range []string{"root_event", "attrs_event", "grouped_event", "nested_event"} {
-			entry := byMsg[msg]
-			if entry == nil {
-				t.Fatalf("missing log entry %q", msg)
-			}
-			if entry["trace_id"] != wantTrace || entry["span_id"] != wantSpan || entry["op_ref"] != wantRef {
-				t.Fatalf("%s correlation = (trace_id=%v, span_id=%v, op_ref=%v), want (%s, %s, %s)",
-					msg, entry["trace_id"], entry["span_id"], entry["op_ref"], wantTrace, wantSpan, wantRef)
-			}
-		}
-
-		groupedEntry := byMsg["grouped_event"]
-		httpObj, ok := groupedEntry["http"].(map[string]any)
-		if !ok || httpObj["route"] != "/v1/orders" || httpObj["authorization"] != "[redacted]" || httpObj["token"] != "[redacted]" {
-			t.Fatalf("unexpected grouped_event http group: %v", groupedEntry)
-		}
-		if groupedEntry["service"] != "orders" {
-			t.Fatalf("grouped_event lost pre-group attr service: %v", groupedEntry)
-		}
-
-		nestedEntry := byMsg["nested_event"]
-		nestedHTTP, ok := nestedEntry["http"].(map[string]any)
-		if !ok {
-			t.Fatalf("nested_event missing http group: %v", nestedEntry)
-		}
-		authObj, ok := nestedHTTP["auth"].(map[string]any)
-		if !ok || authObj["scope"] != "orders:write" {
-			t.Fatalf("nested_event unexpected auth group: %v", nestedEntry)
-		}
-
-		noCtx := byMsg["no_ctx_event"]
-		if _, hasTrace := noCtx["trace_id"]; hasTrace {
-			t.Fatalf("no_ctx_event unexpectedly included trace_id: %v", noCtx)
-		}
-		if _, hasRef := noCtx["op_ref"]; hasRef {
-			t.Fatalf("no_ctx_event unexpectedly included op_ref: %v", noCtx)
-		}
-	})
+	out := buf.String()
+	if strings.Contains(out, canary) || strings.Contains(out, "PANIC") {
+		t.Fatalf("LogValuer leaked canary or panicked: %s", out)
+	}
+	entries := parseJSONLines(t, buf.Bytes())
+	if len(entries) != 1 {
+		t.Fatalf("got %d entries, want 1: %s", len(entries), out)
+	}
+	entry := entries[0]
+	if entry["level"] != "INFO" || entry["msg"] != "invoice_created" ||
+		entry["trace_id"] != wantTrace || entry["span_id"] != wantSpan || entry["op_ref"] != wantRef {
+		t.Fatalf("unexpected correlated entry: %v", entry)
+	}
+	group, ok := entry["http"].(map[string]any)
+	if !ok || group["invoice_id"] != "inv-123" ||
+		group["val"] != "[redacted]" || group["ptr"] != "[redacted]" || group["nil_ptr"] != "[redacted]" {
+		t.Fatalf("unexpected http group: %v", entry)
+	}
 }
 
 func TestGOGCPercentDecoding(t *testing.T) {

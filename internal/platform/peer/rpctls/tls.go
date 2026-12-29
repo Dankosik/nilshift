@@ -136,12 +136,12 @@ func (f TLS) baseConfig(peers PeerSet, usage x509.ExtKeyUsage) (*tls.Config, *x5
 	if roots == nil {
 		return nil, nil, fmt.Errorf("invalid RPC trust bundle: %w", ErrConfig.Field("CAFile", configerr.Invalid))
 	}
-	pair, err := tlskeypair.Load(f.CertFile, f.KeyFile, ErrConfig)
+	pair, err := tlskeypair.Load(f.CertFile, f.KeyFile, usage, ErrConfig)
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := validateIdentity(pair.Leaf, usage, now); err != nil {
-		return nil, nil, err
+	if !slices.ContainsFunc(pair.Leaf.DNSNames, endpoint.ValidDNSName) {
+		return nil, nil, fmt.Errorf("RPC identity requires an explicit DNS name: %w", ErrConfig.Field("CertFile", configerr.Invalid))
 	}
 	cfg := &tls.Config{
 		MinVersion:   tls.VersionTLS13,
@@ -154,20 +154,4 @@ func (f TLS) baseConfig(peers PeerSet, usage x509.ExtKeyUsage) (*tls.Config, *x5
 		},
 	}
 	return cfg, roots, nil
-}
-
-func validateIdentity(leaf *x509.Certificate, usage x509.ExtKeyUsage, now time.Time) error {
-	if leaf == nil || now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
-		return fmt.Errorf("RPC identity is outside its validity period: %w", ErrConfig.Field("CertFile", configerr.Invalid))
-	}
-	if !slices.ContainsFunc(leaf.DNSNames, endpoint.ValidDNSName) {
-		return fmt.Errorf("RPC identity requires an explicit DNS name: %w", ErrConfig.Field("CertFile", configerr.Invalid))
-	}
-	if len(leaf.ExtKeyUsage) == 0 && len(leaf.UnknownExtKeyUsage) == 0 {
-		return nil
-	}
-	if slices.Contains(leaf.ExtKeyUsage, usage) || slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageAny) {
-		return nil
-	}
-	return fmt.Errorf("RPC identity does not permit the required extended key usage: %w", ErrConfig.Field("CertFile", configerr.Invalid))
 }

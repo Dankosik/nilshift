@@ -1,0 +1,62 @@
+package pgapi_test
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"net"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"example.com/backend/internal/platform/pgapi"
+	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/web"
+)
+
+func TestFailureClassification(t *testing.T) {
+	cfg, err := pgconn.ParseConfig("postgres://127.0.0.1/db?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.DialFunc = func(context.Context, string, string) (net.Conn, error) {
+		return nil, os.ErrDeadlineExceeded
+	}
+	_, connTimeout := pgconn.ConnectConfig(t.Context(), cfg)
+
+	expired, stopExpired := context.WithDeadline(t.Context(), time.Time{})
+	defer stopExpired()
+
+	for _, tc := range []struct {
+		name      string
+		err       error
+		wantPhase string
+		wantCause string
+	}{
+		{"startup_error_primary", &proc.StartupError{Primary: web.ErrTrust, Cleanup: proc.ErrCleanup}, "startup", "trust_unavailable"},
+		{"shutdown_drain_timeout", web.ErrDrainTimeout, "shutdown", "http_drain_timeout"},
+		{"shutdown_cleanup_timeout", proc.ErrCleanupTimeout, "shutdown", "cleanup_timeout"},
+		{"serve_error", web.ErrServe, "serve", "serve_failed"},
+		{"target_at_startup_deadline", proc.CheckStartup(expired, errors.Join(postgres.ErrTarget, errors.New("private"))), "startup", "postgres_target"},
+		{"connection_timeout", connTimeout, "startup", "postgres_timeout"},
+		{"connection_timeout_canceled", errors.Join(connTimeout, context.Canceled), "startup", "startup_canceled"},
+		{"config_error", configerr.New("api").Field("Role", configerr.Unsupported), "startup", "configuration_invalid component=api field=Role reason=unsupported"},
+		{"postgres_access_denied", &pgconn.PgError{Code: "42501"}, "startup", "postgres_access_denied"},
+		{"postgres_auth_failed", &pgconn.PgError{Code: "28P01"}, "startup", "postgres_authentication_failed"},
+		{"postgres_lock_unavailable", &pgconn.PgError{Code: "55P03"}, "startup", "postgres_lock_unavailable"},
+		{"postgres_trust_failed", &tls.CertificateVerificationError{Err: errors.New("untrusted")}, "startup", "postgres_trust_failed"},
+		{"postgres_unavailable", pgconn.ErrConnClosed, "startup", "postgres_unavailable"},
+		{"unknown", errors.New("private-secret"), "startup", "unexpected_error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			phase, cause := pgapi.Failure(tc.err)
+			if phase != tc.wantPhase || cause != tc.wantCause {
+				t.Fatalf("Failure(%v) = (%q, %q), want (%q, %q)", tc.err, phase, cause, tc.wantPhase, tc.wantCause)
+			}
+		})
+	}
+}

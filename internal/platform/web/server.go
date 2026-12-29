@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
-	"slices"
 	"sync/atomic"
 	"time"
 
@@ -199,22 +198,9 @@ func finishServer(cfg service.Server, handler http.Handler, o options) *Server {
 }
 
 func loadServerCert(files TLS) (*tls.Certificate, error) {
-	cert, err := tlskeypair.Load(files.CertFile, files.KeyFile, ErrConfig)
+	cert, err := tlskeypair.Load(files.CertFile, files.KeyFile, x509.ExtKeyUsageServerAuth, ErrConfig)
 	if err != nil {
 		return nil, err
 	}
-	if !validServerLeaf(cert.Leaf, time.Now()) {
-		return nil, ErrConfig.Field("CertFile", configerr.Invalid)
-	}
 	return &cert, nil
-}
-
-func validServerLeaf(leaf *x509.Certificate, now time.Time) bool {
-	if leaf == nil || now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
-		return false
-	}
-	if len(leaf.ExtKeyUsage) == 0 && len(leaf.UnknownExtKeyUsage) == 0 {
-		return true
-	}
-	return slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageServerAuth) || slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageAny)
 }

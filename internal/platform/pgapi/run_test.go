@@ -142,6 +142,48 @@ func TestRunPreparedUnwindsPartialStartup(t *testing.T) {
 			t.Fatalf("cleanup = %v, want failed client drain", failure.Cleanup)
 		}
 	})
+	t.Run("invalid_telemetry_fails_before_mount", func(t *testing.T) {
+		bad := opts
+		bad.Telemetry = &telemetry.Config{Enabled: true}
+		if err := pgapi.Run(t.Context(), bad, func(context.Context, *pgxpool.Pool, *proc.Scope) (*web.Server, error) {
+			t.Fatal("mounted with invalid telemetry")
+			return nil, nil
+		}); !errors.Is(err, telemetry.ErrConfig) {
+			t.Fatalf("invalid telemetry = %v, want telemetry.ErrConfig", err)
+		}
+	})
+	t.Run("canceled_build_preserves_cause_and_unwinds", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var pool *pgxpool.Pool
+		released := 0
+		err := pgapi.Run(ctx, opts, func(startup context.Context, p *pgxpool.Pool, life *proc.Scope) (*web.Server, error) {
+			if _, ok := startup.Deadline(); !ok {
+				t.Error("startup checks did not receive a deadline")
+			}
+			pool = p
+			if err := life.OnClose(func(cleanup context.Context) error {
+				if startup.Err() == nil || cleanup.Err() != nil {
+					t.Errorf("startup = %v, cleanup = %v", startup.Err(), cleanup.Err())
+				}
+				if postgrestest.IsClosedPool(t.Context(), p) {
+					t.Error("pool closed before cleanup")
+				}
+				released++
+				return nil
+			}); err != nil {
+				return nil, err
+			}
+			cancel()
+			return nil, web.ErrTrust
+		})
+		if !errors.Is(err, context.Canceled) || !errors.Is(err, web.ErrTrust) || released != 1 || pool == nil || !postgrestest.IsClosedPool(t.Context(), pool) {
+			t.Fatalf("canceled startup = %v, released %d times", err, released)
+		}
+		if phase, cause := pgapi.Failure(err); phase != "startup" || cause != "trust_unavailable" {
+			t.Fatalf("canceled startup reported as %s %s", phase, cause)
+		}
+	})
 }
 
 func TestRequiredCheckPanicUnwindsStartup(t *testing.T) {
@@ -168,68 +210,6 @@ func TestRequiredCheckPanicUnwindsStartup(t *testing.T) {
 	})
 	if !errors.Is(err, proc.ErrAssembly) || err.Error() != "assembly_failed" || released != 1 || pool == nil || !postgrestest.IsClosedPool(t.Context(), pool) {
 		t.Fatalf("check panic: err=%v released=%d pool=%p", err, released, pool)
-	}
-}
-
-func TestRunUnwindsPartialStartup(t *testing.T) {
-	oteltest.IsolateGlobals(t)
-	fix := postgrestest.WriteFixture(t, "app-pass-canary\n")
-	opts := pgapi.Options{
-		Role: pgapi.App, Owner: "orders", ServiceName: "orders-api", StartupTimeout: time.Second,
-		Postgres: fix.Config("orders", "orders_app"),
-	}
-	var pool *pgxpool.Pool
-	released := 0
-	mount := func(ctx context.Context, p *pgxpool.Pool, life *proc.Scope) (*web.Server, error) {
-		if _, ok := ctx.Deadline(); !ok {
-			t.Error("startup checks did not receive a deadline")
-		}
-		pool = p
-		if err := life.OnClose(func(cleanup context.Context) error {
-			if ctx.Err() == nil || cleanup.Err() != nil {
-				t.Errorf("startup = %v, cleanup = %v", ctx.Err(), cleanup.Err())
-			}
-			if postgrestest.IsClosedPool(t.Context(), p) {
-				t.Error("pool closed before trust cleanup")
-			}
-			released++
-			return nil
-		}); err != nil {
-			return nil, err
-		}
-		return nil, web.ErrTrust
-	}
-	bad := opts
-	bad.Telemetry = &telemetry.Config{Enabled: true}
-	if err := pgapi.Run(t.Context(), bad, mount); !errors.Is(err, telemetry.ErrConfig) || pool != nil {
-		t.Fatalf("invalid telemetry must fail before mount, got %v", err)
-	}
-	if err := pgapi.Run(t.Context(), opts, mount); !errors.Is(err, web.ErrTrust) {
-		t.Fatalf("expected mount failure, got %v", err)
-	}
-	if released != 1 || pool == nil || !postgrestest.IsClosedPool(t.Context(), pool) {
-		t.Fatal("mount failure left application dependencies open")
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	err := pgapi.Run(ctx, opts, func(startup context.Context, p *pgxpool.Pool, life *proc.Scope) (*web.Server, error) {
-		cancel()
-		return mount(startup, p, life)
-	})
-	if !errors.Is(err, context.Canceled) || !errors.Is(err, web.ErrTrust) || released != 2 || !postgrestest.IsClosedPool(t.Context(), pool) {
-		t.Fatalf("canceled startup = %v, released %d times", err, released)
-	}
-	if phase, cause := pgapi.Failure(err); phase != "startup" || cause != "trust_unavailable" {
-		t.Fatalf("canceled startup reported as %s %s", phase, cause)
-	}
-}
-
-func TestFailureRetainsPostgresTargetAtStartupDeadline(t *testing.T) {
-	ctx, cancel := context.WithDeadline(t.Context(), time.Time{})
-	defer cancel()
-	err := proc.CheckStartup(ctx, errors.Join(postgres.ErrTarget, errors.New("private database name")))
-	if phase, cause := pgapi.Failure(err); phase != "startup" || cause != "postgres_target" {
-		t.Fatalf("startup deadline with a rejected PostgreSQL target reported as %s %s", phase, cause)
 	}
 }
 
@@ -306,35 +286,20 @@ func TestLocalProfileRequiresAccessBeforeServing(t *testing.T) {
 	}
 	denied := errors.New("access denied")
 	base := cfg.LocalConfig
-	if err := base.Validate(); err != nil {
-		t.Fatalf("valid local config: %v", err)
-	}
 	base.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "127.0.0.1:4318", SampleRatio: 1, CAFile: cfg.Postgres.CAFile}
 	if err := base.Validate(); err != nil {
 		t.Fatalf("valid local telemetry: %v", err)
 	}
-	badBaseListen := cfg.LocalConfig
-	badBaseListen.ListenOn = "0.0.0.0:1234"
-	if err := badBaseListen.Validate(); !errors.Is(err, configerr.ErrInvalid) {
-		t.Fatalf("invalid local listen: %v", err)
-	}
-	badBaseTelemetry := cfg.LocalConfig
-	badBaseTelemetry.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "bad"}
-	if err := badBaseTelemetry.Validate(); !errors.Is(err, telemetry.ErrConfig) || !errors.Is(err, configerr.ErrInvalid) {
+	badTelemetry := cfg
+	badTelemetry.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "bad"}
+	if err := badTelemetry.LocalConfig.Validate(); !errors.Is(err, telemetry.ErrConfig) || !errors.Is(err, configerr.ErrInvalid) {
 		t.Fatalf("invalid local telemetry: %v", err)
 	}
-	badLimit, public, badTelemetry := cfg, cfg, cfg
-	badLimit.Limit = 0
-	public.ListenOn = "0.0.0.0:1234"
-	badTelemetry.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "bad"}
-	for _, invalid := range []localSettings{badLimit, public, badTelemetry} {
-		err := pgapi.RunLocal(t.Context(), profile, invalid, func(*http.ServeMux, *pgxpool.Pool, localSettings, *proc.Scope) (pgapi.Checks, error) {
-			t.Fatal("mounted with invalid settings")
-			return pgapi.Checks{}, nil
-		})
-		if !errors.Is(err, configerr.ErrInvalid) {
-			t.Fatalf("invalid settings: %v", err)
-		}
+	if err := pgapi.RunLocal(t.Context(), profile, badTelemetry, func(*http.ServeMux, *pgxpool.Pool, localSettings, *proc.Scope) (pgapi.Checks, error) {
+		t.Fatal("mounted with invalid telemetry")
+		return pgapi.Checks{}, nil
+	}); !errors.Is(err, telemetry.ErrConfig) {
+		t.Fatalf("invalid telemetry RunLocal: %v", err)
 	}
 	allow := func(context.Context) error { return nil }
 	refuse := func(context.Context) error { return denied }

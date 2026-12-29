@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
@@ -122,7 +121,7 @@ func readCredentialToken(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !strict.CleanText(token) || strings.ContainsFunc(token, unicode.IsSpace) {
+	if !strict.CleanToken(token) {
 		return "", secretfile.ErrInvalid
 	}
 	return token, nil

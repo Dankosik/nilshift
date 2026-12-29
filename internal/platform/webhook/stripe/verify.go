@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	sdk "github.com/stripe/stripe-go/v87"
 
@@ -46,10 +45,6 @@ func (s Source) ID() string {
 	return "stripe:" + mode + ":" + s.AccountID + ":" + s.Scope
 }
 
-func token(s string) bool {
-	return s != "" && strict.CleanText(s) && !strings.ContainsFunc(s, unicode.IsSpace)
-}
-
 var (
 	accountID       = regexp.MustCompile(`^acct_[a-zA-Z0-9_]+$`)
 	paymentIntentID = regexp.MustCompile(`^pi_[a-zA-Z0-9_]+$`)
@@ -73,7 +68,7 @@ func (Verifier) GoString() string      { return "stripe.Verifier{[redacted]}" }
 func (*Verifier) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 func New(cfg Config) (*Verifier, error) {
-	if !ValidAccountID(cfg.Source.AccountID) || !token(cfg.Source.Scope) {
+	if !ValidAccountID(cfg.Source.AccountID) || !strict.CleanToken(cfg.Source.Scope) {
 		return nil, ErrConfig.Field("Source", configerr.Invalid)
 	}
 	if len(cfg.SecretFiles) == 0 {
@@ -86,7 +81,7 @@ func New(cfg Config) (*Verifier, error) {
 			return nil, ErrConfig.File("SecretFiles", err, secretfile.ErrInvalid)
 		}
 		key, ok := strings.CutPrefix(secret, "whsec_")
-		if !ok || !token(key) {
+		if !ok || !strict.CleanToken(key) {
 			return nil, ErrConfig.Field("SecretFiles", configerr.Invalid)
 		}
 		v.secrets = append(v.secrets, secret)
@@ -161,7 +156,7 @@ func (s Source) decode(body []byte) (Notice, error) {
 		Related  jsontext.Value `json:"related_object"`
 	}
 	if json.Unmarshal(body, &envelope) != nil || envelope.Object != "v2.core.event" ||
-		!token(envelope.ID) || !token(envelope.Type) || envelope.Created.IsZero() || envelope.LiveMode == nil {
+		!strict.CleanToken(envelope.ID) || !strict.CleanToken(envelope.Type) || envelope.Created.IsZero() || envelope.LiveMode == nil {
 		return Notice{}, ErrEnvelope
 	}
 	if *envelope.LiveMode != s.LiveMode || envelope.Context != nil || envelope.Account != nil {

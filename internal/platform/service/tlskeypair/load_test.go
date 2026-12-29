@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"example.com/backend/internal/platform/regfile"
 	"example.com/backend/internal/platform/service/configerr"
@@ -24,7 +25,7 @@ func TestLoadReportsFirstFailureAndReadsReplacedFiles(t *testing.T) {
 	component := configerr.New("transport")
 	checkFailure := func(want string) {
 		t.Helper()
-		pair, err := tlskeypair.Load(certFile, keyFile, component)
+		pair, err := tlskeypair.Load(certFile, keyFile, x509.ExtKeyUsageServerAuth, component)
 		if pair.PrivateKey != nil || len(pair.Certificate) != 0 || !errors.Is(err, component) || !errors.Is(err, configerr.ErrInvalid) || err.Error() != want {
 			t.Fatalf("Load returned a partial pair or unexpected error %v, want %q", err, want)
 		}
@@ -48,7 +49,7 @@ func TestLoadReportsFirstFailureAndReadsReplacedFiles(t *testing.T) {
 	}
 	checkFailure("configuration_invalid component=transport field=CertFile/KeyFile reason=invalid")
 
-	template := &x509.Certificate{SerialNumber: big.NewInt(1)}
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, pub, priv)
 	if err != nil {
 		t.Fatal(err)
@@ -56,7 +57,7 @@ func TestLoadReportsFirstFailureAndReadsReplacedFiles(t *testing.T) {
 	if err := os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	pair, err := tlskeypair.Load(certFile, keyFile, component)
+	pair, err := tlskeypair.Load(certFile, keyFile, x509.ExtKeyUsageServerAuth, component)
 	if err != nil || pair.PrivateKey == nil || len(pair.Certificate) != 1 || !bytes.Equal(pair.Certificate[0], der) {
 		t.Fatalf("Load did not return the replacement pair: %v", err)
 	}
@@ -65,7 +66,7 @@ func TestLoadReportsFirstFailureAndReadsReplacedFiles(t *testing.T) {
 	if err := os.WriteFile(certFile, bundle, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if pair, err := tlskeypair.Load(certFile, keyFile, component); err != nil || len(pair.Certificate) != 2 {
+	if pair, err := tlskeypair.Load(certFile, keyFile, x509.ExtKeyUsageServerAuth, component); err != nil || len(pair.Certificate) != 2 {
 		t.Fatalf("valid bundle: %v", err)
 	}
 	damaged := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der[:3]})
@@ -81,10 +82,10 @@ func TestLoadReportsFirstFailureAndReadsReplacedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkFailure("configuration_invalid component=transport field=KeyFile reason=too_large")
-	if _, err := tlskeypair.Load(certFile, keyFile, component); !errors.Is(err, regfile.ErrTooLarge) {
+	if _, err := tlskeypair.Load(certFile, keyFile, x509.ExtKeyUsageServerAuth, component); !errors.Is(err, regfile.ErrTooLarge) {
 		t.Errorf("missing key size cause: %v", err)
 	}
-	if _, err := tlskeypair.Load(dir, keyFile, component); !errors.Is(err, regfile.ErrNotRegular) {
+	if _, err := tlskeypair.Load(dir, keyFile, x509.ExtKeyUsageServerAuth, component); !errors.Is(err, regfile.ErrNotRegular) {
 		t.Errorf("missing certificate type cause: %v", err)
 	}
 }

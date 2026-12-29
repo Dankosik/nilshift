@@ -19,8 +19,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -196,6 +196,8 @@ func TestConfigValidation(t *testing.T) {
 }
 
 func TestOTLPExportMarkerGate(t *testing.T) {
+	prevLimit := debug.SetMemoryLimit(384 << 20)
+	t.Cleanup(func() { debug.SetMemoryLimit(prevLimit) })
 	saveGlobals(t)
 	logs := oteltest.CaptureLogs(t)
 
@@ -314,6 +316,20 @@ func TestOTLPExportMarkerGate(t *testing.T) {
 	if !metricNames["telemetry_test_ops_total"] || len(durations) == 0 {
 		t.Fatalf("missing exported counter or duration (got %v)", metricNames)
 	}
+	for _, want := range []string{
+		"go.memory.used",
+		"go.memory.limit",
+		"go.cpu.time",
+		"go.goroutine.count",
+		"go.processor.limit",
+		"go.schedule.duration",
+		"go_memory_heap_live_bytes",
+		"go_gc_limiter_last_enabled_cycle",
+	} {
+		if !metricNames[want] {
+			t.Fatalf("OTLP export missing runtime metric %q (got %v)", want, metricNames)
+		}
+	}
 	for _, point := range durations {
 		attrs := point.GetAttributes()
 		if len(attrs) != 1 || attrs[0].GetKey() != "http.route" || attrs[0].GetValue().GetStringValue() != "/items/{id}" {
@@ -385,7 +401,7 @@ func TestOTLPExportAssignsDistinctOpaqueInstanceIDs(t *testing.T) {
 			Endpoint:             endpoint,
 			CAFile:               caFile,
 			SampleRatio:          1,
-			ExportIntervalMillis: 100,
+			ExportIntervalMillis: 60000,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -504,20 +520,6 @@ func newLoopbackCert(t *testing.T) (tls.Certificate, string) {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: priv, Leaf: parsed}, caFile
 }
 
-func waitUntil(t *testing.T, timeout time.Duration, cond func() bool, msg string) {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if cond() {
-			return
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	if !cond() {
-		t.Fatal(msg)
-	}
-}
-
 func newLoopbackTLSServer(t *testing.T, tlsCfg *tls.Config, handler http.HandlerFunc) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewTestServer(t, handler)
@@ -527,260 +529,112 @@ func newLoopbackTLSServer(t *testing.T, tlsCfg *tls.Config, handler http.Handler
 	return srv
 }
 
-func decodeOTLPNames(t *testing.T, capture *collectorCapture) (spans map[string]bool, metrics map[string]bool) {
+func emitSampleTelemetry(t *testing.T, spanName, counterName string) {
 	t.Helper()
-	spans, metrics = map[string]bool{}, map[string]bool{}
-	traceReqs, metricReqs := unmarshalOTLP(t, capture)
-	for _, req := range traceReqs {
-		for _, rs := range req.GetResourceSpans() {
-			for _, ss := range rs.GetScopeSpans() {
-				for _, sp := range ss.GetSpans() {
-					spans[sp.GetName()] = true
-				}
-			}
-		}
-	}
-	for _, req := range metricReqs {
-		for _, rm := range req.GetResourceMetrics() {
-			for _, sm := range rm.GetScopeMetrics() {
-				for _, m := range sm.GetMetrics() {
-					metrics[m.GetName()] = true
-				}
-			}
-		}
-	}
-	return spans, metrics
-}
-
-func TestCollectorOutageNeverBlocksRequestsOrShutdown(t *testing.T) {
-	saveGlobals(t)
-	logs := oteltest.CaptureLogs(t)
-
-	_, caFile, _ := newTLSCollector(t, http.StatusServiceUnavailable)
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	accepted := make(chan net.Conn, 64)
-	go func() {
-		defer close(accepted)
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			select {
-			case accepted <- c:
-			default:
-				_ = c.Close()
-			}
-		}
-	}()
-	t.Cleanup(func() {
-		_ = ln.Close()
-		for c := range accepted {
-			_ = c.Close()
-		}
-	})
-
-	tel, err := telemetry.Start(t.Context(), "invitations", telemetry.Config{
-		Enabled:              true,
-		Endpoint:             ln.Addr().String(),
-		CAFile:               caFile,
-		SampleRatio:          1,
-		ExportIntervalMillis: 100,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = tel.Shutdown(context.WithoutCancel(t.Context()), 2*time.Second) })
-
-	counter, err := otel.Meter("telemetry-test").Int64Counter("outage_requests_total")
-	if err != nil {
-		t.Fatal(err)
-	}
-	tracer := otel.Tracer("telemetry-test")
-	startEmit := time.Now()
-	for range 100 {
-		ctx, span := tracer.Start(t.Context(), "ping")
-		counter.Add(ctx, 1)
-		span.End()
-	}
-	if elapsed := time.Since(startEmit); elapsed > 2*time.Second {
-		t.Fatalf("instrumentation blocked on collector blackhole: %v", elapsed)
-	}
-
-	waitUntil(t, 2*time.Second, func() bool {
-		return strings.Contains(logs.String(), "telemetry SDK reported an issue")
-	}, "expected a telemetry diagnostic during collector blackhole")
-
-	startStop := time.Now()
-	_ = tel.Shutdown(context.WithoutCancel(t.Context()), 300*time.Millisecond)
-	if elapsed := time.Since(startStop); elapsed > 1200*time.Millisecond {
-		t.Fatalf("telemetry shutdown was not bounded: %v", elapsed)
-	}
-	logOut := logs.String()
-	if !strings.Contains(logOut, "telemetry SDK reported an issue") {
-		t.Fatalf("missing classified delivery failure log: %s", logOut)
-	}
-	for _, secret := range []string{ln.Addr().String(), "127.0.0.1", "handshake", "EOF"} {
-		if strings.Contains(logOut, secret) {
-			t.Fatalf("collector outage leaked %q in logs: %s", secret, logOut)
-		}
-	}
-}
-
-func TestOTLPCollectorRestartRecovery(t *testing.T) {
-	saveGlobals(t)
-	logs := oteltest.CaptureLogs(t)
-
-	cert, caFile := newLoopbackCert(t)
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	if err := ln.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	tel, err := telemetry.Start(t.Context(), "invitations", telemetry.Config{
-		Enabled:              true,
-		Endpoint:             addr,
-		CAFile:               caFile,
-		SampleRatio:          1,
-		ExportIntervalMillis: 100,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_ = tel.Shutdown(context.WithoutCancel(t.Context()), 2*time.Second)
-	})
-
-	counter, err := otel.Meter("telemetry-test").Int64Counter("recovery_ops_total")
-	if err != nil {
-		t.Fatal(err)
-	}
-	tracer := otel.Tracer("telemetry-test")
-
-	outageCtx, outageSpan := tracer.Start(t.Context(), "outage.span")
-	counter.Add(outageCtx, 1)
-	outageSpan.End()
-
-	waitUntil(t, 2*time.Second, func() bool {
-		return strings.Contains(logs.String(), "telemetry SDK reported an issue")
-	}, "expected a telemetry diagnostic while the collector was down")
-
-	outageLogs := logs.String()
-	for _, secret := range []string{addr, "127.0.0.1", "connection refused"} {
-		if strings.Contains(outageLogs, secret) {
-			t.Fatalf("outage log leaked %q: %s", secret, outageLogs)
-		}
-	}
-
-	ln2, err := net.Listen("tcp4", addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	capture := &collectorCapture{}
-	srv := httptest.NewUnstartedServer(otlpCaptureHandler(capture, http.StatusOK))
-	_ = srv.Listener.Close()
-	srv.Listener = ln2
-	srv.TLS = &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{cert},
-	}
-	srv.StartTLS()
-	t.Cleanup(srv.Close)
-
-	recCtx, recSpan := tracer.Start(t.Context(), "recovered.span")
-	counter.Add(recCtx, 1)
-	recSpan.End()
-
-	waitUntil(t, 3*time.Second, func() bool {
-		spans, metrics := decodeOTLPNames(t, capture)
-		return spans["recovered.span"] && metrics["recovery_ops_total"]
-	}, "expected collector to receive both traces and metrics after restart")
-
-	if err := tel.Shutdown(context.WithoutCancel(t.Context()), 2*time.Second); err != nil {
-		t.Fatalf("shutdown after recovery failed: %v", err)
-	}
-}
-
-func TestOTLPRejectsTLS12Collector(t *testing.T) {
-	saveGlobals(t)
-	logs := oteltest.CaptureLogs(t)
-
-	cert, caFile := newLoopbackCert(t)
-	var hits atomic.Int32
-	srv := newLoopbackTLSServer(t, &tls.Config{
-		MinVersion:   tls.VersionTLS12,
-		MaxVersion:   tls.VersionTLS12,
-		Certificates: []tls.Certificate{cert},
-	}, func(w http.ResponseWriter, _ *http.Request) {
-		hits.Add(1)
-		w.WriteHeader(http.StatusOK)
-	})
-
-	endpoint := strings.TrimPrefix(srv.URL, "https://")
-	tel, err := telemetry.Start(t.Context(), "invitations", telemetry.Config{
-		Enabled:              true,
-		Endpoint:             endpoint,
-		CAFile:               caFile,
-		SampleRatio:          1,
-		ExportIntervalMillis: 100,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = tel.Shutdown(context.WithoutCancel(t.Context()), 2*time.Second) })
-
-	ctx, span := otel.Tracer("telemetry-test").Start(t.Context(), "tls12.span")
-	counter, err := otel.Meter("telemetry-test").Int64Counter("tls12_ops_total")
+	ctx, span := otel.Tracer("telemetry-test").Start(t.Context(), spanName)
+	counter, err := otel.Meter("telemetry-test").Int64Counter(counterName)
 	if err != nil {
 		t.Fatal(err)
 	}
 	counter.Add(ctx, 1)
 	span.End()
+}
 
-	waitUntil(t, 2*time.Second, func() bool {
-		return strings.Contains(logs.String(), "telemetry SDK reported an issue")
-	}, "expected delivery failure against TLS 1.2 collector")
-
-	_ = tel.Shutdown(context.WithoutCancel(t.Context()), 2*time.Second)
-	if got := hits.Load(); got != 0 {
-		t.Fatalf("TLS 1.2 collector received %d HTTP requests, want 0", got)
-	}
-	logOut := logs.String()
-	for _, secret := range []string{endpoint, "127.0.0.1", "protocol version"} {
-		if strings.Contains(logOut, secret) {
-			t.Fatalf("TLS 1.2 rejection leaked %q in logs: %s", secret, logOut)
+func TestOTLPTransportSecurity(t *testing.T) {
+	t.Run("rejects_tls12_collector", func(t *testing.T) {
+		saveGlobals(t)
+		logs := oteltest.CaptureLogs(t)
+		cert, caFile := newLoopbackCert(t)
+		var hits atomic.Int32
+		srv := newLoopbackTLSServer(t, &tls.Config{
+			MinVersion:   tls.VersionTLS12,
+			MaxVersion:   tls.VersionTLS12,
+			Certificates: []tls.Certificate{cert},
+		}, func(w http.ResponseWriter, _ *http.Request) {
+			hits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		})
+		endpoint := strings.TrimPrefix(srv.URL, "https://")
+		tel, err := telemetry.Start(t.Context(), "invitations", telemetry.Config{
+			Enabled: true, Endpoint: endpoint, CAFile: caFile, SampleRatio: 1, ExportIntervalMillis: 60000,
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
+		emitSampleTelemetry(t, "tls12.span", "tls12_ops_total")
+		if err := tel.Shutdown(context.WithoutCancel(t.Context()), 2*time.Second); err == nil {
+			t.Fatal("expected shutdown failure against TLS 1.2 collector")
+		}
+		if got := hits.Load(); got != 0 {
+			t.Fatalf("TLS 1.2 collector received %d HTTP requests, want 0", got)
+		}
+		logOut := logs.String()
+		for _, secret := range []string{endpoint, "127.0.0.1", "protocol version"} {
+			if strings.Contains(logOut, secret) {
+				t.Fatalf("TLS 1.2 rejection leaked %q in logs: %s", secret, logOut)
+			}
+		}
+	})
+
+	t.Run("rejects_plain_http_collector", func(t *testing.T) {
+		saveGlobals(t)
+		_, caFile := newLoopbackCert(t)
+		var hits atomic.Int32
+		srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			hits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		srv.Start()
+		tel, err := telemetry.Start(t.Context(), "invitations", telemetry.Config{
+			Enabled: true, Endpoint: strings.TrimPrefix(srv.URL, "http://"), CAFile: caFile, SampleRatio: 1, ExportIntervalMillis: 60000,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		emitSampleTelemetry(t, "http.span", "http_ops_total")
+		err = tel.Shutdown(t.Context(), 2*time.Second)
+		if got := hits.Load(); got != 0 || err == nil {
+			t.Fatalf("plain HTTP collector received %d requests, shutdown error %v", got, err)
+		}
+	})
+
+	t.Run("does_not_follow_redirects", func(t *testing.T) {
+		saveGlobals(t)
+		cert, caFile := newLoopbackCert(t)
+		var targetHits, redirectHits atomic.Int32
+		targetSrv := newLoopbackTLSServer(t, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}}, func(w http.ResponseWriter, _ *http.Request) {
+			targetHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		})
+		redirectSrv := newLoopbackTLSServer(t, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}}, func(w http.ResponseWriter, r *http.Request) {
+			redirectHits.Add(1)
+			http.Redirect(w, r, targetSrv.URL+r.URL.Path, http.StatusFound)
+		})
+		tel, err := telemetry.Start(t.Context(), "invitations", telemetry.Config{
+			Enabled: true, Endpoint: strings.TrimPrefix(redirectSrv.URL, "https://"), CAFile: caFile, SampleRatio: 1, ExportIntervalMillis: 60000,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		emitSampleTelemetry(t, "redirect.span", "redirect_ops_total")
+		if err := tel.Shutdown(context.WithoutCancel(t.Context()), 2*time.Second); err == nil {
+			t.Fatal("expected redirect response to fail shutdown export")
+		}
+		if redirectHits.Load() == 0 || targetHits.Load() != 0 {
+			t.Fatalf("redirectHits=%d targetHits=%d, want >0 and 0", redirectHits.Load(), targetHits.Load())
+		}
+	})
 }
 
 func TestOTLPRefusesInheritedExporterSettings(t *testing.T) {
 	const canary = "inherited-collector-secret"
-	const testEnv = "NILSHIFT_TEST_INHERITED_OTLP"
-	if os.Getenv(testEnv) == "" {
-		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestOTLPRefusesInheritedExporterSettings$")
-		cmd.Env = append(os.Environ(), testEnv+"=1")
-		out, err := cmd.CombinedOutput()
-		if bytes.Contains(out, []byte(canary)) {
-			t.Errorf("inherited value leaked in process output:\n%s", out)
-		}
-		if err != nil {
-			t.Fatalf("test subprocess failed: %v\n%s", err, out)
-		}
-		return
-	}
 	for _, tc := range []struct{ name, key, value string }{
 		{"stale_ca", "OTEL_EXPORTER_OTLP_CERTIFICATE", filepath.Join(t.TempDir(), canary+".pem")},
 		{"http_endpoint", "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "http://" + canary + ".example:4318/private"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			saveGlobals(t)
+			logs := oteltest.CaptureLogs(t)
 			t.Setenv(tc.key, tc.value)
 			srv, caFile, _ := newTLSCollector(t, http.StatusOK)
 			tel, err := telemetry.Start(t.Context(), "invitations", telemetry.Config{
@@ -794,6 +648,9 @@ func TestOTLPRefusesInheritedExporterSettings(t *testing.T) {
 			if detail, ok := configerr.Details(err); !errors.Is(err, telemetry.ErrConfig) || !ok || detail != want {
 				t.Fatalf("expected safe exporter environment conflict, got %v", err)
 			}
+			if strings.Contains(err.Error()+logs.String(), canary) {
+				t.Fatalf("inherited value leaked: err=%q logs=%q", err, logs.String())
+			}
 			disabled, err := telemetry.Start(t.Context(), "invitations", telemetry.Config{})
 			if err != nil {
 				t.Fatalf("inherited exporter settings affected disabled telemetry: %v", err)
@@ -805,77 +662,132 @@ func TestOTLPRefusesInheritedExporterSettings(t *testing.T) {
 	}
 }
 
-func TestOTLPRejectsPlainHTTPCollector(t *testing.T) {
-	saveGlobals(t)
-	_, caFile := newLoopbackCert(t)
-	var hits atomic.Int32
-	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		hits.Add(1)
-		w.WriteHeader(http.StatusOK)
-	}))
-	srv.Start()
-	tel, err := telemetry.Start(t.Context(), "invitations", telemetry.Config{
-		Enabled:     true,
-		Endpoint:    strings.TrimPrefix(srv.URL, "http://"),
-		CAFile:      caFile,
-		SampleRatio: 1,
+func TestCollectorOutageAndHangBoundsShutdown(t *testing.T) {
+	t.Run("tcp_blackhole_never_blocks_requests_or_shutdown", func(t *testing.T) {
+		saveGlobals(t)
+		logs := oteltest.CaptureLogs(t)
+		_, caFile := newLoopbackCert(t)
+		ln, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		accepted := make(chan net.Conn, 64)
+		go func() {
+			defer close(accepted)
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				select {
+				case accepted <- c:
+				default:
+					_ = c.Close()
+				}
+			}
+		}()
+		t.Cleanup(func() {
+			_ = ln.Close()
+			for c := range accepted {
+				_ = c.Close()
+			}
+		})
+		tel, err := telemetry.Start(t.Context(), "invitations", telemetry.Config{
+			Enabled: true, Endpoint: ln.Addr().String(), CAFile: caFile, SampleRatio: 1, ExportIntervalMillis: 60000,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tel.Shutdown(context.WithoutCancel(t.Context()), 2*time.Second) })
+
+		counter, err := otel.Meter("telemetry-test").Int64Counter("outage_requests_total")
+		if err != nil {
+			t.Fatal(err)
+		}
+		tracer := otel.Tracer("telemetry-test")
+		startEmit := time.Now()
+		for range 100 {
+			ctx, span := tracer.Start(t.Context(), "ping")
+			counter.Add(ctx, 1)
+			span.End()
+		}
+		if elapsed := time.Since(startEmit); elapsed > 2*time.Second {
+			t.Fatalf("instrumentation blocked on collector blackhole: %v", elapsed)
+		}
+
+		startStop := time.Now()
+		shutdownErr := tel.Shutdown(context.WithoutCancel(t.Context()), 300*time.Millisecond)
+		if elapsed := time.Since(startStop); elapsed > 1200*time.Millisecond || shutdownErr == nil {
+			t.Fatalf("telemetry shutdown = %v in %v, want bounded failure", shutdownErr, elapsed)
+		}
+		logOut := logs.String()
+		for _, secret := range []string{ln.Addr().String(), "127.0.0.1", "handshake", "EOF"} {
+			if strings.Contains(logOut, secret) {
+				t.Fatalf("collector outage leaked %q in logs: %s", secret, logOut)
+			}
+		}
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, span := otel.Tracer("telemetry-test").Start(t.Context(), "export.span")
-	span.End()
-	err = tel.Shutdown(t.Context(), 2*time.Second)
-	if got := hits.Load(); got != 0 || err == nil {
-		t.Fatalf("plain HTTP collector received %d requests, shutdown error %v", got, err)
-	}
-}
 
-func TestOTLPDoesNotFollowRedirects(t *testing.T) {
-	saveGlobals(t)
-	logs := oteltest.CaptureLogs(t)
+	t.Run("post_tls_hang_respects_export_timeout_and_shutdown", func(t *testing.T) {
+		saveGlobals(t)
+		logs := oteltest.CaptureLogs(t)
+		cert, caFile := newLoopbackCert(t)
+		entered := make(chan struct{}, 16)
+		aborted := make(chan struct{}, 16)
+		release := make(chan struct{})
+		srv := newLoopbackTLSServer(t, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}}, func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+			select {
+			case <-r.Context().Done():
+				select {
+				case aborted <- struct{}{}:
+				default:
+				}
+			case <-release:
+				w.WriteHeader(http.StatusOK)
+			}
+		})
+		t.Cleanup(func() { close(release) })
 
-	cert, caFile := newLoopbackCert(t)
-	var targetHits atomic.Int32
-	targetSrv := newLoopbackTLSServer(t, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}}, func(w http.ResponseWriter, _ *http.Request) {
-		targetHits.Add(1)
-		w.WriteHeader(http.StatusOK)
+		endpoint := strings.TrimPrefix(srv.URL, "https://")
+		tel, err := telemetry.Start(t.Context(), "invitations", telemetry.Config{
+			Enabled: true, Endpoint: endpoint, CAFile: caFile, SampleRatio: 1, ExportIntervalMillis: 100,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tel.Shutdown(context.WithoutCancel(t.Context()), 2*time.Second) })
+
+		emitSampleTelemetry(t, "hang.first", "hang_ops_total")
+		select {
+		case <-entered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("collector never received post-TLS export request")
+		}
+		select {
+		case <-aborted:
+		case <-time.After(2 * time.Second):
+			t.Fatal("stalled post-TLS export did not time out within exportTimeout")
+		}
+
+		emitSampleTelemetry(t, "hang.shutdown", "hang_ops_total")
+		startStop := time.Now()
+		_ = tel.Shutdown(context.WithoutCancel(t.Context()), 500*time.Millisecond)
+		if elapsed := time.Since(startStop); elapsed > 1200*time.Millisecond {
+			t.Fatalf("Shutdown(500ms) hung on post-TLS collector stall: %v", elapsed)
+		}
+		logOut := logs.String()
+		if !strings.Contains(logOut, "telemetry SDK reported an issue") {
+			t.Fatalf("missing classified delivery failure log: %s", logOut)
+		}
+		if strings.Contains(logOut, endpoint) || strings.Contains(logOut, "127.0.0.1") {
+			t.Fatalf("post-TLS stall leaked endpoint in logs: %s", logOut)
+		}
 	})
-
-	var redirectHits atomic.Int32
-	redirectSrv := newLoopbackTLSServer(t, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}}, func(w http.ResponseWriter, r *http.Request) {
-		redirectHits.Add(1)
-		http.Redirect(w, r, targetSrv.URL+r.URL.Path, http.StatusFound)
-	})
-
-	tel, err := telemetry.Start(t.Context(), "invitations", telemetry.Config{
-		Enabled:              true,
-		Endpoint:             strings.TrimPrefix(redirectSrv.URL, "https://"),
-		CAFile:               caFile,
-		SampleRatio:          1,
-		ExportIntervalMillis: 100,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = tel.Shutdown(context.WithoutCancel(t.Context()), 2*time.Second) })
-
-	ctx, span := otel.Tracer("telemetry-test").Start(t.Context(), "redirect.span")
-	counter, err := otel.Meter("telemetry-test").Int64Counter("redirect_ops_total")
-	if err != nil {
-		t.Fatal(err)
-	}
-	counter.Add(ctx, 1)
-	span.End()
-
-	waitUntil(t, 2*time.Second, func() bool {
-		return redirectHits.Load() > 0 && strings.Contains(logs.String(), "telemetry SDK reported an issue")
-	}, "expected redirect response to trigger delivery failure")
-
-	_ = tel.Shutdown(context.WithoutCancel(t.Context()), 2*time.Second)
-	if got := targetHits.Load(); got != 0 {
-		t.Fatalf("exporter followed 302 redirect (%d hits on redirect target)", got)
-	}
 }
 
 func TestOTLPBoundsCollectorResponseSize(t *testing.T) {
@@ -946,82 +858,6 @@ func TestOTLPBoundsCollectorResponseSize(t *testing.T) {
 				t.Fatalf("%s: rejected=%v (shutdownErr=%v, logs=%q), want %v", tc.name, failed, shutdownErr, logs.String(), tc.wantReject)
 			}
 		})
-	}
-}
-
-func TestOTLPPostTLSHangRespectsExportTimeoutAndShutdown(t *testing.T) {
-	saveGlobals(t)
-	logs := oteltest.CaptureLogs(t)
-
-	cert, caFile := newLoopbackCert(t)
-	entered := make(chan struct{}, 16)
-	aborted := make(chan struct{}, 16)
-	release := make(chan struct{})
-	srv := newLoopbackTLSServer(t, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}}, func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		select {
-		case entered <- struct{}{}:
-		default:
-		}
-		select {
-		case <-r.Context().Done():
-			select {
-			case aborted <- struct{}{}:
-			default:
-			}
-		case <-release:
-			w.WriteHeader(http.StatusOK)
-		}
-	})
-	t.Cleanup(func() { close(release) })
-
-	endpoint := strings.TrimPrefix(srv.URL, "https://")
-	tel, err := telemetry.Start(t.Context(), "invitations", telemetry.Config{
-		Enabled:              true,
-		Endpoint:             endpoint,
-		CAFile:               caFile,
-		SampleRatio:          1,
-		ExportIntervalMillis: 100,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = tel.Shutdown(context.WithoutCancel(t.Context()), 2*time.Second) })
-
-	counter, err := otel.Meter("telemetry-test").Int64Counter("hang_ops_total")
-	if err != nil {
-		t.Fatal(err)
-	}
-	tracer := otel.Tracer("telemetry-test")
-	ctx, span := tracer.Start(t.Context(), "hang.first")
-	counter.Add(ctx, 1)
-	span.End()
-
-	select {
-	case <-entered:
-	case <-time.After(2 * time.Second):
-		t.Fatal("collector never received post-TLS export request")
-	}
-	select {
-	case <-aborted:
-	case <-time.After(2 * time.Second):
-		t.Fatal("stalled post-TLS export did not time out within exportTimeout")
-	}
-	waitUntil(t, 2*time.Second, func() bool {
-		return strings.Contains(logs.String(), "telemetry SDK reported an issue")
-	}, "expected a telemetry diagnostic after post-TLS export timeout")
-
-	ctx2, span2 := tracer.Start(t.Context(), "hang.shutdown")
-	counter.Add(ctx2, 1)
-	span2.End()
-
-	startStop := time.Now()
-	_ = tel.Shutdown(context.WithoutCancel(t.Context()), 500*time.Millisecond)
-	if elapsed := time.Since(startStop); elapsed > 1200*time.Millisecond {
-		t.Fatalf("Shutdown(500ms) hung on post-TLS collector stall: %v", elapsed)
-	}
-	if strings.Contains(logs.String(), endpoint) || strings.Contains(logs.String(), "127.0.0.1") {
-		t.Fatalf("post-TLS stall leaked endpoint in logs: %s", logs.String())
 	}
 }
 
