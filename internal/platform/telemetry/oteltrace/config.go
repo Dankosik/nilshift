@@ -18,6 +18,6 @@ func Configure() {
 
 func redactTraceErrors() {
 	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(error) {
-		slog.Error("telemetry delivery failed")
+		slog.Warn("telemetry SDK reported an issue")
 	}))
 }

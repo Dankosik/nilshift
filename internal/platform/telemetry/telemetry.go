@@ -10,6 +10,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"strings"
 	"sync"
 	"time"
 	"uuid"
@@ -131,16 +133,24 @@ func startPrepared(ctx context.Context, serviceName string, cfg Config, roots *x
 		oteltrace.Configure()
 		return &Handle{tracerProvider: tp}, nil
 	}
+	for _, entry := range os.Environ() {
+		key, value, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(key, "OTEL_EXPORTER_OTLP_") && strings.TrimSpace(value) != "" {
+			return nil, ErrConfig.Field("ExporterEnvironment", configerr.Conflict)
+		}
+	}
 	client, err := newCollectorClient(cfg.Endpoint, roots)
 	if err != nil {
 		return nil, fmt.Errorf("collector HTTP client initialization failed: %w", configerr.ErrAssembly)
 	}
 	tel := &Handle{client: client}
-	if err := tel.startExport(ctx, serviceName, cfg); err != nil {
-		_ = tel.shutdown(context.WithoutCancel(ctx), exportTimeout)
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
-		}
+	initCtx := context.WithoutCancel(ctx)
+	err = tel.startExport(initCtx, serviceName, cfg)
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		_ = tel.shutdown(initCtx, exportTimeout)
 		return nil, err
 	}
 	otel.SetTracerProvider(tel.tracerProvider)
