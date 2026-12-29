@@ -29,9 +29,6 @@ func TestProtectedRegistration(t *testing.T) {
 			Policies: map[string]web.RoutePolicy{"read": policy},
 		}
 	}
-	if err := web.Protect(nil, nil, routes("read", "account", "files.read")); !errors.Is(err, configerr.ErrAssembly) {
-		t.Fatalf("nil mux = %v, want ErrAssembly", err)
-	}
 	nilProtect := web.RoutePolicy{Scopes: []string{"read"}, Protect: func(http.Handler) http.Handler { return nil }}
 	emptyScope := web.RoutePolicy{Scopes: []string{""}, Protect: func(h http.Handler) http.Handler { return h }}
 	for _, tc := range []struct {
@@ -86,20 +83,14 @@ func TestProtectedRegistration(t *testing.T) {
 		}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			mux := http.NewServeMux()
-			err := web.Protect(mux, tc.check, tc.routes...)
-			if d, ok := configerr.Details(err); !ok || d.Component != "routes" || d.Reason != tc.reason {
+			mux, err := web.Protect(tc.check, tc.routes...)
+			if d, ok := configerr.Details(err); mux != nil || !ok || d.Component != "routes" || d.Reason != tc.reason {
 				t.Fatalf("registration = %v, want %s", err, tc.reason)
-			}
-			for _, path := range []string{"/files/1", "/other"} {
-				if _, pattern := mux.Handler(httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)); pattern != "" {
-					t.Errorf("registered refused pattern %s", pattern)
-				}
 			}
 		})
 	}
-	mux := http.NewServeMux()
-	if err := web.Protect(mux, nil, routes("read", "account", "files.read")); err != nil {
+	mux, err := web.Protect(nil, routes("read", "account", "files.read"))
+	if err != nil {
 		t.Fatal(err)
 	}
 	w := httptest.NewRecorder()
@@ -170,17 +161,48 @@ func TestExactOperationSet(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			mux := http.NewServeMux()
-			err := web.Protect(mux, nil, tc.groups...)
-			if d, ok := configerr.Details(err); !ok || d.Component != "routes" || d.Reason != tc.reason {
+			mux, err := web.Protect(nil, tc.groups...)
+			if d, ok := configerr.Details(err); mux != nil || !ok || d.Component != "routes" || d.Reason != tc.reason {
 				t.Fatalf("registration = %v, want %s", err, tc.reason)
 			}
-			for _, path := range []string{"/one", "/two"} {
-				if _, pattern := mux.Handler(httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)); pattern != "" {
-					t.Errorf("registered partial pattern %s on failed Protect", pattern)
-				}
-			}
 		})
+	}
+}
+
+func TestProtectDocuments(t *testing.T) {
+	document := func(pattern, id string) web.Routes {
+		p := web.RoutePolicy{Scopes: []string{"read"}, Protect: func(h http.Handler) http.Handler { return h }}
+		return web.Routes{
+			Register: func(add web.RegisterRoute, _ web.BindingErrorHandler) {
+				add(pattern, id, p.Scopes, func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("X-Operation", id)
+					w.WriteHeader(http.StatusNoContent)
+				})
+			},
+			Policies: map[string]web.RoutePolicy{id: p},
+		}
+	}
+	card := document("GET /cards/{id}", "readCard")
+	mux, err := web.Protect(nil, card, document("GET /books/{id}", "readBook"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{"/cards/1": "readCard", "/books/1": "readBook"} {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), method, path, nil))
+			if w.Code != http.StatusNoContent || w.Header().Get("X-Operation") != want {
+				t.Fatalf("%s %s: %d %v", method, path, w.Code, w.Header())
+			}
+		}
+	}
+	for _, pattern := range []string{"GET /cards/{code}", "GET /private-marker/{"} {
+		mux, err := web.Protect(nil, card, document(pattern, "findCard"))
+		d, ok := configerr.Details(err)
+		if mux != nil || !errors.Is(err, configerr.ErrInvalid) || !ok || d.Component != "routes" ||
+			d.Reason != "invalid_pattern" || strings.Contains(err.Error(), "private-marker") {
+			t.Fatalf("invalid pattern: mux present=%t, diagnostic=%v", mux != nil, d)
+		}
 	}
 }
 
@@ -198,8 +220,7 @@ func TestProtectCheckClonesScopesAndPassesBindingError(t *testing.T) {
 			})
 		},
 	}
-	mux := http.NewServeMux()
-	err := web.Protect(mux, func(_ context.Context, required []string) error {
+	mux, err := web.Protect(func(_ context.Context, required []string) error {
 		checked = slices.Clone(required)
 		clear(required)
 		return checkErr
@@ -222,7 +243,7 @@ func TestProtectCheckClonesScopesAndPassesBindingError(t *testing.T) {
 
 	checkErr = web.StatusError(http.StatusForbidden)
 	denied := httptest.NewRecorder()
-	mux.ServeHTTP(denied, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/orders", nil))
+	mux.ServeHTTP(denied, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/orders?bad=1", nil))
 	if denied.Code != http.StatusForbidden || policyCalls != 0 ||
 		!strings.Contains(denied.Header().Get("Content-Type"), "application/problem+json") ||
 		!strings.Contains(denied.Body.String(), `"code":"forbidden"`) ||

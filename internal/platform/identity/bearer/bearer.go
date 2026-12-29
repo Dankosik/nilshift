@@ -85,17 +85,17 @@ func RecordAuthSourceError(ctx context.Context, reason AuthSourceReason) {
 	counter.Add(ctx, 1, metric.WithAttributes(attribute.String("access.reason", string(reason))))
 }
 
-func Protect(mux *http.ServeMux, routes ...web.Routes) error {
+func Protect(routes ...web.Routes) (*http.ServeMux, error) {
 	for _, group := range routes {
 		for _, policy := range group.Policies {
 			for _, scope := range policy.Scopes {
 				if scope != "" && !ValidScope(scope) {
-					return ErrConfig.Field("Scope", configerr.Invalid)
+					return nil, ErrConfig.Field("Scope", configerr.Invalid)
 				}
 			}
 		}
 	}
-	return web.Protect(mux, func(ctx context.Context, scopes []string) error {
+	return web.Protect(func(ctx context.Context, scopes []string) error {
 		_, err := scopedCaller(ctx, scopes)
 		return err
 	}, routes...)

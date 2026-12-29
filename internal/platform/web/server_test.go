@@ -316,7 +316,7 @@ func TestCallerCancellationReachesHandler(t *testing.T) {
 	defer cancel(nil)
 	serve := mounted(t, nil, func(mux *http.ServeMux) {
 		mux.HandleFunc("POST /{$}", func(w http.ResponseWriter, r *http.Request) {
-			if !web.Decode(w, r, config().MaxBytes, &input{}) {
+			if _, ok := web.Decode[input](w, r, config().MaxBytes); !ok {
 				t.Fatal("valid upload rejected")
 			}
 			w.Header().Set("Content-Length", "1")
@@ -389,8 +389,7 @@ func TestCanceledUploadDoesNotPublishDecodedInput(t *testing.T) {
 		body := strings.NewReader(payload)
 		r := httptest.NewRequestWithContext(tc.parent, "POST", "/", body)
 		r.Header.Set("Content-Type", "application/json")
-		var dst input
-		if web.Decode(w, r, config().MaxBytes, &dst) || dst.Count != nil || body.Len() != len(payload) {
+		if dst, ok := web.Decode[input](w, r, config().MaxBytes); ok || dst != (input{}) || body.Len() != len(payload) {
 			t.Errorf("read or published input after %v", tc.parent.Err())
 		}
 		checkProblem(t, w, tc.status, tc.code)
@@ -432,7 +431,7 @@ func TestCancellationDuringBodyRead(t *testing.T) {
 		var ok bool
 		server := mounted(t, nil, func(mux *http.ServeMux) {
 			mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-				ok = web.Decode(w, r, tc.limit, &dst)
+				dst, ok = web.Decode[input](w, r, tc.limit)
 			})
 		})
 		server.ServeHTTP(w, r)
@@ -467,7 +466,7 @@ func TestDeadlinePreservesServiceResponse(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		serve := mounted(t, nil, func(mux *http.ServeMux) {
 			mux.HandleFunc("POST /{outcome}", func(w http.ResponseWriter, r *http.Request) {
-				if !web.Decode(w, r, config().MaxBytes, &input{}) {
+				if _, ok := web.Decode[input](w, r, config().MaxBytes); !ok {
 					t.Fatal("valid upload rejected")
 				}
 				outcome := r.PathValue("outcome")
@@ -726,7 +725,7 @@ func TestTransparentWritersPreserveUploadAndProblemCode(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	mux.Handle("POST /{$}", wrap(wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if web.Decode(w, r, config().MaxBytes, &input{}) {
+		if _, ok := web.Decode[input](w, r, config().MaxBytes); ok {
 			web.OutcomeUnknown(w)
 		}
 	}))))
@@ -1113,7 +1112,7 @@ func TestResetDuringJSONResponse(t *testing.T) {
 	c.TimeoutMillis = 2000
 	serve := mountConfig(t, c, nil, func(mux *http.ServeMux) {
 		mux.HandleFunc("POST /items/{id}", func(w http.ResponseWriter, r *http.Request) {
-			if !web.Decode(w, r, c.MaxBytes, &input{}) {
+			if _, ok := web.Decode[input](w, r, c.MaxBytes); !ok {
 				t.Error("valid upload rejected")
 				return
 			}
@@ -1180,7 +1179,7 @@ func TestDisconnectDuringBodyRead(t *testing.T) {
 	serve := mountConfig(t, c, nil, func(mux *http.ServeMux) {
 		mux.HandleFunc("POST /items/{id}", func(w http.ResponseWriter, r *http.Request) {
 			close(reading)
-			if web.Decode(w, r, c.MaxBytes, &input{}) {
+			if _, ok := web.Decode[input](w, r, c.MaxBytes); ok {
 				t.Error("accepted an incomplete upload")
 			}
 			if r.Context().Err() != context.Canceled {
@@ -1250,7 +1249,7 @@ func TestUploadAfterAccessCheck(t *testing.T) {
 						t.Error("missing or expired deadline before reading")
 					}
 					t.Logf("remaining before read: %s", time.Until(deadline))
-					if web.Decode(w, r, c.MaxBytes, &input{}) {
+					if _, ok := web.Decode[input](w, r, c.MaxBytes); ok {
 						operations.Add(1)
 						w.WriteHeader(http.StatusCreated)
 					}
@@ -1284,7 +1283,7 @@ func TestParentReadDeadline(t *testing.T) {
 	c.TimeoutMillis = 2000
 	api := mountConfig(t, c, nil, func(mux *http.ServeMux) {
 		mux.HandleFunc("POST /{$}", func(w http.ResponseWriter, r *http.Request) {
-			if web.Decode(w, r, c.MaxBytes, &input{}) {
+			if _, ok := web.Decode[input](w, r, c.MaxBytes); ok {
 				t.Error("accepted incomplete upload")
 			}
 		})
@@ -1327,7 +1326,7 @@ func TestServerBoundsBodyBeforeRouteDecoding(t *testing.T) {
 func TestSlowUploadStopsBeforeWriteDeadline(t *testing.T) {
 	serve := mounted(t, nil, func(mux *http.ServeMux) {
 		mux.HandleFunc("POST /{$}", func(w http.ResponseWriter, r *http.Request) {
-			if web.Decode(w, r, config().MaxBytes, &input{}) {
+			if _, ok := web.Decode[input](w, r, config().MaxBytes); ok {
 				<-r.Context().Done()
 			}
 		})
@@ -1661,7 +1660,7 @@ func TestReadJSONBodyBeforeParsing(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 		})
 		mux.HandleFunc("POST /command", func(w http.ResponseWriter, r *http.Request) {
-			if web.Decode(w, r, config().MaxBytes, &input{}) {
+			if _, ok := web.Decode[input](w, r, config().MaxBytes); ok {
 				t.Error("accepted invalid command")
 			}
 		})
@@ -1854,7 +1853,7 @@ func TestRejectionAfterUploadKeepsConnection(t *testing.T) {
 	server := testTransport(t, config(), mounted(t, nil, func(mux *http.ServeMux) {
 		mux.HandleFunc("POST /{$}", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusEarlyHints)
-			if web.Decode(w, r, config().MaxBytes, &input{}) {
+			if _, ok := web.Decode[input](w, r, config().MaxBytes); ok {
 				web.Problem(w, http.StatusForbidden)
 			}
 		})
@@ -2024,7 +2023,7 @@ func TestErrorHeaderBoundaries(t *testing.T) {
 			w.Header().Set("X-Private", "secret")
 			w.Header().Set("Location", "/secret")
 			w.Header().Set("WWW-Authenticate", "Bearer")
-			_ = web.Decode(w, r, c.MaxBytes, &input{})
+			_, _ = web.Decode[input](w, r, c.MaxBytes)
 		})
 	})
 

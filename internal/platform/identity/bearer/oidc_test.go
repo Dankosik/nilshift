@@ -4,8 +4,10 @@ import (
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/base64"
+	"encoding/json/v2"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +16,16 @@ import (
 	identity "example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 )
+
+func TestIDBindingRejectsSerialization(t *testing.T) {
+	login := identity.IDBinding{ClientID: "web", Nonce: "nonce-marker", AccessToken: "token-marker"}
+	for _, value := range []any{login, &login} {
+		data, err := json.Marshal(value)
+		if err == nil || strings.Contains(string(data), "marker") || strings.Contains(err.Error(), "marker") {
+			t.Fatalf("unsafe serialization of %T", value)
+		}
+	}
+}
 
 func TestVerifyLoginIDBindsNonceAtHashAndAlgorithms(t *testing.T) {
 	t.Parallel()

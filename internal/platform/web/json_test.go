@@ -113,19 +113,13 @@ func request(body string) *http.Request {
 
 func TestDecodeRequiresOneStrictObject(t *testing.T) {
 	w := httptest.NewRecorder()
-	if web.Decode(w, request("{}"), 0, &input{}) {
+	if dst, ok := web.Decode[input](w, request("{}"), 0); ok || dst != (input{}) {
 		t.Fatal("accepted missing body limit")
 	}
 	checkProblem(t, w, 500, "internal")
 	w = httptest.NewRecorder()
-	if web.Decode[input](w, request("{}"), 256, nil) {
-		t.Fatal("accepted nil destination")
-	}
-	checkProblem(t, w, 500, "internal")
-	w = httptest.NewRecorder()
-	var n int
-	if web.Decode(w, request("{}"), 256, &n) {
-		t.Fatal("accepted non-struct destination")
+	if n, ok := web.Decode[int](w, request("{}"), 256); ok || n != 0 {
+		t.Fatal("accepted non-struct type")
 	}
 	checkProblem(t, w, 500, "internal")
 	for _, invalid := range []string{
@@ -135,9 +129,7 @@ func TestDecodeRequiresOneStrictObject(t *testing.T) {
 		"{\"label\":\"\xff\"}",
 	} {
 		w := httptest.NewRecorder()
-		previous := "previous"
-		dst := input{Label: &previous}
-		if web.Decode(w, request(invalid), 256, &dst) || dst.Count != nil || dst.Label != &previous || previous != "previous" {
+		if dst, ok := web.Decode[input](w, request(invalid), 256); ok || dst != (input{}) {
 			t.Fatalf("accepted or partially published %q", invalid)
 		}
 		checkProblem(t, w, 400, "invalid_request")
@@ -151,13 +143,13 @@ func TestDecodeCountsActualBytesIncludingWhitespace(t *testing.T) {
 		r.ContentLength = length
 		r.Header.Set("Content-Type", "application/json; charset=UTF-8")
 		w := httptest.NewRecorder()
-		dst := input{Label: new(string)}
-		if !web.Decode(w, r, int64(len(body)), &dst) || dst.Label != nil || dst.Count == nil || *dst.Count != 0 {
+		dst, ok := web.Decode[input](w, r, int64(len(body)))
+		if !ok || dst.Label != nil || dst.Count == nil || *dst.Count != 0 {
 			t.Fatalf("expected a fresh object at the exact limit, got %+v %s", dst, w.Body)
 		}
 		r = request(body)
 		r.ContentLength = length
-		if web.Decode(w, r, int64(len(body)-1), &dst) {
+		if dst, ok := web.Decode[input](w, r, int64(len(body)-1)); ok || dst != (input{}) {
 			t.Fatal("accepted oversized body")
 		}
 		checkProblem(t, w, 413, "too_large")
@@ -179,7 +171,7 @@ func TestDecodeRejectsUnsupportedRepresentation(t *testing.T) {
 		r := request("{}")
 		r.Header = h
 		w := httptest.NewRecorder()
-		if web.Decode(w, r, 256, &input{}) {
+		if dst, ok := web.Decode[input](w, r, 256); ok || dst != (input{}) {
 			t.Errorf("accepted headers %v", h)
 			continue
 		}

@@ -78,10 +78,10 @@ func mountBearer(t *testing.T, trust *identity.Trust, audience string) *bearerAP
 		if !ok || caller.Subject != "private-user" || caller.Issuer != trust.Issuer() || caller.ClientID != "web" || !caller.HasScope("create") {
 			t.Error("operation did not receive the verified caller")
 		}
-		var input struct {
+		type item struct {
 			Name string `json:"name"`
 		}
-		if web.Decode(w, r, cfg.MaxBytes, &input) {
+		if input, ok := web.Decode[item](w, r, cfg.MaxBytes); ok {
 			_, _ = io.WriteString(w, audience+" "+input.Name)
 		}
 	}
@@ -222,27 +222,33 @@ func TestBearerChecksContractScopesBeforeCustomPolicy(t *testing.T) {
 	}
 	noop := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
 	invalidScopePolicy := web.RoutePolicy{Scopes: []string{"read cancel"}, Protect: func(next http.Handler) http.Handler { return next }}
-	err = identity.Protect(http.NewServeMux(), web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+	mux, err := identity.Protect(web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
 		register("POST /cancel", "cancel", []string{"read cancel"}, noop)
 	}, Policies: map[string]web.RoutePolicy{"cancel": invalidScopePolicy}})
-	if d, ok := configerr.Details(err); !ok || !errors.Is(err, identity.ErrConfig) || d.Field != "Scope" || d.Reason != string(configerr.Invalid) {
+	if d, ok := configerr.Details(err); mux != nil || !ok || !errors.Is(err, identity.ErrConfig) || d.Field != "Scope" || d.Reason != string(configerr.Invalid) {
 		t.Fatalf("invalid scope = %v, want identity Scope invalid", err)
 	}
 	emptyScopePolicy := web.RoutePolicy{Scopes: []string{""}, Protect: func(next http.Handler) http.Handler { return next }}
-	err = identity.Protect(http.NewServeMux(), web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+	mux, err = identity.Protect(web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
 		register("POST /cancel", "cancel", []string{""}, noop)
 	}, Policies: map[string]web.RoutePolicy{"cancel": emptyScopePolicy}})
-	if d, ok := configerr.Details(err); !ok || d.Component != "routes" || d.Reason != "missing_scopes" {
+	if d, ok := configerr.Details(err); mux != nil || !ok || d.Component != "routes" || d.Reason != "missing_scopes" {
 		t.Fatalf("empty scope = %v, want routes missing_scopes", err)
 	}
 	calls := 0
 	p := web.RoutePolicy{Scopes: []string{"read", "cancel"}, Protect: func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls++; next.ServeHTTP(w, r) })
 	}}
-	mux := http.NewServeMux()
-	err = identity.Protect(mux, web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
-		register("POST /cancel", "cancel", []string{"cancel", "read"}, noop)
-	}, Policies: map[string]web.RoutePolicy{"cancel": p}})
+	cancel := func(id string) web.Routes {
+		return web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+			register("POST /cancel", id, []string{"cancel", "read"}, noop)
+		}, Policies: map[string]web.RoutePolicy{id: p}}
+	}
+	mux, err = identity.Protect(cancel("cancel"), cancel("cancelOrder"))
+	if d, ok := configerr.Details(err); mux != nil || !ok || d.Component != "routes" || d.Reason != "invalid_pattern" {
+		t.Fatalf("conflicting documents: mux present=%t, diagnostic=%v", mux != nil, d)
+	}
+	mux, err = identity.Protect(cancel("cancel"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -379,14 +385,14 @@ func TestBearerRouteScopesBeforeAuthorization(t *testing.T) {
 		return caller.Subject, nil
 	}, func(_ context.Context, w http.ResponseWriter, err error) { web.Error(w, err) })
 	required[1] = "read"
-	mux := http.NewServeMux()
-	if err := identity.Protect(mux, web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+	mux, err := identity.Protect(web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
 		register("POST /items", "create", []string{"read", "create"}, func(w http.ResponseWriter, r *http.Request) {
 			if subject, ok := policy.RequireActor(w, r); ok && subject == "private-user" {
 				w.WriteHeader(http.StatusCreated)
 			}
 		})
-	}, Policies: map[string]web.RoutePolicy{"create": policy.Route()}}); err != nil {
+	}, Policies: map[string]web.RoutePolicy{"create": policy.Route()}})
+	if err != nil {
 		t.Fatal(err)
 	}
 	handler := auth(mux)
