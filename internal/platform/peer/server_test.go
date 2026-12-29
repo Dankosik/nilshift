@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -32,6 +33,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"example.com/backend/internal/platform/peer/peertest"
 	"example.com/backend/internal/platform/peer/rpcclient"
@@ -45,6 +47,9 @@ import (
 func TestHandlerFailureSurvivesLateCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	completion := new(rpcCompletion)
+	defer completion.release()
+	ctx = context.WithValue(ctx, rpcCompletionKey{}, completion)
 	serve := unaryServer(make(chan struct{}, 1), nil, nil)
 	_, err := serve(ctx, nil, &grpc.UnaryServerInfo{FullMethod: "/example.Service/Write"}, func(context.Context, any) (any, error) {
 		cancel()
@@ -94,39 +99,90 @@ func TestRuntimeRejectsInvalidSettingsBeforeStartup(t *testing.T) {
 func TestServerReturnsAndLogsOnlyPublicStatus(t *testing.T) {
 	const private = "private-request"
 	logs := oteltest.CaptureLogs(t)
-	serve := unaryServer(make(chan struct{}, 1), nil, nil)
-	info := &grpc.UnaryServerInfo{FullMethod: "/example.Service/Read"}
-	for _, tc := range []struct {
+	oteltest.RecordSpans(t)
+	lis := listenLocal(t)
+	srv, err := NewServer(service.LocalConfig{
+		Profile: "local", ListenOn: lis.Addr().String(), TimeoutMillis: 1500, MaxBytes: 256, MaxConcurrent: 8,
+	}, func(g *grpc.Server) {
+		g.RegisterService(&echoServiceDesc, unaryHandler[healthpb.HealthCheckRequest, healthpb.HealthCheckRequest](func(_ context.Context, req *healthpb.HealthCheckRequest) (*healthpb.HealthCheckRequest, error) {
+			switch req.GetService() {
+			case "panic":
+				panic(private)
+			case "status":
+				return nil, status.Error(codes.InvalidArgument, private)
+			case "error":
+				return nil, errors.New(private)
+			case "large":
+				return &healthpb.HealthCheckRequest{Service: strings.Repeat(private, 256)}, nil
+			default:
+				return req, nil
+			}
+		}))
+	})
+	if err != nil {
+		_ = lis.Close()
+		t.Fatal(err)
+	}
+	stop := startPeerServer(t, srv, lis)
+	conn, err := grpc.NewClient("passthrough:///"+lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	wantByTrace := make(map[string]codes.Code)
+	for i, tc := range []struct {
+		name   string
+		method string
+		req    proto.Message
 		want   codes.Code
-		handle grpc.UnaryHandler
 	}{
-		{codes.Internal, func(context.Context, any) (any, error) { panic(private) }},
-		{codes.InvalidArgument, func(context.Context, any) (any, error) {
-			return private, status.Error(codes.InvalidArgument, private)
-		}},
-		{codes.Unknown, func(context.Context, any) (any, error) { return private, errors.New(private) }},
-		{codes.OK, func(context.Context, any) (any, error) {
-			return private, nil
-		}},
+		{"success", echoFullMethod, &healthpb.HealthCheckRequest{Service: private}, codes.OK},
+		{"application status", echoFullMethod, &healthpb.HealthCheckRequest{Service: "status"}, codes.InvalidArgument},
+		{"application error", echoFullMethod, &healthpb.HealthCheckRequest{Service: "error"}, codes.Unknown},
+		{"panic", echoFullMethod, &healthpb.HealthCheckRequest{Service: "panic"}, codes.Internal},
+		{"large response", echoFullMethod, &healthpb.HealthCheckRequest{Service: "large"}, codes.ResourceExhausted},
+		{"large request", echoFullMethod, &healthpb.HealthCheckRequest{Service: strings.Repeat(private, 256)}, codes.ResourceExhausted},
+		{"malformed request", echoFullMethod, wrapperspb.Bytes([]byte{0xff}), codes.Internal},
+		{"unregistered method", "/test.v1.Echo/PrivateRequest", &healthpb.HealthCheckRequest{}, codes.Unimplemented},
 	} {
-		logs.Reset()
-		reply, err := serve(t.Context(), private, info, tc.handle)
-		if status.Code(err) != tc.want || err != nil && (reply != nil || strings.Contains(err.Error(), private)) {
-			t.Fatalf("want safe %s, got reply %v, error %v", tc.want, reply, err)
+		traceID := fmt.Sprintf("%032x", i+1)
+		if tc.method == echoFullMethod {
+			wantByTrace[traceID] = tc.want
 		}
-		if err == nil && reply != private {
-			t.Errorf("successful reply changed: %v", reply)
+		call := metadata.AppendToOutgoingContext(ctx, "traceparent", "00-"+traceID+"-0123456789abcdef-00")
+		reply := new(healthpb.HealthCheckRequest)
+		err := conn.Invoke(call, tc.method, tc.req, reply, grpc.WaitForReady(true))
+		if status.Code(err) != tc.want || err != nil && tc.method == echoFullMethod && strings.Contains(err.Error(), private) {
+			t.Errorf("%s returned %v, want safe %s", tc.name, err, tc.want)
 		}
+		if err == nil && reply.GetService() != private {
+			t.Errorf("%s got reply %v, want echo", tc.name, reply)
+		}
+	}
+	stop()
+	for line := range bytes.Lines(logs.Bytes()) {
 		var event struct {
-			Method string `json:"method"`
-			Code   string `json:"code"`
+			Message string `json:"msg"`
+			Method  string `json:"method"`
+			Code    string `json:"code"`
+			TraceID string `json:"trace_id"`
 		}
-		if err := json.Unmarshal(logs.Bytes(), &event); err != nil {
-			t.Fatalf("want one event: %v", err)
+		if err := json.Unmarshal(line, &event); err != nil {
+			t.Fatal(err)
 		}
-		if strings.Contains(logs.String(), private) || event.Method != info.FullMethod || event.Code != tc.want.String() {
-			t.Errorf("unexpected event: %s", logs.String())
+		if event.Message != "rpc" {
+			continue
 		}
+		want, ok := wantByTrace[event.TraceID]
+		if !ok || event.Method != echoFullMethod || event.Code != want.String() || bytes.Contains(line, []byte(private)) {
+			t.Errorf("unexpected RPC access log: %s", line)
+		}
+		delete(wantByTrace, event.TraceID)
+	}
+	if len(wantByTrace) != 0 {
+		t.Errorf("missing completed RPC access logs: %v", wantByTrace)
 	}
 }
 
@@ -136,6 +192,11 @@ func TestServerHoldsCapacityUntilExpiredHandlerExits(t *testing.T) {
 		var draining atomic.Bool
 		serve := unaryServer(make(chan struct{}, 1), draining.Load, nil)
 		info := &grpc.UnaryServerInfo{FullMethod: "/example.Service/Read"}
+		invoke := func(ctx context.Context, handle grpc.UnaryHandler) (any, error) {
+			completion := new(rpcCompletion)
+			defer completion.release()
+			return serve(context.WithValue(ctx, rpcCompletionKey{}, completion), nil, info, handle)
+		}
 		expired := make(chan struct{})
 		release := make(chan struct{})
 		result := make(chan error, 1)
@@ -143,7 +204,7 @@ func TestServerHoldsCapacityUntilExpiredHandlerExits(t *testing.T) {
 		go func() {
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
-			_, err := serve(grpc.NewContextWithServerTransportStream(ctx, lateStream), nil, info, func(ctx context.Context, _ any) (any, error) {
+			_, err := invoke(grpc.NewContextWithServerTransportStream(ctx, lateStream), func(ctx context.Context, _ any) (any, error) {
 				<-ctx.Done()
 				close(expired)
 				<-release
@@ -159,7 +220,7 @@ func TestServerHoldsCapacityUntilExpiredHandlerExits(t *testing.T) {
 		check := func(ctx context.Context, want codes.Code, wantUncommitted bool) {
 			t.Helper()
 			stream := &captureStream{}
-			_, err := serve(grpc.NewContextWithServerTransportStream(ctx, stream), nil, info, func(context.Context, any) (any, error) {
+			_, err := invoke(grpc.NewContextWithServerTransportStream(ctx, stream), func(context.Context, any) (any, error) {
 				if want != codes.OK {
 					t.Errorf("unexpected admission, want %s", want)
 				}
@@ -820,6 +881,16 @@ func testBlockedDrain(t *testing.T, blockLog bool) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("RPC never entered")
 	}
+	if blockLog {
+		select {
+		case err := <-call:
+			if err != nil {
+				t.Fatalf("completed response was lost while logging: %v", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("response waited for completion logging")
+		}
+	}
 	cancel()
 	select {
 	case err := <-done:
@@ -829,8 +900,10 @@ func testBlockedDrain(t *testing.T, blockLog bool) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("shutdown still waiting for handler after force stop")
 	}
-	if err := <-call; err == nil {
-		t.Fatal("interrupted RPC succeeded")
+	if !blockLog {
+		if err := <-call; err == nil {
+			t.Fatal("interrupted RPC succeeded")
+		}
 	}
 	unblock()
 	<-exited

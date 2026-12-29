@@ -31,11 +31,39 @@ type tapStatsHandler struct {
 	stats.Handler
 }
 
+type rpcCompletionKey struct{}
+
+type rpcCompletion struct {
+	slots chan struct{}
+}
+
+func (c *rpcCompletion) finish(ctx context.Context, end *stats.End) {
+	defer c.release()
+	if method, ok := grpc.Method(ctx); ok {
+		slog.LogAttrs(ctx, slog.LevelInfo, "rpc",
+			slog.String("method", method),
+			slog.String("code", status.Code(end.Error).String()),
+			slog.Duration("duration", end.EndTime.Sub(end.BeginTime)),
+		)
+	}
+}
+
+func (c *rpcCompletion) release() {
+	if c.slots != nil {
+		<-c.slots
+	}
+}
+
+func (h tapStatsHandler) TagRPC(ctx context.Context, info *stats.RPCTagInfo) context.Context {
+	return context.WithValue(h.Handler.TagRPC(ctx, info), rpcCompletionKey{}, new(rpcCompletion))
+}
+
 func (h tapStatsHandler) HandleRPC(ctx context.Context, st stats.RPCStats) {
-	if _, end := st.(*stats.End); end {
+	if end, ok := st.(*stats.End); ok {
 		if cancel, ok := ctx.Value(tapCancelKey{}).(context.CancelFunc); ok {
 			defer cancel()
 		}
+		ctx.Value(rpcCompletionKey{}).(*rpcCompletion).finish(ctx, end)
 	}
 	h.Handler.HandleRPC(ctx, st)
 }
@@ -45,12 +73,11 @@ func disableStream(any, grpc.ServerStream, *grpc.StreamServerInfo, grpc.StreamHa
 }
 
 func unaryServer(slots chan struct{}, isDraining func() bool, allowedPeers *rpctls.PeerSet) grpc.UnaryServerInterceptor {
-	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (reply any, err error) {
-		start := time.Now()
+	return func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (reply any, err error) {
 		var busy bool
 		select {
 		case slots <- struct{}{}:
-			defer func() { <-slots }()
+			ctx.Value(rpcCompletionKey{}).(*rpcCompletion).slots = slots
 		default:
 			busy = true
 		}
@@ -58,11 +85,6 @@ func unaryServer(slots chan struct{}, isDraining func() bool, allowedPeers *rpct
 			if recover() != nil {
 				reply, err = nil, status.Error(codes.Internal, "internal error")
 			}
-			slog.LogAttrs(ctx, slog.LevelInfo, "rpc",
-				slog.String("method", info.FullMethod),
-				slog.String("code", status.Code(err).String()),
-				slog.Duration("duration", time.Since(start)),
-			)
 		}()
 
 		if isDraining != nil && isDraining() {
