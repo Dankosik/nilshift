@@ -6,12 +6,16 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
 
+	"github.com/cenkalti/backoff/v7"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
@@ -19,9 +23,21 @@ import (
 	"example.com/backend/internal/platform/jobs/migrate"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/worker"
 	"example.com/backend/tests/fixtures/pgtest"
 )
+
+type lockHistoryOnBegin func(context.Context)
+
+func (lock lockHistoryOnBegin) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
+	if strings.EqualFold(q.SQL, "begin") {
+		lock(ctx)
+	}
+	return ctx
+}
+
+func (lockHistoryOnBegin) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 type checkDue struct{}
 
@@ -78,6 +94,27 @@ func TestWarehouseLeaderScheduleAndStartup(t *testing.T) {
 	opts := worker.Options{Owner: "warehouse", ServiceName: "warehouse-jobs", Postgres: c.Config("warehouse_worker"), StartupTimeout: time.Second}
 	opts.Postgres.LockTimeoutMillis = 3000
 	opts.Postgres.StatementTimeoutMillis = 5000
+	t.Run("validation_query_failure", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		tx, err := db.Begin(ctx)
+		check(t, err)
+		defer func() { _ = tx.Rollback(ctx) }()
+		cfg, err := pgxpool.ParseConfig(c.DSN("warehouse_migrator"))
+		check(t, err)
+		cfg.ConnConfig.RuntimeParams["lock_timeout"] = "75ms"
+		cfg.ConnConfig.Tracer = lockHistoryOnBegin(func(ctx context.Context) {
+			_, err := tx.Exec(ctx, "LOCK app.river_migration IN ACCESS EXCLUSIVE MODE")
+			check(t, err)
+		})
+		pool, err := pgxpool.NewWithConfig(ctx, cfg)
+		check(t, err)
+		defer pool.Close()
+		err = jobsmigrate.Apply(ctx, pool)
+		if pg, ok := errors.AsType[*pgconn.PgError](err); !ok || pg.Code != pgerrcode.LockNotAvailable || errors.Is(err, migrate.ErrPostconditions) {
+			t.Fatalf("validation lock timeout = %v", err)
+		}
+	})
 	t.Run("misrouted_retained_kind", func(t *testing.T) {
 		_, err := db.Exec(t.Context(), `INSERT INTO app.river_job(queue,kind,args,max_attempts)
 			VALUES('pickups','check_due_v1','{}',1)`)
@@ -110,6 +147,9 @@ func TestWarehouseLeaderScheduleAndStartup(t *testing.T) {
 		if !errors.Is(err, context.DeadlineExceeded) || !released || t.Context().Err() != nil {
 			t.Fatalf("startup error %v closed %v", err, released)
 		}
+		if !errors.Is(err, worker.ErrStartupTimeout) {
+			t.Fatalf("lost worker startup timeout: %v", err)
+		}
 		if !errors.Is(err, proc.ErrCleanup) || jobs.StartupReason(err) != "startup_timeout" {
 			t.Fatalf("worker dropped startup or cleanup cause: %v", err)
 		}
@@ -138,7 +178,25 @@ func TestWarehouseLeaderScheduleAndStartup(t *testing.T) {
 		t.Helper()
 		pgtest.AwaitSQL(t, db, 20*time.Second, 20*time.Millisecond, q)
 	}
+	logs := oteltest.CaptureLogs(t)
+	_, err = db.Exec(t.Context(), `CREATE FUNCTION app.refuse_periodic() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN RAISE EXCEPTION 'private_insert_canary'; END $$;
+		CREATE CONSTRAINT TRIGGER refuse_periodic AFTER INSERT ON app.river_job
+		DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.refuse_periodic()`)
+	check(t, err)
 	stopPickup := start("pickups")
+	_, err = backoff.Retry(t.Context(), func() (bool, error) {
+		if strings.Contains(logs.String(), `"msg":"river internal error"`) && strings.Contains(logs.String(), "PeriodicJobEnqueuer") {
+			return true, nil
+		}
+		return false, errors.New("missing River insertion failure")
+	}, backoff.WithBackOff(backoff.NewConstantBackOff(20*time.Millisecond)), backoff.WithMaxElapsedTime(8*time.Second))
+	check(t, err)
+	if strings.Contains(logs.String(), "private_insert_canary") {
+		t.Fatal("logged raw database error")
+	}
+	_, err = db.Exec(t.Context(), "DROP TRIGGER refuse_periodic ON app.river_job; DROP FUNCTION app.refuse_periodic()")
+	check(t, err)
 	await(`SELECT EXISTS(SELECT FROM app.river_job j CROSS JOIN app.river_leader l WHERE j.kind='check_due_v1'
 		AND j.state='available' AND j.attempt=0 AND j.created_at>=l.elected_at)
 		AND NOT EXISTS(SELECT FROM app.river_queue WHERE name='parcels')`)

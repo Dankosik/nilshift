@@ -30,7 +30,7 @@ func TestInvitationObligations(t *testing.T) {
 				GRANT USAGE ON SCHEMA app TO invitations_worker;
 				ALTER ROLE invitations_worker IN DATABASE invitations SET search_path = app, pg_temp;
 				COMMIT;`)
-			applied := "applied=6"
+			applied := "applied=7"
 			extensionRevoke, extensionGrant := "REVOKE SELECT ON app.invitation_mail_source FROM invitations_worker", "GRANT SELECT ON app.invitation_mail_source TO invitations_worker"
 			if profile == "events" {
 				applied = "applied=5"

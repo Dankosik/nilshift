@@ -1,5 +1,12 @@
 package service
 
+import "errors"
+
+var (
+	ErrListen = errors.New("listen_failed")
+	ErrServe  = errors.New("serve_failed")
+)
+
 type listenerError struct{ category, cause error }
 
 func ListenerFailure(category, cause error) error {

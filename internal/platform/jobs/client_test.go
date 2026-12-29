@@ -216,6 +216,20 @@ func TestWorkerRejectsUnsupportedExtensionsAndNilWorkers(t *testing.T) {
 	})
 }
 
+type invalidPeriodicArgs struct{}
+
+func (invalidPeriodicArgs) Kind() string { return "invalid_schedule" }
+func (invalidPeriodicArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{Queue: "remote", Priority: 5}
+}
+
+type invalidRetryArgs struct{}
+
+func (invalidRetryArgs) Kind() string { return "invalid_retry" }
+func (invalidRetryArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{Queue: "remote", MaxAttempts: -1}
+}
+
 func TestPeriodicRegistration(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -229,6 +243,16 @@ func TestPeriodicRegistration(t *testing.T) {
 			jobs.RegisterPeriodic[otherArgs](r, "remote", time.Minute)
 			jobs.DeclareKind[otherArgs](r, "remote")
 		}, true},
+		{"invalid_inherited_options", func(r *jobs.Registry) {
+			jobs.Periodic[invalidPeriodicArgs](r, time.Minute)
+		}, false},
+		{"invalid_max_attempts", func(r *jobs.Registry) {
+			jobs.Periodic[invalidRetryArgs](r, time.Minute)
+		}, false},
+		{"invalid_remote_queue", func(r *jobs.Registry) {
+			jobs.DeclareKind[otherArgs](r, "remote queue")
+			jobs.RegisterPeriodic[otherArgs](r, "remote queue", time.Minute)
+		}, false},
 		{"duplicate_schedule", func(r *jobs.Registry) {
 			jobs.RegisterPeriodic[args](r, "work", time.Minute)
 			jobs.RegisterPeriodic[args](r, "work", time.Hour)
