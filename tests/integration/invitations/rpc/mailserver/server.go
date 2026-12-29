@@ -13,6 +13,7 @@ import (
 	"example.com/backend/internal/platform/peerapi"
 	"example.com/backend/internal/platform/pgpeer"
 	"example.com/backend/internal/platform/pgrpc"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/tests/integration/invitations/internal/svc"
 	"example.com/backend/tests/integration/invitations/rpc/gen/invitationsmailv1"
@@ -34,8 +35,11 @@ func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	return (svc.Invitations{DB: pool}).CheckMailSource(ctx)
 }
 
-func Register(g *grpc.Server, pool *pgxpool.Pool) {
-	invitationsmailv1.RegisterInvitationsMailServiceServer(g, &Handler{inv: svc.Invitations{DB: pool}})
+func Mount(pool *pgxpool.Pool, _ *proc.Scope) (func(*grpc.Server), error) {
+	handler := &Handler{inv: svc.Invitations{DB: pool}}
+	return func(g *grpc.Server) {
+		invitationsmailv1.RegisterInvitationsMailServiceServer(g, handler)
+	}, nil
 }
 
 func (h *Handler) GetInvitationMailData(ctx context.Context, req *invitationsmailv1.GetInvitationMailDataRequest) (*invitationsmailv1.GetInvitationMailDataResponse, error) {

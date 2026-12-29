@@ -19,6 +19,7 @@ import (
 	"example.com/backend/internal/platform/peerapi"
 	"example.com/backend/internal/platform/pgpeer"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/tests/fixtures/pgtest"
 )
@@ -63,7 +64,10 @@ func TestPeerPoolDrain(t *testing.T) {
 			run, stop := context.WithCancel(ctx)
 			defer stop()
 			done, call := make(chan error, 1), make(chan error, 1)
-			go func() { done <- pgpeer.Run(run, cfg, opts, access, func(*grpc.Server, *pgxpool.Pool) {}) }()
+			mount := func(*pgxpool.Pool, *proc.Scope) (func(*grpc.Server), error) {
+				return func(*grpc.Server) {}, nil
+			}
+			go func() { done <- pgpeer.Run(run, cfg, opts, access, mount) }()
 			go func() {
 				_, err := health.NewHealthClient(conn).Check(ctx, &health.HealthCheckRequest{}, grpc.WaitForReady(true))
 				call <- err

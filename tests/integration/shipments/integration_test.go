@@ -32,6 +32,7 @@ import (
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/pgpeer"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/tlsroots"
 	"example.com/backend/internal/platform/web"
@@ -157,23 +158,24 @@ func TestShipmentOwner(t *testing.T) {
 	opts := owner.Options()
 	startup, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	if err := delegatedrpc.Run(startup, cfg, opts, owner.Check, owner.Register); !errors.Is(err, postgres.ErrTarget) {
+	if err := delegatedrpc.Run(startup, cfg, opts, owner.Check, owner.Mount); !errors.Is(err, postgres.ErrTarget) {
 		t.Fatalf("owner startup without dispatcher lock privilege: %v", err)
 	}
 	_, err = admin.Exec(ctx, "GRANT UPDATE (lock_anchor) ON app.dispatchers TO shipments_app")
 	check(t, err)
 	provider.Down(true)
-	err = delegatedrpc.Run(ctx, cfg, opts, owner.Check, owner.Register)
+	err = delegatedrpc.Run(ctx, cfg, opts, owner.Check, owner.Mount)
 	if _, cause := pgpeer.Failure(err); !errors.Is(err, identity.ErrUnavailable) || cause != "trust_unavailable" {
 		t.Fatalf("owner startup without user trust: %v", err)
 	}
 	provider.Down(false)
 	link := probe.StartCountingProxy(t, cfg.Server.ListenOn)
 	start(t, func(ctx context.Context) error {
-		return delegatedrpc.Run(ctx, cfg, opts, owner.Check, func(g *grpc.Server, pool *pgxpool.Pool) {
-			handler := &disconnectAfterCommit{link: link}
-			handler.Pool = pool
-			shipmentsv1.RegisterShipmentServiceServer(g, handler)
+		return delegatedrpc.Run(ctx, cfg, opts, owner.Check, func(pool *pgxpool.Pool, _ *proc.Scope) (func(*grpc.Server), error) {
+			handler := &disconnectAfterCommit{Server: owner.Server{Pool: pool}, link: link}
+			return func(g *grpc.Server) {
+				shipmentsv1.RegisterShipmentServiceServer(g, handler)
+			}, nil
 		})
 	})
 	waitOwner(t, dir, cfg.Server.ListenOn)
@@ -316,4 +318,9 @@ func TestShipmentOwner(t *testing.T) {
 	if id != committed || recovered != committed || rows != 1 || receipts != 1 {
 		t.Fatalf("direct %s, recovered %s, committed %s, shipments %d, receipts %d", id, recovered, committed, rows, receipts)
 	}
+	_, err = admin.Exec(ctx, "DELETE FROM app.shipments WHERE id=$1", committed)
+	check(t, err)
+	resp = <-begin(second, "parcel")
+	check(t, resp.Err)
+	probe.CheckDelegationProblem(t, resp.Status, resp.Header, resp.Body, 500, "outcome_unknown", committed, "parcel", key)
 }

@@ -9,9 +9,9 @@ import (
 	"example.com/backend/internal/platform/service"
 )
 
-func Main(file string, opts Options, readinessCheck Check, register Register) {
+func Main(file string, opts Options, readinessCheck Check, mount Mount) {
 	MainConfig(file, opts.Name, func(ctx context.Context, c Config) error {
-		return Run(ctx, c, opts, readinessCheck, register)
+		return Run(ctx, c, opts, readinessCheck, mount)
 	})
 }
 

@@ -6,5 +6,5 @@ import (
 )
 
 func main() {
-	delegatedrpc.Main("shipments.yaml", owner.Options(), owner.Check, owner.Register)
+	delegatedrpc.Main("shipments.yaml", owner.Options(), owner.Check, owner.Mount)
 }

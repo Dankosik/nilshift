@@ -311,8 +311,7 @@ func TestReplyValidation(t *testing.T) {
 func TestPortalRejectsNonDelegablePolicies(t *testing.T) {
 	for _, scope := range []string{"openid", "offline_access"} {
 		scopes := []string{"read", scope}
-		mux := http.NewServeMux()
-		err := identity.Protect(mux, web.Routes{
+		_, err := identity.Protect(web.Routes{
 			Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
 				register("GET /items", "items", scopes, func(http.ResponseWriter, *http.Request) {})
 			},
@@ -349,8 +348,7 @@ func TestPortalCommand(t *testing.T) {
 		}
 		return unary.Write(ctx, target, scopes, health.HealthClient.Check, &health.HealthCheckRequest{Service: body.Name}, serving)
 	}
-	mux := http.NewServeMux()
-	if err := web.Protect(mux, nil, web.Routes{
+	mux, err := web.Protect(nil, web.Routes{
 		Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
 			register("POST /items", "create", []string{"create"}, func(w http.ResponseWriter, r *http.Request) {
 				httpcommand.RunJSON(policy, w, r, 128, create,
@@ -358,7 +356,8 @@ func TestPortalCommand(t *testing.T) {
 			})
 		},
 		Policies: map[string]web.RoutePolicy{"create": policy.Route()},
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {

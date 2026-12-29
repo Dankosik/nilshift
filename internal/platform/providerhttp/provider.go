@@ -28,7 +28,7 @@ func (Config) GoString() string     { return "providerhttp.Config{[redacted]}" }
 func (Config) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 type Endpoint struct {
-	BaseURL url.URL
+	baseURL url.URL
 	client  *http.Client
 }
 
@@ -64,8 +64,10 @@ func Attach(life *proc.Scope, cfg Config, component configerr.ComponentError) (*
 	if err := life.OwnClose(client.CloseIdleConnections); err != nil {
 		return nil, err
 	}
-	return &Endpoint{BaseURL: *base, client: client}, nil
+	return &Endpoint{baseURL: *base, client: client}, nil
 }
+
+func (e Endpoint) URL() *url.URL { return &e.baseURL }
 
 func (e Endpoint) Client() *http.Client { return e.client }
 

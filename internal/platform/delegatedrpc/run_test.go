@@ -20,6 +20,7 @@ import (
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/peertest"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
@@ -48,6 +49,7 @@ func TestDelegatedMethodsMustBeRegisteredUnaryBeforeListen(t *testing.T) {
 	desc := grpc.ServiceDesc{
 		ServiceName: "shipping.ShipmentService",
 		HandlerType: (*any)(nil),
+		Streams:     []grpc.StreamDesc{{StreamName: "WatchShipments", ServerStreams: true}},
 		Methods: []grpc.MethodDesc{{
 			MethodName: "CreateShipment",
 			Handler: func(any, context.Context, func(any) error, grpc.UnaryServerInterceptor) (any, error) {
@@ -60,6 +62,7 @@ func TestDelegatedMethodsMustBeRegisteredUnaryBeforeListen(t *testing.T) {
 		valid  bool
 	}{
 		{method: "CancelShipment"},
+		{method: "WatchShipments"},
 		{method: "CreateShipment", valid: true},
 	} {
 		t.Run(tc.method, func(t *testing.T) {
@@ -74,12 +77,26 @@ func TestDelegatedMethodsMustBeRegisteredUnaryBeforeListen(t *testing.T) {
 				},
 				Scopes: map[string][]string{method: {"shipping.write"}},
 			}
-			err := delegatedrpc.Run(t.Context(), cfg, opts,
-				func(context.Context, *pgxpool.Pool) error { return nil },
-				func(g *grpc.Server, _ *pgxpool.Pool) {
+			check := func(context.Context, *pgxpool.Pool) error { return nil }
+			if tc.valid {
+				failure := errors.New("producer unavailable")
+				released := 0
+				err := delegatedrpc.Run(t.Context(), cfg, opts, check, func(_ *pgxpool.Pool, life *proc.Scope) (func(*grpc.Server), error) {
+					if err := life.OwnClose(func() { released++ }); err != nil {
+						return nil, err
+					}
+					return func(*grpc.Server) { t.Error("registered after failed mount") }, failure
+				})
+				if !errors.Is(err, failure) || released != 1 {
+					t.Fatalf("failed mount: err=%v releases=%d", err, released)
+				}
+			}
+			err := delegatedrpc.Run(t.Context(), cfg, opts, check, func(*pgxpool.Pool, *proc.Scope) (func(*grpc.Server), error) {
+				return func(g *grpc.Server) {
 					g.RegisterService(&desc, struct{}{})
 					methods[0] = "/shipping.ShipmentService/IrrelevantChange"
-				})
+				}, nil
+			})
 			if tc.valid {
 				if !errors.Is(err, peer.ErrListen) {
 					t.Fatalf("valid registration must reach occupied listener: %v", err)
@@ -109,7 +126,10 @@ func TestLocalOwnerPolicyBeforeDatabase(t *testing.T) {
 	run := func() error {
 		return delegatedrpc.Run(t.Context(), cfg, opts,
 			func(context.Context, *pgxpool.Pool) error { t.Fatal("touched database"); return nil },
-			func(*grpc.Server, *pgxpool.Pool) { t.Fatal("registered service") })
+			func(*pgxpool.Pool, *proc.Scope) (func(*grpc.Server), error) {
+				t.Fatal("mounted service")
+				return nil, nil
+			})
 	}
 	if got, _ := configerr.Diagnostic(run()); got != "configuration_invalid component=identity field=Methods reason=required" {
 		t.Fatalf("no health policy: %s", got)

@@ -42,7 +42,10 @@ func TestAttach(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if e.BaseURL.String() != cfg.BaseURL || e.Client().Timeout != 350*time.Millisecond {
+		target := e.URL()
+		target.Path = "/other"
+		target.RawQuery = "zone=west"
+		if e.URL().String() != cfg.BaseURL || e.Client().Timeout != 350*time.Millisecond {
 			t.Error("lost provider route or timeout")
 		}
 		var logs bytes.Buffer
@@ -89,6 +92,9 @@ func TestAttach(t *testing.T) {
 
 func TestUnconfiguredEndpoint(t *testing.T) {
 	var e providerhttp.Endpoint
+	if e.URL().String() != "" || e.Client() != nil {
+		t.Fatal("unconfigured endpoint has a destination or client")
+	}
 	req := httptest.NewRequest(http.MethodGet, "https://rates.test", http.NoBody)
 	if status, body, err := e.Read(req); status != 0 || body != nil || !errors.Is(err, configerr.ErrAssembly) {
 		t.Fatalf("unconfigured read: %d, %q, %v", status, body, err)
@@ -157,7 +163,7 @@ func TestReadCompleteResponse(t *testing.T) {
 		}
 	})
 	for _, path := range []string{"refused", "partial", "overflow", "lost"} {
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, e.BaseURL.JoinPath(path).String()+"?q=canary", http.NoBody)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, e.URL().JoinPath(path).String()+"?q=canary", http.NoBody)
 		if err != nil {
 			t.Fatal(err)
 		}

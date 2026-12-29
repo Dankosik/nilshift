@@ -28,13 +28,14 @@ import (
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/telemetry/correlation"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 )
 
 func TestCallerLogging(t *testing.T) {
 	var out bytes.Buffer
 	access := identity.Access{Subject: "private-subject", SID: "private-session"}
-	service.NewLogger(&out).Info("decision", "access", access,
+	correlation.NewLogger(&out).Info("decision", "access", access,
 		"caller", delegation.VerifiedCaller{Peer: "private-peer", Access: access}, "outcome", "denied")
 	if strings.Contains(out.String(), "private-") || !strings.Contains(out.String(), `"outcome":"denied"`) ||
 		!strings.Contains(out.String(), `"caller":"[redacted]"`) || !strings.Contains(out.String(), `"access":"[redacted]"`) {

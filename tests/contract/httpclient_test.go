@@ -52,7 +52,7 @@ func newRateEndpoint(t *testing.T, server *httptest.Server) *providerhttp.Endpoi
 }
 
 func readRate(ctx context.Context, upstream *providerhttp.Endpoint, path string) (int, []byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, upstream.BaseURL.String()+path, http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, upstream.URL().String()+path, http.NoBody)
 	if err != nil {
 		return 0, nil, err
 	}

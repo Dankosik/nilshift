@@ -30,7 +30,7 @@ type Config struct {
 
 type (
 	Check       func(context.Context, *pgxpool.Pool) error
-	Register    func(*grpc.Server, *pgxpool.Pool)
+	Mount       func(*pgxpool.Pool, *proc.Scope) (func(*grpc.Server), error)
 	BuildServer func(*proc.Scope, func(*grpc.Server), ...peer.ServerOption) (*peer.Server, error)
 )
 
@@ -69,7 +69,7 @@ func (o ServerOptions) checkReader(ctx context.Context, pool *pgxpool.Pool) erro
 	return postgres.CheckReaderAccess(ctx, pool, o.Database.view)
 }
 
-func Run(ctx context.Context, c Config, opts Options, readinessCheck Check, register Register) error {
+func Run(ctx context.Context, c Config, opts Options, readinessCheck Check, mount Mount) error {
 	common := ServerOptions{
 		Name:      opts.Name,
 		Postgres:  c.Postgres,
@@ -82,8 +82,8 @@ func Run(ctx context.Context, c Config, opts Options, readinessCheck Check, regi
 			return err
 		}
 	}
-	return RunServer(ctx, common, readinessCheck, register, func(_ *proc.Scope, mount func(*grpc.Server), serverOpts ...peer.ServerOption) (*peer.Server, error) {
-		return peerapi.Service(c.RPC, opts.Methods, mount, serverOpts...)
+	return RunServer(ctx, common, readinessCheck, mount, func(_ *proc.Scope, register func(*grpc.Server), serverOpts ...peer.ServerOption) (*peer.Server, error) {
+		return peerapi.Service(c.RPC, opts.Methods, register, serverOpts...)
 	})
 }
 
@@ -93,8 +93,8 @@ type process struct {
 	shutdownDeadline time.Time
 }
 
-func RunServer(ctx context.Context, opts ServerOptions, readinessCheck Check, register Register, build BuildServer) error {
-	if readinessCheck == nil || register == nil || build == nil {
+func RunServer(ctx context.Context, opts ServerOptions, readinessCheck Check, mount Mount, build BuildServer) error {
+	if readinessCheck == nil || mount == nil || build == nil {
 		return configerr.ErrAssembly
 	}
 	if writes := opts.Database.writes; writes != nil {
@@ -105,7 +105,7 @@ func RunServer(ctx context.Context, opts ServerOptions, readinessCheck Check, re
 		return configerr.ErrAssembly
 	}
 	var p process
-	server, err := p.assemble(ctx, opts, readinessCheck, register, build)
+	server, err := p.assemble(ctx, opts, readinessCheck, mount, build)
 	if err == nil {
 		err = server.Serve(ctx)
 		if errors.Is(err, peer.ErrDrainTimeout) {
@@ -116,11 +116,10 @@ func RunServer(ctx context.Context, opts ServerOptions, readinessCheck Check, re
 	return proc.ServerResult(err, p.cleanup(ctx), peer.ErrServe)
 }
 
-func (p *process) assemble(ctx context.Context, opts ServerOptions, readinessCheck Check, register Register, build BuildServer) (*peer.Server, error) {
+func (p *process) assemble(ctx context.Context, opts ServerOptions, readinessCheck Check, mount Mount, build BuildServer) (*peer.Server, error) {
 	startup, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	mount := func(g *grpc.Server) { register(g, p.db.Pool) }
 	ready := peer.WithReadiness(func(ctx context.Context) bool {
 		return p.resources.CheckAccess(ctx) == nil &&
 			opts.checkReader(ctx, p.db.Pool) == nil &&
@@ -137,8 +136,9 @@ func (p *process) assemble(ctx context.Context, opts ServerOptions, readinessChe
 		if err := startup.Err(); err != nil {
 			return err
 		}
+		var register func(*grpc.Server)
 		var buildErr error
-		server, buildErr = build(life, mount, ready, drain)
+		server, buildErr = build(life, func(g *grpc.Server) { register(g) }, ready, drain)
 		if buildErr != nil {
 			return buildErr
 		}
@@ -147,6 +147,16 @@ func (p *process) assemble(ctx context.Context, opts ServerOptions, readinessChe
 		}
 		if err := p.open(startup, opts); err != nil {
 			return err
+		}
+		if err := startup.Err(); err != nil {
+			return err
+		}
+		register, buildErr = mount(p.db.Pool, life)
+		if buildErr != nil {
+			return buildErr
+		}
+		if register == nil {
+			return configerr.ErrAssembly
 		}
 		if err := startup.Err(); err != nil {
 			return err

@@ -1,14 +1,10 @@
 package bookingrpc_test
 
 import (
-	"context"
 	"errors"
-	"net/http"
-	"sync/atomic"
 	"testing"
+	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -17,7 +13,10 @@ import (
 	"example.com/backend/internal/platform/delegation"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/peer"
+	"example.com/backend/internal/platform/peer/peertest"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 	bookingrpc "example.com/backend/tests/integration/booking/rpc"
 	"example.com/backend/tests/integration/booking/rpc/gen/bookingv1"
 )
@@ -50,24 +49,10 @@ func TestBookingRPCValidation(t *testing.T) {
 		t.Fatalf("zero handler get = %v, want Unavailable", err)
 	}
 
-	t.Run("new_server_validates_server_config_before_db", func(t *testing.T) {
-		var connects atomic.Int32
-		cfg, err := pgxpool.ParseConfig("postgres://127.0.0.1:1/test?sslmode=disable")
-		if err != nil {
-			t.Fatal(err)
-		}
-		cfg.BeforeConnect = func(context.Context, *pgx.ConnConfig) error {
-			connects.Add(1)
-			return errors.New("unexpected connect")
-		}
-		noTouchPool, err := pgxpool.NewWithConfig(t.Context(), cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer noTouchPool.Close()
-
-		trust := bearertest.NewTrustServer(t, http.NotFound)
-		_, err = bookingrpc.NewServer(t.Context(), bookingrpc.ServerConfig{
+	t.Run("run_validates_server_config_before_db", func(t *testing.T) {
+		trust := bearertest.NewIssuer(t).TrustSource(t)
+		dir := peertest.WriteStandardPKI(t, time.Now(), "portal.test")
+		owner := bookingrpc.ServerConfig{
 			Server: service.Server{
 				ListenOn:           "127.0.0.1:8444",
 				TimeoutMillis:      2000,
@@ -75,19 +60,23 @@ func TestBookingRPCValidation(t *testing.T) {
 				MaxConcurrent:      4,
 				ShutdownWaitMillis: 3000,
 			},
+			TLS:      peertest.TLSFiles(dir, "server"),
 			Audience: "booking-rpc",
 			Peers: map[string]delegation.PeerPolicy{
 				"portal.test": {
-					ClientID: "booking-portal",
-					Methods:  []string{bookingv1.BookingService_GetReservation_FullMethodName},
+					CheckHealth: true,
+					ClientID:    "booking-portal",
+					Methods:     []string{bookingv1.BookingService_GetReservation_FullMethodName},
 				},
 			},
-		}, trust, noTouchPool)
-		if err == nil {
-			t.Fatal("accepted invalid Server config")
 		}
-		if connects.Load() != 0 {
-			t.Fatalf("NewServer touched database %d times before validating Server config", connects.Load())
+		err := owner.Run(t.Context(), postgres.Config{}, trust)
+		if got, _ := configerr.Diagnostic(err); got != "configuration_invalid component=server field=TimeoutMillis reason=conflict" {
+			t.Fatalf("invalid server must precede database validation: %v", err)
+		}
+		owner.Server.ShutdownWaitMillis = 5000
+		if err := owner.Run(t.Context(), postgres.Config{}, trust); !errors.Is(err, postgres.ErrConfig) {
+			t.Fatalf("valid server must reach database validation: %v", err)
 		}
 	})
 }

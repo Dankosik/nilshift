@@ -38,13 +38,13 @@ type Options struct {
 	Preflight pgpeer.Check
 }
 
-func Main(file string, opts Options, readinessCheck pgpeer.Check, register pgpeer.Register) {
+func Main(file string, opts Options, readinessCheck pgpeer.Check, mount pgpeer.Mount) {
 	pgpeer.MainConfig(file, opts.Name, func(ctx context.Context, cfg Config) error {
-		return Run(ctx, cfg, opts, readinessCheck, register)
+		return Run(ctx, cfg, opts, readinessCheck, mount)
 	})
 }
 
-func Run(ctx context.Context, cfg Config, opts Options, readinessCheck pgpeer.Check, register pgpeer.Register) error {
+func Run(ctx context.Context, cfg Config, opts Options, readinessCheck pgpeer.Check, mount pgpeer.Mount) error {
 	if err := opts.Writes.ValidateTimeout(cfg.Server.TimeoutMillis); err != nil {
 		return err
 	}
@@ -52,7 +52,7 @@ func Run(ctx context.Context, cfg Config, opts Options, readinessCheck pgpeer.Ch
 		return err
 	}
 	var guard *delegation.Server
-	build := func(life *proc.Scope, mount func(*grpc.Server), serverOpts ...peer.ServerOption) (*peer.Server, error) {
+	build := func(life *proc.Scope, register func(*grpc.Server), serverOpts ...peer.ServerOption) (*peer.Server, error) {
 		trust, err := trustassembly.AttachTrust(life, cfg.Trust)
 		if err != nil {
 			return nil, err
@@ -65,7 +65,7 @@ func Run(ctx context.Context, cfg Config, opts Options, readinessCheck pgpeer.Ch
 		if err != nil {
 			return nil, err
 		}
-		return guard.NewTLSServer(cfg.Server, cfg.TLS, mount, serverOpts...)
+		return guard.NewTLSServer(cfg.Server, cfg.TLS, register, serverOpts...)
 	}
 	preflight := func(ctx context.Context, pool *pgxpool.Pool) error {
 		if opts.Preflight != nil {
@@ -85,7 +85,7 @@ func Run(ctx context.Context, cfg Config, opts Options, readinessCheck pgpeer.Ch
 		Database:  pgpeer.Application(opts.Writes),
 		Preflight: preflight,
 		Telemetry: cfg.Telemetry,
-	}, readinessCheck, register, build)
+	}, readinessCheck, mount, build)
 }
 
 func (opts Options) validateProbes() error {
