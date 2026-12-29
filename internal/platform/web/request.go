@@ -1,7 +1,6 @@
 package web
 
 import (
-	"cmp"
 	"context"
 	"net/http"
 	"net/url"
@@ -48,9 +47,8 @@ func (s *Server) handle(w http.ResponseWriter, obsReq *http.Request) {
 	start := time.Now()
 	ctx := obsReq.Context()
 	state, _ := ctx.Value(requestKey{}).(*requestState)
-	orig := state.original
-	live := !s.withoutProbes && isExactProbe(orig, "/livez")
-	ready := !s.withoutProbes && isExactProbe(orig, "/readyz")
+	live := s.isProbe(state.original, "/livez")
+	ready := s.isProbe(state.original, "/readyz")
 	if !live && !ready {
 		timeout := timeouts(s.config).request
 		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > timeout {
@@ -59,7 +57,8 @@ func (s *Server) handle(w http.ResponseWriter, obsReq *http.Request) {
 			defer cancel()
 		}
 	}
-	r := orig.WithContext(ctx)
+	r := state.original.WithContext(ctx)
+	state.routed = r
 	rw := &response{
 		ResponseWriter: w,
 		outerEncoding:  slices.Clone(w.Header().Values("Content-Encoding")),
@@ -70,18 +69,11 @@ func (s *Server) handle(w http.ResponseWriter, obsReq *http.Request) {
 		failure := recover()
 		explicitAbort := failure == http.ErrAbortHandler //nolint:errorlint // net/http recognizes only the exact panic sentinel.
 		panicked := failure != nil && !explicitAbort
-		routed := cmp.Or(state.routed, r)
-		obsReq.Pattern = routed.Pattern
+		obsReq.Pattern = state.routed.Pattern
 		interrupted := ctx.Err()
 		state.abort = explicitAbort || rw.finalize(interrupted, panicked)
 		rw.recordObservation(obsReq, time.Since(start), interrupted, panicked, state.abort)
-		if !state.abort {
-			orig.MultipartForm = routed.MultipartForm
-			return
-		}
-		if routed.MultipartForm != nil && routed.MultipartForm != orig.MultipartForm {
-			_ = routed.MultipartForm.RemoveAll()
-		}
+		state.finishMultipart()
 		if explicitAbort {
 			panic(http.ErrAbortHandler)
 		}
@@ -116,6 +108,17 @@ func (s *Server) handle(w http.ResponseWriter, obsReq *http.Request) {
 	s.handler.ServeHTTP(rw, r)
 }
 
+func (state *requestState) finishMultipart() {
+	form := state.routed.MultipartForm
+	if !state.abort {
+		state.original.MultipartForm = form
+		return
+	}
+	if form != nil && form != state.original.MultipartForm {
+		_ = form.RemoveAll()
+	}
+}
+
 func (s *Server) serveReady(parent context.Context, w http.ResponseWriter) {
 	ctx, cancel := context.WithTimeout(parent, 250*time.Millisecond)
 	defer cancel()
@@ -132,8 +135,8 @@ func (s *Server) serveReady(parent context.Context, w http.ResponseWriter) {
 	w.WriteHeader(http.StatusOK)
 }
 
-func isExactProbe(r *http.Request, target string) bool {
-	return r.Method == http.MethodGet && r.URL.Path == target && r.URL.EscapedPath() == target
+func (s *Server) isProbe(r *http.Request, target string) bool {
+	return !s.withoutProbes && r.Method == http.MethodGet && r.URL.Path == target && r.URL.EscapedPath() == target
 }
 
 func hasHTTP1Body(r *http.Request) bool {

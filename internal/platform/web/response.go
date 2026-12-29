@@ -134,8 +134,7 @@ func (w *response) finalize(interrupted error, panicked bool) (abort bool) {
 	}
 	switch {
 	case panicked:
-		resetHeaders(w.Header())
-		Problem(w, http.StatusInternalServerError)
+		internalProblem(w)
 	case interrupted != nil:
 		interruptedRequest(w, interrupted)
 	default:

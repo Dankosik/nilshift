@@ -72,8 +72,13 @@ func RequestCanceled(w http.ResponseWriter) {
 	WriteProblem(w, 499, "request_canceled", "Request canceled")
 }
 
+func internalProblem(w http.ResponseWriter) {
+	resetHeaders(w)
+	Problem(w, http.StatusInternalServerError)
+}
+
 func interruptedRequest(w http.ResponseWriter, err error) {
-	resetHeaders(w.Header())
+	resetHeaders(w)
 	if errors.Is(err, context.Canceled) {
 		RequestCanceled(w)
 		return
@@ -81,10 +86,18 @@ func interruptedRequest(w http.ResponseWriter, err error) {
 	Problem(w, http.StatusInternalServerError)
 }
 
-func resetHeaders(h http.Header) {
+func resetHeaders(w http.ResponseWriter) {
+	h := w.Header()
+	encoding := h.Values("Content-Encoding")
+	if rw, ok := w.(*response); ok {
+		encoding = rw.outerEncoding
+	}
 	noStore := h.Get("Cache-Control") == "no-store"
 	noReferrer := h.Get("Referrer-Policy") == "no-referrer"
 	clear(h)
+	for _, value := range encoding {
+		h.Add("Content-Encoding", value)
+	}
 	if noStore {
 		h.Set("Cache-Control", "no-store")
 	}
@@ -98,21 +111,17 @@ func WriteProblem(w http.ResponseWriter, status int, code, title string) {
 	if rw != nil && rw.status != 0 {
 		return
 	}
-	if status < 400 || status > 599 || code == "" || title == "" {
-		status = http.StatusInternalServerError
-		code, title = problemCodes[status], http.StatusText(status)
-	}
 	body, err := json.Marshal(struct {
 		Status int    `json:"status"`
 		Code   string `json:"code"`
 		Title  string `json:"title"`
 	}{Status: status, Code: code, Title: title})
-	if err != nil {
-		Problem(w, http.StatusInternalServerError)
+	if err != nil || status < 400 || status > 599 || code == "" || title == "" {
+		internalProblem(w)
 		return
 	}
 	if status == http.StatusRequestTimeout {
-		resetHeaders(w.Header())
+		resetHeaders(w)
 	}
 	if rw != nil && rw.code == "" {
 		rw.code = code
