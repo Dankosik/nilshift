@@ -41,7 +41,9 @@ const ValidatedNotNullSQL = `EXISTS (
     WHERE conrelid = attrelid AND conkey = ARRAY[attnum]
         AND contype = 'n' AND convalidated AND conenforced)`
 
-const sessionColumnSQL = ValidatedNotNullSQL + `
+const writableColumnSQL = `attgenerated = '' AND attidentity <> 'a'`
+
+const sessionColumnSQL = writableColumnSQL + ` AND ` + ValidatedNotNullSQL + `
             AND (atttypid <> 'timestamptz'::regtype OR atttypmod IN (-1, 6))`
 
 const VerifySessionsSQL = RuntimeRolesSQL + `
@@ -110,7 +112,7 @@ AND EXISTS (
 AND (SELECT array_agg(attname || ' ' || atttypid::regtype ORDER BY attname COLLATE "C") = ARRAY[
         'applied_at timestamp with time zone','entity_id text','event_id uuid','logical_consumer text',
         'payload_sha256 text','stream text','stream_generation text','stream_sequence bigint','subject text']
-        AND bool_and(` + ValidatedNotNullSQL + `)
+        AND bool_and(` + writableColumnSQL + ` AND ` + ValidatedNotNullSQL + `)
         AND bool_and(pg_get_expr(adbin, adrelid) = 'clock_timestamp()') FILTER (WHERE attname = 'applied_at')
     FROM pg_catalog.pg_attribute
     LEFT JOIN pg_catalog.pg_attrdef ON adrelid = attrelid AND adnum = attnum
@@ -119,7 +121,8 @@ AND (SELECT array_agg(attname || ' ' || atttypid::regtype ORDER BY attname COLLA
         'event_id uuid','failure_code text','first_seen_at timestamp with time zone','logical_consumer text',
         'original_payload bytea','payload_sha256 text','quarantine_id uuid','resolution_state text',
         'stream text','stream_generation text','stream_sequence bigint','subject text','traceparent text']
-        AND bool_and(attnotnull = (attname NOT IN ('event_id','traceparent'))
+        AND bool_and(` + writableColumnSQL + `
+            AND attnotnull = (attname NOT IN ('event_id','traceparent'))
             AND (NOT attnotnull OR ` + ValidatedNotNullSQL + `)
             AND pg_get_expr(adbin, adrelid) IS NOT DISTINCT FROM CASE attname
                 WHEN 'quarantine_id' THEN 'gen_random_uuid()'
