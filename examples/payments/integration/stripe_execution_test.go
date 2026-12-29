@@ -351,9 +351,11 @@ func stripeCompetition(t *testing.T, app, worker *pgxpool.Pool, admin *pgx.Conn,
 		}))
 	}
 	expired, aged, disputed := start(), start(), start()
-	crossing := start()
+	crossing, lateFailure, lateAction := start(), start(), start()
 	bind(crossing, "pi_crossing")
-	exec("UPDATE app.river_job SET state='pending' WHERE args->>'payment_id'=$1", crossing)
+	bind(lateFailure, "pi_late_failure")
+	bind(lateAction, "pi_late_action")
+	exec("UPDATE app.river_job SET state='pending' WHERE args->>'payment_id' IN ($1,$2,$3)", crossing, lateFailure, lateAction)
 	bind(expired, "pi_expired")
 	exec("UPDATE app.payments SET pay_by=now(), payment_token=NULL WHERE payment_id=$1", expired)
 	exec("UPDATE app.payments SET status='uncertain',uncertain_since=now()-interval '25 hours' WHERE payment_id=$1", aged)
@@ -378,6 +380,8 @@ func stripeCompetition(t *testing.T, app, worker *pgxpool.Pool, admin *pgx.Conn,
 	exec("UPDATE app.river_job SET max_attempts=1")
 	exec("ALTER TABLE app.payment_facts ADD CONSTRAINT lost_local_commit CHECK(false) NOT VALID")
 	var creates, posts, reads atomic.Int32
+	recorder, err := outcome.NewSettlementRecorder()
+	check(t, err)
 	firstCreating := make(chan struct{})
 	confirming := make(chan struct{})
 	observed := make(chan struct{})
@@ -433,6 +437,24 @@ func stripeCompetition(t *testing.T, app, worker *pgxpool.Pool, admin *pgx.Conn,
 			_, _ = w.Write([]byte(success))
 		case "POST /v1/payment_intents/pi_action/confirm":
 			_, _ = w.Write([]byte(`{"object":"payment_intent","id":"pi_action","amount":2500,"currency":"usd","livemode":false,"status":"requires_action"}`))
+		case "POST /v1/payment_intents/pi_late_failure/confirm", "POST /v1/payment_intents/pi_late_action/confirm":
+			id := lateFailure
+			if r.URL.Path == "/v1/payment_intents/pi_late_action/confirm" {
+				id = lateAction
+			}
+			if err := postgres.Transact(r.Context(), worker, func(tx pgx.Tx) error {
+				_, err := payworker.ApplyInquiryTx(r.Context(), tx, id, payworker.ChargeResult{
+					Status: payworker.StatusSucceeded, ProviderName: "stripe", ProviderChargeID: "ch_late",
+				}, recorder)
+				return err
+			}); err != nil {
+				t.Error(err)
+			}
+			if id == lateFailure {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			_, _ = w.Write([]byte(`{"object":"payment_intent","id":"pi_late_action","amount":2500,"currency":"usd","livemode":false,"status":"requires_action"}`))
 		default:
 			t.Errorf("unauthorized %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusBadRequest)
@@ -495,6 +517,16 @@ func stripeCompetition(t *testing.T, app, worker *pgxpool.Pool, admin *pgx.Conn,
 	spec.AmountMinor = 2500
 	spec.PayBy = time.Now().Add(-time.Hour)
 	assertUnsent(start(), "expired_before_dispatch")
+	exec("UPDATE app.river_job SET state='available' WHERE args->>'payment_id' IN ($1,$2)", lateFailure, lateAction)
+	awaitSQLOrDone(t, ctx, admin, done, wait, 15*time.Second, 25*time.Millisecond, `SELECT count(*)=2 AND bool_and(j.finalized_at IS NOT NULL)
+		FROM app.river_job j WHERE args->>'payment_id' IN ($1,$2)`, lateFailure, lateAction)
+	var completed bool
+	check(t, admin.QueryRow(ctx, `SELECT count(*)=2 AND bool_and(j.state='completed' AND f.outcome='succeeded')
+		FROM app.payments p JOIN app.river_job j ON j.id=p.river_job_id JOIN app.payment_facts f USING(payment_id)
+		WHERE p.payment_id IN ($1,$2)`, lateFailure, lateAction).Scan(&completed))
+	if !completed {
+		t.Error("late Stripe errors failed jobs after successful settlement")
+	}
 	exec("UPDATE app.payments SET pay_by=clock_timestamp()+interval '2 seconds' WHERE payment_id=$1", crossing)
 	lock, err := admin.Begin(ctx)
 	check(t, err)

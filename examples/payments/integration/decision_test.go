@@ -79,17 +79,34 @@ func TestPaymentDecisions(t *testing.T) {
 			})
 			t.Run("interrupted_inquiry", func(t *testing.T) {
 				id, jobID := seedDispatched(t, db)
+				_, err := db.Exec(ctx, "UPDATE app.payments SET status='pending',dispatch_count=0,uncertain_since=NULL WHERE payment_id=$1", id)
+				check(t, err)
 				gateway := newStubGateway()
+				worker := payworker.Worker{Pool: pool, Gateway: gateway, Recorder: onSettled}
+				job := &river.Job[payenqueue.Args]{JobRow: &rivertype.JobRow{ID: jobID}, Args: payenqueue.Args{PaymentID: id}}
+				charge, interrupt := context.WithCancel(t.Context())
+				defer interrupt()
+				gateway.chargeFn = func(payworker.ChargeRequest) (payworker.ChargeResult, error) {
+					interrupt()
+					return payworker.ChargeResult{}, charge.Err()
+				}
+				if err := worker.Work(charge, job); !errors.Is(err, context.Canceled) {
+					t.Errorf("interrupted charge: %v", err)
+				}
+				check(t, postgres.Transact(ctx, pool, func(tx pgx.Tx) error {
+					return payworker.RejectBeforeDispatchTx(ctx, tx, id, jobID, "amount_rejected", onSettled)
+				}))
 				work, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				gateway.statusFn = func(call context.Context, _ payworker.Inquiry) (payworker.ChargeResult, bool, error) {
 					cancel()
 					return payworker.ChargeResult{}, false, call.Err()
 				}
-				worker := payworker.Worker{Pool: pool, Gateway: gateway, Recorder: onSettled}
-				job := &river.Job[payenqueue.Args]{JobRow: &rivertype.JobRow{ID: jobID}, Args: payenqueue.Args{PaymentID: id}}
 				if err := worker.Work(work, job); !errors.Is(err, context.Canceled) {
 					t.Errorf("interrupted settlement: %v", err)
+				}
+				if charges, inquiries := gateway.counts(id); charges != 1 || inquiries != 1 {
+					t.Fatalf("interrupted dispatch retried with charges=%d inquiries=%d", charges, inquiries)
 				}
 				review, stop := context.WithCancel(t.Context())
 				defer stop()
@@ -230,16 +247,18 @@ func raceDecisions(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool, id string, jo
 	if second.Kind != payworker.DecisionAlreadyApplied || second.EventID != decision.EventID {
 		t.Fatalf("second decision = %+v, want original event %s", second, decision.EventID)
 	}
-	check(t, postgres.Transact(ctx, pool, func(tx pgx.Tx) error {
-		late, err := payworker.ApplyProviderResultForJobTx(ctx, tx, id, payworker.ChargeResult{Status: payworker.StatusInsufficient}, onSettled, jobID, payworker.InquiryAttempt)
-		if err != nil {
-			return err
-		}
-		if late.Kind != payworker.DecisionStale || late.EventID != decision.EventID {
-			t.Errorf("inconclusive reply after settlement = %+v, want stale with original event", late)
-		}
-		return late.JobResult()
-	}))
+	for _, missing := range []payworker.ChargeResult{{Status: payworker.StatusInsufficient}, {Status: payworker.StatusSucceeded}} {
+		check(t, postgres.Transact(ctx, pool, func(tx pgx.Tx) error {
+			late, err := payworker.ApplyProviderResultForJobTx(ctx, tx, id, missing, onSettled, jobID, payworker.InquiryAttempt)
+			if err != nil {
+				return err
+			}
+			if late.Kind != payworker.DecisionStale || late.EventID != decision.EventID {
+				t.Errorf("inconclusive reply after settlement = %+v, want stale with original event", late)
+			}
+			return late.JobResult()
+		}))
+	}
 	var once bool
 	check(t, db.QueryRow(ctx, `SELECT p.status='succeeded' AND p.outcome_event_id=$2 AND p.river_job_id=$3 AND p.inquiry_count=$6
 		AND (SELECT count(*)=1 AND bool_and(event_id=$2 AND evidence_source=$4) FROM app.payment_facts WHERE payment_id=$1)

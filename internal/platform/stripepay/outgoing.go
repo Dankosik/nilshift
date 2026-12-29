@@ -108,7 +108,10 @@ func (e executor) work(ctx context.Context, job *river.Job[payenqueue.StripeArgs
 		return err
 	}
 	if err != nil {
-		return payworker.ErrUnconfirmed
+		return e.persist(ctx, job, providerObservation{
+			attempt: attempt,
+			result:  payworker.ChargeResult{Status: payworker.StatusInsufficient},
+		})
 	}
 	binding := Binding{
 		PaymentID: current.paymentID, AccountID: e.source.AccountID, IntentID: current.intentID,
@@ -309,7 +312,7 @@ func (e executor) persist(parent context.Context, job *river.Job[payenqueue.Stri
 	if err != nil {
 		return err
 	}
-	if observation.requiresAction {
+	if observation.requiresAction && decision.Kind == payworker.DecisionInsufficient {
 		return river.JobCancel(payworker.ErrUnconfirmed)
 	}
 	return decision.JobResult()

@@ -98,8 +98,11 @@ func applyTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, write 
 	case DecisionConflict:
 		err = disputeTx(ctx, tx, id, res, write, p.eventID)
 	case DecisionInsufficient:
+		if p.eventID != "" {
+			return Decision{Kind: DecisionStale, EventID: p.eventID}, nil
+		}
 		decision.insufficientReason = insufficientReason(res)
-		if write.jobID != nil && !p.underReview && p.eventID == "" {
+		if write.jobID != nil && !p.underReview {
 			_, err = tx.Exec(ctx, `UPDATE app.payments SET inquiry_count=inquiry_count+$2,
 				last_error_code=$3, river_job_id=$4 WHERE payment_id=$1`, id, write.inquiryIncrement, string(decision.insufficientReason), write.jobID)
 		}
@@ -130,11 +133,6 @@ func (p lockedPayment) decide(res ChargeResult, write settlementWrite) DecisionK
 		return DecisionReady
 	}
 	switch res.Status {
-	case StatusInsufficient:
-		if p.eventID != "" {
-			return DecisionStale
-		}
-		return DecisionInsufficient
 	case StatusProcessing, StatusSucceeded:
 		if res.DeclineCode != "" || !ValidProviderProof(res.ProviderName, res.ProviderChargeID) {
 			return DecisionInsufficient
