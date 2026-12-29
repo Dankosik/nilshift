@@ -15,7 +15,6 @@ import (
 
 type reconciler struct {
 	pool   *pgxpool.Pool
-	source stripehook.Source
 	reader *Reader
 	settle *payworker.SettlementRecorder
 }
@@ -25,7 +24,8 @@ func (w reconciler) work(ctx context.Context, job *river.Job[payenqueue.Reconcil
 }
 
 func (w reconciler) observe(ctx context.Context, expected payworker.Inquiry) (payworker.Observation[Binding], bool, error) {
-	binding, err := ByPayment(ctx, w.pool, w.source, expected.PaymentID)
+	source := stripehook.Source{AccountID: w.reader.AccountID()}
+	binding, err := ByPayment(ctx, w.pool, source, expected.PaymentID)
 	if err != nil {
 		return payworker.Observation[Binding]{}, false, err
 	}

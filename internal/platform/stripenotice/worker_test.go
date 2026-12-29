@@ -35,4 +35,12 @@ func TestAcceptedProjectionIdentity(t *testing.T) {
 			t.Errorf("accepted mismatched receipt: %v", err)
 		}
 	}
+	n.PaymentIntentID = "pi_purchase_secret_value"
+	receipt.Projection, err = json.Marshal(n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stripenotice.Decode(source, receipt); !errors.Is(err, payworker.ErrRejected) {
+		t.Errorf("accepted a client secret as a payment intent ID: %v", err)
+	}
 }

@@ -38,31 +38,33 @@ func (Key) GoString() string     { return "stripeclient.Key{[redacted]}" }
 func (Key) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 func LoadReadKey(source stripehook.Source, file string) (Key, error) {
-	return loadKey(source, file, func(err error) error { return stripehook.ErrConfig.File("ReadKeyFile", err, secretfile.ErrInvalid) })
+	return loadKey(source, file, false)
 }
 
 func LoadWriteKey(source stripehook.Source, file string) (Key, error) {
-	key, err := loadKey(source, file, func(err error) error { return stripehook.ErrConfig.File("WriteKeyFile", err, secretfile.ErrInvalid) })
-	if err != nil {
-		return Key{}, err
-	}
-	key.write = true
-	return key, nil
+	return loadKey(source, file, true)
 }
 
-func loadKey(source stripehook.Source, keyFile string, keyError func(error) error) (Key, error) {
+func loadKey(source stripehook.Source, file string, write bool) (Key, error) {
 	if source.LiveMode || !stripehook.ValidAccountID(source.AccountID) {
 		return Key{}, ErrAccount
 	}
-	key, err := secretfile.Read(keyFile)
+	value, err := secretfile.Read(file)
+	if err == nil && !validTestKey(value) {
+		err = secretfile.ErrInvalid
+	}
 	if err != nil {
-		return Key{}, keyError(err)
+		if write {
+			return Key{}, stripehook.ErrConfig.File("WriteKeyFile", err, secretfile.ErrInvalid)
+		}
+		return Key{}, stripehook.ErrConfig.File("ReadKeyFile", err, secretfile.ErrInvalid)
 	}
-	token, ok := strings.CutPrefix(key, "rk_test_")
-	if !ok || token == "" || !strict.CleanText(token) || strings.ContainsFunc(token, unicode.IsSpace) {
-		return Key{}, keyError(secretfile.ErrInvalid)
-	}
-	return Key{accountID: source.AccountID, value: key}, nil
+	return Key{accountID: source.AccountID, value: value, write: write}, nil
+}
+
+func validTestKey(value string) bool {
+	token, ok := strings.CutPrefix(value, "rk_test_")
+	return ok && token != "" && strict.CleanText(token) && !strings.ContainsFunc(token, unicode.IsSpace)
 }
 
 type Client struct {
@@ -146,8 +148,8 @@ func (c *Client) Retrieve(ctx context.Context, intentID string) (*stripe.Payment
 }
 
 func requestError(ctx context.Context, err error) error {
-	if ctx.Err() != nil && (errors.Is(err, ctx.Err()) || errors.Is(err, context.Cause(ctx))) {
-		return ctx.Err()
+	if ctxErr := ctx.Err(); ctxErr != nil && (errors.Is(err, ctxErr) || errors.Is(err, context.Cause(ctx))) {
+		return ctxErr
 	}
 	return ErrUnavailable
 }
