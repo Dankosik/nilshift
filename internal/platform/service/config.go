@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"io"
@@ -61,6 +62,12 @@ func LocalStartupReason(err, listenErr error) string {
 	}
 	if reason, ok := configerr.Diagnostic(err); ok {
 		return reason
+	}
+	if errors.Is(err, context.Canceled) {
+		return "startup_canceled"
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "startup_timeout"
 	}
 	return "startup or shutdown failed"
 }

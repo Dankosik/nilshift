@@ -27,12 +27,15 @@ const (
 type Config struct {
 	bearerapi.Config      `yaml:",inline"`
 	S3                    s3store.Config `yaml:"S3"`
-	AcceptUploads         bool           `yaml:"AcceptUploads"`
+	AcceptUploads         *bool          `yaml:"AcceptUploads"`
 	NewUploadBytes        int64          `yaml:"NewUploadBytes"`
 	UploadLifetimeSeconds int32          `yaml:"UploadLifetimeSeconds"`
 }
 
 func (c Config) Validate() error {
+	if c.AcceptUploads == nil {
+		return bearerapi.ErrConfig.Field("AcceptUploads", configerr.Required)
+	}
 	if c.NewUploadBytes <= 0 || c.NewUploadBytes > c.limits().PutBytes {
 		return bearerapi.ErrConfig.Field("NewUploadBytes", configerr.Conflict)
 	}
@@ -77,7 +80,7 @@ func Prepare(c Config, scope *proc.Scope) (bearerapi.Mount[Config], error) {
 			files:  files,
 			db:     write.Operation(postgres.Observer{Pool: pool, Message: "attachments postgres", MapError: mapError}),
 			writes: identity.AccessPolicy(problem, accessScope, "uploads.write"), reads: identity.AccessPolicy(problem, accessScope),
-			acceptUploads: c.AcceptUploads, lifetime: time.Duration(c.UploadLifetimeSeconds) * time.Second,
+			acceptUploads: *c.AcceptUploads, lifetime: time.Duration(c.UploadLifetimeSeconds) * time.Second,
 			maxBytes: c.MaxBytes, newUploadBytes: c.NewUploadBytes,
 		}
 		s.upload = fileflow.Upload(files, s.uploadTarget, s.finishUpload, fileProblem)

@@ -26,9 +26,10 @@ const (
 )
 
 var (
-	ErrConfig       = configerr.New("worker")
-	ErrStartup      = errors.New("worker_startup_failed")
-	ErrDrainTimeout = errors.New("job_drain_timeout")
+	ErrConfig         = configerr.New("worker")
+	ErrStartup        = errors.New("worker_startup_failed")
+	ErrStartupTimeout = fmt.Errorf("%w: startup_timeout", ErrStartup)
+	ErrDrainTimeout   = errors.New("job_drain_timeout")
 )
 
 type Options struct {
@@ -250,6 +251,9 @@ func runProcess(ctx context.Context, opts Options, borrowed *pgxpool.Pool, prepa
 func classifyStartupError(parent, startup context.Context, err error) error {
 	if parent.Err() != nil {
 		return proc.CheckStartup(parent, err)
+	}
+	if errors.Is(startup.Err(), context.DeadlineExceeded) && errors.Is(err, context.DeadlineExceeded) {
+		return ErrStartupTimeout
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return ErrStartup

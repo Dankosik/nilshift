@@ -3,6 +3,7 @@ package app_test
 import (
 	"errors"
 	"os"
+	"strings"
 	"testing"
 
 	"example.com/backend/examples/attachments/internal/app"
@@ -13,6 +14,28 @@ import (
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 )
+
+func TestUploadAdmissionRequiresExplicitChoice(t *testing.T) {
+	data, err := os.ReadFile("../../cmd/api/attachments.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := t.TempDir() + "/attachments.yaml"
+	for _, setting := range []string{"", "AcceptUploads:", "AcceptUploads: null", "AcceptUploads: false", "AcceptUploads: true"} {
+		input := strings.Replace(string(data), "AcceptUploads: true", setting, 1)
+		if err := os.WriteFile(file, []byte(input), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := service.Load[app.Config](file)
+		if setting == "AcceptUploads: true" || setting == "AcceptUploads: false" {
+			if err != nil {
+				t.Errorf("%q rejected: %v", setting, err)
+			}
+		} else if detail, ok := configerr.Details(err); !ok || detail.Field != "AcceptUploads" || detail.Reason != "required" {
+			t.Errorf("%q: expected required admission setting, got %v", setting, err)
+		}
+	}
+}
 
 func TestUploadRequiresTimeBeforeFinalWrite(t *testing.T) {
 	cfg, err := service.Load[app.Config]("../../cmd/api/attachments.yaml")
