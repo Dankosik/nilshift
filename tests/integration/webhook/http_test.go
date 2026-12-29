@@ -209,8 +209,10 @@ func (db database) matrix(t *testing.T) {
 		if phase.AsString() == "webhook_access" && outcome.AsString() == "ok" {
 			startup = true
 		}
-		if phase.AsString() == "acquire" && outcome.AsString() == "ok" && point.Sum < 0.01*float64(point.Count) {
-			t.Error("recorded a fast successful pool checkout")
+		if phase.AsString() == "acquire" && outcome.AsString() == "ok" {
+			if minSeconds, defined := point.Min.Value(); !defined || minSeconds < 0.01 {
+				t.Errorf("unexpected minimum checkout duration %g", minSeconds)
+			}
 		}
 	}
 	if !startup {
