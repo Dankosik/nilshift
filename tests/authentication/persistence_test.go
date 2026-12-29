@@ -30,25 +30,6 @@ func (s authSuite) testStoredSessionsContainNoOAuthTokens(t *testing.T) {
 	}
 }
 
-func (s authSuite) testSessionSurvivesIDPOutageAndRevokesOnBackchannelLogout(t *testing.T) {
-	f := s.setup(t)
-	c := f.login(t, "device-a")
-	checkSession(t, f.api, c)
-
-	f.idp.Down(true)
-	f.idp.Advance(10 * time.Minute)
-	checkSession(t, f.api, c)
-	expect(t, f.api, post(confirm, c, `{"value":42}`), http.StatusOK)
-	expect(t, f.api, get("/readyz"), http.StatusOK)
-
-	f.idp.Down(false)
-	f.idp.Advance(time.Second)
-	expect(t, f.api, notice(f.idp.SignLogout(t, map[string]any{"sid": "device-a"})), http.StatusOK)
-	expect(t, f.api, get(session, c), http.StatusUnauthorized)
-	expect(t, f.api, post(confirm, c, `{"value":43}`), http.StatusUnauthorized)
-	f.count(t, "SELECT count(*) FROM identity_sessions", 0)
-}
-
 func (s authSuite) testIdleAndAbsoluteExpiryAndSelectiveCleanup(t *testing.T) {
 	f := s.setup(t)
 	c := f.login(t, "idle")
@@ -127,6 +108,7 @@ func (s authSuite) testLocalLogoutSurvivesUnavailableProviderAndStoreRecovery(t 
 	f := s.setup(t)
 	peer := f.replica(t)
 	c := f.login(t, "device-a")
+	other := f.login(t, "device-other")
 	checkSession(t, peer, c)
 	f.exec(t, "ALTER TABLE identity_sessions RENAME TO inaccessible")
 	expect(t, f.api, post(logout, nil, ""), http.StatusNoContent)
@@ -138,17 +120,12 @@ func (s authSuite) testLocalLogoutSurvivesUnavailableProviderAndStoreRecovery(t 
 	f.idp.Down(true)
 	f.idp.Advance(2 * time.Minute)
 	checkSession(t, f.api, c)
+	expect(t, f.api, post(confirm, c, `{"value":42}`), http.StatusOK)
 	expect(t, f.api, get("/readyz"), 200)
 	w := expect(t, peer, post(logout, c, ""), 204)
-	cleared := false
-	for _, v := range w.Result().Cookies() {
-		if v.Name == c.Name && v.Value == "" && v.MaxAge < 0 && v.SameSite == http.SameSiteStrictMode {
-			cleared = true
-		}
-	}
-	if !cleared {
-		t.Fatal("expected a deleted session cookie")
-	}
+	expectClearedCookie(t, w, c.Name, http.SameSiteStrictMode)
+	expectClearedCookie(t, w, "__Host-authorization", http.SameSiteLaxMode)
+	checkSession(t, peer, other)
 	for _, api := range []http.Handler{f.api, peer} {
 		expect(t, api, get(session, c), 401)
 		expect(t, api, post(logout, c, ""), 204)
@@ -201,6 +178,9 @@ func (s authSuite) testLoginSucceedsAfterPriorSessionPrunedOrRevoked(t *testing.
 			fresh := cookie(t, w, http.SameSiteStrictMode)
 			if fresh.Value == old.Value {
 				t.Fatal("reused previous session cookie")
+			}
+			if cause == "other-client" {
+				f.count(t, "SELECT count(*) FROM identity_sessions WHERE client_id='other-client'", 1)
 			}
 			checkSession(t, f.replica(t), fresh)
 		})

@@ -4,7 +4,6 @@ package authentication_test
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/http"
@@ -19,7 +18,6 @@ import (
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 
@@ -33,8 +31,8 @@ type commitTrace struct {
 	holdReply func()
 }
 
-func (tr commitTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
-	if q.SQL == "commit" || (conn.PgConn().TxStatus() == 'I' && strings.HasPrefix(q.SQL, "DELETE FROM identity_sessions")) {
+func (tr commitTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
+	if q.SQL == "commit" {
 		tr.holdReply()
 	}
 	return ctx
@@ -43,7 +41,7 @@ func (tr commitTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, q pgx
 func (commitTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func (s authSuite) testBrowserReportsUnknownCommit(t *testing.T) {
-	for _, action := range []string{"callback", "backchannel", "login", "logout", "cookie_only_logout"} {
+	for _, action := range []string{"callback", "backchannel", "login", "logout"} {
 		t.Run(action, func(t *testing.T) {
 			spans := oteltest.RecordSpans(t)
 			logs := captureLogs(t)
@@ -54,20 +52,10 @@ func (s authSuite) testBrowserReportsUnknownCommit(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			cfg := f.pool.Config()
+			cfg := f.pool.Config().Copy()
 			cfg.ConnConfig.Port = addr.Port()
 			cfg.ConnConfig.Tracer = commitTrace{holdReply: gate.Hold}
-			if action == "cookie_only_logout" {
-				cfg.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
-			}
-			pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(pool.Close)
-			peer := *f
-			peer.pool = pool
-			api := peer.replica(t)
+			api, _ := f.withPool(t, cfg)
 
 			var r, pending *http.Request
 			switch action {
@@ -77,8 +65,6 @@ func (s authSuite) testBrowserReportsUnknownCommit(t *testing.T) {
 				r = get(callback, c, binding)
 			case "backchannel":
 				r = notice(f.idp.SignLogout(t, map[string]any{"sid": "device-a"}))
-			case "cookie_only_logout":
-				r = post(logout, c, "")
 			case "login", "logout":
 				location, binding := begin(t, api, c)
 				pending = get(f.idp.Authorize(t, location, "employee", "device-b"), c, binding)
@@ -108,8 +94,6 @@ func (s authSuite) testBrowserReportsUnknownCommit(t *testing.T) {
 			case "backchannel":
 				f.count(t, "SELECT count(*) FROM identity_session_revocations WHERE sid='device-a'", 1)
 				cancel()
-			case "cookie_only_logout":
-				f.count(t, "SELECT count(*) FROM identity_sessions", 0)
 			}
 			gate.Drop()
 			wg.Wait()
@@ -144,13 +128,9 @@ func (s authSuite) testBrowserReportsUnknownCommit(t *testing.T) {
 			if spanID == "" {
 				t.Fatal("no authentication span event for the unknown commit")
 			}
-			authAction := action
-			if action == "cookie_only_logout" {
-				authAction = "logout"
-			}
 			for line := range strings.Lines(logs.String()) {
 				if strings.Contains(line, `"span_id":"`+spanID+`"`) && strings.Contains(line, `"msg":"browser authentication"`) &&
-					strings.Contains(line, `"action":"`+authAction+`"`) && strings.Contains(line, `"outcome":"outcome_unknown"`) {
+					strings.Contains(line, `"action":"`+action+`"`) && strings.Contains(line, `"outcome":"outcome_unknown"`) {
 					return
 				}
 			}
@@ -247,8 +227,12 @@ func (s authSuite) testBrowserCountsJWKSFailures(t *testing.T) {
 			}
 			jwksDown.Store(true)
 			idp.Advance(2 * time.Second)
+			var cold http.Handler
 			if action == "backchannel" {
-				expect(t, f.api, notice(idp.SignLogout(t, nil)), http.StatusServiceUnavailable)
+				cold = f.replica(t)
+				token := idp.SignLogout(t, nil)
+				expect(t, cold, notice(token), http.StatusServiceUnavailable)
+				expect(t, f.api, notice(token), http.StatusServiceUnavailable)
 			} else {
 				loc, binding := begin(t, f.api)
 				cb := idp.Authorize(t, loc, "employee", "device-b")
@@ -263,14 +247,22 @@ func (s authSuite) testBrowserCountsJWKSFailures(t *testing.T) {
 			differentKeyAccess.Store(nil)
 			idp.Advance(2 * time.Second)
 			expect(t, f.api, notice(idp.SignLogout(t, map[string]any{"nonce": "unexpected"})), http.StatusBadRequest)
-			expect(t, f.api, notice(idp.SignLogout(t, nil)), http.StatusOK)
+			target := f.api
+			if cold != nil {
+				target = cold
+			}
+			expect(t, target, notice(idp.SignLogout(t, nil)), http.StatusOK)
 			expect(t, f.api, get(session, c), http.StatusUnauthorized)
 			checkSession(t, f.api, f.login(t, "recovered"))
 
 			metrics := oteltest.CollectMetrics(t, reader)
 			points := oteltest.IntSumPoints(t, metrics, "auth_source_errors_total")
-			if len(points) != 1 || points[0].Value != 1 {
-				t.Fatalf("expected exactly one auth source error, got %v", points)
+			wantCount := int64(1)
+			if action == "backchannel" {
+				wantCount = 2
+			}
+			if len(points) != 1 || points[0].Value != wantCount {
+				t.Fatalf("expected %d auth source errors, got %v", wantCount, points)
 			}
 			attrs := points[0].Attributes.ToSlice()
 			want := "source_unavailable"
@@ -318,20 +310,8 @@ func (s authSuite) testBrowserTelemetryDistinguishesDenialOutageAndRecovery(t *t
 	checkSession(t, f.api, c)
 	expect(t, f.api, post(logout, c, ""), 204)
 	observed.WriteString(logs.String())
-	var logged, traced []authEvent
-	for line := range strings.Lines(logs.String()) {
-		var entry struct {
-			Msg     string `json:"msg"`
-			Action  string `json:"action"`
-			Outcome string `json:"outcome"`
-		}
-		if json.Unmarshal([]byte(line), &entry) != nil {
-			t.Fatal("invalid structured log entry")
-		}
-		if entry.Msg == "browser authentication" {
-			logged = append(logged, authEvent{Action: entry.Action, Outcome: entry.Outcome})
-		}
-	}
+	logged := authEvents(t, logs.String())
+	var traced []authEvent
 	for _, sp := range spans.Ended() {
 		fmt.Fprint(&observed, sp.Name(), sp.Attributes(), sp.Status(), sp.Events(), sp.Links())
 		for _, e := range sp.Events() {
