@@ -45,13 +45,17 @@ func New[P, C any](maxTokenLength int, keys ...[]byte) (*Codec[P, C], error) {
 	return c, nil
 }
 
+func (c *Codec[P, C]) Valid() bool {
+	return c != nil && len(c.keys) > 0
+}
+
 type payload[P any] struct {
 	Version   uint8     `json:"v"`
 	ExpiresAt time.Time `json:"e"`
 	Position  P         `json:"p"`
 }
 
-func encode[T any](value T, decodeOptions ...json.Options) ([]byte, bool) {
+func marshalLossless[T any](value T, decodeOptions ...json.Options) ([]byte, bool) {
 	raw, err := json.Marshal(value, json.Deterministic(true), json.FormatNilMapAsNull(true), json.FormatNilSliceAsNull(true))
 	var restored T
 	if err != nil || json.Unmarshal(raw, &restored, decodeOptions...) != nil || !reflect.DeepEqual(restored, value) {
@@ -61,24 +65,29 @@ func encode[T any](value T, decodeOptions ...json.Options) ([]byte, bool) {
 }
 
 func (c *Codec[P, C]) Issue(position P, binding C, expiresAt time.Time) (string, error) {
-	if c == nil || len(c.keys) == 0 {
+	if !c.Valid() {
 		return "", ErrConfig
 	}
-	aad, ok := encode(binding)
+	aad, ok := marshalLossless(binding)
 	if !ok {
 		return "", ErrConfig
 	}
-	raw, ok := encode(payload[P]{Version: formatVersion, ExpiresAt: expiresAt.UTC(), Position: position}, json.RejectUnknownMembers(true))
-	if !ok || expiresAt.IsZero() || base64.RawURLEncoding.EncodedLen(len(raw)+c.keys[0].Overhead()) > c.maxTokenLength {
+	if expiresAt.IsZero() {
 		return "", ErrIssue
 	}
-	sealed := c.keys[0].Seal(nil, nil, raw, aad) //nolint:gosec // G407: NewGCMWithRandomNonce generates the nonce and requires nil here.
+	data := payload[P]{Version: formatVersion, ExpiresAt: expiresAt.UTC(), Position: position}
+	raw, ok := marshalLossless(data, json.RejectUnknownMembers(true))
+	key := c.keys[0]
+	if !ok || base64.RawURLEncoding.EncodedLen(len(raw)+key.Overhead()) > c.maxTokenLength {
+		return "", ErrIssue
+	}
+	sealed := key.Seal(nil, nil, raw, aad) //nolint:gosec // G407: NewGCMWithRandomNonce generates the nonce and requires nil here.
 	return base64.RawURLEncoding.EncodeToString(sealed), nil
 }
 
 func (c *Codec[P, C]) Open(token string, binding C) (P, error) {
 	var zero P
-	if c == nil || len(c.keys) == 0 {
+	if !c.Valid() {
 		return zero, ErrConfig
 	}
 	if len(token) > c.maxTokenLength {
@@ -88,7 +97,7 @@ func (c *Codec[P, C]) Open(token string, binding C) (P, error) {
 	if err != nil || base64.RawURLEncoding.EncodeToString(sealed) != token {
 		return zero, ErrInvalid
 	}
-	aad, ok := encode(binding)
+	aad, ok := marshalLossless(binding)
 	if !ok {
 		return zero, ErrConfig
 	}
@@ -98,7 +107,10 @@ func (c *Codec[P, C]) Open(token string, binding C) (P, error) {
 			continue
 		}
 		var data payload[P]
-		if json.Unmarshal(raw, &data, json.RejectUnknownMembers(true)) != nil || data.Version != formatVersion || !time.Now().Before(data.ExpiresAt) {
+		if err := json.Unmarshal(raw, &data, json.RejectUnknownMembers(true)); err != nil {
+			return zero, ErrInvalid
+		}
+		if data.Version != formatVersion || !time.Now().Before(data.ExpiresAt) {
 			return zero, ErrInvalid
 		}
 		return data.Position, nil
