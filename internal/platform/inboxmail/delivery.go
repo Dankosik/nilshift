@@ -47,30 +47,10 @@ func New[T any](consumer string, decode func(event.Message) (event.Identity, T, 
 		if err != nil || created {
 			return err
 		}
-		err = verifyDeliveryJob(ctx, tx, want)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return inbox.ErrConflict
-		}
-		if err != nil && !errors.Is(err, errNoRunnableJob) {
-			return err
-		}
-		slog.InfoContext(ctx, "mail_delivery_duplicate",
-			slog.String("event_id", id.ID),
-			slog.String("logical_consumer", d.LogicalConsumer),
-			slog.String("stream", d.Stream),
-			slog.String("stream_generation", d.Generation),
-			slog.Uint64("sequence", d.Sequence))
-		return err
+		return checkDuplicate(ctx, tx, d, id, want)
 	}
 	verify := func(ctx context.Context, tx pgx.Tx, want mailenqueue.Spec) (bool, error) {
-		err := verifyDeliveryJob(ctx, tx, want)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false, inbox.ErrConflict
-		}
-		if errors.Is(err, errNoRunnableJob) {
-			return false, errors.Join(inbox.ErrUncertain, err)
-		}
-		return err == nil, err
+		return recordedDelivery(verifyDeliveryJob(ctx, tx, want))
 	}
 	return Delivery{
 		handler: inbox.HandleVerified(consumer, intent, record, verify),
@@ -80,6 +60,23 @@ func New[T any](consumer string, decode func(event.Message) (event.Identity, T, 
 
 func (d Delivery) Handler() inbox.Handler {
 	return d.handler
+}
+
+func checkDuplicate(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, want mailenqueue.Spec) error {
+	err := verifyDeliveryJob(ctx, tx, want)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return inbox.ErrConflict
+	}
+	if err != nil && !errors.Is(err, errNoRunnableJob) {
+		return err
+	}
+	slog.InfoContext(ctx, "mail_delivery_duplicate",
+		slog.String("event_id", id.ID),
+		slog.String("logical_consumer", d.LogicalConsumer),
+		slog.String("stream", d.Stream),
+		slog.String("stream_generation", d.Generation),
+		slog.Uint64("sequence", d.Sequence))
+	return err
 }
 
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
@@ -106,34 +103,43 @@ func (d Delivery) Match(ctx context.Context, tx pgx.Tx, msg inbox.Delivery) (boo
 	if d.decode == nil || tx == nil || msg.LogicalConsumer != d.handler.Consumer() {
 		return false, configerr.ErrAssembly
 	}
+	envelope, err := event.Parse(msg.Message)
+	if err != nil {
+		return false, err
+	}
 	id, spec, err := d.decode(msg.Message)
 	if err != nil {
 		return false, err
+	}
+	if id != envelope {
+		return false, inbox.ErrConflict
 	}
 	found, err := msg.Match(ctx, tx, id)
 	if err != nil {
 		return false, err
 	}
-	err = verifyDeliveryJob(ctx, tx, spec)
-	if errors.Is(err, pgx.ErrNoRows) {
-		if found {
-			return false, inbox.ErrConflict
-		}
+	deliveryErr := verifyDeliveryJob(ctx, tx, spec)
+	if !found && errors.Is(deliveryErr, pgx.ErrNoRows) {
 		return false, nil
 	}
-	if err != nil && !errors.Is(err, errNoRunnableJob) {
-		return false, err
-	}
-	if !found {
-		matched, matchErr := msg.Match(ctx, tx, id)
-		if matchErr != nil || !matched {
-			return false, matchErr
+	if !found && (deliveryErr == nil || errors.Is(deliveryErr, errNoRunnableJob)) {
+		found, err = msg.Match(ctx, tx, id)
+		if err != nil || !found {
+			return false, err
 		}
 	}
-	if err != nil {
+	return recordedDelivery(deliveryErr)
+}
+
+func recordedDelivery(err error) (bool, error) {
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return false, inbox.ErrConflict
+	case errors.Is(err, errNoRunnableJob):
 		return false, errors.Join(inbox.ErrUncertain, err)
+	default:
+		return err == nil, err
 	}
-	return true, nil
 }
 
 func verifyDeliveryJob(ctx context.Context, tx pgx.Tx, spec mailenqueue.Spec) error {

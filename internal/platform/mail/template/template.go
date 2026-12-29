@@ -23,11 +23,15 @@ var (
 	ErrInvalid = errors.New("mail_template_invalid")
 )
 
-type Rendered struct {
+type Parts struct {
 	Subject string
 	Text    string
 	HTML    string
 }
+
+type Files Parts
+
+type Rendered Parts
 
 type entry struct {
 	subject *texttmpl.Template
@@ -40,19 +44,7 @@ type Set struct {
 }
 
 func New() *Set {
-	return &Set{entries: make(map[mail.TemplateRef]entry)}
-}
-
-type Parts struct {
-	Subject string
-	Text    string
-	HTML    string
-}
-
-type Files struct {
-	Subject string
-	Text    string
-	HTML    string
+	return new(Set)
 }
 
 func (s *Set) Add(ref mail.TemplateRef, src Parts) error {
@@ -61,9 +53,6 @@ func (s *Set) Add(ref mail.TemplateRef, src Parts) error {
 	}
 	if err := ref.Validate(); err != nil {
 		return fmt.Errorf("%w: %w", err, ErrInvalid)
-	}
-	if s.entries == nil {
-		s.entries = make(map[mail.TemplateRef]entry)
 	}
 	if _, exists := s.entries[ref]; exists {
 		return fmt.Errorf("duplicate template: %w", ErrInvalid)
@@ -79,6 +68,9 @@ func (s *Set) Add(ref mail.TemplateRef, src Parts) error {
 	html, err := htmltmpl.New(ref.Name + ".html").Option("missingkey=error").Parse(src.HTML)
 	if err != nil {
 		return err
+	}
+	if s.entries == nil {
+		s.entries = make(map[mail.TemplateRef]entry)
 	}
 	s.entries[ref] = entry{subject: subject, text: text, html: html}
 	return nil

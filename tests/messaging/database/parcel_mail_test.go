@@ -160,6 +160,27 @@ func TestParcelMailOwnership(t *testing.T) {
 		check(t, inbox.Process(ctx, pool, msg, deliveries.Handler()))
 		assertSQL(t, ctx, admin, `SELECT (SELECT count(*)=2 FROM app.inbox)
 			AND (SELECT count(*)=1 FROM app.river_job) AND count(*)=1 AND bool_and(send_by=$1) FROM app.mail_deliveries`, first.Add(time.Hour))
+		t.Run("recovery_checks_decoded_identity", func(t *testing.T) {
+			recorded, err := event.Parse(msg.Message)
+			check(t, err)
+			stale, err := inboxmail.New("dispatch", func(event.Message) (event.Identity, time.Time, error) {
+				return recorded, recorded.OccurredAt, nil
+			}, func(when time.Time) mailenqueue.Spec { return notice(parcel, when) })
+			check(t, err)
+			next := msg
+			next.Sequence++
+			next.Message, err = binding.EncodeProto(uuid.NewV7().String(), recorded.Occurrence, &pb.GetShipmentRequest{Id: parcel})
+			check(t, err)
+			check(t, inbox.Transact(ctx, pool, func(tx pgx.Tx) error {
+				if found, err := stale.Match(ctx, tx, msg); err != nil || !found {
+					t.Fatalf("recorded event: found=%t err=%v", found, err)
+				}
+				if found, err := stale.Match(ctx, tx, next); found || !errors.Is(err, inbox.ErrConflict) {
+					t.Fatalf("different event with stale identity: found=%t err=%v", found, err)
+				}
+				return nil
+			}))
+		})
 		sql(t, admin, `WITH old AS (
 			INSERT INTO app.mail_deliveries (delivery_id, delivery_key, source_kind, source_id, template_name, template_version, created_at, send_by)
 			SELECT gen_random_uuid(), 'late', source_kind, source_id, template_name, template_version, now()-interval '25 hours', send_by
