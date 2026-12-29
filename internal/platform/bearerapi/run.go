@@ -106,9 +106,11 @@ func runPrepared[C Settings](ctx context.Context, opts Options, c C, prepareBefo
 	if err := opts.validate(base); err != nil {
 		return err
 	}
-	return pgapi.RunPrepared(ctx, pgapi.Options{
-		Owner: opts.Owner, ServiceName: opts.ServiceName, StartupTimeout: opts.StartupTimeout, Postgres: base.Postgres, Telemetry: base.Telemetry, Role: pgapi.App,
-	}, func(life *proc.Scope) (pgapi.BuildServer, error) {
+	pg := pgapi.Options{
+		Owner: opts.Owner, ServiceName: opts.ServiceName, StartupTimeout: opts.StartupTimeout,
+		Role: pgapi.App, Postgres: base.Postgres, Telemetry: base.Telemetry,
+	}
+	return pgapi.RunPrepared(ctx, pg, func(life *proc.Scope) (pgapi.BuildServer, error) {
 		tls, err := web.PrepareTLS(base.TLS)
 		if err != nil {
 			return nil, err
@@ -129,23 +131,27 @@ func runPrepared[C Settings](ctx context.Context, opts Options, c C, prepareBefo
 			return nil, configerr.ErrAssembly
 		}
 		return func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (*web.Server, error) {
-			mux := http.NewServeMux()
 			api, err := mount(pool, c, life)
 			if err != nil {
 				return nil, err
 			}
-			if err := identity.Protect(mux, api.Routes...); err != nil {
-				return nil, err
-			}
-			if err := api.Startup(startup); err != nil {
-				return nil, err
-			}
-			protected, err := api.protect(startup, auth)
-			if err != nil {
-				return nil, err
-			}
-			return web.NewWithAuth(startup, base.Server, mux, protected,
-				func(ctx context.Context) bool { return trust.Ready(ctx) == nil }, tls, web.WithReady(api.Ready))
+			return api.server(startup, base.Server, trust, auth, tls)
 		}, nil
 	})
+}
+
+func (api API) server(ctx context.Context, cfg service.Server, trust *identity.Trust, auth func(http.Handler) http.Handler, tls web.Option) (*web.Server, error) {
+	mux := http.NewServeMux()
+	if err := identity.Protect(mux, api.Routes...); err != nil {
+		return nil, err
+	}
+	if err := api.Startup(ctx); err != nil {
+		return nil, err
+	}
+	protected, err := api.withSignedPOST(ctx, auth)
+	if err != nil {
+		return nil, err
+	}
+	ready := func(ctx context.Context) bool { return trust.Ready(ctx) == nil }
+	return web.NewWithAuth(ctx, cfg, mux, protected, ready, tls, web.WithReady(api.Ready))
 }
