@@ -276,6 +276,9 @@ func checkRoutes(t *testing.T, auth *browser.Server) {
 		{"signed_out_wrong_host", http.MethodGet, "https://evil.example/auth/signed-out", nil, http.StatusBadRequest},
 		{"login_path_traversal", http.MethodGet, origin + "/a/../auth/login", nil, http.StatusBadRequest},
 		{"login_percent_encoded_bypass", http.MethodGet, origin + "/%61uth/login", nil, http.StatusBadRequest},
+		{"login_duplicate_authorization_cookie", http.MethodGet, origin + "/auth/login", http.Header{
+			"Cookie": {"__Host-authorization=first", "__Host-authorization=second"},
+		}, http.StatusBadRequest},
 		{"ambiguous_cookie_and_bearer", http.MethodGet, origin + "/new", http.Header{
 			"Cookie": {session}, "Authorization": {"Bearer tok"},
 		}, http.StatusUnauthorized},

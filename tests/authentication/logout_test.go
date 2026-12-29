@@ -501,7 +501,7 @@ func (s authSuite) testLogoutRejectsAmbiguousCredentials(t *testing.T) {
 			}
 
 			overflow := post(path, c, "")
-			overflow.Header.Add("Cookie", strings.Repeat("x=1; ", 3000)+"y=2")
+			overflow.Header.Add("Cookie", strings.Repeat("x=1; ", 2999)+"y=2")
 			if w := expect(t, f.api, overflow, http.StatusUnauthorized); len(w.Result().Cookies()) != 0 {
 				t.Fatal("unreadable cookie header changed browser cookies")
 			}
