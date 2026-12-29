@@ -145,12 +145,14 @@ func exerciseRental(t *testing.T, events bool) {
 	var held bool
 	check(t, db.QueryRow(ctx, `SELECT status='uncertain' AND dispatch_count=1 AND inquiry_count=1
  AND NOT EXISTS (SELECT FROM app.payment_facts WHERE payment_id=$1) FROM app.payments WHERE payment_id=$1`, order.PaymentID).Scan(&held))
-	current, err := paymentstate.Current(ctx, api, order.PaymentID, order.TenantID, order.PrincipalID)
+	ref := paymentstate.Reference{PaymentID: order.PaymentID, TenantID: order.TenantID, PrincipalID: order.PrincipalID}
+	current, err := paymentstate.Current(ctx, api, ref)
 	check(t, err)
 	if current.OwnerStatus() != "processing" || current.AmountMinor != 1800 || current.Currency != "EUR" || current.ReservationID != order.ReservationID {
 		t.Fatal("owner lost the pending rental")
 	}
-	if _, err := paymentstate.Current(ctx, api, order.PaymentID, order.TenantID, uuid.NewV7().String()); !errors.Is(err, pgx.ErrNoRows) {
+	ref.PrincipalID = uuid.NewV7().String()
+	if _, err := paymentstate.Current(ctx, api, ref); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("another principal read a payment: %v", err)
 	}
 	close(gateway.resume)

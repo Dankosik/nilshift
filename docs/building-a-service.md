@@ -90,7 +90,7 @@ Workers retain finalized jobs. Keep publication originals and acknowledgements. 
 
 A [portal](architecture/delegated-portals.md) publishes only selected operations over protected HTTP with managed peers. RPC-only owners check method permissions. Dedicated sources can use [read access to a single projection](operations/reader.md). Use [service-to-service RPC](#call-another-service-as-a-workload) for workloads and the [delegated profile](#delegate-one-unary-rpc-on-behalf-of-a-user) for users. A [browser application](#sign-in-with-a-browser-session) protects all product routes. Size command bodies independently of provider logout.
 
-Choose the profile by caller and data access. Use the single-projection profile for a dedicated reader. For a custom PostgreSQL server, supply a builder that borrows the open pool. Choose two-stage startup when local preparation must finish before the runner opens that pool.
+Choose the profile by caller and data access. Use the single-projection profile for a dedicated reader. For a custom PostgreSQL server, supply a builder that borrows the open pool. When preparing local credentials first, capture the checked configuration and resource scope once. Return a builder that receives the pool after it opens. RPC owners attach required producers during assembly and return a registration function for the standard server.
 
 Build a fresh server for each launch attempt and give process-wide telemetry one owner. Register cleanup as soon as you acquire a resource, then register required access checks. When assembling directly, arrange cleanup even if assembly returns resources with an error. Managed HTTPS and PostgreSQL runners check dependencies before listening and on readiness. Use each check's context because startup ends before serving.
 
@@ -115,7 +115,7 @@ Check each published contract by directory. Automatic discovery covers only temp
 | [List](architecture/get-and-cursor-pagination.md) | Strict optional single-value queries or path-only checks for page headers. Paginated reads handle opaque continuation | Visibility, filters, order, position, binding and limits |
 | Keyed command | JSON and bodyless adapters reject unexpected queries and validate keys | Intent, [write and recovery](#recover-a-write-by-key), success and domain errors |
 
-After strict decoding validate required fields, ranges and combinations. Model omission separately from zero where relevant.
+Use the fresh value returned by strict decoding only on success. A rejected request already has a response. Validate required fields, ranges and combinations. Model omission separately from zero where relevant.
 
 For PostgreSQL combine receipt and database error handling with the domain fallback once. Preserve uncertain commit recovery through timeout or cancellation. Use safe defaults for unknown failures. Decide when to deny or conceal missing or inaccessible resources.
 
@@ -316,11 +316,13 @@ Share one budget across startup and execution. Leave work time after commit, res
 | Decision | Recovery path |
 | --- | --- |
 | Business row proves outcome or mutation generates result | Transact directly with one authoritative record per scoped key |
-| New ID or predictable revision | Use the typed JSON command when both saved values can be decoded before authorization. Supply a candidate, winning change and replay check |
-| Database time, locks or authorization before intent decoding | Use the explicit receipt command. Prepare the candidate without effects and control the order of replay checks |
+| New ID or predictable revision | Use the typed JSON command when the authorized original facts reconstruct the intent. Supply a candidate, a winning change and an authorized read of those facts |
+| Database time, locks or intent needed to identify the original object | Use the explicit receipt command. Prepare the candidate without effects and control the order of replay checks |
 | Remote read for new decisions | Authorize stored results first. Release connection before calling, reserve persistence time and arbitrate locally |
 
-The JSON codec in `idempotency` only encodes and decodes receipts. Compare the typed method and the explicit function with `go doc -all ./internal/platform/idempotency/command`. Both own lookup and transaction control. On success return the runner's result, which may replace the candidate. On error the result is zero and the outcome is empty. Check the error for an unknown outcome before handling timeouts.
+Both receipt paths own lookup and transaction control. The typed path validates the stored response, calls the authorized read and compares the reconstructed facts with the stored intent before comparing the new request. Preserve the facts through cancellation and retention. Use one query for rights and facts when both must come from the same snapshot. Fast recovery can run outside a transaction.
+
+Return the confirmed result, which may replace the candidate. On error discard the result and check for an unknown outcome before handling timeouts. For a JSON response with a replay indicator, declare that header in the HTTP contract and send it only on authorized success. Keep a custom response writer for resource links, polling instructions or contracts without that indicator. A portal can only expose a replay decision confirmed by the owner.
 
 Scope keys by tenant, caller and operation. Standard receipt commands require canonical lowercase, nonzero UUIDs for the tenant, caller and key. Define intent fields, equality, success status and format versions together for [readability across releases](architecture/conditional-editing.md#retention-and-release). Share status with the HTTP writer. Use value equality only for canonical fields. Exclude rollout settings.
 
@@ -390,8 +392,8 @@ Use workers for execution and real brokers for redelivery. Verify production ing
 
 **Rehearse an upgrade on one database.** From a clean candidate checkout, unpack the previous release into an empty temporary directory (`git archive "$release" | tar -x -C "$previous"`). Keep separate trees because the cluster caches migrators by directory. Append migrations without changing released files.
 
-1. **Provision once.** With unchanged roles, pass the product root to `cluster := postgrestest.StartCluster(t, root, nil)`. Call `cluster.Provision(t, previousService, owner, roles)` with the old service directory containing `cmd/migrate`, the database owner and comma-separated runtime roles from its plan.
-2. **Leave work pending.** Run the previous writer from its own tree with `cluster.Config(owner + "_app")`. Save the request, reply, receipt and linked job ID and arguments. SQL fixtures on the old schema establish compatibility only with the supplied data.
+1. **Provision once.** With unchanged roles, start the test cluster at the product root and provision the previous service directory containing `cmd/migrate`. The built migrator's offline plan selects the database owner and runtime roles. Check the returned role configurations against the intended deployment.
+2. **Leave work pending.** Run the previous writer from its own tree with the returned application configuration. Save the request, reply, receipt and linked job ID and arguments. SQL fixtures on the old schema establish compatibility only with the supplied data.
 3. **Upgrade and repeat.** Run `cluster.Migration(t, currentService, owner).CombinedOutput()` twice with the new service directory. Require success with the expected migration count, then `applied=0`. After each run verify the expanded schema and confirm that the decision and pending job are unchanged.
 4. **Replay and execute.** Retry the same key and input through the new API before and after running the new worker. Expect the original reply and a single job. Verify the business effect directly. For a delivery bonus, check one credit for the right shipment, courier and amount.
 

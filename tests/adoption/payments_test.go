@@ -22,6 +22,7 @@ func TestPaymentsStandaloneAdoption(t *testing.T) {
 		"endpoint", "event", "httpclient", "outbox/record", "idempotency", "jobs", "pgapi", "internal/httpassembly", "internal/pgrun", "proc",
 		"paymentstate", "paymentworker", "paymentjob", "paymentschema", "postgres", "regfile", "service", "secretfile",
 		"telemetry", "tlsroots", "web", "webhook/ingest/schema", "worker",
+		"internal/httpscheck", "internal/tablecheck", "internal/runtimemetrics",
 	} {
 		path := filepath.Join("internal", "platform", pkg)
 		adoptiontest.CopyTreeSkipTests(t, filepath.Join(root, path), filepath.Join(dir, path), nil)

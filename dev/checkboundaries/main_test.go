@@ -16,6 +16,14 @@ func TestIndependentCapabilities(t *testing.T) {
 		allowed   bool
 	}{
 		{"internal/platform/web", platform + "proc", false},
+		{"internal/platform/service", platform + "internal/runtimemetrics", true},
+		{"internal/platform/httpclient", platform + "internal/httpscheck", true},
+		{"internal/platform/postgres", platform + "internal/tablecheck", true},
+		{"internal/platform/internal/tablecheck", platform + "pgapi", false},
+		{"internal/platform/internal/httpscheck", platform + "proc", false},
+		{"internal/platform/internal/runtimemetrics", platform + "worker", false},
+		{"internal/platform/idempotency/httpcommand", "github.com/jackc/pgx/v5", false},
+		{"internal/platform/idempotency/pghttp", "github.com/jackc/pgx/v5", true},
 		{"internal/platform/peer/rpcclient", platform + "pgapi", false},
 		{"internal/platform/delegation", platform + "proc", false},
 		{"internal/platform/delegation/portal", platform + "proc", true},
