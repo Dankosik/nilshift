@@ -11,10 +11,12 @@ import (
 	"io/fs"
 	"log/slog"
 	"math"
+	"net/http"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 
 	"example.com/backend/internal/platform/service/strict"
 )
@@ -60,7 +62,7 @@ func (s *Store) PutVerified(ctx context.Context, key string, body []byte) (Objec
 	})
 	if err != nil {
 		if api, ok := errors.AsType[smithy.APIError](err); !ok || api.ErrorCode() != "PreconditionFailed" {
-			return Object{}, fmt.Errorf("s3 put: %w", classify(ctx, err))
+			return Object{}, fmt.Errorf("s3 put: %w", Classify(ctx, err))
 		}
 		if _, err := s.readAndVerify(ctx, obj); err != nil {
 			return Object{}, fmt.Errorf("s3 put verification: %w", err)
@@ -90,7 +92,7 @@ func (s *Store) ReadVerified(ctx context.Context, obj Object, maxBytes int64) ([
 func (s *Store) readAndVerify(ctx context.Context, obj Object) ([]byte, error) {
 	out, err := s.sdk.GetObject(ctx, &s3.GetObjectInput{Bucket: &s.bucket, Key: &obj.Key})
 	if err != nil {
-		return nil, classify(ctx, err)
+		return nil, Classify(ctx, err)
 	}
 	defer func() { _ = out.Body.Close() }()
 	if aws.ToString(out.VersionId) != "" || out.ContentLength != nil && *out.ContentLength != obj.Size {
@@ -98,7 +100,7 @@ func (s *Store) readAndVerify(ctx context.Context, obj Object) ([]byte, error) {
 	}
 	body, err := io.ReadAll(io.LimitReader(out.Body, obj.Size+1))
 	if err != nil {
-		return nil, classify(ctx, err)
+		return nil, Classify(ctx, err)
 	}
 	if int64(len(body)) != obj.Size || sha256.Sum256(body) != obj.SHA256 {
 		return nil, ErrIntegrity
@@ -123,7 +125,7 @@ func (s *Store) Delete(ctx context.Context, key string) error {
 	}
 	out, err := s.sdk.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &s.bucket, Key: &key})
 	if err != nil {
-		return fmt.Errorf("s3 delete: %w", classify(ctx, err))
+		return fmt.Errorf("s3 delete: %w", Classify(ctx, err))
 	}
 	if aws.ToBool(out.DeleteMarker) || aws.ToString(out.VersionId) != "" {
 		return ErrIntegrity
@@ -131,16 +133,22 @@ func (s *Store) Delete(ctx context.Context, key string) error {
 	return nil
 }
 
-func classify(ctx context.Context, err error) error {
+func Classify(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return context.DeadlineExceeded
 	}
+	if response, ok := errors.AsType[*smithyhttp.ResponseError](err); ok && response.HTTPStatusCode() == http.StatusForbidden {
+		return fs.ErrPermission
+	}
 	if api, ok := errors.AsType[smithy.APIError](err); ok {
 		switch api.ErrorCode() {
-		case "NoSuchKey":
+		case "NoSuchKey", "NoSuchVersion":
 			return ErrNotFound
 		case "BadDigest":
 			return ErrIntegrity

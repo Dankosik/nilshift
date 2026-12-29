@@ -75,19 +75,22 @@ func copyObjects(ctx context.Context, path string) error {
 		}
 		res, err := source.Client().GetObject(ctx, &s3.GetObjectInput{Bucket: &cfg.Source.Bucket, Key: &key, VersionId: &version})
 		if err != nil {
-			return fmt.Errorf("read: %T", err)
+			return fmt.Errorf("read: %w", s3store.Classify(ctx, err))
 		}
 		data, readErr := io.ReadAll(io.LimitReader(res.Body, size+1))
 		_ = res.Body.Close()
-		if readErr != nil || aws.ToString(res.VersionId) != version || int64(len(data)) != size || sha256.Sum256(data) != [sha256.Size]byte(digest) {
+		if readErr != nil {
+			return fmt.Errorf("read: %w", s3store.Classify(ctx, readErr))
+		}
+		if aws.ToString(res.VersionId) != version || int64(len(data)) != size || sha256.Sum256(data) != [sha256.Size]byte(digest) {
 			return errors.New("source_integrity")
 		}
 		obj, err := target.PutVerified(ctx, key, data)
 		if err != nil {
-			return fmt.Errorf("write: %T", err)
+			return fmt.Errorf("write: %w", err)
 		}
 		if _, err := target.ReadVerified(ctx, obj, size); err != nil {
-			return fmt.Errorf("verify: %T", err)
+			return fmt.Errorf("verify: %w", err)
 		}
 		after = key
 	}
