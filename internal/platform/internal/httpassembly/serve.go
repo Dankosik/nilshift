@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/web"
 )
@@ -18,14 +19,22 @@ type Managed struct {
 	Cleanup        func(ctx context.Context, release error) error
 }
 
-func (m Managed) assemble(ctx context.Context, build BuildServer) (*web.Server, *proc.Resources, error) {
-	var startup context.Context
-	var cancel context.CancelFunc
-	if m.StartupTimeout > 0 {
-		startup, cancel = context.WithTimeout(ctx, m.StartupTimeout)
-	} else {
-		startup, cancel = context.WithCancel(ctx)
+func PrepareHTTPS(server service.Server, tls web.TLS) (web.Option, error) {
+	if err := web.ValidateHTTPS(server); err != nil {
+		return nil, err
 	}
+	return web.PrepareTLS(tls)
+}
+
+func (m Managed) startupContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if m.StartupTimeout > 0 {
+		return context.WithTimeout(ctx, m.StartupTimeout)
+	}
+	return context.WithCancel(ctx)
+}
+
+func (m Managed) assemble(ctx context.Context, build BuildServer) (*web.Server, *proc.Resources, error) {
+	startup, cancel := m.startupContext(ctx)
 	defer cancel()
 
 	var server *web.Server

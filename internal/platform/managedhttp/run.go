@@ -73,10 +73,7 @@ func (c HTTPSConfig) prepare(timeout time.Duration) (web.Option, error) {
 	if timeout <= 0 {
 		return nil, web.ErrConfig.Field("StartupTimeout", configerr.OutOfRange)
 	}
-	if err := web.ValidateHTTPS(c.Server); err != nil {
-		return nil, err
-	}
-	return web.PrepareTLS(c.TLS)
+	return httpassembly.PrepareHTTPS(c.Server, c.TLS)
 }
 
 func MainPublicHTTPS[C interface{ https() HTTPSConfig }](name, file string, startupTimeout time.Duration, mount Mount[C]) {
@@ -113,14 +110,15 @@ func RunProtectedHTTPS(ctx context.Context, opts Options, mount ProtectedMount) 
 	if err != nil {
 		return err
 	}
-	return run(ctx, opts.ServiceName, opts.StartupTimeout, opts.Telemetry, func(startup context.Context, life *proc.Scope) (*web.Server, error) {
+	build := func(startup context.Context, life *proc.Scope) (*web.Server, error) {
 		mux := http.NewServeMux()
 		middleware, trustReady, err := mount(startup, mux, life)
 		if err != nil {
 			return nil, err
 		}
 		return web.NewWithAuth(startup, opts.Server, mux, middleware, trustReady, secure)
-	})
+	}
+	return run(ctx, opts.ServiceName, opts.StartupTimeout, opts.Telemetry, build)
 }
 
 func run(ctx context.Context, name string, timeout time.Duration, telCfg *telemetry.Config, build httpassembly.BuildServer) error {
@@ -138,19 +136,23 @@ func run(ctx context.Context, name string, timeout time.Duration, telCfg *teleme
 			return nil, err
 		}
 		if cfg.Enabled {
-			tel, err := start(startup)
-			if err != nil {
-				return nil, err
-			}
-			if err := life.OnClose(func(cleanup context.Context) error {
-				if tel.Shutdown(cleanup, 0) != nil {
-					slog.WarnContext(cleanup, "HTTP shutdown", "phase", "telemetry_stopped", "outcome", "failed")
-				}
-				return nil
-			}); err != nil {
+			if err := attachTelemetry(startup, life, start); err != nil {
 				return nil, err
 			}
 		}
 		return build(startup, life)
+	})
+}
+
+func attachTelemetry(ctx context.Context, life *proc.Scope, start func(context.Context) (*telemetry.Handle, error)) error {
+	tel, err := start(ctx)
+	if err != nil {
+		return err
+	}
+	return life.OnClose(func(cleanup context.Context) error {
+		if tel.Shutdown(cleanup, 0) != nil {
+			slog.WarnContext(cleanup, "HTTP shutdown", "phase", "telemetry_stopped", "outcome", "failed")
+		}
+		return nil
 	})
 }
