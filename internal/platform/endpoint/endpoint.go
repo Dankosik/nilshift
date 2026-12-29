@@ -11,9 +11,9 @@ import (
 )
 
 var (
-	label     = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
-	numeric   = regexp.MustCompile(`^(0x[0-9a-f]+|[0-9]+)$`)
-	errTarget = errors.New("require a DNS name or non-wildcard IP and nonzero port")
+	dnsLabel     = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+	numericLabel = regexp.MustCompile(`^(0x[0-9a-f]+|[0-9]+)$`)
+	errTarget    = errors.New("require a DNS name or non-wildcard IP and nonzero port")
 )
 
 func allowedIP(ip netip.Addr) bool {
@@ -55,13 +55,14 @@ func ValidDNSName(host string) bool {
 	if len(host) > 253 {
 		return false
 	}
-	labels := strings.Split(host, ".")
-	for _, part := range labels {
-		if !label.MatchString(part) {
+	var lastLabel string
+	for label := range strings.SplitSeq(host, ".") {
+		if !dnsLabel.MatchString(label) {
 			return false
 		}
+		lastLabel = label
 	}
-	return !numeric.MatchString(labels[len(labels)-1])
+	return !numericLabel.MatchString(lastLabel)
 }
 
 func ValidTargetHost(host string) bool {
@@ -83,9 +84,8 @@ func ValidURLHost(u *url.URL) bool {
 	if !ValidTargetHost(host) {
 		return false
 	}
-	wantHost := host
 	if strings.Contains(host, ":") {
-		wantHost = "[" + host + "]"
+		return u.Host == "["+host+"]"
 	}
-	return u.Host == wantHost
+	return u.Host == host
 }
