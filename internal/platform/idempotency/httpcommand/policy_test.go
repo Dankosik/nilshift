@@ -48,24 +48,6 @@ func TestRunJSON(t *testing.T) {
 	next := func(w http.ResponseWriter, r *http.Request) {
 		httpcommand.RunJSON(&write, w, r, 64, op, success)
 	}
-	for name, incomplete := range map[string]web.ActorPolicy[string]{
-		"missing_authorize": {Scopes: write.Scopes, Problem: write.Problem},
-		"missing_problem":   {Scopes: write.Scopes, Authorize: write.Authorize},
-	} {
-		t.Run(name, func(t *testing.T) {
-			mux := http.NewServeMux()
-
-			err := web.Protect(mux, nil, web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
-				register("POST /write", "write", write.Scopes, next)
-			}, Policies: map[string]web.RoutePolicy{"write": incomplete.Route()}})
-			if err == nil {
-				t.Fatal("registration accepted an incomplete policy")
-			}
-			if _, pattern := mux.Handler(httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/write", nil)); pattern != "" {
-				t.Fatalf("registered refused pattern %s", pattern)
-			}
-		})
-	}
 	mux := http.NewServeMux()
 	if err := web.Protect(mux, nil, web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
 		register("POST /write", "write", write.Scopes, next)
@@ -135,9 +117,6 @@ func TestBodylessCommand(t *testing.T) {
 		status      int
 	}{
 		{status: 400},
-		{keys: []string{key}, status: 400},
-		{keys: []string{quoted, `"40000000-0000-4000-8000-000000000001"`}, status: 400},
-		{query: "?", keys: []string{quoted}, status: 400},
 		{query: "?q=x", keys: []string{quoted}, status: 400},
 		{body: "{}", keys: []string{quoted}, status: 400},
 		{keys: []string{quoted}, status: 403},

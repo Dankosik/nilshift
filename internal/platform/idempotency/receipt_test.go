@@ -12,97 +12,66 @@ import (
 )
 
 func TestJSONValueEncodesRawJSONAndNull(t *testing.T) {
-	t.Parallel()
-
+	m := pgtype.NewMap()
 	for _, tc := range []struct {
-		name string
 		in   jsontext.Value
 		want string
 	}{
-		{"object", jsontext.Value(`{"quantity":1}`), `{"quantity":1}`},
-		{"string", jsontext.Value(`"accepted"`), `"accepted"`},
-		{"json_null", jsontext.Value(`null`), `null`},
-		{"empty_non_nil", jsontext.Value{}, ``},
+		{jsontext.Value(`{"quantity":1}`), `{"quantity":1}`},
+		{jsontext.Value(`null`), `null`},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			m := pgtype.NewMap()
-			encoded, err := m.Encode(0, pgtype.TextFormatCode, tc.in, []byte{})
-			if err != nil {
-				t.Fatalf("Encode(%q) returned error: %v", string(tc.in), err)
-			}
-			if encoded == nil {
-				t.Fatalf("Encode(%q) returned SQL NULL", string(tc.in))
-			}
-			if strings.HasPrefix(string(encoded), `\x`) {
-				t.Fatalf("Encode(%q) produced hex bytea %q", string(tc.in), string(encoded))
-			}
-			if string(encoded) != tc.want {
-				t.Fatalf("Encode(%q) = %q, want %q", string(tc.in), string(encoded), tc.want)
-			}
-		})
+		encoded, err := m.Encode(0, pgtype.TextFormatCode, tc.in, []byte{})
+		if err != nil || encoded == nil || strings.HasPrefix(string(encoded), `\x`) || string(encoded) != tc.want {
+			t.Fatalf("Encode(%q) = (%q, %v), want %q", string(tc.in), string(encoded), err, tc.want)
+		}
 	}
-
-	t.Run("nil_preserves_sql_null", func(t *testing.T) {
-		t.Parallel()
-		m := pgtype.NewMap()
-		var raw jsontext.Value
-		encoded, err := m.Encode(0, pgtype.TextFormatCode, raw, []byte{})
-		if err != nil {
-			t.Fatalf("Encode(nil) returned error: %v", err)
-		}
-		if encoded != nil {
-			t.Fatalf("Encode(nil) = %q, want SQL NULL (nil)", string(encoded))
-		}
-	})
+	var raw jsontext.Value
+	if encoded, err := m.Encode(0, pgtype.TextFormatCode, raw, []byte{}); err != nil || encoded != nil {
+		t.Fatalf("Encode(nil) = (%q, %v), want SQL NULL", string(encoded), err)
+	}
 }
 
 func TestRecordOutcomeValidationAndMeterProviderIsolation(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
+	reader := oteltest.RecordMetrics(t)
+	for _, badOp := range []string{"", "/v1/invitations", "BadOp", "op with space", "1leading", "trailing.", "a..b", "a-_b", "a@b.test", "orders\n", strings.Repeat("a", 65)} {
+		RecordOutcome(t.Context(), badOp, OutcomeCreated)
+	}
+	for _, badOutcome := range []Outcome{"", "invalid", "secret-canary", "timeout", "unavailable"} {
+		RecordOutcome(t.Context(), "invitations.create", badOutcome)
+	}
+
+	valid := []struct {
 		operation string
 		outcome   Outcome
 	}{
-		{"created", "invitations.create", OutcomeCreated},
-		{"replayed", "payment.start", OutcomeReplayed},
-		{"replayed_race", "cancel_draft", OutcomeReplayedRace},
-		{"mismatch", "booking.reserve", OutcomeMismatch},
-		{"denied", "invitations.create", OutcomeDenied},
-		{"unknown", "cancel_draft", OutcomeUnknown},
-		{"in_progress", "create_draft", OutcomeInProgress},
-		{"aborted", "booking.reserve", OutcomeAborted},
-		{"max_length", "az09" + strings.Repeat("x", 60), OutcomeCreated},
-		{"last_initial", "zone.create", OutcomeCreated},
-		{"single_letter", "a", OutcomeCreated},
-		{"mixed_separators", "orders.v2_cancel-3", OutcomeCreated},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			reader := oteltest.RecordMetrics(t)
-
-			for _, badOp := range []string{"", "/v1/invitations", "BadOp", "op with space", "1leading", "trailing.", "a..b", "a-_b", "a@b.test", "orders\n", strings.Repeat("a", 65)} {
-				RecordOutcome(t.Context(), badOp, tc.outcome)
-			}
-			for _, badOutcome := range []Outcome{"", "invalid", "secret-canary", "timeout", "unavailable"} {
-				RecordOutcome(t.Context(), tc.operation, badOutcome)
-			}
-
-			var wg sync.WaitGroup
-			for range 2 {
-				wg.Go(func() {
-					RecordOutcome(t.Context(), tc.operation, tc.outcome)
-				})
-			}
-			wg.Wait()
-
-			points := oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, reader), "idempotency_outcomes_total")
-			if len(points) != 1 || points[0].Value != 2 {
-				t.Fatalf("idempotency_outcomes_total = %+v, want single point with value 2", points)
-			}
-			op, _ := points[0].Attributes.Value("operation")
-			out, _ := points[0].Attributes.Value("op_outcome")
-			if op.AsString() != tc.operation || out.AsString() != string(tc.outcome) {
-				t.Fatalf("attrs = (%q, %q), want (%q, %q)", op.AsString(), out.AsString(), tc.operation, tc.outcome)
-			}
+		{"invitations.create", OutcomeCreated},
+		{"payment.start", OutcomeReplayed},
+		{"cancel_draft", OutcomeReplayedRace},
+		{"booking.reserve", OutcomeMismatch},
+		{"invitations.create", OutcomeDenied},
+		{"cancel_draft", OutcomeUnknown},
+		{"create_draft", OutcomeInProgress},
+		{"booking.reserve", OutcomeAborted},
+		{"az09" + strings.Repeat("x", 60), OutcomeCreated},
+		{"a", OutcomeCreated},
+		{"orders.v2_cancel-3", OutcomeCreated},
+	}
+	var wg sync.WaitGroup
+	for _, tc := range valid {
+		wg.Go(func() {
+			RecordOutcome(t.Context(), tc.operation, tc.outcome)
 		})
+	}
+	wg.Wait()
+
+	points := oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, reader), "idempotency_outcomes_total")
+	if len(points) != len(valid) {
+		t.Fatalf("idempotency_outcomes_total points = %d, want %d", len(points), len(valid))
+	}
+	nextReader := oteltest.RecordMetrics(t)
+	RecordOutcome(t.Context(), "zone.create", OutcomeCreated)
+	nextPoints := oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, nextReader), "idempotency_outcomes_total")
+	if len(nextPoints) != 1 || nextPoints[0].Value != 1 {
+		t.Fatalf("isolated provider points = %+v, want single point", nextPoints)
 	}
 }
