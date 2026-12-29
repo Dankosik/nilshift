@@ -401,6 +401,40 @@ func TestKnownStartupReasonSelectsPhaseFromPrimaryError(t *testing.T) {
 	}
 }
 
+func TestStandaloneRegistration(t *testing.T) {
+	pool := postgrestest.ClosedPool(t)
+	var register jobs.Registration
+	if r, err := register.Assemble(t.Context(), pool, nil); r != nil || !errors.Is(err, jobs.ErrRegistry) {
+		t.Fatalf("missing registration: %v, %v", r, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	refused := errors.New("source not configured")
+	var problem error
+	register = func(r *jobs.Registry, borrowed *pgxpool.Pool) error {
+		if borrowed != pool {
+			t.Fatal("expected the supplied pool")
+		}
+		jobs.Register(r, "work", 1, river.WorkFunc(func(context.Context, *river.Job[args]) error { return nil }))
+		return problem
+	}
+	if r, err := register.Assemble(ctx, nil, nil); r != nil || !errors.Is(err, jobs.ErrRegistry) {
+		t.Fatalf("missing pool: %v, %v", r, err)
+	}
+	if r, err := register.Assemble(ctx, pool, nil); err != nil || r.Validate() != nil {
+		t.Fatalf("standalone worker: %v, %v", r, err)
+	}
+	problem = refused
+	if r, err := register.Assemble(ctx, pool, nil); r != nil || !errors.Is(err, refused) {
+		t.Fatalf("partially registered worker: %v, %v", r, err)
+	}
+	problem = nil
+	cancel()
+	if r, err := register.Assemble(ctx, pool, nil); r != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled registration: %v, %v", r, err)
+	}
+}
+
 func TestRunWithPoolPassesBorrowedPoolAndCleansUpAssemblyFailure(t *testing.T) {
 	pool := postgrestest.UnreachablePool(t)
 	assemblyErr := errors.New("assembly stopped")

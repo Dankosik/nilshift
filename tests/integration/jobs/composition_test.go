@@ -22,6 +22,7 @@ import (
 	"example.com/backend/internal/platform/jobs/migrate"
 	"example.com/backend/internal/platform/mail/smtp"
 	"example.com/backend/internal/platform/mail/smtp/smtptest"
+	"example.com/backend/internal/platform/mail/smtpworker"
 	"example.com/backend/internal/platform/mail/template"
 	"example.com/backend/internal/platform/mail/worker"
 	"example.com/backend/internal/platform/postgres"
@@ -65,7 +66,7 @@ func TestExportAndMail(t *testing.T) {
 		t.Run(order, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 			defer cancel()
-			mail, sink := reportMail(t, pool)
+			registerMail, sink := reportMail(t)
 			active := make(chan struct{})
 			release := make(chan struct{})
 			reports := exportworker.Workers[struct{}]{
@@ -90,21 +91,17 @@ func TestExportAndMail(t *testing.T) {
 				},
 				LockPermission: func(context.Context, pgx.Tx, exportjob.Actor, struct{}) (bool, error) { return true, nil },
 			}
-			var r *jobs.Registry
-			var err error
+			r := jobs.NewRegistry()
 			if order == "mail_first" {
-				r, err = mailworker.Assemble(ctx, mail, 1, nil, func(_ context.Context, r *jobs.Registry, _ int) error {
-					return reports.Register(r)
-				})
-				check(t, err)
-			} else {
-				r = jobs.NewRegistry()
+				check(t, registerMail(r, pool))
 				check(t, reports.Register(r))
-				check(t, mail.Register(r, 1, nil))
+			} else {
+				check(t, reports.Register(r))
+				check(t, registerMail(r, pool))
 			}
 			check(t, r.Validate())
 			queueReportAndReceipt(t, db)
-			_, err = db.Exec(ctx, "REVOKE UPDATE(status) ON app.mail_deliveries FROM reports_worker")
+			_, err := db.Exec(ctx, "REVOKE UPDATE(status) ON app.mail_deliveries FROM reports_worker")
 			check(t, err)
 			if err := jobs.Run(ctx, pool, r); !errors.Is(err, jobs.ErrAccess) {
 				t.Fatalf("missing mail grant: %v", err)
@@ -159,19 +156,25 @@ func TestExportAndMail(t *testing.T) {
 	t.Run("exhausted", func(t *testing.T) { testExhaustedReport(t, db, pool) })
 }
 
-func reportMail(t *testing.T, pool *pgxpool.Pool) (*mailworker.Worker, *smtptest.Server) {
+func reportMail(t *testing.T) (jobs.Registration, *smtptest.Server) {
 	t.Helper()
 	sink := smtptest.Start(t, smtptest.STARTTLS, "")
-	sender, err := smtp.New(smtp.Config{Host: "127.0.0.1", Port: sink.Port, CAFile: sink.CAFile, From: "reports@example.test"})
-	check(t, err)
-	return &mailworker.Worker{
-		Pool: pool, Sender: sender, SendTimeout: sender.Timeout(),
-		Source: mailworker.TxSource(func(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error) {
+	mail := smtpworker.Local{
+		CheckAccess: func(ctx context.Context, pool *pgxpool.Pool) error {
+			return postgres.CheckAccess(ctx, pool, "SELECT has_table_privilege('app.export_runs', 'SELECT')")
+		},
+		PrepareTx: func(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error) {
 			return mailworker.Ready("lead@example.test", mailtemplate.Rendered{
 				Subject: "Report accepted", Text: "Queued", HTML: "<p>Queued</p>",
 			}), nil
-		}),
-	}, sink
+		},
+	}
+	register, err := mail.PrepareRegistration(smtpworker.Config{
+		MaxWorkers: 1,
+		SMTP:       smtp.Config{Host: "127.0.0.1", Port: sink.Port, CAFile: sink.CAFile, From: "reports@example.test"},
+	})
+	check(t, err)
+	return register, sink
 }
 
 func queueReportAndReceipt(t *testing.T, db *pgx.Conn) {
