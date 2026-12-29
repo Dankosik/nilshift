@@ -126,27 +126,29 @@ func TestOpenRejectsInvalidLocalTrustBeforeDial(t *testing.T) {
 
 func TestEffectivePullBudget(t *testing.T) {
 	cfg := js.ConsumerConfig{
+		Durable: "ORDERS", FilterSubject: "orders.created.v1",
 		MaxDeliver: 3, AckWait: time.Second, BackOff: []time.Duration{time.Second, 2 * time.Second},
 		MaxRequestBatch: 1, MaxRequestMaxBytes: 128 << 10, MaxRequestExpires: 5 * time.Second, MaxAckPending: 2,
 	}
-	spec := func(budget time.Duration) ConsumerSpec {
-		return ConsumerSpec{HandlerBudget: budget}
+	check := func(budget time.Duration) error {
+		_, err := checkPullProfile(cfg, budget)
+		return err
 	}
-	if checkLimits(cfg, spec(time.Second)) != nil || checkLimits(cfg, spec(time.Second+1)) == nil || checkLimits(cfg, spec(0)) == nil {
+	if check(time.Second) != nil || check(time.Second+1) == nil || check(0) == nil {
 		t.Fatal("attempt does not fit the acknowledgement window")
 	}
 
 	cfg.MaxDeliver = 1
-	if checkLimits(cfg, spec(time.Second)) == nil {
+	if check(time.Second) == nil {
 		t.Fatal("backoff exceeds delivery attempts")
 	}
 	cfg.MaxDeliver = 3
 	cfg.BackOff[1] = time.Millisecond
-	if checkLimits(cfg, spec(time.Second)) == nil {
+	if check(time.Second) == nil {
 		t.Fatal("later attempt could expire during processing")
 	}
 	cfg.BackOff[0] = time.Second / 2
-	if checkLimits(cfg, spec(time.Millisecond)) == nil {
+	if check(time.Millisecond) == nil {
 		t.Fatal("acknowledgement window and backoff disagree")
 	}
 }
@@ -221,14 +223,26 @@ func TestBindValidation(t *testing.T) {
 		}
 	}
 
-	t.Run("consumer_lookup_error", func(t *testing.T) {
-		c := &Client{JS: &stubJS{consumerFn: func(context.Context, string, string) (js.Consumer, error) {
-			return nil, js.ErrConsumerNotFound
-		}}}
-		if _, err := c.Bind(t.Context(), baseSpec()); !errors.Is(err, ErrUnavailable) {
-			t.Fatalf("Bind lookup error = %v, want ErrUnavailable", err)
-		}
-	})
+	for _, tc := range []struct {
+		name        string
+		cause, want error
+	}{
+		{"missing", js.ErrConsumerNotFound, ErrConsumer},
+		{"push", js.ErrNotPullConsumer, ErrConsumer},
+		{"invalid", js.ErrInvalidConsumerName, ErrConfig},
+		{"timeout", context.DeadlineExceeded, context.DeadlineExceeded},
+		{"canceled", context.Canceled, context.Canceled},
+		{"unavailable", io.ErrUnexpectedEOF, ErrUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &Client{JS: &stubJS{consumerFn: func(context.Context, string, string) (js.Consumer, error) {
+				return nil, tc.cause
+			}}}
+			if _, err := c.Bind(t.Context(), baseSpec()); !errors.Is(err, tc.want) {
+				t.Fatalf("Bind lookup error = %v, want %v", err, tc.want)
+			}
+		})
+	}
 
 	t.Run("nil_cached_info", func(t *testing.T) {
 		c := &Client{JS: &stubJS{consumerFn: func(context.Context, string, string) (js.Consumer, error) {

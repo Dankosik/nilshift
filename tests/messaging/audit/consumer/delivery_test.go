@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -23,6 +24,7 @@ import (
 	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/postgres/postgrestest"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/pgtest"
 )
@@ -145,6 +147,17 @@ func TestPullOne(t *testing.T) {
 	})))
 	expectSQL(t, admin, `SELECT count(*)=1 FROM app.inbox_quarantine
 		WHERE stream_sequence=$1 AND failure_code='exhausted'`, ack.Sequence)
+
+	_, err = admin.Exec(ctx, "REVOKE INSERT ON app.inbox_quarantine FROM audit_worker")
+	check(t, err)
+	logs := oteltest.CaptureLogs(t)
+	rejected, err := pub.JS.Publish(ctx, drafted.Subject, []byte("malformed"))
+	check(t, err)
+	check(t, once(ctx, sub, runner))
+	expectSQL(t, admin, "SELECT NOT EXISTS(SELECT FROM app.inbox_quarantine WHERE stream_sequence=$1)", rejected.Sequence)
+	if got := logs.String(); !strings.Contains(got, "inbox_final_capture_failed") || strings.Contains(got, "inbox_retry") {
+		t.Fatalf("final capture failure misreported: %s", got)
+	}
 }
 
 func TestAuditDelivery(t *testing.T) {

@@ -14,6 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 
 	consumer "example.com/backend/examples/audit"
 	"example.com/backend/examples/audit/drafted"
@@ -81,8 +83,18 @@ func verify(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) {
 	}
 }
 
+func requireFailedRedrive(t *testing.T, spans []sdktrace.ReadOnlySpan) {
+	t.Helper()
+	for _, span := range spans {
+		if span.Name() == "inbox.redrive" && span.Status().Code == codes.Error {
+			return
+		}
+	}
+	t.Fatal("failed replay missing error status on inbox.redrive")
+}
+
 func TestRedriveTraceLink(t *testing.T) {
-	_, pool := provisionAudit(t)
+	cluster, pool := provisionAudit(t)
 	spans := oteltest.RecordSpans(t)
 	ctx, first := otel.Tracer("audit").Start(t.Context(), "receive")
 	d := newDelivery(t, 1, uuid.New().String())
@@ -90,12 +102,30 @@ func TestRedriveTraceLink(t *testing.T) {
 	first.End()
 	var id uuid.UUID
 	check(t, pool.QueryRow(t.Context(), "SELECT quarantine_id FROM app.inbox_quarantine").Scan(&id))
-	check(t, inbox.Redrive(t.Context(), pool, id, consumer.Handler("audit.order_drafted")))
+	admin, err := pgx.Connect(ctx, cluster.AdminDSN("audit"))
+	check(t, err)
+	defer func() { check(t, admin.Close(ctx)) }()
+	_, err = admin.Exec(ctx, `CREATE FUNCTION app.reject_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			RAISE EXCEPTION USING ERRCODE='40003';
+		END $$;
+		CREATE CONSTRAINT TRIGGER reject_commit AFTER INSERT ON app.audit_entry
+		DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.reject_commit()`)
+	check(t, err)
+	handler := consumer.Handler("audit.order_drafted")
+	if err := inbox.Redrive(t.Context(), pool, id, handler); !errors.Is(err, inbox.ErrUncertain) {
+		t.Fatalf("commit result = %v, want uncertain", err)
+	}
+	requireFailedRedrive(t, spans.Ended())
+	_, err = admin.Exec(ctx, "DROP TRIGGER reject_commit ON app.audit_entry")
+	check(t, err)
+	spans.Reset()
+	check(t, inbox.Redrive(t.Context(), pool, id, handler))
 	for _, span := range spans.Ended() {
 		if span.Name() != "inbox.redrive" {
 			continue
 		}
-		if span.Parent().IsValid() || len(span.Links()) != 1 || span.Links()[0].SpanContext.SpanID() != first.SpanContext().SpanID() {
+		if span.Status().Code == codes.Error || span.Parent().IsValid() || len(span.Links()) != 1 || span.Links()[0].SpanContext.SpanID() != first.SpanContext().SpanID() {
 			t.Fatal("redrive lost original delivery link")
 		}
 		return
@@ -306,6 +336,7 @@ func TestRedriveTx(t *testing.T) {
 		id, _, err := drafted.Contract.Decode(d.Message)
 		check(t, err)
 		const sentinel = "handler panic"
+		spans := oteltest.RecordSpans(t)
 		func() {
 			defer func() {
 				if got := recover(); got != sentinel {
@@ -316,6 +347,7 @@ func TestRedriveTx(t *testing.T) {
 				panic(sentinel)
 			}))
 		}()
+		requireFailedRedrive(t, spans.Ended())
 		verify(t, pool, `SELECT (SELECT resolution_state='investigating' FROM app.inbox_quarantine WHERE quarantine_id=$1)
 			AND NOT EXISTS (SELECT FROM app.inbox WHERE stream_sequence=14)`, qID)
 		check(t, inbox.Redrive(ctx, pool, qID, handler))
@@ -340,10 +372,36 @@ func TestRedriveTx(t *testing.T) {
 			AND (SELECT count(*)=1 FROM app.audit_entry WHERE draft_id=$2)`, qID, draftID)
 	})
 
+	t.Run("canceled_replay", func(t *testing.T) {
+		d := newDelivery(t, 501, uuid.New().String())
+		qID := captureQuarantine(t, pool, d, inbox.Exhausted)
+		recorder := oteltest.RecordSpans(t)
+		for _, tc := range []struct {
+			result error
+			want   codes.Code
+		}{
+			{context.Canceled, codes.Unset},
+			{errors.Join(context.Canceled, errors.New("apply failed")), codes.Error},
+		} {
+			recorder.Reset()
+			run, cancel := context.WithCancel(ctx)
+			err := inbox.Redrive(run, pool, qID, inbox.Handle(d.LogicalConsumer, drafted.Contract.Decode, func(context.Context, pgx.Tx, inbox.Delivery, event.Identity, *v1.OrderDrafted) error {
+				cancel()
+				return tc.result
+			}))
+			cancel()
+			ended := recorder.Ended()
+			if !errors.Is(err, tc.result) || len(ended) != 1 || ended[0].Status().Code != tc.want {
+				t.Fatalf("canceled replay = %v, want %v with status %v", err, tc.result, tc.want)
+			}
+		}
+	})
+
 	t.Run("rollback_on_apply_error_leaves_row_investigating", func(t *testing.T) {
 		d := newDelivery(t, 2, uuid.New().String())
 		qID := captureQuarantine(t, pool, d, inbox.Exhausted)
-		sentinel := errors.New("apply failed")
+		sentinel := context.Canceled
+		spans := oteltest.RecordSpans(t)
 
 		err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 			return inbox.RedriveTx(ctx, tx, qID, inbox.Handle("audit.order_drafted", drafted.Contract.Decode, func(context.Context, pgx.Tx, inbox.Delivery, event.Identity, *v1.OrderDrafted) error {
@@ -353,6 +411,7 @@ func TestRedriveTx(t *testing.T) {
 		if !errors.Is(err, sentinel) {
 			t.Fatalf("RedriveTx apply failure = %v, want %v", err, sentinel)
 		}
+		requireFailedRedrive(t, spans.Ended())
 		verify(t, pool, `SELECT (SELECT resolution_state='investigating' FROM app.inbox_quarantine WHERE quarantine_id=$1)
 			AND NOT EXISTS (SELECT FROM app.inbox WHERE stream_sequence=2)`, qID)
 	})

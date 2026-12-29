@@ -77,7 +77,7 @@ func deliveries(t *testing.T, pg *pgtest.Cluster, j js.JetStream, owner string) 
 	subscriber, err := inbox.NewSubscriber(startup, pool)
 	check(t, err)
 	consumer, err := j.CreateConsumer(t.Context(), "SALES", js.ConsumerConfig{
-		Durable: owner, FilterSubject: subject, DeliverPolicy: js.DeliverNewPolicy, AckPolicy: js.AckExplicitPolicy,
+		Durable: owner, FilterSubject: subject, DeliverPolicy: js.DeliverAllPolicy, AckPolicy: js.AckExplicitPolicy,
 		MaxDeliver: 3, AckWait: 3 * time.Second, MaxRequestExpires: 2 * time.Second,
 	})
 	check(t, err)

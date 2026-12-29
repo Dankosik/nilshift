@@ -18,10 +18,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
+	"go.opentelemetry.io/otel/codes"
 
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/jetstream"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/messaging/audit"
@@ -170,7 +172,17 @@ func TestInboxCommitSignals(t *testing.T) {
 	t.Cleanup(func() { slog.SetDefault(previous) })
 	send(first, 1)
 	receive(pgerrcode.SerializationFailure, "", 1, 1)
+	spans := oteltest.RecordSpans(t)
 	receive(pgerrcode.StatementCompletionUnknown, "", 2, 1)
+	var marked bool
+	for _, span := range spans.Ended() {
+		if span.Name() == "inbox.receive" && span.Status().Code == codes.Error {
+			marked = true
+		}
+	}
+	if !marked {
+		t.Fatal("uncertain commit missing error status on inbox.receive")
+	}
 	var aborted, uncertain bool
 	for line := range strings.Lines(logs.String()) {
 		if strings.Contains(line, "private-sql-marker") {

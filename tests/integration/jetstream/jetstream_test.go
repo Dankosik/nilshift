@@ -162,10 +162,26 @@ func waitStatus(t *testing.T, changes <-chan nats.Status, want nats.Status) {
 func TestScopedIdentities(t *testing.T) {
 	s := broker.StartProjection(t)
 	ctx := t.Context()
+	t.Run("denied_lookup_before_error_callback", func(t *testing.T) {
+		c := open(t, s, broker.Subscriber)
+		resume := make(chan struct{})
+		defer close(resume)
+		handler := c.Conn.ErrorHandler()
+		c.Conn.SetErrorHandler(func(conn *nats.Conn, sub *nats.Subscription, err error) {
+			<-resume
+			handler(conn, sub, err)
+		})
+		lookup, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		_, err := c.Bind(lookup, jetstream.ConsumerSpec{Stream: stream, Durable: "SECOND_ORDER_DRAFTED", Subject: subject, HandlerBudget: time.Second})
+		if !errors.Is(err, jetstream.ErrPermission) {
+			t.Fatalf("denied lookup = %v, want permission denial", err)
+		}
+	})
 	cfg := s.Config(broker.Publisher)
 	cfg.InboxPrefix = s.Config(broker.Subscriber).InboxPrefix
-	if err := failedOpen(t, ctx, cfg); err == nil {
-		t.Fatal("foreign reply prefix accepted")
+	if err := failedOpen(t, ctx, cfg); !errors.Is(err, jetstream.ErrPermission) {
+		t.Fatalf("foreign reply prefix = %v, want permission denial", err)
 	}
 	dir := t.TempDir()
 	if err := mtls.Write(dir, broker.Publisher); err != nil {
@@ -320,8 +336,8 @@ func TestConsumerDrift(t *testing.T) {
 		if err := admin.JS.DeleteConsumer(ctx, stream, durable); err != nil {
 			t.Fatalf("delete consumer for %s: %v", tc.name, err)
 		}
-		if _, err := sub.Bind(ctx, spec); !errors.Is(err, jetstream.ErrUnavailable) {
-			t.Fatalf("missing consumer Bind (%s) = %v, want ErrUnavailable", tc.name, err)
+		if _, err := sub.Bind(ctx, spec); !errors.Is(err, jetstream.ErrConsumer) {
+			t.Fatalf("missing consumer Bind (%s) = %v, want ErrConsumer", tc.name, err)
 		}
 		drift := cfg
 		tc.change(&drift)
@@ -415,12 +431,14 @@ func TestDrain(t *testing.T) {
 		drain       func(*jetstream.Client, context.Context) error
 		cancelDrain bool
 		waitForCap  bool
+		dropBroker  bool
 		want        error
 	}{
 		{name: "graceful", drain: (*jetstream.Client).Drain},
 		{name: "forced", drain: (*jetstream.Client).Drain, cancelDrain: true, want: context.Canceled},
 		{name: "bounded_canceled", drain: (*jetstream.Client).DrainBounded, cancelDrain: true, want: jetstream.ErrDrain},
 		{name: "bounded_timeout", drain: (*jetstream.Client).DrainBounded, waitForCap: true, want: jetstream.ErrDrain},
+		{name: "disconnect", drain: (*jetstream.Client).Drain, dropBroker: true, want: jetstream.ErrDrain},
 		{name: "after_run", drain: func(pub *jetstream.Client, ctx context.Context) error {
 			ended, cancel := context.WithCancel(ctx)
 			cancel()
@@ -486,7 +504,10 @@ func TestDrain(t *testing.T) {
 			if tc.cancelDrain {
 				cancelDrain()
 			}
-			if !tc.cancelDrain && !tc.waitForCap {
+			if tc.dropBroker {
+				s.Stop(t)
+				defer s.Restart(t)
+			} else if !tc.cancelDrain && !tc.waitForCap {
 				releaseGate()
 			}
 			select {
@@ -520,8 +541,8 @@ func TestDrain(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	if err := pub.Drain(ctx); !errors.Is(err, jetstream.ErrDrain) {
-		t.Fatalf("Drain after permission violation = %v, want ErrDrain", err)
+	if err := pub.Drain(ctx); err != nil {
+		t.Fatalf("earlier permission violation misreported as drain failure: %v", err)
 	}
 	if !pub.Conn.IsClosed() {
 		t.Fatal("Drain returned before close after permission violation")
@@ -549,12 +570,34 @@ func TestOpenReconnectOutlivesStartupDeadline(t *testing.T) {
 	}
 	changes := c.Conn.StatusChanged(nats.RECONNECTING, nats.CONNECTED)
 	defer c.Conn.RemoveStatusListener(changes)
+	if !c.Ready() {
+		t.Fatal("fresh publisher not ready")
+	}
+	if err := c.Conn.Publish("orders.cancelled.v1", nil); err != nil {
+		t.Fatal(err)
+	}
+	awaitReady := func(want bool) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		_, err := backoff.Retry(ctx, func() (bool, error) {
+			if c.Ready() != want {
+				return false, errors.New("waiting for publisher readiness")
+			}
+			return true, nil
+		}, backoff.WithBackOff(backoff.NewConstantBackOff(20*time.Millisecond)))
+		if err != nil {
+			t.Fatalf("publisher readiness did not reach %t: %v", want, err)
+		}
+	}
+	awaitReady(false)
 	s.Restart(t)
 	waitStatus(t, changes, nats.RECONNECTING)
 	waitStatus(t, changes, nats.CONNECTED)
 	if err := c.Conn.FlushTimeout(time.Second); err != nil {
 		t.Fatalf("post-reconnect Flush failed: %v", err)
 	}
+	awaitReady(true)
 }
 
 func TestOpenPausedBroker(t *testing.T) {
