@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"example.com/backend/internal/platform/pgapi"
@@ -38,12 +39,20 @@ func TestFailureClassification(t *testing.T) {
 		wantCause string
 	}{
 		{"startup_error_primary", &proc.StartupError{Primary: web.ErrTrust, Cleanup: proc.ErrCleanup}, "startup", "trust_unavailable"},
+		{"listen_error", web.ErrListen, "startup", "listen_failed"},
+		{"listen_config_precedence", errors.Join(web.ErrListen, configerr.New("payments")), "startup", "configuration_invalid component=payments"},
 		{"shutdown_drain_timeout", web.ErrDrainTimeout, "shutdown", "http_drain_timeout"},
+		{"shutdown_drain_precedence", errors.Join(web.ErrServe, web.ErrDrainTimeout, proc.ErrCleanupTimeout), "shutdown", "http_drain_timeout"},
 		{"shutdown_cleanup_timeout", proc.ErrCleanupTimeout, "shutdown", "cleanup_timeout"},
+		{"shutdown_cleanup_precedence", errors.Join(web.ErrServe, proc.ErrCleanupTimeout), "shutdown", "cleanup_timeout"},
 		{"serve_error", web.ErrServe, "serve", "serve_failed"},
+		{"serve_deadline_precedence", errors.Join(web.ErrServe, context.DeadlineExceeded), "serve", "serve_failed"},
+		{"serve_config_precedence", errors.Join(web.ErrServe, configerr.New("payments")), "serve", "serve_failed"},
 		{"target_at_startup_deadline", proc.CheckStartup(expired, errors.Join(postgres.ErrTarget, errors.New("private"))), "startup", "postgres_target"},
 		{"connection_timeout", connTimeout, "startup", "postgres_timeout"},
 		{"connection_timeout_canceled", errors.Join(connTimeout, context.Canceled), "startup", "startup_canceled"},
+		{"query_canceled", &pgconn.PgError{Code: pgerrcode.QueryCanceled}, "startup", "postgres_timeout"},
+		{"too_many_connections", &pgconn.PgError{Code: pgerrcode.TooManyConnections}, "startup", "postgres_unavailable"},
 		{"config_error", configerr.New("api").Field("Role", configerr.Unsupported), "startup", "configuration_invalid component=api field=Role reason=unsupported"},
 		{"postgres_access_denied", &pgconn.PgError{Code: "42501"}, "startup", "postgres_access_denied"},
 		{"postgres_auth_failed", &pgconn.PgError{Code: "28P01"}, "startup", "postgres_authentication_failed"},
