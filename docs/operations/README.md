@@ -71,7 +71,7 @@ Pilot under equal load against direct reads including cold starts and maximum ro
 | --- | --- |
 | Configuration | Set endpoint, ACL user, credential and trust files and connection limit. Remove timeout overrides before upgrade. Once every replica relies on expiry, allow only `GET` and `SET` on display keys |
 | Outage | Invalid settings block startup. Remote cache failure permits bounded source reads. Warm hits cannot restore database readiness. Refill on ordinary misses |
-| Diagnosis | Check redacted warnings for invalid copies, denials and command failures. Consecutive lookup timeouts and transport errors warn once per client. Metrics count every command. Compare readers, source attempts, refusals, cache outcomes and durations to HTTP and SQL. Refused loads skip projection SQL but access checks may still query |
+| Diagnosis | Check redacted warnings for invalid copies, denials, certificate verification failures and server errors. Consecutive lookup timeouts and transport errors warn once per client. Command metrics exclude local encoding failures before dispatch. Compare readers, source attempts, refusals, cache outcomes and durations to HTTP and SQL. Refused loads skip projection SQL but access checks may still query |
 | Uncertain write | Retry with original key and verify primary. Even confirmed writes can leave stale displays. TTL begins at insertion including late fills |
 | Format change | Test compatibility both ways. Isolate incompatible namespaces through rollback. Read only active format and expire old copies |
 | Previously shared keys | Before reuse stop old writers, drain fills and wait out remaining lifetime or use clean isolated stores. Separate immutable and database readers through rollback |

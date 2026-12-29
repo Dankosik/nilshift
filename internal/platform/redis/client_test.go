@@ -20,7 +20,9 @@ import (
 	"time"
 
 	goredis "github.com/redis/go-redis/v9"
+	"github.com/redis/go-redis/v9/logging"
 	"github.com/redis/go-redis/v9/maintnotifications"
+	"github.com/redis/go-redis/v9/push"
 
 	"example.com/backend/internal/platform/redis"
 	"example.com/backend/internal/platform/service"
@@ -156,6 +158,26 @@ func (*failedDial) ProcessPipelineHook(next goredis.ProcessPipelineHook) goredis
 	return next
 }
 
+type driverLog struct{ called atomic.Bool }
+
+func (l *driverLog) Printf(context.Context, string, ...any) { l.called.Store(true) }
+
+func TestNewClientPreservesProcessLogger(t *testing.T) {
+	cfg, _ := testConfig(t)
+	existing := newClient(t, cfg)
+	existing.AddHook(new(failedDial))
+	logs := new(driverLog)
+	goredis.SetLogger(logs)
+	t.Cleanup(logging.Enable)
+	newClient(t, cfg)
+	if err := existing.Get(t.Context(), "key").Err(); !errors.Is(err, io.EOF) {
+		t.Fatal(err)
+	}
+	if !logs.called.Load() {
+		t.Fatal("creating a client silenced the existing client's dial diagnostic")
+	}
+}
+
 func TestNewClientUsesOneBoundedAttempt(t *testing.T) {
 	cfg, _ := testConfig(t)
 	large := newClient(t, cfg)
@@ -183,6 +205,9 @@ func TestNewClientUsesOneBoundedAttempt(t *testing.T) {
 	if opts.Protocol != 3 || !opts.DisableIdentity || opts.MaintNotificationsConfig == nil ||
 		opts.MaintNotificationsConfig.Mode != maintnotifications.ModeDisabled {
 		t.Fatal("expected RESP3 without identity or maintenance commands")
+	}
+	if _, ok := opts.PushNotificationProcessor.(*push.VoidProcessor); !ok {
+		t.Fatal("cache lookups must not wait for push notifications after the reply")
 	}
 	if !opts.ContextTimeoutEnabled || opts.PoolTimeout != 15*time.Millisecond || opts.DialTimeout != 100*time.Millisecond ||
 		opts.ReadTimeout != 120*time.Millisecond || opts.WriteTimeout != 90*time.Millisecond {
