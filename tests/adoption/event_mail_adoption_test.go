@@ -148,7 +148,7 @@ func TestInvitationEventMailAdoption(t *testing.T) {
 		migrate := filepath.Join(binDir, owner+"-migrate")
 		applied := "applied=4"
 		if owner == "invitations" {
-			applied = "applied=5"
+			applied = "applied=6"
 		}
 		runAdoptedMigrate(t, migrate, dir, cluster.Config(owner+"_migrator"), applied)
 		runAdoptedMigrate(t, migrate, dir, cluster.Config(owner+"_migrator"), "applied=0")

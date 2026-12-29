@@ -39,7 +39,7 @@ Share one plan per database profile. Register it before or after local handlers.
 * **Startup.** Validate settings and prepare credentials before PostgreSQL. Under one deadline check grants, assemble and start River. Relays check worker role before connecting to brokers. Keep startup context out of handlers.
 * **Ownership.** Register access checks and cleanup at assembly. Borrowers close their clients but leave pools to callers. Reject conflicting shutdown budgets. Include soft stop in drain and budget cleanup separately. On drain expiry keep dependencies until exit.
 * **Local writes.** Lock current attempt and commit short changes with job completion. After lost replies release the connection before checking both records. Inconclusive reads preserve uncertainty. Define separate ownership and reconciliation for long or external work.
-* **Recovered work.** River can report a result after a replacement claims the same job. Local job registration and exports require a database guard that matches each worker report to the running attempt. Require the same guard when assembling custom local workers. Install it before upgrading workers and drain older workers before relying on recovery. Rolling back workers loses this protection.
+* **Recovered work.** River can report a result after a replacement claims the same job. Local job registration, exports and outbox relays require a database guard that matches each worker report to the running attempt. Require the same guard when assembling custom local workers. Install it before upgrading workers and drain older workers before relying on recovery. Rolling back workers loses this protection.
 
 ## Scheduling and downtime
 

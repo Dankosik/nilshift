@@ -31,7 +31,8 @@ func TestSettlementProfiles(t *testing.T) {
 				slices.Contains(plan.Files, "00009_stripe_execution.sql") != stripe ||
 				slices.Contains(plan.Files, "00014_webhook_role.sql") != stripe ||
 				events == slices.Contains(plan.Files, "00004_local.sql") ||
-				events != slices.Contains(plan.Files, "00012_publications.sql") {
+				events != slices.Contains(plan.Files, "00012_publications.sql") ||
+				events != slices.Contains(plan.Files, "00015_job_attempt_guard.sql") {
 				t.Fatalf("incompatible migrations for %s: %v", tc.owner, plan.Files)
 			}
 		}

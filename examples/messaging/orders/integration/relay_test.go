@@ -11,15 +11,104 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nats-io/nats.go"
+	js "github.com/nats-io/nats.go/jetstream"
 
 	"example.com/backend/examples/messaging/orders/integration"
 	"example.com/backend/examples/messaging/orders/internal/relayworker"
+	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/outbox/relay"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/pgtest"
 )
+
+func TestSupersededRelayCannotRescheduleAcknowledgedPublication(t *testing.T) {
+	c := pgtest.Start(t)
+	c.Provision(t, "..", "orders", "app,worker")
+	server := broker.Start(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	db, err := pgx.Connect(ctx, c.AdminDSN("orders"))
+	check(err)
+	defer func() { _ = db.Close(t.Context()) }()
+	app, err := postgres.NewPool(ctx, "orders", c.Config("orders_app"))
+	check(err)
+	defer app.Close()
+	pool, err := postgres.NewWorkerPool(ctx, "orders", c.Config("orders_worker"))
+	check(err)
+	defer pool.Close()
+	pub, err := jetstream.Open(ctx, server.Config(broker.Publisher))
+	check(err)
+	defer pub.Conn.Close()
+	denied := errors.New("access denied")
+	setup := relayworker.Relay()
+	setup.CheckAccess = func(context.Context, *pgxpool.Pool) error { return denied }
+	if err := jobs.Run(ctx, pool, setup.Registry(pool, broker.Publish(pub))); !errors.Is(err, denied) {
+		t.Fatalf("CheckAccess error = %v, want %v", err, denied)
+	}
+	check(rehearsal.Save(ctx, app, uuid.New().String()))
+
+	start := func(send bool) (chan struct{}, func()) {
+		t.Helper()
+		active, release := make(chan struct{}), make(chan struct{})
+		run, stop := context.WithCancel(ctx)
+		done := make(chan error, 1)
+		setup := relayworker.Relay()
+		setup.MaxWorkers = 1
+		go func() {
+			defer close(done)
+			done <- broker.RunRelay(run, pool, setup, nil, func(work context.Context, stream string, msg *nats.Msg) (*js.PubAck, error) {
+				var ack *js.PubAck
+				var result error = js.ErrNoStreamResponse
+				if send {
+					ack, result = broker.Publish(pub)(work, stream, msg)
+				}
+				close(active)
+				select {
+				case <-work.Done():
+					return nil, work.Err()
+				case <-release:
+					return ack, result
+				}
+			})
+		}()
+		select {
+		case <-active:
+		case err := <-done:
+			stop()
+			t.Fatalf("relay exited before publish: %v", err)
+		case <-ctx.Done():
+			stop()
+			t.Fatal(ctx.Err())
+		}
+		return release, func() { stop(); check(<-done) }
+	}
+	first, stopFirst := start(false)
+	defer stopFirst()
+	_, err = db.Exec(ctx, "UPDATE app.river_job SET state='available' WHERE queue='publish' AND state='running'")
+	check(err)
+	second, stopSecond := start(true)
+	defer stopSecond()
+	close(first)
+	stopFirst()
+	var state string
+	check(db.QueryRow(ctx, "SELECT state FROM app.river_job WHERE queue='publish' AND attempt=2").Scan(&state))
+	if state != "running" {
+		t.Fatalf("superseded failure changed replacement to %s", state)
+	}
+	close(second)
+	pgtest.AwaitSQL(t, db, 5*time.Second, 20*time.Millisecond, `SELECT state='completed' AND attempt=2
+		AND metadata->'publication'->>'sequence'='1' FROM app.river_job WHERE queue='publish'`)
+}
 
 func TestOrdersRelayPublicationBindingAccess(t *testing.T) {
 	c := pgtest.Start(t)

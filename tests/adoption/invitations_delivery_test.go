@@ -30,13 +30,11 @@ func TestInvitationObligations(t *testing.T) {
 				GRANT USAGE ON SCHEMA app TO invitations_worker;
 				ALTER ROLE invitations_worker IN DATABASE invitations SET search_path = app, pg_temp;
 				COMMIT;`)
-			applied := "applied=6"
 			extensionRevoke, extensionGrant := "REVOKE SELECT ON app.invitation_mail_source FROM invitations_worker", "GRANT SELECT ON app.invitation_mail_source TO invitations_worker"
 			if profile == "events" {
-				applied = "applied=5"
 				extensionRevoke, extensionGrant = "REVOKE SELECT ON app.river_queue FROM invitations_worker", "GRANT SELECT ON app.river_queue TO invitations_worker"
 			}
-			i.migrate(t, "invitations", applied)
+			i.migrate(t, "invitations", "applied=6")
 			for _, change := range []struct{ revoke, grant, want string }{
 				{"REVOKE SELECT ON app.invitation_accounts FROM invitations_app", "GRANT SELECT ON app.invitation_accounts TO invitations_app", `migration_postconditions check=Base.VerifySQL cause="expected true"`},
 				{extensionRevoke, extensionGrant, `migration_postconditions check=Extra[0].VerifySQL cause="expected true"`},

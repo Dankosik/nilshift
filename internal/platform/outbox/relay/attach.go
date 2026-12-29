@@ -33,6 +33,7 @@ func (s Setup) valid() bool {
 
 func (s Setup) Registry(pool *pgxpool.Pool, publish func(context.Context, string, *nats.Msg) (*js.PubAck, error)) *jobs.Registry {
 	r := jobs.NewRegistry()
+	r.RequireAttemptGuard()
 	if s.CheckAccess != nil {
 		r.Require(func(ctx context.Context) error { return s.CheckAccess(ctx, pool) })
 	}

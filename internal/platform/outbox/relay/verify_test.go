@@ -279,11 +279,9 @@ func TestSetupRegistryValidation(t *testing.T) {
 	}
 
 	configured := false
-	sentinel := errors.New("access denied")
 	reg := relay.Setup{
-		MaxWorkers:  1,
-		Verify:      noopVerify,
-		CheckAccess: func(context.Context, *pgxpool.Pool) error { return sentinel },
+		MaxWorkers: 1,
+		Verify:     noopVerify,
 		Configure: func(_ *jobs.Registry, w *relay.Worker) {
 			configured = w != nil && w.Pool == pool
 		},
@@ -291,7 +289,7 @@ func TestSetupRegistryValidation(t *testing.T) {
 	if !configured {
 		t.Fatal("Configure was not invoked")
 	}
-	if err := jobs.Run(t.Context(), pool, reg); !errors.Is(err, sentinel) {
-		t.Fatalf("CheckAccess error = %v, want %v", err, sentinel)
+	if err := reg.Validate(); err != nil {
+		t.Fatal(err)
 	}
 }
