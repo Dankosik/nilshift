@@ -238,7 +238,7 @@ func TestMigrationsScriptContract(t *testing.T) {
 			{"mail-worker", "mail_worker", "mail/enqueue/enqueue_worker.sql"},
 		} {
 			dir := t.TempDir()
-			sql, err := os.ReadFile(filepath.Join(root, "internal/platform", tc.path))
+			sql, err := os.ReadFile(filepath.Join(root, "internal", "platform", tc.path))
 			if err != nil {
 				t.Fatal(err)
 			}
