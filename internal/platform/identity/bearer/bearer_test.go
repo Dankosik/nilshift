@@ -611,8 +611,139 @@ func TestBearerExpiredRequest(t *testing.T) {
 	w := httptest.NewRecorder()
 	api.server.Config.Handler.ServeHTTP(w, r)
 	checkBearerProblem(t, w.Result(), http.StatusGatewayTimeout, "timeout")
+	if api.calls.Load() != 0 || issuer.JWKSRequests.Load() != 0 {
+		t.Fatal("expired request reached operation or started a refresh")
+	}
+}
+
+func TestBearerRequestDeadlineDuringJWKSRefresh(t *testing.T) {
+	reader := oteltest.RecordMetrics(t)
+	recorder := oteltest.RecordSpans(t)
+	logs := oteltest.CaptureLogs(t)
+	issuer := newBearerIssuer(t)
+	trust := issuer.Trust(t)
+	api := mountBearer(t, trust, "a")
+	bearer := issuer.signBearer(t, issuer.claims("a"))
+	started := make(chan struct{})
+	release := make(chan struct{})
+	issuer.SetCertsHandler(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		select {
+		case <-release:
+			_ = json.MarshalWrite(w, map[string]any{"keys": []any{issuer.Key.Public}})
+		case <-r.Context().Done():
+		}
+	})
+	ready := make(chan error, 1)
+	go func() { ready <- trust.Ready(t.Context()) }()
+	select {
+	case <-started:
+	case err := <-ready:
+		t.Fatalf("trust readiness ended before JWKS request: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Millisecond)
+	defer cancel()
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/items", strings.NewReader(bearerBody))
+	r.Header.Set("Authorization", bearer)
+	w := httptest.NewRecorder()
+	api.server.Config.Handler.ServeHTTP(w, r)
+	close(release)
+	checkBearerProblem(t, w.Result(), http.StatusGatewayTimeout, "timeout")
+	if err := <-ready; err != nil {
+		t.Fatalf("shared refresh failed: %v", err)
+	}
+	if issuer.JWKSRequests.Load() != 1 {
+		t.Fatal("expected one shared JWKS request")
+	}
 	if api.calls.Load() != 0 {
-		t.Fatal("expired request reached operation")
+		t.Fatal("timed-out request reached operation")
+	}
+	if _, ok := oteltest.CollectMetrics(t, reader)["auth_source_errors_total"]; ok {
+		t.Error("request deadline counted as an authentication source error")
+	}
+	if got := logs.String(); !strings.Contains(got, `"outcome":"request_timeout"`) || strings.Contains(got, `"outcome":"source_timeout"`) {
+		t.Errorf("unexpected authentication logs: %s", got)
+	}
+	spans := recorder.Ended()
+	if len(spans) != 1 || len(spans[0].Events()) != 1 {
+		t.Fatal("expected one span with one authentication event")
+	}
+	event := spans[0].Events()[0]
+	if event.Name != "bearer authentication" || len(event.Attributes) != 1 ||
+		event.Attributes[0].Key != "outcome" || event.Attributes[0].Value.AsString() != "request_timeout" {
+		t.Errorf("unexpected authentication event: %v", event)
+	}
+	api.request(t, http.StatusOK, http.MethodPost, "/items", bearerBody, http.Header{"Authorization": {bearer}})
+}
+
+func TestBearerJWKSTimeoutTelemetry(t *testing.T) {
+	const providerBody = "private-incomplete-jwks"
+	for _, stage := range []string{"headers", "body"} {
+		t.Run(stage, func(t *testing.T) {
+			reader := oteltest.RecordMetrics(t)
+			recorder := oteltest.RecordSpans(t)
+			logs := oteltest.CaptureLogs(t)
+			issuer := newBearerIssuer(t)
+			trust := issuer.Trust(t, func(c *identity.Config) { c.Timeout = 500 * time.Millisecond })
+			if err := trust.Ready(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			issuer.Clock.Add(60)
+			issuer.SetCertsHandler(func(w http.ResponseWriter, r *http.Request) {
+				if stage == "body" {
+					_, _ = io.WriteString(w, providerBody)
+					if err := http.NewResponseController(w).Flush(); err != nil {
+						t.Error(err)
+					}
+				}
+				<-r.Context().Done()
+			})
+			api := mountBearer(t, trust, "a")
+			raw := issuer.SignWithKID(t, "unknown", issuer.claims("a"))
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/items", strings.NewReader(bearerBody))
+			r.Header.Set("Authorization", "Bearer "+raw)
+			w := httptest.NewRecorder()
+			api.server.Config.Handler.ServeHTTP(w, r)
+			checkBearerProblem(t, w.Result(), http.StatusGatewayTimeout, "timeout")
+			if api.calls.Load() != 0 {
+				t.Fatal("request reached operation despite missing key")
+			}
+			if _, err := trust.Access(t.Context(), raw, identity.Profile{ClientID: "web", Audience: "a"}); !errors.Is(err, identity.ErrUnavailable) || !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("cached source error = %v, want unavailable and deadline exceeded", err)
+			} else if strings.Contains(err.Error(), issuer.URL) || strings.Contains(err.Error(), providerBody) {
+				t.Fatal("source error exposed provider data")
+			}
+
+			gotLogs := logs.String()
+			if !strings.Contains(gotLogs, `"msg":"bearer authentication"`) || !strings.Contains(gotLogs, `"outcome":"source_timeout"`) {
+				t.Error("missing source timeout authentication log")
+			}
+			spans := recorder.Ended()
+			if len(spans) != 1 || len(spans[0].Events()) != 1 {
+				t.Fatal("expected one span with one authentication event")
+			}
+			event := spans[0].Events()[0]
+			if event.Name != "bearer authentication" || len(event.Attributes) != 1 ||
+				event.Attributes[0].Key != "outcome" || event.Attributes[0].Value.AsString() != "source_timeout" {
+				t.Errorf("unexpected authentication event: %v", event)
+			}
+			points := oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, reader), "auth_source_errors_total")
+			if len(points) != 1 || points[0].Value != 1 {
+				t.Fatal("expected one authentication source error")
+			}
+			if got, ok := points[0].Attributes.Value("access.reason"); !ok || got.AsString() != "source_timeout" {
+				t.Errorf("expected access.reason source_timeout, got %v", got)
+			}
+			observed := fmt.Sprint(gotLogs, spans[0].Attributes(), event, points, w.Header(), w.Body.String())
+			if strings.Contains(observed, "private-") || strings.Contains(observed, raw) || strings.Contains(observed, issuer.URL) {
+				t.Fatal("JWKS timeout exposed private data in response or telemetry")
+			}
+			api.request(t, http.StatusOK, http.MethodPost, "/items", bearerBody, http.Header{"Authorization": {issuer.signBearer(t, issuer.claims("a"))}})
+			if issuer.JWKSRequests.Load() != 2 {
+				t.Fatal("expected one warmup request and one failed refresh")
+			}
+		})
 	}
 }
 

@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"cmp"
 	"context"
 	"crypto/x509"
 	"errors"
@@ -111,7 +112,7 @@ type Trust struct {
 	keys           map[string]jose.JSONWebKey
 	validUntil     time.Time
 	nextAttempt    time.Time
-	refreshFailed  bool
+	refreshErr     error
 }
 
 func (*Trust) LogValue() slog.Value { return slog.StringValue("[redacted]") }
@@ -270,8 +271,8 @@ func (t *Trust) snapshot(ctx context.Context) keySnapshot {
 	if !now.Before(t.validUntil) {
 		keys = nil
 	}
-	if t.refreshFailed || len(keys) == 0 {
-		return keySnapshot{keys: keys, refreshErr: ErrUnavailable}
+	if t.refreshErr != nil || len(keys) == 0 {
+		return keySnapshot{keys: keys, refreshErr: cmp.Or(t.refreshErr, ErrUnavailable)}
 	}
 	return keySnapshot{keys: keys}
 }
@@ -289,7 +290,7 @@ func (t *Trust) refresh(ep Endpoints) {
 	defer t.mu.Unlock()
 	now := t.cfg.Now()
 	t.nextAttempt = now.Add(t.cfg.RefreshInterval)
-	t.refreshFailed = err != nil
+	t.refreshErr = err
 	if err == nil {
 		t.endpoints = ep
 		t.keys = keys
