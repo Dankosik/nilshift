@@ -35,7 +35,7 @@ func (site *invitationSite) serveProfile(t *testing.T, mount bearerapi.Mount[app
 	auth, err := identity.Bearer(trust, identity.Profile{ClientID: "team-web", Audience: "team-api"}, app.Options().Scope)
 	check(t, err)
 	cfg := service.Server{ShutdownWaitMillis: 4050, ListenOn: "127.0.0.1:8080", MaxConcurrent: 4, MaxBytes: 4096, TimeoutMillis: 2000}
-	mux := http.NewServeMux()
+	var mux *http.ServeMux
 	var checks bearerapi.API
 	resources, err := proc.Assemble(func(extra *proc.Scope) error {
 		var err error
@@ -43,7 +43,8 @@ func (site *invitationSite) serveProfile(t *testing.T, mount bearerapi.Mount[app
 		if err != nil {
 			return err
 		}
-		return identity.Protect(mux, checks.Routes...)
+		mux, err = identity.Protect(checks.Routes...)
+		return err
 	})
 	cleanupResources(t, resources.Close)
 	check(t, err)

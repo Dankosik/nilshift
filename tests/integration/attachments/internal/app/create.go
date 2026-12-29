@@ -50,10 +50,11 @@ func (s *server) CreateUpload(w http.ResponseWriter, r *http.Request, ticket api
 		problem(ctx, w, err)
 		return
 	}
-	req := intent{Ticket: ticket}
-	if !web.Decode(w, r, min(s.maxBytes, 4096), &req.File) {
+	file, ok := web.Decode[api.UploadRequest](w, r, min(s.maxBytes, 4096))
+	if !ok {
 		return
 	}
+	req := intent{Ticket: ticket, File: file}
 	created, err := s.create(ctx, caller, a, key, req)
 	if err != nil {
 		problem(ctx, w, err)

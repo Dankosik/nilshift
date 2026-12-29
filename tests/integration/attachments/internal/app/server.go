@@ -69,13 +69,13 @@ type server struct {
 	maxBytes, newUploadBytes int64
 }
 
-func Prepare(c Config, scope *proc.Scope) (bearerapi.Mount[Config], error) {
+func Prepare(c Config, scope *proc.Scope) (bearerapi.BuildAPI, error) {
 	write := postgres.DefaultWriteBudget()
 	files, err := fileflow.Attach(scope, c.S3, c.Server, write.Write, c.limits())
 	if err != nil {
 		return nil, errors.Join(bearerapi.ErrConfig, err)
 	}
-	return func(pool *pgxpool.Pool, c Config, _ *proc.Scope) (bearerapi.API, error) {
+	return func(pool *pgxpool.Pool) (bearerapi.API, error) {
 		s := &server{
 			files:  files,
 			db:     write.Operation(postgres.Observer{Pool: pool, Message: "attachments postgres", MapError: mapError}),

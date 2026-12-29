@@ -80,17 +80,18 @@ func newProtectedAPI(t *testing.T, pool *pgxpool.Pool, trust *identity.Trust, ke
 	}
 	auth, err := identity.Bearer(trust, identity.Profile{ClientID: "booking-web", Audience: "booking-api"}, access.ScopeRead)
 	check(t, err)
-	mux := http.NewServeMux()
+	var mux *http.ServeMux
 	resources, err := proc.Assemble(func(extra *proc.Scope) error {
-		mount, err := booking.Prepare(nil)(config, extra)
+		build, err := booking.Prepare(nil)(config, extra)
 		if err != nil {
 			return err
 		}
-		checks, err := mount(pool, config, extra)
+		checks, err := build(pool)
 		if err != nil {
 			return err
 		}
-		if err := identity.Protect(mux, checks.Routes...); err != nil {
+		mux, err = identity.Protect(checks.Routes...)
+		if err != nil {
 			return err
 		}
 		if err := checks.Schema(ctx); err != nil {

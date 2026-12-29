@@ -226,13 +226,11 @@ func (s *invitationsDBSuite) expectTimeout(t *testing.T, budget time.Duration) {
 	ctx := t.Context()
 	initial := s.site.countNow(t)
 	s.trace.reset()
-	create := http.NewServeMux()
-	if err := web.Protect(create, nil, handler.Routes(&svc.ServiceContext{
+	create, err := web.Protect(nil, handler.Routes(&svc.ServiceContext{
 		MaxBytes: 4096, Create: s.inv.Create,
 		Authorize: func(context.Context, svc.Action) (svc.Actor, error) { return s.actor, nil },
-	})); err != nil {
-		t.Fatal(err)
-	}
+	}))
+	check(t, err)
 	parent, stop := context.WithTimeout(ctx, budget)
 	defer stop()
 	req := httptest.NewRequestWithContext(parent, "POST", "/v1/invitations", strings.NewReader(`{"email":"guest@example.test"}`))
@@ -397,8 +395,8 @@ func TestMailSourceReader(t *testing.T) {
 	denied := errors.New("extra access denied")
 	var blocked atomic.Bool
 	blocked.Store(true)
-	mount := func(_ *http.ServeMux, p *pgxpool.Pool, _ pgapi.LocalConfig, _ *proc.Scope) (pgapi.Checks, error) {
-		return pgapi.Checks{
+	mount := func(_ *http.ServeMux, p *pgxpool.Pool, _ pgapi.LocalConfig, _ *proc.Scope) (postgres.Checks, error) {
+		return postgres.Checks{
 			Schema: (svc.Invitations{DB: p}).CheckMailSource,
 			Access: func(context.Context) error {
 				if blocked.Load() {

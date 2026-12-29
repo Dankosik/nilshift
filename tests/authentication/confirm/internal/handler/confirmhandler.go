@@ -33,8 +33,8 @@ func (s *server) Confirm(w http.ResponseWriter, r *http.Request) {
 		web.Problem(w, http.StatusUnauthorized)
 		return
 	}
-	var req api.ConfirmRequest
-	if !web.Decode(w, r, s.service.MaxBytes, &req) {
+	req, ok := web.Decode[api.ConfirmRequest](w, r, s.service.MaxBytes)
+	if !ok {
 		return
 	}
 	if req.Value == nil {

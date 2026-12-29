@@ -6,6 +6,7 @@ import (
 
 	"example.org/museum/display"
 	"example.org/museum/internal/platform/pgapi"
+	"example.org/museum/internal/platform/postgres"
 	"example.org/museum/internal/platform/proc"
 	"example.org/museum/internal/platform/redis"
 	"example.org/museum/internal/platform/valkeyview"
@@ -20,13 +21,13 @@ type config struct {
 
 func main() {
 	logging.Disable()
-	pgapi.MainPublicHTTPSPrepared(display.Profile, func(c config, life *proc.Scope) (pgapi.Mount[config], error) {
+	pgapi.MainPublicHTTPSPrepared(display.Profile, func(c config, life *proc.Scope) (pgapi.BuildAPI, error) {
 		client, err := valkeyview.AttachWithTimeouts(life, &c.Cache, valkeyview.Timeouts{Get: 200 * time.Millisecond, Write: 200 * time.Millisecond})
 		if err != nil {
 			return nil, err
 		}
 		copies := valkeyview.JSON[display.Card](client, time.Minute)
-		return func(mux *http.ServeMux, pool *pgxpool.Pool, c config, life *proc.Scope) (pgapi.Checks, error) {
+		return func(mux *http.ServeMux, pool *pgxpool.Pool) (postgres.Checks, error) {
 			return display.Mount(mux, pool, c.Config, life, copies)
 		}, nil
 	})

@@ -54,12 +54,12 @@ func (c Config) cursors() (*cursor.Codec[uuid.UUID, pages.Binding], error) {
 }
 
 func Prepare(delivery *Delivery) bearerapi.Prepare[Config] {
-	return func(c Config, _ *proc.Scope) (bearerapi.Mount[Config], error) {
+	return func(c Config, extra *proc.Scope) (bearerapi.BuildAPI, error) {
 		codec, err := c.cursors()
 		if err != nil {
 			return nil, err
 		}
-		return func(pool *pgxpool.Pool, c Config, extra *proc.Scope) (bearerapi.API, error) {
+		return func(pool *pgxpool.Pool) (bearerapi.API, error) {
 			reservations, err := svc.NewReservations(extra, pool, delivery)
 			if err != nil {
 				return bearerapi.API{}, err

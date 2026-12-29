@@ -41,8 +41,8 @@ func callerContext(t *testing.T, scope string) context.Context {
 func TestCountHandlerFailsClosedAndSkips503OnCancel(t *testing.T) {
 	reader := callerContext(t, "booking.read")
 	mountCount := func(s *svc.ServiceContext) *http.ServeMux {
-		mux := http.NewServeMux()
-		if err := identity.Protect(mux, handler.Routes(s, nil)...); err != nil {
+		mux, err := identity.Protect(handler.Routes(s, nil)...)
+		if err != nil {
 			t.Fatal(err)
 		}
 		return mux
@@ -166,11 +166,11 @@ func TestNewProtectedAPIFailsClosedOnInvalidInputs(t *testing.T) {
 	config := booking.Config{MaxBytes: 4096}
 	mount := func(db *pgxpool.Pool, delivery *booking.Delivery) error {
 		resources, err := proc.Assemble(func(extra *proc.Scope) error {
-			register, err := booking.Prepare(delivery)(config, extra)
+			build, err := booking.Prepare(delivery)(config, extra)
 			if err != nil {
 				return err
 			}
-			_, err = register(db, config, extra)
+			_, err = build(db)
 			return err
 		})
 		return errors.Join(err, resources.Close(t.Context()))
@@ -218,14 +218,14 @@ func TestCreateReservationHandlerFailsClosedWithoutCaller(t *testing.T) {
 	recorder := oteltest.RecordSpans(t)
 
 	customerCalls := 0
-	mux := http.NewServeMux()
-	if err := identity.Protect(mux, handler.Routes(&svc.ServiceContext{
+	mux, err := identity.Protect(handler.Routes(&svc.ServiceContext{
 		MaxBytes: 4096,
 		Customer: func(context.Context) (uuid.UUID, error) {
 			customerCalls++
 			return uuid.Nil(), pgx.ErrNoRows
 		},
-	}, nil)...); err != nil {
+	}, nil)...)
+	if err != nil {
 		t.Fatal(err)
 	}
 	server, err := web.New(

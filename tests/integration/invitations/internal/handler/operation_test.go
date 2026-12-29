@@ -89,11 +89,11 @@ func TestInvitations(t *testing.T) {
 
 func TestGeneratedRegisterRejectsNilHandler(t *testing.T) {
 	p := web.RoutePolicy{Scopes: []string{"invitations.get"}, Protect: func(h http.Handler) http.Handler { return h }}
-	err := web.Protect(http.NewServeMux(), nil, web.Routes{
+	mux, err := web.Protect(nil, web.Routes{
 		Register: api.Register(nil),
 		Policies: map[string]web.RoutePolicy{api.OperationGetInvitation: p},
 	})
-	if d, ok := configerr.Details(err); !ok || d.Component != "routes" || d.Reason != "missing_routes" {
+	if d, ok := configerr.Details(err); mux != nil || !ok || d.Component != "routes" || d.Reason != "missing_routes" {
 		t.Fatalf("nil handler registration = %v, want missing_routes", err)
 	}
 }

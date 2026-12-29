@@ -15,19 +15,21 @@ import (
 	"example.com/backend/tests/integration/notes/internal/title"
 )
 
-func decode[T any](s *ServiceContext, w http.ResponseWriter, r *http.Request, req *T) bool {
+func decode[T any](s *ServiceContext, w http.ResponseWriter, r *http.Request) (T, bool) {
 	if !s.allowed() {
 		web.Problem(w, http.StatusForbidden)
-		return false
+		var zero T
+		return zero, false
 	}
-	return web.Decode(w, r, s.Config.MaxBytes, req)
+	return web.Decode[T](w, r, s.Config.MaxBytes)
 }
 
 func (s *ServiceContext) readID(w http.ResponseWriter, r *http.Request) int64 {
-	var req struct {
+	type request struct {
 		ID int64 `json:"id"`
 	}
-	if !decode(s, w, r, &req) {
+	req, ok := decode[request](s, w, r)
+	if !ok {
 		return 0
 	}
 	if req.ID < 1 {
@@ -69,13 +71,14 @@ func (s *ServiceContext) display(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *ServiceContext) rename(w http.ResponseWriter, r *http.Request) {
-	var req struct {
+	type request struct {
 		ID       int64  `json:"id"`
 		Expected int64  `json:"expected"`
 		Title    string `json:"title"`
 		Op       string `json:"op"`
 	}
-	if !decode(s, w, r, &req) {
+	req, ok := decode[request](s, w, r)
+	if !ok {
 		return
 	}
 	op, ok := strict.ParseUUID(req.Op)
