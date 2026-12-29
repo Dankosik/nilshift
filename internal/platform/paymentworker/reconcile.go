@@ -48,6 +48,9 @@ func reconcilePayment[T any](ctx context.Context, s settlement, job *river.Job[p
 		return err
 	}
 	obs, found, err := inquire(ctx, s.callTimeout, expected, status)
+	if jobs.Interrupted(ctx, err) {
+		return context.Canceled
+	}
 	if err != nil || !found {
 		return river.JobCancel(ErrUnconfirmed)
 	}

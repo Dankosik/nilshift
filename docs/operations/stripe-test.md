@@ -29,6 +29,8 @@ Match settlement mode everywhere. Event mode needs an outcome encoder. Deploy re
 
 Use distinct stable identities for creation and confirmation. Retry lost creation replies only for the same unconfirmed creation within original deadline and deduplication window. Once confirmation is authorized, only read intent even after pre-send crashes. Hold reservations for review on missing results or required customer action.
 
+Stop repeating a creation request when Stripe rejects its parameters. Check the original terms and account permissions before recovery. A rejection cannot resolve an earlier lost reply or authorize release. Require matching intent identity and terms before recording a customer action. After worker shutdown, resume interrupted execution and targeted inquiries under their original limits. An interrupted automatic review still requires operator follow-up.
+
 Share one settlement plan across direct replies, inquiries, notice workers and operator-assisted resolution. Conflicting charges hold reservations before settlement. After settlement preserve fact and publication for investigation. Duplicates leave committed effects intact. Retain receipt, binding, job and decision history through replay and restore. Investigate inconclusive inquiries under review against the original intent before requesting another.
 
 For an [accepted notification](webhook-redrive.md), review its durable receipt with the authorized operator. For a [gap](webhook-gaps.md), verify continuity and the affected interval before requesting a targeted inquiry. On rollback suspend new work and preserve compatible readers. If histories differ, follow [independent restore](restore.md) before resuming execution or publication.

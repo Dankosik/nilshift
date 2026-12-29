@@ -93,6 +93,8 @@ func applyTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, write 
 		if write.jobID != nil && !p.underReview && p.eventID == "" {
 			_, err = tx.Exec(ctx, `UPDATE app.payments SET inquiry_count=inquiry_count+$2,
 				last_error_code=$3, river_job_id=$4 WHERE payment_id=$1`, id, write.inquiryIncrement, string(decision.insufficientReason), write.jobID)
+		} else if write.jobID == nil && write.inquiryIncrement != 0 && p.eventID == "" {
+			_, err = tx.Exec(ctx, "UPDATE app.payments SET inquiry_count=inquiry_count+1 WHERE payment_id=$1", id)
 		}
 	case DecisionReady:
 		if res.Status == StatusProcessing {

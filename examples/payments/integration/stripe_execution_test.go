@@ -59,6 +59,88 @@ func assembleStripe[C jobs.Settings](t *testing.T, pool *pgxpool.Pool, config C,
 	return registry, err
 }
 
+type stripeRoundTrip func(*http.Request) (*http.Response, error)
+
+func (send stripeRoundTrip) RoundTrip(req *http.Request) (*http.Response, error) {
+	return send(req)
+}
+
+func TestStripeWriteFailures(t *testing.T) {
+	ctx := t.Context()
+	f := stripeWebhookWithPlan(t, payments.StripeLocalMigrations())
+	client, err := enqueue.NewInserter()
+	check(t, err)
+	start := func(amount int64) string {
+		t.Helper()
+		spec := payenqueue.Spec{
+			PaymentID: uuid.NewV7().String(), TenantID: uuid.NewV7().String(), PrincipalID: uuid.NewV7().String(),
+			OrderID: uuid.NewV7().String(), ReservationID: uuid.NewV7().String(), PaymentToken: payenqueue.StripeTestToken,
+			Currency: "USD", AmountMinor: amount, PayBy: time.Now().Add(time.Hour),
+		}
+		check(t, postgres.Transact(ctx, f.app, func(tx pgx.Tx) error {
+			_, err := payenqueue.StartStripeTx(ctx, tx, client, spec, f.source.AccountID)
+			return err
+		}))
+		return spec.PaymentID
+	}
+	invalid, denied := start(49), start(1200)
+	_, err = f.db.Exec(ctx, "UPDATE app.river_job SET max_attempts=2")
+	check(t, err)
+	var invalidCreates, confirms atomic.Int32
+	transport := stripeTransport(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /v1/account":
+			_, _ = w.Write([]byte(`{"object":"account","id":"acct_shop"}`))
+		case "POST /v1/payment_intents":
+			if r.FormValue("amount") == "49" {
+				invalidCreates.Add(1)
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","code":"amount_too_small","param":"amount","message":"private_price"}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"object":"payment_intent","id":"pi_order","amount":1200,"currency":"usd","amount_received":0,"livemode":false,"confirmation_method":"manual","capture_method":"automatic","status":"requires_payment_method"}`))
+		case "POST /v1/payment_intents/pi_order/confirm":
+			confirms.Add(1)
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"private_denial"}}`))
+		case "GET /v1/payment_intents/pi_order":
+			stripeReply(w, "succeeded", "ch_order")
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+	})
+	var cutoff time.Time
+	bounded := stripeRoundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.Header.Get("Idempotency-Key") == "create:"+invalid {
+			if deadline, ok := r.Context().Deadline(); !ok || deadline.After(cutoff) {
+				t.Error("creation retry outlives the original Stripe idempotency window")
+			}
+		}
+		return transport.RoundTrip(r)
+	})
+	cfg := stripepay.WorkerConfig{AccountID: f.source.AccountID, WriteKeyFile: f.readKey}
+	registry, err := assembleStripe(t, f.worker, cfg, stripepay.WorkerCommand(payworker.LocalSettlement(), bounded))
+	check(t, err)
+	_, err = f.db.Exec(ctx, `UPDATE app.payments SET status='uncertain', uncertain_since=now()-interval '23:59:56' WHERE payment_id=$1`, invalid)
+	check(t, err)
+	cutoff = time.Now().Add(4 * time.Second)
+	done, wait, stop := startBackground(t, ctx, func(ctx context.Context) error { return jobs.Run(ctx, f.worker, registry) })
+	awaitSQLOrDone(t, ctx, f.db, done, wait, 15*time.Second, 25*time.Millisecond, `SELECT count(*)=2 AND bool_and(finalized_at IS NOT NULL)
+		FROM app.river_job WHERE queue='stripe_payments'`)
+	check(t, stop())
+	var correct bool
+	check(t, f.db.QueryRow(ctx, `SELECT count(*)=2 AND bool_and(CASE p.payment_id
+		WHEN $1 THEN j.state='cancelled' AND j.errors[1]->>'error'='JobCancelError: payment_rejected' AND p.status='uncertain'
+			AND p.dispatch_count=0 AND p.outcome_event_id IS NULL
+		WHEN $2 THEN j.state='completed' AND j.errors[1]->>'error'='payment_provider_access' AND p.status='succeeded'
+			AND p.dispatch_count=1 AND p.evidence_source='provider_inquiry'
+		ELSE false END)
+		FROM app.payments p JOIN app.river_job j ON j.id=p.river_job_id`, invalid, denied).Scan(&correct))
+	if !correct || invalidCreates.Load() != 1 || confirms.Load() != 1 {
+		t.Fatalf("unexpected Stripe outcomes: correct=%t invalid creates=%d confirms=%d", correct, invalidCreates.Load(), confirms.Load())
+	}
+}
+
 func TestStripeProfile(t *testing.T) {
 	ctx := t.Context()
 	for mode, plan := range map[string]migrate.Options{"local": payments.StripeLocalMigrations(), "events": payments.StripeEventsMigrations()} {
@@ -161,12 +243,16 @@ func stripeRecovery(t *testing.T, app, worker *pgxpool.Pool, admin *pgx.Conn, sp
 				t.Errorf("confirmation before commit: %v", err)
 			}
 			panic(http.ErrAbortHandler)
-		case 5, 6:
+		case 5, 6, 7:
 			if r.Method != http.MethodGet || r.URL.Path != "/v1/payment_intents/pi_created" {
 				t.Errorf("unexpected inquiry: %s %s", r.Method, r.URL.Path)
 			}
 			if len(keys) == 5 {
 				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			if len(keys) == 6 {
+				_, _ = w.Write([]byte(`{"status":"requires_action"}`))
 				return
 			}
 			_, _ = w.Write([]byte(`{"object":"payment_intent","id":"pi_created","amount":2500,"currency":"usd","amount_received":2500,"livemode":false,"latest_charge":"ch_created","status":"succeeded"}`))
@@ -219,9 +305,15 @@ func stripeRecovery(t *testing.T, app, worker *pgxpool.Pool, admin *pgx.Conn, sp
 	retry(3, `ALTER TABLE app.stripe_dispatch DROP CONSTRAINT before_confirmation`)
 	retry(4, "")
 	retry(5, "")
+	retry(6, "")
 	awaitSQLOrDone(t, ctx, admin, done, wait, 15*time.Second, 25*time.Millisecond, `SELECT j.state='completed' AND p.dispatch_count=1 AND p.status='succeeded' AND
                     (SELECT count(*)=1 FROM app.payment_facts WHERE payment_id=p.payment_id AND provider_charge_id='ch_created' AND evidence_source='provider_inquiry')
                     FROM app.payments p JOIN app.river_job j ON j.id=p.river_job_id WHERE p.payment_id=$1`, spec.PaymentID)
+	var inquiries int
+	check(t, admin.QueryRow(ctx, "SELECT inquiry_count FROM app.payments WHERE payment_id=$1", spec.PaymentID).Scan(&inquiries))
+	if inquiries != 3 {
+		t.Errorf("got %d inquiries, want outage, incomplete action and success", inquiries)
+	}
 	var ready func(context.Context) bool
 	select {
 	case ready = <-probes:
@@ -242,7 +334,7 @@ func stripeRecovery(t *testing.T, app, worker *pgxpool.Pool, admin *pgx.Conn, sp
 	check(t, stop())
 	mu.Lock()
 	defer mu.Unlock()
-	if len(keys) != 6 || keys[0] == "" || keys[0] != keys[1] || keys[0] != keys[2] || keys[3] == "" || keys[3] == keys[0] || forms[0] != forms[1] || forms[0] != forms[2] {
+	if len(keys) != 7 || keys[0] == "" || keys[0] != keys[1] || keys[0] != keys[2] || keys[3] == "" || keys[3] == keys[0] || forms[0] != forms[1] || forms[0] != forms[2] {
 		t.Fatalf("request identity changed: keys=%v forms=%v", keys, forms)
 	}
 }
