@@ -18,6 +18,36 @@ import (
 	"example.com/backend/internal/platform/workerhttp"
 )
 
+func TestLocalDiagnosticsReleaseListenerOnWorkerPanic(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := service.LocalConfig{Profile: "local", ListenOn: listener.Addr().String(), MaxBytes: 4096, TimeoutMillis: 500, MaxConcurrent: 4}
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if got := recover(); got != "worker panic" {
+			t.Fatalf("panic = %v", got)
+		}
+		next, err := net.Listen("tcp4", cfg.ListenOn)
+		if err != nil {
+			t.Fatalf("diagnostics listener still bound after worker panic: %v", err)
+		}
+		if err := next.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	err = workerhttp.RunLocal(t.Context(), &cfg, func(ctx context.Context, bind worker.BeforeIntake) error {
+		if err := bind(ctx, func(context.Context) bool { return true }); err != nil {
+			return err
+		}
+		panic("worker panic")
+	})
+	t.Fatalf("worker returned %v", err)
+}
+
 func TestLocalDiagnostics(t *testing.T) {
 	logs := oteltest.CaptureLogs(t)
 	type config struct{ Diagnostics *service.LocalConfig }

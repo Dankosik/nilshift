@@ -47,11 +47,12 @@ func (scope CompletedScope) validateScope() error {
 	return nil
 }
 
-func validatePruneCutoff(cutoff time.Time) error {
+func pruneCutoff(cutoff time.Time) (time.Time, error) {
+	cutoff = cutoff.Truncate(time.Microsecond)
 	if cutoff.IsZero() || !cutoff.Before(time.Now()) {
-		return fmt.Errorf("%w: past finalization cutoff required", ErrPruneConfig)
+		return time.Time{}, fmt.Errorf("%w: past finalization cutoff required", ErrPruneConfig)
 	}
-	return nil
+	return cutoff, nil
 }
 
 func validatePruneBatchSize(batchSize int) error {
@@ -61,20 +62,21 @@ func validatePruneBatchSize(batchSize int) error {
 	return nil
 }
 
-func (scope CompletedScope) validate(ctx context.Context, pool *pgxpool.Pool, cutoff time.Time) error {
+func (scope CompletedScope) checkedCutoff(ctx context.Context, pool *pgxpool.Pool, cutoff time.Time) (time.Time, error) {
 	if _, bounded := ctx.Deadline(); !bounded {
-		return fmt.Errorf("%w: deadline required", ErrPruneConfig)
+		return time.Time{}, fmt.Errorf("%w: deadline required", ErrPruneConfig)
 	}
 	if pool == nil {
-		return fmt.Errorf("%w: pool required", ErrPruneConfig)
+		return time.Time{}, fmt.Errorf("%w: pool required", ErrPruneConfig)
 	}
 	if err := scope.validateScope(); err != nil {
-		return err
+		return time.Time{}, err
 	}
-	if err := validatePruneCutoff(cutoff); err != nil {
-		return err
+	cutoff, err := pruneCutoff(cutoff)
+	if err != nil {
+		return time.Time{}, err
 	}
-	return ctx.Err()
+	return cutoff, ctx.Err()
 }
 
 func pruneError(ctx context.Context, err error) error {
@@ -91,12 +93,12 @@ func pruneError(ctx context.Context, err error) error {
 }
 
 func PreviewCompleted(ctx context.Context, pool *pgxpool.Pool, scope CompletedScope, cutoff time.Time) (PrunePreview, error) {
-	cutoff = cutoff.Truncate(time.Microsecond)
-	if err := scope.validate(ctx, pool, cutoff); err != nil {
+	cutoff, err := scope.checkedCutoff(ctx, pool, cutoff)
+	if err != nil {
 		return PrunePreview{}, err
 	}
 	var data PrunePreview
-	err := pool.QueryRow(ctx, `SELECT
+	err = pool.QueryRow(ctx, `SELECT
 			count(*) FILTER (WHERE state='completed' AND finalized_at < $3),
 			extract(epoch FROM $3::timestamptz - min(finalized_at) FILTER (WHERE state='completed' AND finalized_at < $3))::float8,
 			count(*) FILTER (WHERE state <> 'completed'),
@@ -110,8 +112,8 @@ func PreviewCompleted(ctx context.Context, pool *pgxpool.Pool, scope CompletedSc
 }
 
 func PruneCompleted(ctx context.Context, pool *pgxpool.Pool, scope CompletedScope, cutoff time.Time, batchSize int) (int, error) {
-	cutoff = cutoff.Truncate(time.Microsecond)
-	if err := scope.validate(ctx, pool, cutoff); err != nil {
+	cutoff, err := scope.checkedCutoff(ctx, pool, cutoff)
+	if err != nil {
 		return 0, err
 	}
 	if err := validatePruneBatchSize(batchSize); err != nil {

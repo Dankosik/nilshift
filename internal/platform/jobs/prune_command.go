@@ -26,6 +26,14 @@ type pruneConfig struct {
 	BatchSize                  int             `yaml:"BatchSize"`
 }
 
+func (cfg pruneConfig) approvedCutoff() (time.Time, error) {
+	cutoff, err := time.Parse(time.RFC3339, cfg.ApprovedFinalizationCutoff)
+	if err != nil {
+		return time.Time{}, ErrPruneConfig
+	}
+	return pruneCutoff(cutoff)
+}
+
 func (c PruneCommand) Main() {
 	service.Main(func(ctx context.Context, args []string, _ io.Writer) int {
 		return c.execute(ctx, args)
@@ -78,12 +86,11 @@ func (c PruneCommand) Run(ctx context.Context, args []string) (err error) {
 		}
 		return err
 	}
-	cutoff, err := time.Parse(time.RFC3339, cfg.ApprovedFinalizationCutoff)
-	if err != nil || cfg.TimeoutMillis <= 0 {
+	if cfg.TimeoutMillis <= 0 {
 		return ErrPruneConfig
 	}
-	cutoff = cutoff.Truncate(time.Microsecond)
-	if err := validatePruneCutoff(cutoff); err != nil {
+	cutoff, err := cfg.approvedCutoff()
+	if err != nil {
 		return err
 	}
 	if execute {

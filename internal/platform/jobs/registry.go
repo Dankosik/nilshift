@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"context"
+	"maps"
 	"reflect"
 	"slices"
 	"time"
@@ -144,16 +145,6 @@ func (r *Registry) RequireDrainReserve(reserve time.Duration) {
 	r.drainReserve = max(r.drainReserve, reserve)
 }
 
-func (r *Registry) stopBudget() (softStop, totalDrain time.Duration) {
-	if r.softStop != 0 || r.totalDrain != 0 {
-		return r.softStop, r.totalDrain
-	}
-	if r.drainReserve > 0 {
-		return DefaultJobTimeout + softStopTimeout, DefaultJobTimeout + drainTimeout
-	}
-	return softStopTimeout, drainTimeout
-}
-
 func (r *Registry) SetStopBudget(softStop, totalDrain time.Duration) {
 	if r == nil {
 		return
@@ -165,6 +156,35 @@ func (r *Registry) SetStopBudget(softStop, totalDrain time.Duration) {
 	r.budgetSet = true
 	r.softStop = softStop
 	r.totalDrain = totalDrain
+}
+
+func (r *Registry) stopBudget() (softStop, totalDrain time.Duration, err error) {
+	softStop, totalDrain = r.softStop, r.totalDrain
+	if softStop == 0 && totalDrain == 0 {
+		softStop = time.Second
+		if r.drainReserve > 0 {
+			softStop += DefaultJobTimeout
+		}
+		totalDrain = softStop + 2*time.Second
+	}
+	if softStop <= 0 || totalDrain <= softStop || totalDrain-softStop < r.drainReserve {
+		return 0, 0, registryError("invalid_stop_budget")
+	}
+	return softStop, totalDrain, nil
+}
+
+func (r *Registry) workers() (*river.Workers, error) {
+	workers := river.NewWorkers()
+	for _, kind := range slices.Sorted(maps.Keys(r.kinds)) {
+		b := r.kinds[kind]
+		if _, polled := r.queues[b.queue]; polled && !b.local {
+			return nil, registryError("missing_queue_handler")
+		}
+		if err := b.add(workers); err != nil {
+			return nil, err
+		}
+	}
+	return workers, nil
 }
 
 func Register[T river.JobArgs](r *Registry, queue string, maxWorkers int, w river.Worker[T]) {
