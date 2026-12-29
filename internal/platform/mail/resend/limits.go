@@ -26,7 +26,7 @@ var limits = otelmetric.Bind("example.com/backend/internal/platform/mail/resend"
 	return limitMetrics{responses: responses, delays: delays}, errors.Join(countErr, delayErr)
 })
 
-func providerLimit(ctx context.Context, response *resendapi.RateLimitError) error {
+func providerLimit(ctx context.Context, response *resendapi.RateLimitError, started time.Time) error {
 	limit := &mail.RateLimitError{RetryAfter: parseRetryAfter(response.RetryAfter)}
 	label := "unknown"
 	level := slog.LevelWarn
@@ -38,10 +38,10 @@ func providerLimit(ctx context.Context, response *resendapi.RateLimitError) erro
 		}
 	case "daily_quota_exceeded":
 		limit.Kind, label = mail.DailyQuota, "daily_quota"
-		limit.QuotaResetAt = nextQuotaReset(time.Now(), mail.DailyQuota)
+		limit.QuotaResetAt = nextQuotaReset(started, mail.DailyQuota)
 	case "monthly_quota_exceeded":
 		limit.Kind, label = mail.MonthlyQuota, "monthly_quota"
-		limit.QuotaResetAt = nextQuotaReset(time.Now(), mail.MonthlyQuota)
+		limit.QuotaResetAt = nextQuotaReset(started, mail.MonthlyQuota)
 	}
 	seconds := limit.RetryAfter.Seconds()
 	slog.LogAttrs(ctx, level, "mail provider limit",

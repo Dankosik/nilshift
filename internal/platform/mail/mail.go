@@ -4,6 +4,7 @@ import (
 	"errors"
 	netmail "net/mail"
 	"regexp"
+	"strings"
 	"time"
 
 	"example.com/backend/internal/platform/mail/internal/reason"
@@ -67,6 +68,10 @@ type Receipt struct {
 
 func (r Receipt) Valid() bool {
 	return strict.CleanBounded(r.Provider, 64) && strict.CleanBounded(r.MessageID, 256)
+}
+
+func ValidResendEmailID(id string) bool {
+	return strict.CleanBounded(id, 256) && !strings.ContainsAny(id, " @")
 }
 
 const (
