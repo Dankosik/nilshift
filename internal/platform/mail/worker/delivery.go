@@ -1,0 +1,132 @@
+package mailworker
+
+import (
+	"context"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"github.com/riverqueue/river/rivertype"
+
+	"example.com/backend/internal/platform/jobs"
+	"example.com/backend/internal/platform/mail"
+	"example.com/backend/internal/platform/mail/enqueue"
+	"example.com/backend/internal/platform/mail/internal/reason"
+	"example.com/backend/internal/platform/service/strict"
+)
+
+const readDelivery = `SELECT delivery_key, source_kind, source_id, template_name, template_version,
+	created_at, send_by, status, statement_timestamp()
+	FROM app.mail_deliveries WHERE delivery_id = $1`
+
+func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
+	return jobs.CheckAccessFor(ctx, pool, "mail_delivery", `SELECT has_table_privilege('app.mail_deliveries', 'SELECT')
+		AND NOT EXISTS (`+readDelivery+` LIMIT 0)
+		AND (SELECT bool_and(has_column_privilege('app.mail_deliveries', col, 'UPDATE'))
+			FROM unnest(ARRAY['status','provider_name','provider_message_id',
+				'attempt_count','last_error_code','river_job_id','finalized_at']) AS col)`, nil)
+}
+
+type deliveryRow struct {
+	status      string
+	delivery    Delivery
+	dbSendBy    time.Time
+	localSendBy time.Time
+}
+
+func (row deliveryRow) canPrepare(now time.Time) bool {
+	return row.status == "pending" && now.Before(row.localSendBy)
+}
+
+func (row deliveryRow) finishTx(ctx context.Context, tx pgx.Tx, job *river.Job[mailenqueue.Args]) error {
+	if row.status == "pending" {
+		return cancelTx(ctx, tx, job, expiredReason)
+	}
+	_, err := river.JobCompleteTx[*riverpgxv5.Driver](ctx, tx, job)
+	return err
+}
+
+type rowQuerier interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func (w *Worker) loadDelivery(ctx context.Context, db rowQuerier, query, id string) (deliveryRow, error) {
+	delivery := Delivery{ID: id}
+	var status string
+	var created, dbSendBy, dbStatementStart time.Time
+	queryStart := time.Now()
+	err := db.QueryRow(ctx, query, id).Scan(
+		&delivery.DeliveryKey, &delivery.SourceKind, &delivery.SourceID, &delivery.Template.Name, &delivery.Template.Version,
+		&created, &dbSendBy, &status, &dbStatementStart,
+	)
+	if err != nil {
+		return deliveryRow{}, err
+	}
+	dbSendBy = w.sendBy(created, dbSendBy)
+	return deliveryRow{
+		delivery: delivery, status: status, dbSendBy: dbSendBy,
+		localSendBy: queryStart.Add(dbSendBy.Sub(dbStatementStart)),
+	}, nil
+}
+
+func (w *Worker) sendBy(created, deadline time.Time) time.Time {
+	if w.MaxDeliveryAge > 0 && created.Add(w.MaxDeliveryAge).Before(deadline) {
+		return created.Add(w.MaxDeliveryAge)
+	}
+	return deadline
+}
+
+func recordSentTx(ctx context.Context, tx pgx.Tx, deliveryID string, jobID int64, r mail.Receipt) error {
+	tag, err := tx.Exec(ctx, `UPDATE app.mail_deliveries
+		SET status = 'sent', provider_name = $2, provider_message_id = $3,
+			attempt_count = attempt_count + 1, last_error_code = NULL,
+			river_job_id = $4, finalized_at = now()
+		WHERE delivery_id = $1 AND status = 'pending'`,
+		deliveryID, r.Provider, r.MessageID, jobID)
+	if err == nil && tag.RowsAffected() != 1 {
+		return jobs.ErrAttempt
+	}
+	return err
+}
+
+func cancelTx(ctx context.Context, tx pgx.Tx, job *river.Job[mailenqueue.Args], reason string) error {
+	if !strict.CleanBounded(reason, 64) {
+		reason = ""
+	}
+	if _, err := tx.Exec(ctx, `UPDATE app.mail_deliveries
+		SET status = 'cancelled', last_error_code = NULLIF($2, ''), river_job_id = $3, finalized_at = now()
+		WHERE delivery_id = $1 AND status = 'pending'`,
+		job.Args.DeliveryID, reason, job.ID); err != nil {
+		return err
+	}
+	if err := jobs.LockAttempt(ctx, tx, job.JobRow, rivertype.JobStateRunning); err != nil {
+		return err
+	}
+	_, err := river.JobCompleteTx[*riverpgxv5.Driver](ctx, tx, job)
+	return err
+}
+
+func failTx(ctx context.Context, tx pgx.Tx, job *river.Job[mailenqueue.Args], code reason.Error) error {
+	_, err := tx.Exec(ctx, `UPDATE app.mail_deliveries
+		SET status = 'failed', attempt_count = attempt_count + 1,
+			last_error_code = $2, river_job_id = $3, finalized_at = now()
+		WHERE delivery_id = $1 AND status = 'pending'`,
+		job.Args.DeliveryID, code.Error(), job.ID)
+	if err != nil {
+		return err
+	}
+	return jobs.LockAttempt(ctx, tx, job.JobRow, rivertype.JobStateRunning)
+}
+
+func recordAttemptTx(ctx context.Context, tx pgx.Tx, job *river.Job[mailenqueue.Args], code reason.Error) error {
+	_, err := tx.Exec(ctx, `UPDATE app.mail_deliveries
+		SET attempt_count = attempt_count + 1, last_error_code = $2, river_job_id = $3
+		WHERE delivery_id = $1 AND status = 'pending'`,
+		job.Args.DeliveryID, code.Error(), job.ID)
+	if err != nil {
+		return err
+	}
+	return jobs.LockAttempt(ctx, tx, job.JobRow, rivertype.JobStateRunning)
+}

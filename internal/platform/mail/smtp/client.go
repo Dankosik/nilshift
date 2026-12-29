@@ -54,9 +54,10 @@ func (Config) GoString() string { return "smtp.Config{[redacted]}" }
 func (Config) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 type Client struct {
-	client        *gomail.Client
-	from, replyTo *netmail.Address
-	timeout       time.Duration
+	client  *gomail.Client
+	from    *sender
+	replyTo *netmail.Address
+	timeout time.Duration
 }
 
 type bindSocketKey struct{}
@@ -89,12 +90,7 @@ func New(cfg Config) (*Client, error) {
 	if !endpoint.ValidTargetHost(cfg.Host) {
 		return nil, ErrConfig.Field("Host", configerr.Invalid)
 	}
-	defaultPort, policy := defaultSTARTTLSPort, gomail.TLSMandatory
-	if cfg.ImplicitTLS {
-		defaultPort, policy = defaultImplicitPort, gomail.TLSOpportunistic
-	}
-	port := cmp.Or(cfg.Port, defaultPort)
-	if port < 1 || port > 65535 {
+	if cfg.Port < 0 || cfg.Port > 65535 {
 		return nil, ErrConfig.Field("Port", configerr.OutOfRange)
 	}
 	if cfg.Username == "" && cfg.PasswordFile != "" {
@@ -103,15 +99,11 @@ func New(cfg Config) (*Client, error) {
 	if cfg.Username != "" && cfg.PasswordFile == "" {
 		return nil, ErrConfig.Field("PasswordFile", configerr.Required)
 	}
-	if cfg.Username != "" && !strict.CleanText(cfg.Username) {
+	if !strict.CleanText(cfg.Username) {
 		return nil, ErrConfig.Field("Username", configerr.Invalid)
 	}
 	from := parseFrom(cfg.From)
-	if from == nil {
-		return nil, ErrConfig.Field("From", configerr.Invalid)
-	}
-	_, domain, _ := strings.CutLast(from.Address, "@")
-	if strict.CanonicalUUIDLen+1+len(domain) > mail.MaxMessageIDBytes {
+	if from == nil || strict.CanonicalUUIDLen+1+len(from.domain) > mail.MaxMessageIDBytes {
 		return nil, ErrConfig.Field("From", configerr.Invalid)
 	}
 	replyTo := mail.ParseSender(cfg.ReplyTo)
@@ -122,13 +114,25 @@ func New(cfg Config) (*Client, error) {
 	if !ok {
 		return nil, ErrConfig.Field("RequestTimeoutMillis", configerr.OutOfRange)
 	}
+	client, err := cfg.transport(timeout)
+	if err != nil {
+		return nil, err
+	}
+	return &Client{client: client, from: from, replyTo: replyTo, timeout: timeout}, nil
+}
+
+func (cfg Config) transport(timeout time.Duration) (*gomail.Client, error) {
 	roots, err := tlsroots.Load(cmp.Or(cfg.CAFile, tlsroots.System))
 	if err != nil {
 		return nil, ErrConfig.File("CAFile", err, tlsroots.ErrInvalid)
 	}
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: cfg.Host, RootCAs: roots}
+	defaultPort, policy := defaultSTARTTLSPort, gomail.TLSMandatory
+	if cfg.ImplicitTLS {
+		defaultPort, policy = defaultImplicitPort, gomail.TLSOpportunistic
+	}
 	opts := []gomail.Option{
-		gomail.WithPort(port),
+		gomail.WithPort(cmp.Or(cfg.Port, defaultPort)),
 		gomail.WithTimeout(timeout),
 		gomail.WithDialContextFunc(dialSMTP(tlsConfig, cfg.ImplicitTLS)),
 		gomail.WithTLSConfig(tlsConfig),
@@ -154,12 +158,7 @@ func New(cfg Config) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create SMTP client: %w", ErrConfig)
 	}
-	return &Client{
-		client:  mc,
-		from:    from,
-		replyTo: replyTo,
-		timeout: timeout,
-	}, nil
+	return mc, nil
 }
 
 func (c *Client) Timeout() time.Duration {
@@ -206,20 +205,26 @@ func (c *Client) Send(ctx context.Context, msg mail.Message) (mail.Receipt, erro
 	return receipt, nil
 }
 
-func parseFrom(raw string) *netmail.Address {
+type sender struct {
+	address netmail.Address
+	domain  string
+}
+
+func parseFrom(raw string) *sender {
 	from := mail.ParseSender(raw)
 	if from == nil {
 		return nil
 	}
 	local, domain, _ := strings.CutLast(from.Address, "@")
 	if hasNonASCII(domain) {
-		ascii, err := idna.Lookup.ToASCII(domain)
-		if err != nil || ascii == "" {
+		var err error
+		domain, err = idna.Lookup.ToASCII(domain)
+		if err != nil || domain == "" {
 			return nil
 		}
-		from.Address = local + "@" + ascii
+		from.Address = local + "@" + domain
 	}
-	return from
+	return &sender{address: *from, domain: domain}
 }
 
 func hasNonASCII(s string) bool {
@@ -248,8 +253,7 @@ func (c *Client) buildMIME(msg mail.Message) (*gomail.Msg, mail.Receipt) {
 	if from == nil {
 		return nil, mail.Receipt{}
 	}
-	_, domain, _ := strings.CutLast(from.Address, "@")
-	receipt := mail.Receipt{Provider: providerName, MessageID: msg.DeliveryID + "@" + domain}
+	receipt := mail.Receipt{Provider: providerName, MessageID: msg.DeliveryID + "@" + from.domain}
 	if !receipt.Valid() || !strict.ValidBareEmail(receipt.MessageID) {
 		return nil, mail.Receipt{}
 	}
@@ -261,7 +265,7 @@ func (c *Client) buildMIME(msg mail.Message) (*gomail.Msg, mail.Receipt) {
 		}
 	}
 	m := gomail.NewMsg()
-	m.FromMailAddress(from)
+	m.FromMailAddress(&from.address)
 	m.ToMailAddress(&netmail.Address{Address: msg.To})
 	if replyTo != nil {
 		m.ReplyToMailAddress(replyTo)

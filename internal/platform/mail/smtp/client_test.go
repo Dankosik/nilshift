@@ -122,20 +122,24 @@ func sampleMessage() mail.Message {
 	}
 }
 
+func relayClient(t *testing.T, srv *smtptest.Server, cfg smtp.Config) *smtp.Client {
+	t.Helper()
+	cfg.Host, cfg.Port, cfg.CAFile = "127.0.0.1", srv.Port, srv.CAFile
+	client, err := smtp.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
 func TestSTARTTLSMultipartMessage(t *testing.T) {
 	sample := sampleMessage()
 	srv := smtptest.Start(t, smtptest.STARTTLS, "")
-	client, err := smtp.New(smtp.Config{
-		Host:                 "127.0.0.1",
-		Port:                 srv.Port,
-		CAFile:               srv.CAFile,
+	client := relayClient(t, srv, smtp.Config{
 		From:                 "Team <no-reply@example.test>",
 		ReplyTo:              "support@example.test",
 		RequestTimeoutMillis: 3000,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	receipt, err := client.Send(t.Context(), sample)
 	if err != nil {
 		t.Fatalf("Send(STARTTLS) = %v", err)
@@ -162,7 +166,7 @@ func TestSTARTTLSMultipartMessage(t *testing.T) {
 
 func TestRelayAuthenticationFailure(t *testing.T) {
 	srv := smtptest.Start(t, smtptest.ImplicitTLSAuth, "")
-	cfg := smtp.Config{Host: "127.0.0.1", Port: srv.Port, ImplicitTLS: true, CAFile: srv.CAFile, From: "sender@example.test"}
+	cfg := smtp.Config{ImplicitTLS: true, From: "sender@example.test"}
 	for _, user := range []string{"", "mailer"} {
 		if user != "" {
 			cfg.Username = user
@@ -171,11 +175,8 @@ func TestRelayAuthenticationFailure(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		client, err := smtp.New(cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = client.Send(t.Context(), sampleMessage())
+		client := relayClient(t, srv, cfg)
+		_, err := client.Send(t.Context(), sampleMessage())
 		if !errors.Is(err, mail.ErrRetryable) || !errors.Is(err, smtp.ErrAuthentication) ||
 			strings.Contains(err.Error(), "canary") || len(srv.Messages()) != 0 {
 			t.Errorf("authentication failure with credentials=%t: %v", user != "", err)
@@ -186,12 +187,7 @@ func TestRelayAuthenticationFailure(t *testing.T) {
 func TestInternationalSenderMessageID(t *testing.T) {
 	sample := sampleMessage()
 	srv := smtptest.Start(t, smtptest.ImplicitTLS, "")
-	client, err := smtp.New(smtp.Config{
-		Host: "127.0.0.1", Port: srv.Port, ImplicitTLS: true, CAFile: srv.CAFile, From: "ops@bücher.example",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	client := relayClient(t, srv, smtp.Config{ImplicitTLS: true, From: "ops@bücher.example"})
 	receipt, err := client.Send(t.Context(), sample)
 	want := sample.DeliveryID + "@xn--bcher-kva.example"
 	if err != nil || receipt.MessageID != want || len(srv.Messages()) != 1 {
@@ -217,15 +213,10 @@ func TestInternationalSenderMessageID(t *testing.T) {
 func TestInternationalMailboxRequiresSMTPUTF8(t *testing.T) {
 	for _, mode := range []smtptest.Mode{smtptest.ImplicitTLS, smtptest.ImplicitTLSUTF8} {
 		srv := smtptest.Start(t, mode, "")
-		client, err := smtp.New(smtp.Config{
-			Host: "127.0.0.1", Port: srv.Port, ImplicitTLS: true, CAFile: srv.CAFile, From: "sender@example.test",
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		client := relayClient(t, srv, smtp.Config{ImplicitTLS: true, From: "sender@example.test"})
 		msg := sampleMessage()
 		msg.To = "élise@example.test"
-		_, err = client.Send(t.Context(), msg)
+		_, err := client.Send(t.Context(), msg)
 		if mode == smtptest.ImplicitTLS {
 			if !errors.Is(err, mail.ErrPermanent) || len(srv.Messages()) != 0 {
 				t.Fatalf("without SMTPUTF8: err=%v, accepted=%d", err, len(srv.Messages()))
@@ -288,12 +279,7 @@ func TestCancelDuringEHLO(t *testing.T) {
 
 func TestCancelWhileWaitingForAcceptance(t *testing.T) {
 	srv := smtptest.Start(t, smtptest.STARTTLS, "")
-	client, err := smtp.New(smtp.Config{
-		Host: "127.0.0.1", Port: srv.Port, CAFile: srv.CAFile, From: "sender@example.test",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	client := relayClient(t, srv, smtp.Config{From: "sender@example.test"})
 	received := srv.HoldNextReply()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -323,12 +309,7 @@ func TestCancelWhileWaitingForAcceptance(t *testing.T) {
 func TestAcceptanceSurvivesDisconnect(t *testing.T) {
 	sample := sampleMessage()
 	srv := smtptest.Start(t, smtptest.CloseAfterAcceptance, "")
-	client, err := smtp.New(smtp.Config{
-		Host: "127.0.0.1", Port: srv.Port, CAFile: srv.CAFile, From: "sender@example.test", ImplicitTLS: true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	client := relayClient(t, srv, smtp.Config{From: "sender@example.test", ImplicitTLS: true})
 	srv.DropNextReply()
 	if _, err := client.Send(t.Context(), sample); !errors.Is(err, mail.ErrRetryable) || errors.Is(err, context.Canceled) {
 		t.Fatalf("unconfirmed DATA returned %v", err)
@@ -346,17 +327,11 @@ func TestAcceptanceSurvivesDisconnect(t *testing.T) {
 
 func TestImplicitTLSAddressOverrides(t *testing.T) {
 	srv := smtptest.Start(t, smtptest.ImplicitTLS, "")
-	client, err := smtp.New(smtp.Config{
-		Host:                 "127.0.0.1",
-		Port:                 srv.Port,
-		CAFile:               srv.CAFile,
+	client := relayClient(t, srv, smtp.Config{
 		From:                 "Team <no-reply@example.test>",
 		ImplicitTLS:          true,
 		RequestTimeoutMillis: 3000,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	msg := sampleMessage()
 	msg.From = "Sender Name <sender@other.example.test>"
 	msg.ReplyTo = "Reply Name <reply@other.example.test>"
@@ -380,12 +355,7 @@ func TestImplicitTLSAddressOverrides(t *testing.T) {
 func TestQuotedSenderMessageID(t *testing.T) {
 	sample := sampleMessage()
 	srv := smtptest.Start(t, smtptest.STARTTLS, "")
-	client, err := smtp.New(smtp.Config{
-		Host: "127.0.0.1", Port: srv.Port, CAFile: srv.CAFile, From: `"team@eu"@example.test`,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	client := relayClient(t, srv, smtp.Config{From: `"team@eu"@example.test`})
 	receipt, err := client.Send(t.Context(), sample)
 	if err != nil {
 		t.Fatal(err)
@@ -406,16 +376,10 @@ func TestQuotedSenderMessageID(t *testing.T) {
 
 func TestSTARTTLSRefusesPlaintext(t *testing.T) {
 	srv := smtptest.Start(t, smtptest.PlaintextOnly, "")
-	client, err := smtp.New(smtp.Config{
-		Host:                 "127.0.0.1",
-		Port:                 srv.Port,
-		CAFile:               srv.CAFile,
+	client := relayClient(t, srv, smtp.Config{
 		From:                 "Team <no-reply@example.test>",
 		RequestTimeoutMillis: 2000,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	if _, err := client.Send(t.Context(), sampleMessage()); !errors.Is(err, mail.ErrRetryable) {
 		t.Fatalf("Send(plaintext) = %v, want ErrRetryable", err)
 	}
@@ -427,15 +391,7 @@ func TestSTARTTLSRefusesPlaintext(t *testing.T) {
 
 func TestRejectSubjectWithLineBreak(t *testing.T) {
 	srv := smtptest.Start(t, smtptest.STARTTLS, "")
-	client, err := smtp.New(smtp.Config{
-		Host:   "127.0.0.1",
-		Port:   srv.Port,
-		CAFile: srv.CAFile,
-		From:   "Team <no-reply@example.test>",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	client := relayClient(t, srv, smtp.Config{From: "Team <no-reply@example.test>"})
 	bad := sampleMessage()
 	bad.Subject = "Hello\r\nBcc: evil@example.test"
 	if _, err := client.Send(t.Context(), bad); !errors.Is(err, mail.ErrPermanent) {
@@ -452,16 +408,10 @@ func TestRecipientReplyClassification(t *testing.T) {
 		{"451 4.7.1 try again later", mail.ErrRetryable},
 	} {
 		srv := smtptest.Start(t, smtptest.STARTTLS, tc.code)
-		client, err := smtp.New(smtp.Config{
-			Host:                 "127.0.0.1",
-			Port:                 srv.Port,
-			CAFile:               srv.CAFile,
+		client := relayClient(t, srv, smtp.Config{
 			From:                 "Team <no-reply@example.test>",
 			RequestTimeoutMillis: 2000,
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
 		if _, err := client.Send(t.Context(), sampleMessage()); !errors.Is(err, tc.want) {
 			t.Fatalf("Send(%q) = %v, want %v", tc.code, err, tc.want)
 		}
