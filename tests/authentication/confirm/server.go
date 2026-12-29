@@ -20,7 +20,7 @@ func New(c service.LocalConfig, cfg browser.Config, trust *identity.Trust, pool 
 		return nil, err
 	}
 	site := browserapi.Site{
-		Accounts:    svc.Employees,
+		Accounts:    browser.Accounts{Lookup: svc.LookupEmployee},
 		CheckAccess: svc.CheckAccess,
 		Mount: func(mux *http.ServeMux, _ *pgxpool.Pool, _ service.Server) error {
 			return handler.Mount(mux, confirmation)

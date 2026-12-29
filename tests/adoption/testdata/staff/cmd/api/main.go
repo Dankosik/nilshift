@@ -15,7 +15,12 @@ import (
 )
 
 func main() {
-	site := browserapi.Site{Home: http.HandlerFunc(home), Accounts: staff, CheckAccess: checkAccess, Mount: mount}
+	site := browserapi.Site{
+		Home:        http.HandlerFunc(home),
+		Accounts:    browser.Accounts{Lookup: lookupStaff},
+		CheckAccess: checkAccess,
+		Mount:       mount,
+	}
 	site.Main(browserapi.Options{Owner: "staff", ServiceName: "staff-site", StartupTimeout: 5 * time.Second})
 }
 
@@ -24,12 +29,10 @@ func home(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write([]byte(`<a href="/auth/login">Sign in</a>`))
 }
 
-func staff(pool *pgxpool.Pool) browser.Accounts {
-	return browser.Accounts{Lookup: func(ctx context.Context, q browser.Identity) (uuid.UUID, error) {
-		var id uuid.UUID
-		err := pool.QueryRow(ctx, "SELECT id FROM staff WHERE issuer=$1 AND subject=$2 AND active", q.Issuer, q.Subject).Scan(&id)
-		return id, err
-	}}
+func lookupStaff(ctx context.Context, pool *pgxpool.Pool, user browser.Identity) (uuid.UUID, error) {
+	var id uuid.UUID
+	err := pool.QueryRow(ctx, "SELECT id FROM staff WHERE issuer=$1 AND subject=$2 AND active", user.Issuer, user.Subject).Scan(&id)
+	return id, err
 }
 
 func checkAccess(ctx context.Context, pool *pgxpool.Pool) error {

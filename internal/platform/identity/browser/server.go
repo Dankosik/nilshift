@@ -36,8 +36,8 @@ type Identity struct {
 func (Identity) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 type Accounts struct {
-	Lookup  func(context.Context, Identity) (uuid.UUID, error)
-	OnLogin func(context.Context, Identity) error
+	Lookup  func(context.Context, *pgxpool.Pool, Identity) (uuid.UUID, error)
+	OnLogin func(context.Context, *pgxpool.Pool, Identity) error
 }
 
 type SessionSettings struct {

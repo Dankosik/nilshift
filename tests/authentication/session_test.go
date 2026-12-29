@@ -27,6 +27,7 @@ import (
 	"example.com/backend/internal/platform/identity/browser"
 	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/telemetry/correlation"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
@@ -36,7 +37,7 @@ func captureLogs(t testing.TB) *probe.SyncBuffer {
 	t.Helper()
 	buf := &probe.SyncBuffer{}
 	prev := slog.Default()
-	slog.SetDefault(service.NewLogger(buf))
+	slog.SetDefault(correlation.NewLogger(buf))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 	return buf
 }
@@ -87,7 +88,10 @@ func (f sessionTest) withPool(t *testing.T, cfg *pgxpool.Config) *sessionReplica
 		t.Fatal(err)
 	}
 	t.Cleanup(trust.Close)
-	srv, err := browser.New(f.cfg, trust, pool, browser.Accounts{Lookup: func(_ context.Context, q browser.Identity) (uuid.UUID, error) {
+	srv, err := browser.New(f.cfg, trust, pool, browser.Accounts{Lookup: func(_ context.Context, db *pgxpool.Pool, q browser.Identity) (uuid.UUID, error) {
+		if db != pool {
+			t.Error("account lookup did not receive the replica pool")
+		}
 		if q.Issuer != f.provider.Issuer || q.Subject != "employee" {
 			t.Error("session identity changed")
 			return uuid.Nil(), browser.ErrForbidden
@@ -313,12 +317,18 @@ func (s authSuite) testPruneSkipsLockedRowsAndDeletesInBatches(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if n, _, err := browser.PreviewExpiredSessions(ctx, rep.pool); err != nil || n != 1005 {
-		t.Fatalf("preview with a locked row = %d, %v", n, err)
+	preview, err := browser.RunSessionCleanup(ctx, rep.pool, "preview", 5*time.Second)
+	if err != nil || preview.EligibleCount == nil || *preview.EligibleCount != 1005 {
+		t.Fatalf("preview with a locked row = %+v, %v", preview, err)
 	}
-	if n, err := browser.PruneExpiredSessions(ctx, rep.pool); err != nil || n != 1004 {
-		t.Fatalf("PruneExpiredSessions with locked expired row = %d, %v", n, err)
+	cleanup := func(t *testing.T, want int64) {
+		t.Helper()
+		result, err := browser.RunSessionCleanup(t.Context(), rep.pool, "execute", 5*time.Second)
+		if err != nil || result.ConfirmedDeletedCount == nil || *result.ConfirmedDeletedCount != want {
+			t.Fatalf("cleanup = %+v, %v, want %d confirmed deletions", result, err, want)
+		}
 	}
+	cleanup(t, 1004)
 	var sessions int
 	if err := f.pool.QueryRow(ctx, "SELECT count(*) FROM identity_sessions").Scan(&sessions); err != nil || sessions != 2 {
 		t.Fatalf("sessions remaining = %d, want 2 (1 live + 1 locked expired) (%v)", sessions, err)
@@ -326,12 +336,8 @@ func (s authSuite) testPruneSkipsLockedRowsAndDeletesInBatches(t *testing.T) {
 	if err := hold.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := browser.PruneExpiredSessions(ctx, rep.pool); err != nil || n != 1 {
-		t.Fatalf("PruneExpiredSessions after unlock = %d, %v", n, err)
-	}
-	if n, err := browser.PruneExpiredSessions(ctx, rep.pool); err != nil || n != 0 {
-		t.Fatalf("repeated PruneExpiredSessions = %d, %v", n, err)
-	}
+	cleanup(t, 1)
+	cleanup(t, 0)
 	if err := f.pool.QueryRow(ctx, "SELECT count(*) FROM identity_sessions").Scan(&sessions); err != nil || sessions != 1 {
 		t.Fatalf("sessions after unlock = %d, want 1 (%v)", sessions, err)
 	}
@@ -368,9 +374,7 @@ func (s authSuite) testPruneSkipsLockedRowsAndDeletesInBatches(t *testing.T) {
 		if _, err := f.pool.Exec(ctx, "UPDATE identity_sessions SET idle_until=statement_timestamp()"); err != nil {
 			t.Fatal(err)
 		}
-		if n, err := browser.PruneExpiredSessions(ctx, rep.pool); err != nil || n != 1 {
-			t.Fatalf("cleanup during pending touch = %d, %v", n, err)
-		}
+		cleanup(t, 1)
 		release()
 		wg.Wait()
 		if status != http.StatusUnauthorized {

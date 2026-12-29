@@ -32,18 +32,19 @@ func (s authSuite) testSiteBodyLimits(t *testing.T) {
 	f := s.setup(t)
 	loginAllowed := true
 	site := browserapi.Site{
-		Accounts: func(*pgxpool.Pool) browser.Accounts {
-			return browser.Accounts{
-				OnLogin: func(_ context.Context, user browser.Identity) error {
-					if !loginAllowed || user.Issuer != f.idp.Issuer || user.Subject != "employee" {
-						return browser.ErrForbidden
-					}
-					return nil
-				},
-				Lookup: func(context.Context, browser.Identity) (uuid.UUID, error) {
-					return uuid.Parse(account)
-				},
-			}
+		Accounts: browser.Accounts{
+			OnLogin: func(_ context.Context, pool *pgxpool.Pool, user browser.Identity) error {
+				if pool != f.pool {
+					t.Error("login policy did not receive the site pool")
+				}
+				if !loginAllowed || user.Issuer != f.idp.Issuer || user.Subject != "employee" {
+					return browser.ErrForbidden
+				}
+				return nil
+			},
+			Lookup: func(context.Context, *pgxpool.Pool, browser.Identity) (uuid.UUID, error) {
+				return uuid.Parse(account)
+			},
 		},
 		CheckAccess: func(context.Context, *pgxpool.Pool) error { return nil },
 		Mount: func(mux *http.ServeMux, _ *pgxpool.Pool, _ service.Server) error {
@@ -300,7 +301,7 @@ func (s authSuite) testAttemptExpiresDuringReplacement(t *testing.T) {
 func (s authSuite) testDirectHandlerDeadline(t *testing.T) {
 	f := s.setup(t)
 	auth, err := browser.New(f.cfg, f.trust(t), f.pool, browser.Accounts{
-		Lookup: func(context.Context, browser.Identity) (uuid.UUID, error) { return uuid.Parse(account) },
+		Lookup: func(context.Context, *pgxpool.Pool, browser.Identity) (uuid.UUID, error) { return uuid.Parse(account) },
 	})
 	if err != nil {
 		t.Fatal(err)

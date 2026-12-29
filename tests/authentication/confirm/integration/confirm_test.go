@@ -133,13 +133,12 @@ func TestEmployeeMatchRequiresExactPair(t *testing.T) {
 	if _, err := pool.Exec(ctx, "INSERT INTO employees(account_id, issuer, subject) VALUES ($1, $2, 'Employee')", id, issuer); err != nil {
 		t.Fatal(err)
 	}
-	resolve := svc.Employees(pool).Lookup
 	for _, pair := range [][2]string{{issuer + "/other", "Employee"}, {issuer, "employee"}, {issuer, "new-customer"}} {
-		if got, err := resolve(ctx, browser.Identity{Issuer: pair[0], Subject: pair[1]}); !errors.Is(err, pgx.ErrNoRows) || got != uuid.Nil() {
+		if got, err := svc.LookupEmployee(ctx, pool, browser.Identity{Issuer: pair[0], Subject: pair[1]}); !errors.Is(err, pgx.ErrNoRows) || got != uuid.Nil() {
 			t.Fatalf("unlinked pair %q returned %s, %v", pair, got, err)
 		}
 	}
-	if got, err := resolve(ctx, browser.Identity{Issuer: issuer, Subject: "Employee"}); err != nil || got != id {
+	if got, err := svc.LookupEmployee(ctx, pool, browser.Identity{Issuer: issuer, Subject: "Employee"}); err != nil || got != id {
 		t.Fatalf("linked pair returned %s, %v", got, err)
 	}
 	var count int
@@ -149,7 +148,7 @@ func TestEmployeeMatchRequiresExactPair(t *testing.T) {
 	if _, err := pool.Exec(ctx, "ALTER TABLE employees RENAME TO unavailable"); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := resolve(ctx, browser.Identity{Issuer: issuer, Subject: "Employee"}); err == nil || errors.Is(err, pgx.ErrNoRows) || got != uuid.Nil() {
+	if got, err := svc.LookupEmployee(ctx, pool, browser.Identity{Issuer: issuer, Subject: "Employee"}); err == nil || errors.Is(err, pgx.ErrNoRows) || got != uuid.Nil() {
 		t.Fatalf("missing table was not reported as a storage error, got %s, %v", got, err)
 	}
 }
@@ -198,7 +197,7 @@ func testSite(t *testing.T, pool *pgxpool.Pool, accounts *browser.Accounts, conf
 	}
 
 	site := browserapi.Site{
-		Accounts:    svc.Employees,
+		Accounts:    browser.Accounts{Lookup: svc.LookupEmployee},
 		CheckAccess: svc.CheckAccess,
 		Mount: func(mux *http.ServeMux, _ *pgxpool.Pool, c service.Server) error {
 			confirmation, err := svc.New(handlerPool, c.MaxBytes, c.TimeoutMillis)
@@ -209,7 +208,7 @@ func testSite(t *testing.T, pool *pgxpool.Pool, accounts *browser.Accounts, conf
 		},
 	}
 	if accounts != nil {
-		site.Accounts = func(*pgxpool.Pool) browser.Accounts { return *accounts }
+		site.Accounts = *accounts
 	}
 	server, err := site.Local(c, cfg, trust, pool)
 	if err != nil {
@@ -388,7 +387,7 @@ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION hold_confirmation();
 
 	t.Run("deleted-employee-fk", func(t *testing.T) {
 		ghostID := uuid.New()
-		api, idp, _ := setupServer(t, &browser.Accounts{Lookup: func(context.Context, browser.Identity) (uuid.UUID, error) {
+		api, idp, _ := setupServer(t, &browser.Accounts{Lookup: func(context.Context, *pgxpool.Pool, browser.Identity) (uuid.UUID, error) {
 			return ghostID, nil
 		}}, nil)
 		sess := idp.Login(t, api, origin, "employee", "sid-1")

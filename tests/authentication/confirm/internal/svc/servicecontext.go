@@ -33,10 +33,8 @@ func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	return postgres.CheckAccess(ctx, pool, readyQuery)
 }
 
-func Employees(pool *pgxpool.Pool) browser.Accounts {
-	return browser.Accounts{Lookup: func(ctx context.Context, q browser.Identity) (uuid.UUID, error) {
-		var id uuid.UUID
-		err := pool.QueryRow(ctx, "SELECT account_id FROM employees WHERE issuer = $1 AND subject = $2", q.Issuer, q.Subject).Scan(&id)
-		return id, err
-	}}
+func LookupEmployee(ctx context.Context, pool *pgxpool.Pool, user browser.Identity) (uuid.UUID, error) {
+	var id uuid.UUID
+	err := pool.QueryRow(ctx, "SELECT account_id FROM employees WHERE issuer = $1 AND subject = $2", user.Issuer, user.Subject).Scan(&id)
+	return id, err
 }

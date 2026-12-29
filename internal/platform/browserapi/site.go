@@ -26,7 +26,7 @@ type Options struct {
 
 type Site struct {
 	Home        http.Handler
-	Accounts    func(*pgxpool.Pool) browser.Accounts
+	Accounts    browser.Accounts
 	CheckAccess func(context.Context, *pgxpool.Pool) error
 	Mount       func(*http.ServeMux, *pgxpool.Pool, service.Server) error
 }
@@ -99,10 +99,10 @@ func (s Site) access(pool *pgxpool.Pool) func(context.Context) error {
 }
 
 func (s Site) server(c service.Server, cfg browser.Config, trust *identity.Trust, pool *pgxpool.Pool, options ...web.Option) (*web.Server, error) {
-	if s.Accounts == nil || s.Mount == nil || s.CheckAccess == nil || pool == nil {
+	if s.Mount == nil || s.CheckAccess == nil {
 		return nil, configerr.ErrAssembly
 	}
-	auth, err := browser.New(cfg, trust, pool, s.Accounts(pool))
+	auth, err := browser.New(cfg, trust, pool, s.Accounts)
 	if err != nil {
 		return nil, err
 	}
