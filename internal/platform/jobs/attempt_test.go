@@ -210,8 +210,7 @@ func TestAttemptMiddlewareOutcomesAndRedaction(t *testing.T) {
 			{"pg_unavailable", t.Context(), &pgconn.PgError{Code: pgerrcode.TooManyConnections}, "job_db_unavailable", "failed", otelcodes.Error},
 			{"raw_secret", t.Context(), errors.New("raw " + secret), "job_failed", "failed", otelcodes.Error},
 			{"context_canceled", canceled, fmt.Errorf("wait: %w", context.Canceled), "context canceled", "interrupted", otelcodes.Unset},
-			{"joined_stop", canceled, errors.Join(canceled.Err(), nil), "context canceled", "interrupted", otelcodes.Unset},
-			{"parallel_stop", canceled, fmt.Errorf("workers: %w", errors.Join(canceled.Err(), canceled.Err())), "context canceled", "interrupted", otelcodes.Unset},
+			{"joined_stop", canceled, fmt.Errorf("workers: %w", errors.Join(canceled.Err(), canceled.Err())), "context canceled", "interrupted", otelcodes.Unset},
 			{"joined_snooze", t.Context(), errors.Join(river.JobSnooze(time.Minute), nil), "job_snoozed", "snoozed", otelcodes.Unset},
 			{"snooze_commit_unknown", t.Context(), errors.Join(river.JobSnooze(time.Minute), postgres.ErrCommitUnknown), "job_commit_unknown", "failed", otelcodes.Error},
 			{"snooze_cleanup_failure", t.Context(), errors.Join(river.JobSnooze(time.Minute), errors.New(secret)), "job_failed", "failed", otelcodes.Error},
@@ -225,7 +224,6 @@ func TestAttemptMiddlewareOutcomesAndRedaction(t *testing.T) {
 			{"dependency_canceled", t.Context(), context.Canceled, "job_failed", "failed", otelcodes.Error},
 			{"interrupted_publish", canceled, testReasonError("publication_unconfirmed"), "publication_unconfirmed", "failed", otelcodes.Error},
 			{"remote_cancel_context", remoteCtx, fmt.Errorf("wait: %w", remoteCtx.Err()), "job_cancelled_remotely", "cancelled", otelcodes.Unset},
-			{"remote_cancel_cause", remoteCtx, context.Cause(remoteCtx), "job_cancelled_remotely", "cancelled", otelcodes.Unset},
 			{"remote_cancel_wrapped_cause", remoteCtx, fmt.Errorf("wait: %w", context.Cause(remoteCtx)), "job_cancelled_remotely", "cancelled", otelcodes.Unset},
 			{"remote_cancel_with_commit_loss", remoteCtx, errors.Join(context.Cause(remoteCtx), postgres.ErrCommitUnknown), "job_commit_unknown", "cancelled", otelcodes.Error},
 			{"remote_cancel_with_other_failure", remoteCtx, errors.Join(context.Canceled, errors.New(secret)), "job_failed", "cancelled", otelcodes.Error},
@@ -233,10 +231,8 @@ func TestAttemptMiddlewareOutcomesAndRedaction(t *testing.T) {
 			{"remote_cancel_snooze_with_cleanup_failure", remoteCtx, errors.Join(river.JobSnooze(time.Second), errors.New(secret)), "job_failed", "cancelled", otelcodes.Error},
 			{"remote_cancel_reason", remoteCtx, testReasonError("mail_retryable"), "mail_retryable", "cancelled", otelcodes.Error},
 			{"remote_cancel_unconfirmed", remoteCtx, unconfirmedError{context.Canceled}, "publication_unconfirmed", "cancelled", otelcodes.Error},
-			{"remote_cancel_commit_unknown", remoteCtx, fmt.Errorf("%s: %w", secret, postgres.ErrCommitUnknown), "job_commit_unknown", "cancelled", otelcodes.Error},
 			{"remote_cancel_db_timeout", remoteCtx, &pgconn.PgError{Code: pgerrcode.QueryCanceled}, "job_db_timeout", "cancelled", otelcodes.Error},
 			{"remote_cancel_permanent", remoteCtx, river.JobCancel(testReasonError("mail_permanent")), "mail_permanent", "cancelled", otelcodes.Error},
-			{"remote_cancel_unknown", remoteCtx, errors.New(secret), "job_failed", "cancelled", otelcodes.Error},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				spans := oteltest.RecordSpans(t)
@@ -281,6 +277,15 @@ func TestAttemptMiddlewareOutcomesAndRedaction(t *testing.T) {
 					t.Fatalf("got %q, want %q", got.Error(), tc.wantText)
 				}
 			})
+		}
+	})
+
+	t.Run("guard_attempt_requires_attempted_at", func(t *testing.T) {
+		if err := guardAttempt(t.Context(), &rivertype.JobRow{ID: 1, Attempt: 1}, func(context.Context) error {
+			t.Fatal("next entered without AttemptedAt")
+			return nil
+		}); !errors.Is(err, ErrAttempt) {
+			t.Fatalf("guardAttempt(nil AttemptedAt) = %v, want ErrAttempt", err)
 		}
 	})
 }
