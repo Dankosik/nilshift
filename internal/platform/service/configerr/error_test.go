@@ -37,6 +37,19 @@ func TestDetailsRequireTypedMetadata(t *testing.T) {
 	}
 }
 
+func TestFilePreservesCauseAndOmitsPrivatePath(t *testing.T) {
+	component := configerr.New("relay")
+	if err := component.File("KeyFile", nil, nil); err != nil {
+		t.Errorf("successful file load: %v", err)
+	}
+	invalid := errors.New("invalid contents")
+	err := component.File("KeyFile", fmt.Errorf("/private/key: %w", invalid), invalid)
+	if !errors.Is(err, invalid) || !errors.Is(err, component) || !errors.Is(err, configerr.ErrInvalid) ||
+		fmt.Sprintf("%#v", err) != "configuration_invalid component=relay field=KeyFile reason=invalid" {
+		t.Errorf("unexpected file error: %v", err)
+	}
+}
+
 func TestFileReasonDistinguishesWrappedInvalidContent(t *testing.T) {
 	invalid := errors.New("invalid contents")
 	if got := configerr.FileReason(fmt.Errorf("private: %w", invalid), invalid); got != configerr.Invalid {

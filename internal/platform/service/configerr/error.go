@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"strconv"
+
+	"example.com/backend/internal/platform/regfile"
 )
 
 var (
@@ -65,9 +67,21 @@ func (c ComponentError) Field(name label, reason Reason) error {
 	return issue{component: c, field: name, reason: reason}
 }
 
+func (c ComponentError) File(name label, cause, invalidContent error) error {
+	if cause == nil {
+		return nil
+	}
+	return validationError{cause: cause, category: c.Field(name, FileReason(cause, invalidContent))}
+}
+
 func FileReason(err, invalidContent error) Reason {
-	if errors.Is(err, invalidContent) {
+	switch {
+	case errors.Is(err, invalidContent):
 		return Invalid
+	case errors.Is(err, regfile.ErrNotRegular):
+		return "not_regular"
+	case errors.Is(err, regfile.ErrTooLarge):
+		return "too_large"
 	}
 	return Unreadable
 }

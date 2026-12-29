@@ -46,5 +46,12 @@ func LoadConfig[C any](ctx context.Context, name, defaultFile string, args []str
 	if err := ctx.Err(); err != nil {
 		return zero, err
 	}
-	return Load[C](path)
+	cfg, err := Load[C](path)
+	if err != nil {
+		return zero, err
+	}
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+	return cfg, nil
 }

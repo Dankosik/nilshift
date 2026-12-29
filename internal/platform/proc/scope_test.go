@@ -315,6 +315,33 @@ func TestUnconfirmedDrainKeepsClientsOpen(t *testing.T) {
 	}
 }
 
+func TestCanceledCleanupKeepsDependencies(t *testing.T) {
+	for _, before := range []bool{true, false} {
+		ctx, cancel := context.WithCancel(t.Context())
+		released := false
+		r, err := proc.Assemble(func(s *proc.Scope) error {
+			if err := s.OwnClose(func() { released = true }); err != nil {
+				return err
+			}
+			return s.OwnClose(cancel)
+		})
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		if before {
+			cancel()
+		}
+		err = r.Close(ctx)
+		cancel()
+		cause := proc.ShutdownCause(err, errors.New("transport timeout"))
+		if !errors.Is(err, context.Canceled) || errors.Is(err, proc.ErrCleanupTimeout) ||
+			cause == nil || cause.Error() != "cleanup_canceled" || proc.CanReleaseDependencies(err) || released {
+			t.Fatalf("cancel before close=%t: close=%v cause=%v released=%t", before, err, cause, released)
+		}
+	}
+}
+
 func TestBlockedStepCannotResumeShutdown(t *testing.T) {
 	for _, step := range []string{"drain", "close"} {
 		t.Run(step, func(t *testing.T) {

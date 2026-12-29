@@ -2,6 +2,7 @@ package tlsroots
 
 import (
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 
 	"example.com/backend/internal/platform/regfile"
@@ -26,6 +27,18 @@ func Load(source string) (*x509.CertPool, error) {
 }
 
 func LoadFile(path string) (*x509.CertPool, error) {
+	certs, err := ReadCertificates(path)
+	if err != nil {
+		return nil, err
+	}
+	roots := x509.NewCertPool()
+	for _, cert := range certs {
+		roots.AddCert(cert)
+	}
+	return roots, nil
+}
+
+func ReadCertificates(path string) ([]*x509.Certificate, error) {
 	if path == "" {
 		return nil, ErrInvalid
 	}
@@ -33,9 +46,21 @@ func LoadFile(path string) (*x509.CertPool, error) {
 	if err != nil {
 		return nil, err
 	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(pemBytes) {
+	var certs []*x509.Certificate
+	for block, rest := pem.Decode(pemBytes); block != nil; block, rest = pem.Decode(rest) {
+		if block.Type != "CERTIFICATE" {
+			continue
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return nil, ErrInvalid
+		}
+		if len(block.Headers) == 0 {
+			certs = append(certs, cert)
+		}
+	}
+	if len(certs) == 0 {
 		return nil, ErrInvalid
 	}
-	return roots, nil
+	return certs, nil
 }

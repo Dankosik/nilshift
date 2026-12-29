@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"net"
 	"os"
@@ -15,6 +16,7 @@ import (
 
 	"example.com/backend/internal/platform/peer/peertest"
 	"example.com/backend/internal/platform/peer/rpctls"
+	"example.com/backend/internal/platform/regfile"
 	"example.com/backend/internal/platform/service/configerr"
 )
 
@@ -103,9 +105,20 @@ func TestCredentialsValidationAndTrustBundle(t *testing.T) {
 		t.Fatal(err)
 	}
 	mixed := files("server")
+	mixed.CAFile = dir
+	if _, err := mixed.ServerCredentials([]string{"quotes.test"}); !errors.Is(err, regfile.ErrNotRegular) {
+		t.Errorf("missing CA file type cause: %v", err)
+	}
 	mixed.CAFile = mixedCA
 	if _, err := mixed.ServerCredentials([]string{"quotes.test"}); err != nil {
 		t.Fatalf("bundle with expired + current CA rejected: %v", err)
+	}
+	damaged := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte{0x30, 4, 2}})
+	if err := os.WriteFile(mixedCA, append(validCA, damaged...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if creds, err := mixed.ServerCredentials([]string{"quotes.test"}); creds != nil || !errors.Is(err, rpctls.ErrConfig) {
+		t.Fatalf("accepted partially damaged CA bundle: %v", err)
 	}
 
 	for _, role := range []string{"server", "quotes.test"} {
