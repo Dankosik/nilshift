@@ -241,40 +241,35 @@ type execEnv struct {
 	stderr        io.Writer
 }
 
-func (s Subscriber) fail(stderr io.Writer, err error) int {
-	return worker.ReportFailure(stderr, worker.CommandLabel(s.ServiceName, "subscriber"), err, s.reason)
-}
-
 func (s Subscriber) execute(ctx context.Context, env execEnv) int {
 	noticeDone := make(chan struct{})
 	stopNotice := context.AfterFunc(ctx, func() {
 		defer close(noticeDone)
 		slog.Info(s.stoppingEvent())
 	})
-	defer func() {
-		if !stopNotice() {
-			<-noticeDone
-		}
-	}()
-
-	if err := s.validate(); err != nil {
-		return s.fail(env.stderr, err)
-	}
-	cfg, err := worker.LoadConfig[Config](ctx, env.defaultConfig, env.args)
-	if err != nil {
-		return s.fail(env.stderr, err)
-	}
-	if err = ctx.Err(); err == nil {
-		err = env.run(ctx, cfg)
-	}
-	if ctx.Err() != nil {
+	err := s.runCommand(ctx, env)
+	if ctx.Err() != nil || !stopNotice() {
 		<-noticeDone
 	}
 	if err != nil {
-		return s.fail(env.stderr, err)
+		return worker.ReportFailure(env.stderr, worker.CommandLabel(s.ServiceName, "subscriber"), err, s.reason)
 	}
 	slog.InfoContext(ctx, s.drainedEvent())
 	return 0
+}
+
+func (s Subscriber) runCommand(ctx context.Context, env execEnv) error {
+	if err := s.validate(); err != nil {
+		return err
+	}
+	cfg, err := worker.LoadConfig[Config](ctx, env.defaultConfig, env.args)
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return env.run(ctx, cfg)
 }
 
 func (s Subscriber) validate() error {

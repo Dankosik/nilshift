@@ -199,12 +199,16 @@ func TestRunPreservesStartupCancellationAndDependencyErrors(t *testing.T) {
 
 type delayedCancellation struct {
 	context.Context
-	release <-chan struct{}
+	release          <-chan struct{}
+	cancelOnRegister context.CancelFunc
 }
 
 func (delayedCancellation) Value(any) any { return nil }
 
 func (c delayedCancellation) AfterFunc(f func()) func() bool {
+	if c.cancelOnRegister != nil {
+		c.cancelOnRegister()
+	}
 	return context.AfterFunc(c.Context, func() {
 		<-c.release
 		f()
@@ -213,28 +217,46 @@ func (c delayedCancellation) AfterFunc(f func()) func() bool {
 
 func TestStopBeforeCancellationReachesSubscriber(t *testing.T) {
 	cfg := validYAMLFile(t)
-	logs := oteltest.CaptureLogs(t)
-	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		release := make(chan struct{})
-		code := validSpec().execute(delayedCancellation{ctx, release}, execEnv{
-			defaultConfig: cfg,
-			run: func(context.Context, Config) error {
-				cancel()
+	for _, phase := range []string{"startup", "drain"} {
+		t.Run(phase, func(t *testing.T) {
+			logs := oteltest.CaptureLogs(t)
+			synctest.Test(t, func(t *testing.T) {
+				parent, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				release := make(chan struct{})
+				ctx := delayedCancellation{Context: parent, release: release}
+				if phase == "startup" {
+					ctx.cancelOnRegister = cancel
+				}
 				go func() {
+					<-parent.Done()
 					synctest.Wait()
 					close(release)
 				}()
-				return nil
-			},
+				var stderr bytes.Buffer
+				code := validSpec().execute(ctx, execEnv{
+					defaultConfig: cfg,
+					stderr:        &stderr,
+					run: func(context.Context, Config) error {
+						cancel()
+						return nil
+					},
+				})
+				log := logs.String()
+				if strings.Count(log, "orders_subscriber_stopping") != 1 {
+					t.Fatalf("exit %d, expected one stop notice: %s", code, log)
+				}
+				drained := strings.Index(log, "orders_subscriber_drained")
+				if phase == "startup" {
+					if code != 1 || drained >= 0 || stderr.String() != "orders subscriber failed startup_canceled\n" {
+						t.Fatalf("startup cancellation: exit %d, %s %s", code, &stderr, log)
+					}
+				} else if code != 0 || drained < strings.Index(log, "orders_subscriber_stopping") {
+					t.Fatalf("exit %d, expected stop before drain: %s", code, log)
+				}
+			})
 		})
-		log := logs.String()
-		stop := strings.Index(log, "orders_subscriber_stopping")
-		if code != 0 || strings.Count(log, "orders_subscriber_stopping") != 1 || strings.Index(log, "orders_subscriber_drained") < stop {
-			t.Fatalf("exit %d, expected one stop before drain: %s", code, log)
-		}
-	})
+	}
 }
 
 func TestExecuteReleasesStopAndClassifiesReasons(t *testing.T) {

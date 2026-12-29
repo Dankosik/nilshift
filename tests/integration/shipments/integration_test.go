@@ -235,30 +235,30 @@ func TestShipmentOwner(t *testing.T) {
 	}
 	var requests sync.WaitGroup
 	defer requests.Wait()
-	begin := func(endpoint string) <-chan probe.HTTPResult {
-		req := shipmentRequest(t, endpoint, token, key, "pallet")
+	begin := func(endpoint, description string) <-chan probe.HTTPResult {
+		req := shipmentRequest(t, endpoint, token, key, description)
 		done := make(chan probe.HTTPResult, 1)
 		requests.Go(func() { done <- probe.SendWith(client, req, 4096) })
 		return done
 	}
 	const waiting = `SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))`
-	revokeDuringRequest := func(revoke string, hidden ...string) {
+	revokeDuringRequest := func(revoke, description string, hidden ...string) {
 		t.Helper()
 		_, err := admin.Exec(ctx, revoke)
 		check(t, err)
-		denied := begin(second)
+		denied := begin(second, description)
 		pgtest.AwaitSQL(t, admin, time.Second, 5*time.Millisecond, waiting)
 		_, err = admin.Exec(ctx, "COMMIT")
 		check(t, err)
 		resp := <-denied
 		check(t, resp.Err)
-		probe.CheckDelegationProblem(t, resp.Status, resp.Header, resp.Body, 403, "forbidden", append(hidden, "pallet", key)...)
+		probe.CheckDelegationProblem(t, resp.Status, resp.Header, resp.Body, 403, "forbidden", append(hidden, description, key)...)
 	}
 	for _, revoke := range []string{
 		"BEGIN; UPDATE app.dispatchers SET active=false",
 		"BEGIN; UPDATE app.dispatchers SET subject='replacement'",
 	} {
-		revokeDuringRequest(revoke)
+		revokeDuringRequest(revoke, "pallet")
 		var empty bool
 		check(t, admin.QueryRow(ctx, `SELECT NOT EXISTS(TABLE app.shipments) AND NOT EXISTS(TABLE app.request_receipt)`).Scan(&empty))
 		if !empty {
@@ -274,7 +274,7 @@ func TestShipmentOwner(t *testing.T) {
 		DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.pause_commit();
 		SELECT pg_advisory_lock(1)`)
 	check(t, err)
-	lost := begin(first)
+	lost := begin(first, "pallet")
 	pgtest.AwaitSQL(t, admin, time.Second, 5*time.Millisecond, waiting)
 	tag, err := admin.Exec(ctx, `UPDATE app.dispatchers SET active=false
 		WHERE id IN (SELECT id FROM app.dispatchers FOR NO KEY UPDATE SKIP LOCKED)`)
@@ -289,9 +289,13 @@ func TestShipmentOwner(t *testing.T) {
 	probe.CheckDelegationProblem(t, resp.Status, resp.Header, resp.Body, 500, "outcome_unknown", "pallet", key)
 	var committed string
 	check(t, admin.QueryRow(ctx, "SELECT id FROM app.shipments").Scan(&committed))
-	revokeDuringRequest(`BEGIN; LOCK TABLE app.request_receipt IN ACCESS EXCLUSIVE MODE;
-		UPDATE app.dispatchers SET issuer='replacement'`, committed)
-	_, err = admin.Exec(ctx, "UPDATE app.dispatchers SET issuer=$1, active=false", provider.Issuer)
+	for _, description := range []string{"pallet", "parcel"} {
+		revokeDuringRequest(`BEGIN; LOCK TABLE app.request_receipt IN ACCESS EXCLUSIVE MODE;
+			UPDATE app.dispatchers SET issuer='replacement'`, description, committed)
+		_, err = admin.Exec(ctx, "UPDATE app.dispatchers SET issuer=$1", provider.Issuer)
+		check(t, err)
+	}
+	_, err = admin.Exec(ctx, "UPDATE app.dispatchers SET active=false")
 	check(t, err)
 	createShipment(t, client, second, token, key, "pallet", 403)
 	createShipment(t, client, second, token, key, "parcel", 403)
