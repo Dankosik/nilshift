@@ -9,13 +9,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
-	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 	"github.com/riverqueue/river/rivertype"
 
+	"example.com/backend/internal/platform/jobs/attempt"
 	"example.com/backend/internal/platform/postgres"
 )
 
-var ErrAttempt = errors.New("job_attempt_inactive")
+var ErrAttempt = attempt.ErrInactive
 
 const LocalConfirmationTimeout = 250 * time.Millisecond
 
@@ -66,17 +66,7 @@ func CompleteLocal[T river.JobArgs](ctx context.Context, pool *pgxpool.Pool, job
 		if err := apply(ctx, tx, job.Args); err != nil {
 			return err
 		}
-		if _, err := river.ClientFromContextSafely[pgx.Tx](ctx); err != nil {
-			return ErrAttempt
-		}
-		done, err := river.JobCompleteTx[*riverpgxv5.Driver](ctx, tx, job)
-		if err != nil {
-			return err
-		}
-		if done.ID != job.ID || done.State != rivertype.JobStateCompleted {
-			return ErrAttempt
-		}
-		return nil
+		return attempt.CompleteTx(ctx, tx, job)
 	})
 	if !errors.Is(err, postgres.ErrCommitUnknown) {
 		return err

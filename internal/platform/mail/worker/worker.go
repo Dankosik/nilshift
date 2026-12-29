@@ -9,9 +9,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
-	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"github.com/riverqueue/river/rivertype"
 
 	"example.com/backend/internal/platform/jobs"
+	"example.com/backend/internal/platform/jobs/attempt"
 	"example.com/backend/internal/platform/mail"
 	mailenqueue "example.com/backend/internal/platform/mail/enqueue"
 	"example.com/backend/internal/platform/mail/internal/reason"
@@ -239,8 +240,13 @@ func (w *Worker) markSent(ctx context.Context, job *river.Job[mailenqueue.Args],
 		if err := record(persistCtx, tx, job.Args.DeliveryID, job.ID, r); err != nil {
 			return err
 		}
-		_, err := river.JobCompleteTx[*riverpgxv5.Driver](persistCtx, tx, job)
-		return err
+		if err := jobs.LockAttempt(persistCtx, tx, job.JobRow, rivertype.JobStateRunning); err != nil {
+			if errors.Is(err, jobs.ErrAttempt) {
+				return nil
+			}
+			return err
+		}
+		return attempt.CompleteTx(persistCtx, tx, job)
 	})
 }
 
