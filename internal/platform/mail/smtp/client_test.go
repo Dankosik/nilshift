@@ -294,11 +294,12 @@ func checkCanceledSubmission(t *testing.T, submitted bool) {
 	t.Helper()
 	srv := smtptest.Start(t, smtptest.STARTTLS, "")
 	client := relayClient(t, srv, smtp.Config{From: "sender@example.test"})
-	hold := srv.HoldRecipient
+	var received <-chan struct{}
 	if submitted {
-		hold = srv.HoldNextReply
+		received = srv.HoldNextReply()
+	} else {
+		received = srv.HoldCommand("RCPT")
 	}
-	received := hold()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
@@ -321,6 +322,45 @@ func checkCanceledSubmission(t *testing.T, submitted bool) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("canceled send still waiting for DATA reply")
+	}
+}
+
+func TestReplySurvivesCancellation(t *testing.T) {
+	for _, tc := range []struct {
+		command string
+		mode    smtptest.Mode
+		want    error
+	}{
+		{"*", smtptest.ImplicitTLSAuth, smtp.ErrAuthentication},
+		{"RSET", smtptest.ImplicitTLS, mail.ErrRetryable},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			srv := smtptest.Start(t, tc.mode, "451 unavailable")
+			cfg := smtp.Config{ImplicitTLS: true, From: "sender@example.test"}
+			if tc.mode == smtptest.ImplicitTLSAuth {
+				cfg.Username, cfg.PasswordFile = "mailer", filepath.Join(t.TempDir(), "password")
+				if err := os.WriteFile(cfg.PasswordFile, []byte("old-password"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			client := relayClient(t, srv, cfg)
+			replied := srv.HoldCommand(tc.command)
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			done := make(chan error, 1)
+			go func() { _, err := client.Send(ctx, sampleMessage()); done <- err }()
+			select {
+			case <-replied:
+				stop()
+			case err := <-done:
+				t.Fatalf("no cleanup after reply: %v", err)
+			case <-time.After(3 * time.Second):
+				t.Fatal("no command after refusal")
+			}
+			if err := <-done; !errors.Is(err, tc.want) || errors.Is(err, context.Canceled) || len(srv.Messages()) != 0 {
+				t.Fatalf("refusal became %v", err)
+			}
+		})
 	}
 }
 

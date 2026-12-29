@@ -188,7 +188,7 @@ func (c *Client) Send(ctx context.Context, msg mail.Message) (mail.Receipt, erro
 		defer stop()
 	}
 	if err != nil {
-		if ctx.Err() != nil {
+		if _, replied := errors.AsType[*textproto.Error](err); !replied && ctx.Err() != nil {
 			return mail.Receipt{}, ctx.Err()
 		}
 		return mail.Receipt{}, classifyError(ctx, err)

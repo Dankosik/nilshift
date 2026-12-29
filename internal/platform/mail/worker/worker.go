@@ -199,15 +199,15 @@ func (w *Worker) prepareRemote(ctx context.Context, job *river.Job[mailenqueue.A
 	if prep.IsReady() {
 		return &readyDelivery{deliveryRow: row, prepared: prep}, nil
 	}
-	if prep.kind == preparedRetry || prep.kind == preparedRenderFailed {
-		persist, stop := context.WithTimeout(context.WithoutCancel(ctx), persistTimeout)
-		defer stop()
-		return nil, w.finishPreparation(persist, job, prep)
-	}
 	return nil, w.finishPreparation(ctx, job, prep)
 }
 
 func (w *Worker) finishPreparation(ctx context.Context, job *river.Job[mailenqueue.Args], prep Prepared) error {
+	if prep.kind == preparedRetry || prep.kind == preparedRenderFailed {
+		var stop context.CancelFunc
+		ctx, stop = context.WithTimeout(context.WithoutCancel(ctx), persistTimeout)
+		defer stop()
+	}
 	var jobErr error
 	err := postgres.Transact(ctx, w.Pool, func(tx pgx.Tx) error {
 		var txErr error
