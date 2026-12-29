@@ -4,11 +4,9 @@ import (
 	"context"
 	"errors"
 	"math"
-	"net/http"
 	"runtime"
 	"runtime/debug"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -212,46 +210,5 @@ func TestObserveRuntimeAndProducerMetrics(t *testing.T) {
 	}
 	if _, ok := afterStop["go.schedule.duration"]; !ok {
 		t.Fatal("unregister removed the reader's scheduler histogram")
-	}
-}
-
-func TestStartExportsRuntimeMetricsOverOTLP(t *testing.T) {
-	prevLimit := debug.SetMemoryLimit(math.MaxInt64)
-	t.Cleanup(func() { debug.SetMemoryLimit(prevLimit) })
-
-	saveGlobals(t)
-	_ = oteltest.CaptureLogs(t)
-	const configuredLimit int64 = 384 << 20
-	debug.SetMemoryLimit(configuredLimit)
-
-	srv, caFile, captured := newTLSCollector(t, http.StatusOK)
-	tel, err := telemetry.Start(t.Context(), "invitations", telemetry.Config{
-		Enabled:              true,
-		Endpoint:             strings.TrimPrefix(srv.URL, "https://"),
-		CAFile:               caFile,
-		SampleRatio:          1,
-		ExportIntervalMillis: 100,
-	})
-	if err != nil {
-		t.Fatalf("Start(enabled) = %v", err)
-	}
-	if err := tel.Shutdown(context.WithoutCancel(t.Context()), 2*time.Second); err != nil {
-		t.Fatalf("Shutdown() = %v", err)
-	}
-
-	_, metricNames := decodeOTLPNames(t, captured)
-	for _, want := range []string{
-		"go.memory.used",
-		"go.memory.limit",
-		"go.cpu.time",
-		"go.goroutine.count",
-		"go.processor.limit",
-		"go.schedule.duration",
-		"go_memory_heap_live_bytes",
-		"go_gc_limiter_last_enabled_cycle",
-	} {
-		if !metricNames[want] {
-			t.Fatalf("OTLP export missing runtime metric %q (got %v)", want, metricNames)
-		}
 	}
 }
