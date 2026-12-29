@@ -306,6 +306,18 @@ func (cancel cancelOnAcquireLog) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+type cancelAfterBegin func()
+
+func (cancelAfterBegin) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (cancel cancelAfterBegin) TraceQueryEnd(_ context.Context, conn *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if conn.PgConn().TxStatus() == 'T' {
+		cancel()
+	}
+}
+
 func TestOperationSingleConnection(t *testing.T) {
 	c := pgtest.Start(t)
 	c.Prepare(t, "orders", "app")
@@ -319,6 +331,45 @@ func TestOperationSingleConnection(t *testing.T) {
 	check(t, err)
 	defer pool.Close()
 	db := postgres.Operation{Pool: pool, AcquireTimeout: time.Second, CommitReserve: time.Second}
+	write := func(call context.Context, single *pgxpool.Pool, work func(pgx.Tx) error) error {
+		writer := db
+		writer.Pool = single
+		_, err := writer.Write(call, nil, func(_ context.Context, tx pgx.Tx) (int, bool, error) {
+			return 0, false, work(tx)
+		})
+		return err
+	}
+	for _, tc := range []struct {
+		name string
+		run  func(context.Context, *pgxpool.Pool, func(pgx.Tx) error) error
+	}{
+		{"Write", write},
+		{"Transact", postgres.Transact},
+		{"TransactWithWriteTimeouts", postgres.TransactWithWriteTimeouts},
+	} {
+		t.Run("canceled after begin/"+tc.name, func(t *testing.T) {
+			call, cancel := context.WithCancel(ctx)
+			defer cancel()
+			config := pool.Config()
+			config.ConnConfig.Tracer = cancelAfterBegin(cancel)
+			single, err := pgxpool.NewWithConfig(ctx, config)
+			check(t, err)
+			defer func() { check(t, postgres.ClosePool(ctx, single)) }()
+			var before, after int32
+			check(t, single.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&before))
+			err = tc.run(call, single, func(pgx.Tx) error {
+				t.Error("started work after cancellation")
+				return nil
+			})
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("cancellation during begin returned %v", err)
+			}
+			check(t, single.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&after))
+			if before != after {
+				t.Fatalf("canceled begin replaced backend %d with %d", before, after)
+			}
+		})
+	}
 	t.Run("late acquisition", func(t *testing.T) {
 		config := pool.Config()
 		delay := false

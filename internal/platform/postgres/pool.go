@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -70,13 +71,10 @@ var (
 )
 
 func resolveMillis(val, def, maxVal int) (int, bool) {
-	if val == 0 {
-		return def, true
-	}
 	if val < 0 || val > maxVal {
 		return 0, false
 	}
-	return val, true
+	return cmp.Or(val, def), true
 }
 
 func resolveTimeouts(cfg Config, lockDefault, statementDefault int) (poolTimeouts, error) {
@@ -112,6 +110,15 @@ func writeOptions(lockMillis, statementMillis int) pgx.TxOptions {
 	return pgx.TxOptions{BeginQuery: fmt.Sprintf(
 		"BEGIN ISOLATION LEVEL READ COMMITTED; SET LOCAL lock_timeout='%s'; SET LOCAL statement_timeout='%s'",
 		formatPGMillis(lockMillis), formatPGMillis(statementMillis))}
+}
+
+var defaultWriteOptions = writeOptions(defaultWriteLockTimeoutMs, defaultWriteStatementMs)
+
+func connectionWriteOptions(conn *pgxpool.Conn) pgx.TxOptions {
+	if opts, ok := conn.Conn().PgConn().CustomData()[writeOptionsKey].(pgx.TxOptions); ok {
+		return opts
+	}
+	return defaultWriteOptions
 }
 
 func formatPGMillis(ms int) string {
@@ -181,20 +188,17 @@ func acquire(ctx context.Context, pool *pgxpool.Pool, maxWait time.Duration) (*p
 	if pool == nil {
 		return nil, ErrTarget
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	wait, cancel := context.WithTimeoutCause(ctx, maxWait, ErrAcquireTimeout)
 	defer cancel()
-	if err := wait.Err(); err != nil {
-		return nil, acquireError(ctx, wait)
+	if err := acquireError(ctx, wait); err != nil {
+		return nil, err
 	}
 	conn, err := pool.Acquire(wait)
-	if ctx.Err() != nil || wait.Err() != nil {
+	if waitErr := acquireError(ctx, wait); waitErr != nil {
 		if conn != nil {
 			conn.Release()
 		}
-		return nil, acquireError(ctx, wait)
+		return nil, waitErr
 	}
 	if err != nil {
 		return nil, poolAcquireError{err: err}
@@ -203,13 +207,10 @@ func acquire(ctx context.Context, pool *pgxpool.Pool, maxWait time.Duration) (*p
 }
 
 func acquireError(ctx, wait context.Context) error {
-	if err := ctx.Err(); err != nil {
-		return err
+	if wait.Err() != nil {
+		return cmp.Or(ctx.Err(), ErrAcquireTimeout)
 	}
-	if errors.Is(context.Cause(wait), ErrAcquireTimeout) {
-		return ErrAcquireTimeout
-	}
-	return wait.Err()
+	return ctx.Err()
 }
 
 func openPrepared(open func() (*pgxpool.Pool, error), err error) (*pgxpool.Pool, error) {

@@ -225,14 +225,18 @@ func (o Observer) Observe(ctx context.Context, phase string, start time.Time, er
 }
 
 func (o Observer) observe(ctx context.Context, phase string, elapsed time.Duration, err error) error {
-	var res Result
 	if err != nil && o.MapError != nil {
-		res = o.MapError(ctx, err)
-	} else {
-		_, res.Outcome, res.Cause = TechnicalOutcome(ctx, err)
+		res := o.MapError(ctx, err)
+		o.emit(ctx, phase, elapsed, res.Outcome, res.Cause)
+		return cmp.Or(res.Err, err)
 	}
-	o.emit(ctx, phase, elapsed, res.Outcome, res.Cause)
-	return cmp.Or(res.Err, err)
+	o.emitTechnical(ctx, phase, elapsed, err)
+	return err
+}
+
+func (o Observer) emitTechnical(ctx context.Context, phase string, elapsed time.Duration, err error) {
+	_, outcome, cause := TechnicalOutcome(ctx, err)
+	o.emit(ctx, phase, elapsed, outcome, cause)
 }
 
 type operationMetrics struct {
