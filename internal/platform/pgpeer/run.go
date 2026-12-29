@@ -53,27 +53,19 @@ func Application(writes postgres.WriteBudget) Database {
 }
 
 type ServerOptions struct {
-	Telemetry *telemetry.Config
-	Postgres  postgres.Config
-	Name      string
-	Open      func(context.Context, string, postgres.Config) (*pgxpool.Pool, error)
-	Preflight Check
+	Telemetry  *telemetry.Config
+	Postgres   postgres.Config
+	Name       string
+	Open       func(context.Context, string, postgres.Config) (*pgxpool.Pool, error)
+	Preflight  Check
+	readerView string
 }
 
 func Run(ctx context.Context, c Config, opts Options, readinessCheck Check, register Register) error {
 	common := ServerOptions{Postgres: c.Postgres, Name: opts.Name, Open: postgres.NewPool, Preflight: opts.Preflight, Telemetry: c.Telemetry}
 	if view := opts.Database.view; strings.TrimSpace(view) != "" {
 		common.Open = postgres.NewReaderPool
-		extra := opts.Preflight
-		common.Preflight = func(ctx context.Context, pool *pgxpool.Pool) error {
-			if err := postgres.CheckReaderAccess(ctx, pool, view); err != nil {
-				return err
-			}
-			if extra != nil {
-				return extra(ctx, pool)
-			}
-			return nil
-		}
+		common.readerView = view
 	} else if opts.Database.writes == nil {
 		return configerr.ErrAssembly
 	} else if err := opts.Database.writes.ValidateTimeout(c.RPC.Server.TimeoutMillis); err != nil {
@@ -100,8 +92,21 @@ func RunServer(ctx context.Context, opts ServerOptions, readinessCheck Check, re
 		err              error
 	)
 	mount := func(g *grpc.Server) { register(g, pool) }
+	checkDatabase := func(ctx context.Context, preflight Check) error {
+		if opts.readerView != "" {
+			if err := postgres.CheckReaderAccess(ctx, pool, opts.readerView); err != nil {
+				return err
+			}
+		}
+		if preflight != nil {
+			if err := preflight(ctx, pool); err != nil {
+				return err
+			}
+		}
+		return readinessCheck(ctx, pool)
+	}
 	ready := peer.WithReadiness(func(ctx context.Context) bool {
-		return resources.CheckAccess(ctx) == nil && readinessCheck(ctx, pool) == nil
+		return resources.CheckAccess(ctx) == nil && checkDatabase(ctx, nil) == nil
 	})
 	drain := peer.WithDrainSignal(func(end time.Time) {
 		shutdownDeadline = end
@@ -132,12 +137,7 @@ func RunServer(ctx context.Context, opts ServerOptions, readinessCheck Check, re
 		if tel != nil {
 			stopMetrics = postgres.ObservePool(pool, poolRole(pool))
 		}
-		if opts.Preflight != nil {
-			if err := opts.Preflight(startup, pool); err != nil {
-				return err
-			}
-		}
-		return readinessCheck(startup, pool)
+		return checkDatabase(startup, opts.Preflight)
 	})
 	if err == nil {
 		err = resources.CheckStartupAccess(startup)
