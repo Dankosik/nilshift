@@ -18,6 +18,9 @@ func AppProducer(owner string, base, mail migrate.Input, snapshots fs.FS) migrat
 
 const verifySQL = migrate.RuntimeRolesSQL + `
 SELECT bool_or(worker) AND bool_or(NOT worker)
+    AND (SELECT count(*) = 3 FROM pg_catalog.pg_class c
+        WHERE c.oid IN ('app.resend_attempts'::regclass, 'app.resend_bindings'::regclass, 'app.mail_delivered'::regclass)
+            AND ` + migrate.WorkerTableSQL + `)
     AND bool_or(attrelid = 'app.resend_attempts'::regclass AND attname = 'request_witness')
     AND bool_and(scoped
         AND has_column_privilege(login, attrelid, attnum, 'SELECT') = worker

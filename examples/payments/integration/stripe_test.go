@@ -184,6 +184,18 @@ func TestStripeBinding(t *testing.T) {
 	_, err := migrate.Run(ctx, opts)
 	check(t, err)
 	db := connectAdmin(t, ctx, cluster.AdminDSN("paystripe"))
+	_, err = db.Exec(ctx, "ALTER TABLE app.stripe_dispatch SET UNLOGGED")
+	check(t, err)
+	if _, err := migrate.Run(ctx, opts); !errors.Is(err, migrate.ErrPostconditions) {
+		t.Errorf("unlogged Stripe dispatch accepted: %v", err)
+	}
+	_, err = db.Exec(ctx, "ALTER TABLE app.stripe_dispatch SET LOGGED; CREATE ROLE paystripe_operator; GRANT SELECT ON app.stripe_intents TO paystripe_operator")
+	check(t, err)
+	if _, err := migrate.Run(ctx, opts); !errors.Is(err, migrate.ErrPostconditions) {
+		t.Errorf("operator read of Stripe intents accepted: %v", err)
+	}
+	_, err = db.Exec(ctx, "REVOKE SELECT ON app.stripe_intents FROM paystripe_operator")
+	check(t, err)
 	cfg := cluster.Config("paystripe_worker")
 	cfg.LockTimeoutMillis, cfg.StatementTimeoutMillis, cfg.IdleInTxTimeoutMillis = 3000, 5000, 5000
 	pool := openWorkerPool(t, "paystripe", cfg)

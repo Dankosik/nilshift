@@ -1,7 +1,8 @@
 package privileges
 
 const VerifyRolesSQL = `
-SELECT bool_and(CASE WHEN login IS NULL THEN NOT enqueue ELSE
+SELECT EXISTS (SELECT FROM pg_catalog.pg_class WHERE oid='app.river_job'::regclass AND relpersistence='p')
+AND bool_and(CASE WHEN login IS NULL THEN NOT enqueue ELSE
     has_schema_privilege(login, 'app', 'USAGE')
     AND NOT has_schema_privilege(login, 'app', 'CREATE')
     AND NOT has_schema_privilege(login, 'migrations', 'USAGE,CREATE')

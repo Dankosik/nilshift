@@ -43,6 +43,16 @@ func TestResendDeliveryAccess(t *testing.T) {
 	s := newDispatchSuite(t)
 	s.assertSQL(t, "SELECT to_regclass('app.resend_attempts') IS NULL")
 	opts := trackDeliveries(t, s)
+	s.exec(t, "ALTER TABLE app.mail_delivered SET UNLOGGED")
+	if _, err := migrate.Run(t.Context(), opts); !errors.Is(err, migrate.ErrPostconditions) {
+		t.Errorf("unlogged delivery evidence accepted: %v", err)
+	}
+	s.exec(t, "ALTER TABLE app.mail_delivered SET LOGGED")
+	s.exec(t, "CREATE ROLE invitations_operator; GRANT SELECT ON app.resend_attempts TO invitations_operator")
+	if _, err := migrate.Run(t.Context(), opts); !errors.Is(err, migrate.ErrPostconditions) {
+		t.Errorf("operator read of delivery attempts accepted: %v", err)
+	}
+	s.exec(t, "REVOKE SELECT ON app.resend_attempts FROM invitations_operator")
 	s.exec(t, "REVOKE INSERT ON app.mail_delivered FROM invitations_worker")
 	if _, err := migrate.Run(t.Context(), opts); !errors.Is(err, migrate.ErrPostconditions) {
 		t.Fatalf("missing delivery grant accepted: %v", err)

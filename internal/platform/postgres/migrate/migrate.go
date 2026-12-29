@@ -62,10 +62,11 @@ func (o Options) Plan() (Plan, error) {
 		names[i] = s.Name
 	}
 	plan := Plan{
-		Owner: o.Owner,
-		Roles: slices.Clone(o.Roles),
-		River: o.River != nil,
-		Files: names,
+		Owner:  o.Owner,
+		Roles:  slices.Clone(o.Roles),
+		River:  o.River != nil,
+		Files:  names,
+		Checks: []string{indexCheckName},
 	}
 	for _, check := range o.verifyQueries() {
 		plan.Checks = append(plan.Checks, check.Name)
@@ -145,9 +146,8 @@ func withSQLState(safe, cause error) error {
 
 func failureDiagnostic(err error) string {
 	message := "migration_failed"
+	session := errors.Is(err, errSession)
 	switch {
-	case errors.Is(err, errSession):
-		message = "migration_session"
 	case errors.Is(err, postgres.ErrConfig):
 		return "postgres_config"
 	case errors.Is(err, postgres.ErrTarget):
@@ -163,8 +163,17 @@ func failureDiagnostic(err error) string {
 		}
 	case errors.Is(err, context.DeadlineExceeded):
 		message = "migration_timeout"
+	case session:
+		message = errSession.Error()
 	}
+	cleanup := session && message != errSession.Error()
 	if failure, ok := errors.AsType[stageError](err); ok {
+		if cleanup && failure.stage == "unlock" {
+			if cause, ok := errors.AsType[sqlStateError](err); ok && !errors.Is(cause, errSession) {
+				message += " sqlstate=" + cause.code
+			}
+			return message + " cleanup=migration_session"
+		}
 		message += " stage=" + failure.stage
 		err = failure.err
 		if partial, ok := errors.AsType[*goose.PartialError](err); ok && failure.stage == "goose" {
@@ -174,6 +183,9 @@ func failureDiagnostic(err error) string {
 	}
 	if code := sqlState(err); code != "" {
 		message += " sqlstate=" + code
+	}
+	if cleanup {
+		message += " cleanup=migration_session"
 	}
 	return message
 }
@@ -250,15 +262,12 @@ func applyGoose(ctx context.Context, db *sql.DB, store database.Store, sources [
 		return 0, ErrSources
 	}
 	for applied := 0; ; applied++ {
-		result, err := provider.UpByOne(ctx)
+		_, err := provider.UpByOne(ctx)
 		if errors.Is(err, goose.ErrNoNextVersion) {
 			return applied, nil
 		}
 		if err != nil {
 			return applied, stageError{"goose", err}
-		}
-		if result.Empty || result.Source == nil {
-			return applied, ErrSources
 		}
 	}
 }

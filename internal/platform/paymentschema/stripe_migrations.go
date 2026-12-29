@@ -19,7 +19,10 @@ func stripeMigrations(options migrate.Options) migrate.Options {
 	options.Roles = append(options.Roles, "webhook")
 	options.Extra = append(options.Extra, migrate.Input{FS: files}, stripeNoticeMigration())
 	options.Checks = append(options.Checks, migrate.Check{Name: "stripe", Requires: "app", SQL: `SELECT
-        has_table_privilege('paystripe_worker','app.stripe_intents','SELECT')
+        (SELECT count(*) = 2 FROM pg_catalog.pg_class c
+            WHERE c.oid IN ('app.stripe_intents'::regclass, 'app.stripe_dispatch'::regclass)
+                AND ` + migrate.WorkerTableSQL + `)
+        AND has_table_privilege('paystripe_worker','app.stripe_intents','SELECT')
         AND has_table_privilege('paystripe_worker','app.stripe_intents','INSERT')
         AND NOT has_any_column_privilege('paystripe_worker','app.stripe_intents','UPDATE')
         AND NOT has_table_privilege('paystripe_worker','app.stripe_intents','DELETE,TRUNCATE')

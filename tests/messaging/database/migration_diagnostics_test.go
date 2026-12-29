@@ -30,7 +30,7 @@ func TestMigrationDiagnostics(t *testing.T) {
 	plan.Env = []string{}
 	out, err := plan.CombinedOutput()
 	check(t, err)
-	if string(out) != `{"owner":"studio","roles":["app"],"files":["00001_devices.sql","00002_checkout.sql"],"checks":["runtime_roles"]}` {
+	if string(out) != `{"owner":"studio","roles":["app"],"files":["00001_devices.sql","00002_checkout.sql"],"checks":["app_indexes","runtime_roles"]}` {
 		t.Fatal("unexpected offline plan")
 	}
 	fail := func(cmd *exec.Cmd, want string) {
@@ -69,7 +69,16 @@ func TestMigrationDiagnostics(t *testing.T) {
 	sql(t, admin, "GRANT EXECUTE ON FUNCTION pg_try_advisory_lock(bigint) TO PUBLIC")
 	sql(t, admin, "REVOKE EXECUTE ON FUNCTION pg_advisory_unlock(bigint) FROM PUBLIC")
 	fail(command(), "migration_session stage=unlock sqlstate=42501")
+	sql(t, admin, "ALTER ROLE studio_app NOLOGIN")
+	fail(command(), `migration_postconditions check=runtime_roles cause="expected true" cleanup=migration_session`)
+	sql(t, admin, "ALTER ROLE studio_app LOGIN")
 	sql(t, admin, "GRANT EXECUTE ON FUNCTION pg_advisory_unlock(bigint) TO PUBLIC")
+	sql(t, admin, "INSERT INTO app.devices VALUES (1), (1)")
+	if _, err := admin.Exec(t.Context(), "CREATE UNIQUE INDEX CONCURRENTLY duplicate_device ON app.devices(id)"); err == nil {
+		t.Fatal("duplicate device IDs accepted")
+	}
+	fail(command(), `migration_postconditions check=app_indexes cause="invalid index in app schema"`)
+	sql(t, admin, "DROP INDEX app.duplicate_device")
 	migration(t, command(), "applied=0")
 }
 
@@ -82,6 +91,9 @@ func TestRiverMigrationDiagnostics(t *testing.T) {
 	sql(t, admin, "GRANT SELECT ON app.river_migration TO orders_migrator")
 	sql(t, admin, "ALTER TABLE app.order_draft RENAME TO missing")
 	migration(t, c.Migration(t, fixture+"/orders", "orders"), `migration_postconditions check=Base.VerifySQL cause="query failed" sqlstate=42P01`)
+	sql(t, admin, "REVOKE EXECUTE ON FUNCTION pg_advisory_unlock(bigint) FROM PUBLIC")
+	migration(t, c.Migration(t, fixture+"/orders", "orders"), `migration_postconditions check=Base.VerifySQL cause="query failed" sqlstate=42P01 cleanup=migration_session`)
+	sql(t, admin, "GRANT EXECUTE ON FUNCTION pg_advisory_unlock(bigint) TO PUBLIC")
 	sql(t, admin, "ALTER TABLE app.missing RENAME TO order_draft")
 	migration(t, c.Migration(t, fixture+"/orders", "orders"), "applied=0")
 }
