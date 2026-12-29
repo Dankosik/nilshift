@@ -10,28 +10,41 @@ import (
 	"example.com/backend/internal/platform/web"
 )
 
+type BuildServer func(startup context.Context, life *proc.Scope) (*web.Server, error)
+
 type Managed struct {
-	CheckStartup bool
-	Stopping     func()
-	Cleanup      func(ctx context.Context, release error) error
+	StartupTimeout time.Duration
+	Stopping       func()
+	Cleanup        func(ctx context.Context, release error) error
 }
 
-func (m Managed) Run(ctx, startup context.Context, cancel context.CancelFunc, build func(*proc.Scope) (*web.Server, error)) error {
+func (m Managed) assemble(ctx context.Context, build BuildServer) (*web.Server, *proc.Resources, error) {
+	var startup context.Context
+	var cancel context.CancelFunc
+	if m.StartupTimeout > 0 {
+		startup, cancel = context.WithTimeout(ctx, m.StartupTimeout)
+	} else {
+		startup, cancel = context.WithCancel(ctx)
+	}
+	defer cancel()
+
 	var server *web.Server
 	resources, err := proc.Assemble(func(life *proc.Scope) error {
 		var err error
-		server, err = build(life)
+		server, err = build(startup, life)
 		if err == nil && server == nil {
 			return configerr.ErrAssembly
 		}
 		return err
 	})
-	if err == nil && m.CheckStartup {
+	if err == nil && m.StartupTimeout > 0 {
 		err = resources.CheckStartupAccess(startup)
 	}
-	err = proc.CheckStartup(startup, err)
-	cancel()
+	return server, resources, proc.CheckStartup(startup, err)
+}
 
+func (m Managed) Run(ctx context.Context, build BuildServer) error {
+	server, resources, err := m.assemble(ctx, build)
 	var shutdownDeadline time.Time
 	if err == nil {
 		server.AddReadinessCheck(resources.CheckAccess)

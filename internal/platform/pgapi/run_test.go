@@ -21,42 +21,47 @@ import (
 	"example.com/backend/internal/platform/web"
 )
 
-func TestRunPreparedUnwindsPartialStartup(t *testing.T) {
+func TestRunPreparedValidatesOptions(t *testing.T) {
 	oteltest.IsolateGlobals(t)
 	fix := postgrestest.WriteFixture(t, "app-pass-canary\n")
 	opts := pgapi.Options{
 		Role: pgapi.App, Owner: "orders", ServiceName: "orders-api", StartupTimeout: time.Second,
 		Postgres: fix.Config("orders", "orders_app"),
 	}
+	unexpected := func(*proc.Scope) (pgapi.BuildServer, error) {
+		t.Fatal("prepared dependencies with invalid options")
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	noTimeout := opts
+	noTimeout.StartupTimeout = 0
+	if err := pgapi.RunPrepared(ctx, noTimeout, unexpected); !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("zero startup timeout with a parent deadline = %v", err)
+	}
 	missing := opts
 	missing.Role = ""
-	err := pgapi.RunPrepared(t.Context(), missing, func(*proc.Scope) (pgapi.BuildServer, error) {
-		t.Fatal("prepared dependencies without an explicit database role")
-		return nil, nil
-	})
-	if !errors.Is(err, postgres.ErrConfig) {
+	if err := pgapi.RunPrepared(t.Context(), missing, unexpected); !errors.Is(err, postgres.ErrConfig) {
 		t.Fatalf("missing role = %v", err)
 	}
 	reader := opts
 	reader.Role = pgapi.Reader
 	reader.Postgres = fix.Config("orders", "orders_reader")
-	err = pgapi.RunPrepared(t.Context(), reader, func(*proc.Scope) (pgapi.BuildServer, error) {
-		t.Fatal("prepared a reader without a projection")
-		return nil, nil
-	})
+	err := pgapi.RunPrepared(t.Context(), reader, unexpected)
 	if _, cause := pgapi.Failure(err); cause != "configuration_invalid component=api field=Role reason=unsupported" {
 		t.Fatalf("reader without projection: %s", cause)
 	}
+	bad := opts
+	bad.Postgres.PasswordFile = ""
+	if err := pgapi.RunPrepared(t.Context(), bad, unexpected); !errors.Is(err, postgres.ErrConfig) {
+		t.Fatalf("startup = %v, want invalid pool configuration", err)
+	}
 	webhookWrongUser := opts
 	webhookWrongUser.Role = pgapi.Webhook
-	if err := pgapi.RunPrepared(t.Context(), webhookWrongUser, func(*proc.Scope) (pgapi.BuildServer, error) {
-		t.Fatal("webhook role accepted app credentials")
-		return nil, nil
-	}); !errors.Is(err, postgres.ErrConfig) {
+	if err := pgapi.RunPrepared(t.Context(), webhookWrongUser, unexpected); !errors.Is(err, postgres.ErrConfig) {
 		t.Fatalf("webhook role with app user = %v, want postgres.ErrConfig", err)
 	}
-	webhookOpts := opts
-	webhookOpts.Role = pgapi.Webhook
+	webhookOpts := webhookWrongUser
 	webhookOpts.Postgres = fix.Config("orders", "orders_webhook")
 	if err := pgapi.RunPrepared(t.Context(), webhookOpts, func(*proc.Scope) (pgapi.BuildServer, error) {
 		return func(_ context.Context, p *pgxpool.Pool, _ *proc.Scope) (*web.Server, error) {
@@ -68,14 +73,13 @@ func TestRunPreparedUnwindsPartialStartup(t *testing.T) {
 	}); !errors.Is(err, web.ErrTrust) {
 		t.Fatalf("webhook role startup = %v, want web.ErrTrust", err)
 	}
-	bad := opts
-	bad.Postgres.PasswordFile = ""
-	err = pgapi.RunPrepared(t.Context(), bad, func(*proc.Scope) (pgapi.BuildServer, error) {
-		t.Fatal("prepared server before validating pool configuration")
-		return nil, nil
-	})
-	if !errors.Is(err, postgres.ErrConfig) {
-		t.Fatalf("startup = %v, want invalid pool configuration", err)
+}
+
+func TestRunPreparedUnwindsPartialStartup(t *testing.T) {
+	oteltest.IsolateGlobals(t)
+	opts := pgapi.Options{
+		Role: pgapi.App, Owner: "orders", ServiceName: "orders-api", StartupTimeout: time.Second,
+		Postgres: postgrestest.WriteFixture(t, "app-pass-canary\n").Config("orders", "orders_app"),
 	}
 	refused := errors.New("preparation refused")
 	for _, test := range []struct {
@@ -163,7 +167,10 @@ func TestRunUnwindsPartialStartup(t *testing.T) {
 			t.Error("startup checks did not receive a deadline")
 		}
 		pool = p
-		if err := life.OnClose(func(context.Context) error {
+		if err := life.OnClose(func(cleanup context.Context) error {
+			if ctx.Err() == nil || cleanup.Err() != nil {
+				t.Errorf("startup = %v, cleanup = %v", ctx.Err(), cleanup.Err())
+			}
 			if postgrestest.IsClosedPool(t.Context(), p) {
 				t.Error("pool closed before trust cleanup")
 			}

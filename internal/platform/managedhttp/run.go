@@ -51,7 +51,7 @@ func local[C Settings](ctx context.Context, name string, c C, mount Mount[C]) er
 	return run(ctx, name, 0, base.Telemetry, mount.build(c, web.LocalServer(base.LocalConfig)))
 }
 
-func (mount Mount[C]) build(c C, server service.Server, options ...web.Option) func(context.Context, *proc.Scope) (*web.Server, error) {
+func (mount Mount[C]) build(c C, server service.Server, options ...web.Option) httpassembly.BuildServer {
 	return func(_ context.Context, life *proc.Scope) (*web.Server, error) {
 		mux := http.NewServeMux()
 		if err := mount(mux, c, life); err != nil {
@@ -123,7 +123,7 @@ func RunProtectedHTTPS(ctx context.Context, opts Options, mount ProtectedMount) 
 	})
 }
 
-func run(ctx context.Context, name string, timeout time.Duration, telCfg *telemetry.Config, build func(context.Context, *proc.Scope) (*web.Server, error)) error {
+func run(ctx context.Context, name string, timeout time.Duration, telCfg *telemetry.Config, build httpassembly.BuildServer) error {
 	var cfg telemetry.Config
 	if telCfg != nil {
 		cfg = *telCfg
@@ -132,16 +132,8 @@ func run(ctx context.Context, name string, timeout time.Duration, telCfg *teleme
 	if err != nil {
 		return err
 	}
-	var startup context.Context
-	var cancel context.CancelFunc
-	if timeout > 0 {
-		startup, cancel = context.WithTimeout(ctx, timeout)
-	} else {
-		startup, cancel = context.WithCancel(ctx)
-	}
-	defer cancel()
-	app := httpassembly.Managed{CheckStartup: timeout > 0}
-	return app.Run(ctx, startup, cancel, func(life *proc.Scope) (*web.Server, error) {
+	app := httpassembly.Managed{StartupTimeout: timeout}
+	return app.Run(ctx, func(startup context.Context, life *proc.Scope) (*web.Server, error) {
 		if err := startup.Err(); err != nil {
 			return nil, err
 		}

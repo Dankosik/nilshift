@@ -61,16 +61,45 @@ type Checks = postgres.Checks
 
 var ErrConfig = configerr.New("api")
 
+func (p Profile) validate(timeoutMillis int64) error {
+	switch {
+	case p.Role == Reader && p.ReaderView == "":
+		return ErrConfig.Field("ReaderView", configerr.Required)
+	case p.Role != Reader && p.ReaderView != "":
+		return ErrConfig.Field("ReaderView", configerr.Conflict)
+	case p.Role == Reader && len(p.Writes) != 0:
+		return ErrConfig.Field("Writes", configerr.Conflict)
+	}
+	return ValidateWrites(timeoutMillis, p.Writes)
+}
+
 func ValidateWrites(timeoutMillis int64, writes []postgres.WriteBudget) error {
 	for _, w := range writes {
-		if err := w.ValidateTimeout(timeoutMillis); err != nil {
-			if errors.Is(err, budget.ErrTimeoutConflict) {
-				return ErrConfig.Field("TimeoutMillis", configerr.Conflict)
-			}
-			return errors.Join(ErrConfig, err)
+		err := w.ValidateTimeout(timeoutMillis)
+		if err == nil {
+			continue
 		}
+		if errors.Is(err, budget.ErrTimeoutConflict) {
+			return ErrConfig.Field("TimeoutMillis", configerr.Conflict)
+		}
+		return errors.Join(ErrConfig, err)
 	}
 	return nil
+}
+
+func (p Profile) checks(pool *pgxpool.Pool, product Checks) Checks {
+	if p.Role != Reader {
+		return product
+	}
+	return Checks{
+		Schema: product.Schema,
+		Access: func(ctx context.Context) error {
+			if err := postgres.CheckReaderAccess(ctx, pool, p.ReaderView); err != nil || product.Access == nil {
+				return err
+			}
+			return product.Access(ctx)
+		},
+	}
 }
 
 type Mount[C any] func(*http.ServeMux, *pgxpool.Pool, C, *proc.Scope) (Checks, error)
@@ -81,11 +110,11 @@ func MainPublicHTTPS[C interface{ base() Config }](profile Profile, mount Mount[
 		if err := web.ValidateHTTPS(cfg.Server); err != nil {
 			return err
 		}
-		option, err := web.PrepareTLS(cfg.TLS)
+		tls, err := web.PrepareTLS(cfg.TLS)
 		if err != nil {
 			return err
 		}
-		return serve(ctx, profile, cfg, c, mount, option)
+		return serve(ctx, profile, cfg, c, mount, tls)
 	})
 }
 
@@ -107,50 +136,40 @@ func local[C LocalSettings](ctx context.Context, profile Profile, c C, mount Mou
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
-	return serve(ctx, profile, Config{Server: web.LocalServer(cfg.LocalConfig), Postgres: cfg.Postgres, Telemetry: cfg.Telemetry}, c, mount)
+	base := Config{
+		Server:    web.LocalServer(cfg.LocalConfig),
+		Postgres:  cfg.Postgres,
+		Telemetry: cfg.Telemetry,
+	}
+	return serve(ctx, profile, base, c, mount, nil)
 }
 
-func serve[C any](ctx context.Context, p Profile, cfg Config, c C, mount Mount[C], options ...web.Option) error {
+func serve[C any](ctx context.Context, p Profile, cfg Config, c C, mount Mount[C], tls web.Option) error {
 	if mount == nil {
 		return configerr.ErrAssembly
 	}
-	switch {
-	case p.Role == Reader && p.ReaderView == "":
-		return ErrConfig.Field("ReaderView", configerr.Required)
-	case p.Role != Reader && p.ReaderView != "":
-		return ErrConfig.Field("ReaderView", configerr.Conflict)
-	case p.Role == Reader && len(p.Writes) != 0:
-		return ErrConfig.Field("Writes", configerr.Conflict)
-	}
-	if err := ValidateWrites(cfg.TimeoutMillis, p.Writes); err != nil {
+	if err := p.validate(cfg.TimeoutMillis); err != nil {
 		return err
 	}
 	opts := Options{
-		Owner: p.Owner, ServiceName: p.ServiceName, StartupTimeout: p.StartupTimeout,
-		Role: p.Role, Postgres: cfg.Postgres, Telemetry: cfg.Telemetry,
+		Owner:          p.Owner,
+		ServiceName:    p.ServiceName,
+		StartupTimeout: p.StartupTimeout,
+		Role:           p.Role,
+		Postgres:       cfg.Postgres,
+		Telemetry:      cfg.Telemetry,
 	}
 	build := func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (*web.Server, error) {
 		mux := http.NewServeMux()
-		checks, err := mount(mux, pool, c, life)
+		product, err := mount(mux, pool, c, life)
 		if err != nil {
 			return nil, err
 		}
-		if p.Role == Reader {
-			extra := checks.Access
-			checks.Access = func(ctx context.Context) error {
-				if err := postgres.CheckReaderAccess(ctx, pool, p.ReaderView); err != nil {
-					return err
-				}
-				if extra != nil {
-					return extra(ctx)
-				}
-				return nil
-			}
-		}
+		checks := p.checks(pool, product)
 		if err := checks.Startup(startup); err != nil {
 			return nil, err
 		}
-		return web.New(cfg.Server, mux, append(options, web.WithReady(checks.Ready))...)
+		return web.New(cfg.Server, mux, tls, web.WithReady(checks.Ready))
 	}
 	return runPrepared(ctx, opts, func(*proc.Scope) (BuildServer, error) { return build, nil })
 }

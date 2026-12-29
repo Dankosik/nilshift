@@ -57,41 +57,42 @@ func RunPrepared(ctx context.Context, opts Options, prepareBeforePool func(life 
 	return runPrepared(ctx, opts, prepareBeforePool)
 }
 
+func (opts Options) preparePool(ctx context.Context) (func() (*pgxpool.Pool, error), error) {
+	switch opts.Role {
+	case App:
+		return postgres.PreparePool(ctx, opts.Owner, opts.Postgres)
+	case Webhook:
+		return postgres.PrepareWebhookPool(ctx, opts.Owner, opts.Postgres)
+	case Reader:
+		return postgres.PrepareReaderPool(ctx, opts.Owner, opts.Postgres)
+	default:
+		return nil, postgres.ErrConfig.Field("Role", configerr.Invalid)
+	}
+}
+
 func runPrepared(ctx context.Context, opts Options, prepareBeforePool func(life *proc.Scope) (BuildServer, error)) error {
 	if prepareBeforePool == nil || opts.StartupTimeout <= 0 {
 		return configerr.ErrAssembly
 	}
-	startup, cancel := context.WithTimeout(ctx, opts.StartupTimeout)
-	defer cancel()
-	var cfg telemetry.Config
-	if opts.Telemetry != nil {
-		cfg = *opts.Telemetry
-	}
-	start, err := telemetry.Prepare(opts.ServiceName, cfg)
-	if err != nil {
-		return err
-	}
-	preparePool := postgres.PreparePool
-	switch opts.Role {
-	case App:
-	case Webhook:
-		preparePool = postgres.PrepareWebhookPool
-	case Reader:
-		preparePool = postgres.PrepareReaderPool
-	default:
-		return postgres.ErrConfig.Field("Role", configerr.Invalid)
-	}
-	open, err := preparePool(startup, opts.Owner, opts.Postgres)
-	if err != nil {
-		return err
-	}
 	p := process{owner: opts.Owner}
 	app := httpassembly.Managed{
-		CheckStartup: true,
-		Stopping:     func() { fmt.Fprintln(os.Stderr, p.owner, "phase=stopping") },
-		Cleanup:      p.cleanup,
+		StartupTimeout: opts.StartupTimeout,
+		Stopping:       func() { fmt.Fprintln(os.Stderr, p.owner, "phase=stopping") },
+		Cleanup:        p.cleanup,
 	}
-	err = app.Run(ctx, startup, cancel, func(life *proc.Scope) (*web.Server, error) {
+	err := app.Run(ctx, func(startup context.Context, life *proc.Scope) (*web.Server, error) {
+		var cfg telemetry.Config
+		if opts.Telemetry != nil {
+			cfg = *opts.Telemetry
+		}
+		start, err := telemetry.Prepare(opts.ServiceName, cfg)
+		if err != nil {
+			return nil, err
+		}
+		open, err := opts.preparePool(startup)
+		if err != nil {
+			return nil, err
+		}
 		build, err := prepareBeforePool(life)
 		if err != nil {
 			return nil, err
