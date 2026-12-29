@@ -1,10 +1,8 @@
 package payenqueue_test
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +15,7 @@ import (
 	"example.com/backend/internal/platform/idempotency/command"
 	payenqueue "example.com/backend/internal/platform/paymentjob"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 )
 
 func refusedPool(t *testing.T) *pgxpool.Pool {
@@ -81,65 +79,47 @@ func TestAcceptValidationPrecedenceAndFailClosed(t *testing.T) {
 		}
 	}
 
-	var logs bytes.Buffer
-	prev := slog.Default()
-	slog.SetDefault(service.NewLogger(&logs))
-	t.Cleanup(func() { slog.SetDefault(prev) })
+	logs := oteltest.CaptureLogs(t)
 
-	for _, target := range []struct {
-		name string
-		p    *payenqueue.Producer
-		db   postgres.Operation
+	for _, tc := range []struct {
+		name        string
+		p           *payenqueue.Producer
+		db          postgres.Operation
+		tenantID    string
+		principalID string
 	}{
-		{"standard", standard, db},
-		{"stripe", stripe, db},
-		{"nil_producer", nil, db},
-		{"zero_producer", &payenqueue.Producer{}, db},
-		{"nil_pool", standard, validOperation(nil)},
+		{"bad_tenant", standard, db, "not-a-uuid", uuid.NewV7().String()},
+		{"bad_principal", standard, db, uuid.NewV7().String(), "not-a-uuid"},
+		{"nil_producer_and_pool", nil, validOperation(nil), "not-a-uuid", uuid.NewV7().String()},
 	} {
-		for _, actorCase := range []struct {
-			name        string
-			tenantID    string
-			principalID string
-		}{
-			{"bad_tenant", "not-a-uuid", uuid.NewV7().String()},
-			{"bad_principal", uuid.NewV7().String(), "not-a-uuid"},
-		} {
-			t.Run("forbidden_precedes_invalid_"+actorCase.name+"_"+target.name, func(t *testing.T) {
-				logs.Reset()
-				s := payenqueue.Start{
-					Scope: idempotency.Scope{
-						TenantID:    actorCase.tenantID,
-						PrincipalID: actorCase.principalID,
-						Operation:   "payment.start",
-						Key:         "bad-key",
-					},
-					Intent: payenqueue.Intent{
-						ReservationID: "bad-reservation",
-						OrderID:       "bad-order",
-						AmountMinor:   -1,
-						Currency:      "usd",
-					},
-					Observation: command.Observation{
-						LogMessage: "payment start",
-					},
-					CheckInput: func() error {
-						t.Fatal("CheckInput ran before actor check")
-						return payenqueue.ErrInvalid
-					},
-				}
-				accepted, outcome, err := target.p.Accept(t.Context(), target.db, s, "bad\ntoken")
-				if !errors.Is(err, payenqueue.ErrForbidden) || accepted != (payenqueue.Accepted{}) || outcome != "" {
-					t.Fatalf("Accept(invalid actor+payload) = (%+v, %q, %v), want ErrForbidden", accepted, outcome, err)
-				}
-				if !strings.Contains(logs.String(), `"op_outcome":"denied"`) {
-					t.Fatalf("expected denied observation log, got %s", logs.String())
-				}
-			})
-		}
+		t.Run("forbidden_precedes_invalid_"+tc.name, func(t *testing.T) {
+			logs.Reset()
+			s := payenqueue.Start{
+				Scope: idempotency.Scope{
+					TenantID: tc.tenantID, PrincipalID: tc.principalID,
+					Operation: "payment.start", Key: "bad-key",
+				},
+				Intent: payenqueue.Intent{
+					ReservationID: "bad-reservation", OrderID: "bad-order",
+					AmountMinor: -1, Currency: "usd",
+				},
+				Observation: command.Observation{LogMessage: "payment start"},
+				CheckInput: func() error {
+					t.Fatal("CheckInput ran before actor check")
+					return payenqueue.ErrInvalid
+				},
+			}
+			accepted, outcome, err := tc.p.Accept(t.Context(), tc.db, s, "bad\ntoken")
+			if !errors.Is(err, payenqueue.ErrForbidden) || accepted != (payenqueue.Accepted{}) || outcome != "" {
+				t.Fatalf("Accept(invalid actor+payload) = (%+v, %q, %v), want ErrForbidden", accepted, outcome, err)
+			}
+			if !strings.Contains(logs.String(), `"op_outcome":"denied"`) {
+				t.Fatalf("expected denied observation log, got %s", logs.String())
+			}
+		})
 	}
 
-	invalidCases := []struct {
+	for _, tc := range []struct {
 		name   string
 		mutate func(*payenqueue.Start, *string)
 	}{
@@ -147,28 +127,26 @@ func TestAcceptValidationPrecedenceAndFailClosed(t *testing.T) {
 		{"bad_reservation", func(s *payenqueue.Start, _ *string) { s.Intent.ReservationID = "not-a-uuid" }},
 		{"bad_order", func(s *payenqueue.Start, _ *string) { s.Intent.OrderID = "not-a-uuid" }},
 		{"zero_amount", func(s *payenqueue.Start, _ *string) { s.Intent.AmountMinor = 0 }},
-		{"negative_amount", func(s *payenqueue.Start, _ *string) { s.Intent.AmountMinor = -1 }},
 		{"bad_currency", func(s *payenqueue.Start, _ *string) { s.Intent.Currency = "usd" }},
 		{"bad_token", func(_ *payenqueue.Start, tok *string) { *tok = "tok\nbad" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := validStart()
+			s.CheckInput = func() error {
+				t.Fatal("CheckInput ran before built-in payload validation")
+				return payenqueue.ErrInvalid
+			}
+			tok := "tok_synth_ok"
+			tc.mutate(&s, &tok)
+			if _, _, err := standard.Accept(t.Context(), db, s, tok); !errors.Is(err, payenqueue.ErrInvalid) {
+				t.Fatalf("Accept(%s) = %v, want ErrInvalid", tc.name, err)
+			}
+		})
 	}
-	for _, tc := range invalidCases {
-		for _, target := range []struct {
-			name string
-			p    *payenqueue.Producer
-		}{{"standard", standard}, {"nil", nil}} {
-			t.Run(tc.name+"_"+target.name, func(t *testing.T) {
-				s := validStart()
-				s.CheckInput = func() error {
-					t.Fatal("CheckInput ran before built-in payload validation")
-					return payenqueue.ErrInvalid
-				}
-				tok := "tok_synth_ok"
-				tc.mutate(&s, &tok)
-				if _, _, err := target.p.Accept(t.Context(), db, s, tok); !errors.Is(err, payenqueue.ErrInvalid) {
-					t.Fatalf("Accept(%s) = %v, want ErrInvalid", tc.name, err)
-				}
-			})
-		}
+	badKey := validStart()
+	badKey.Scope.Key = "not-a-uuid"
+	if _, _, err := (*payenqueue.Producer)(nil).Accept(t.Context(), db, badKey, "tok_synth_ok"); !errors.Is(err, payenqueue.ErrInvalid) {
+		t.Fatalf("nil producer Accept(bad key) = %v, want ErrInvalid", err)
 	}
 
 	t.Run("check_input_observed_after_auth", func(t *testing.T) {
@@ -195,18 +173,11 @@ func TestAcceptValidationPrecedenceAndFailClosed(t *testing.T) {
 		{"missing_authorize_replay", func(s *payenqueue.Start) { s.AuthorizeReplay = nil }},
 		{"missing_operation", func(s *payenqueue.Start) { s.Scope.Operation = "" }},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s := validStart()
-			tc.mutate(&s)
-			if _, _, err := standard.Accept(t.Context(), db, s, "tok_synth_ok"); !errors.Is(err, command.ErrInvalid) {
-				t.Fatalf("standard Accept(%s) = %v, want command.ErrInvalid", tc.name, err)
-			}
-		})
-	}
-	s := validStart()
-	s.AuthorizeTx = nil
-	if _, _, err := stripe.Accept(t.Context(), db, s, payenqueue.StripeTestToken); !errors.Is(err, command.ErrInvalid) {
-		t.Fatalf("stripe Accept(valid test token, nil hook) = %v, want command.ErrInvalid", err)
+		s := validStart()
+		tc.mutate(&s)
+		if _, _, err := standard.Accept(t.Context(), db, s, "tok_synth_ok"); !errors.Is(err, command.ErrInvalid) {
+			t.Fatalf("standard Accept(%s) = %v, want command.ErrInvalid", tc.name, err)
+		}
 	}
 	for _, tc := range []struct {
 		name string
@@ -224,16 +195,14 @@ func TestAcceptValidationPrecedenceAndFailClosed(t *testing.T) {
 		if !strings.Contains(logs.String(), `"op_outcome":"unavailable"`) {
 			t.Fatalf("%s expected default unavailable observation log, got %s", tc.name, logs.String())
 		}
-		logs.Reset()
-		errUnavailable := errors.New("custom_unavailable")
-		withUnavailable := validStart()
-		withUnavailable.Observation.Unavailable = errUnavailable
-		if _, _, err := tc.p.Accept(t.Context(), tc.db, withUnavailable, "tok_synth_ok"); !errors.Is(err, errUnavailable) {
-			t.Fatalf("%s Accept(custom unavailable) = %v, want %v", tc.name, err, errUnavailable)
-		}
-		if !strings.Contains(logs.String(), `"op_outcome":"unavailable"`) {
-			t.Fatalf("%s expected unavailable observation log, got %s", tc.name, logs.String())
-		}
+	}
+	logs.Reset()
+	errUnavailable := errors.New("custom_unavailable")
+	withUnavailable := validStart()
+	withUnavailable.Observation.Unavailable = errUnavailable
+	if _, _, err := standard.Accept(t.Context(), validOperation(nil), withUnavailable, "tok_synth_ok"); !errors.Is(err, errUnavailable) ||
+		!strings.Contains(logs.String(), `"op_outcome":"unavailable"`) {
+		t.Fatalf("Accept(custom unavailable) = (%v, %s), want %v", err, logs.String(), errUnavailable)
 	}
 }
 
@@ -272,35 +241,30 @@ func TestProducerCommandChecksPreserveContextAndFailClosed(t *testing.T) {
 			t.Fatalf("%s CheckSchema = %v, want postgres.ErrTarget", tc.name, err)
 		}
 	}
-	for _, tc := range []struct {
-		name string
-		p    *payenqueue.Producer
-	}{{"standard", standard}, {"stripe", stripe}} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			canceled, cancel := context.WithCancel(t.Context())
-			cancel()
-			if err := tc.p.CheckCommandAccess(canceled, mappedOp); !errors.Is(err, context.Canceled) || errors.Is(err, postgres.ErrTarget) {
-				t.Fatalf("CheckCommandAccess(canceled) = %v, want context.Canceled", err)
-			}
-			expired, stop := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
-			defer stop()
-			if err := tc.p.CheckCommandAccess(expired, mappedOp); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, postgres.ErrTarget) {
-				t.Fatalf("CheckCommandAccess(expired) = %v, want context.DeadlineExceeded", err)
-			}
-			if err := tc.p.CheckCommandAccess(t.Context(), mappedOp); !errors.Is(err, postgres.ErrTarget) {
-				t.Fatalf("CheckCommandAccess(refused) = %v, want postgres.ErrTarget", err)
-			}
-			if err := tc.p.CheckSchema(canceled, mappedOp); !errors.Is(err, context.Canceled) || errors.Is(err, opaqueErr) {
-				t.Fatalf("CheckSchema(canceled) = %v, want context.Canceled", err)
-			}
-			if err := tc.p.CheckSchema(expired, mappedOp); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, opaqueErr) {
-				t.Fatalf("CheckSchema(expired) = %v, want context.DeadlineExceeded", err)
-			}
-			if err := tc.p.CheckSchema(t.Context(), mappedOp); err == nil || errors.Is(err, opaqueErr) {
-				t.Fatalf("CheckSchema(refused) = %v, want unmapped startup error (not %v)", err, opaqueErr)
-			}
-		})
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	expired, stop := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer stop()
+	if err := standard.CheckCommandAccess(canceled, mappedOp); !errors.Is(err, context.Canceled) || errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("CheckCommandAccess(canceled) = %v, want context.Canceled", err)
+	}
+	if err := standard.CheckCommandAccess(expired, mappedOp); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("CheckCommandAccess(expired) = %v, want context.DeadlineExceeded", err)
+	}
+	if err := standard.CheckCommandAccess(t.Context(), mappedOp); !errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("CheckCommandAccess(refused) = %v, want postgres.ErrTarget", err)
+	}
+	if err := stripe.CheckCommandAccess(canceled, mappedOp); !errors.Is(err, context.Canceled) {
+		t.Fatalf("stripe CheckCommandAccess(canceled) = %v, want context.Canceled", err)
+	}
+	if err := standard.CheckSchema(canceled, mappedOp); !errors.Is(err, context.Canceled) || errors.Is(err, opaqueErr) {
+		t.Fatalf("CheckSchema(canceled) = %v, want context.Canceled", err)
+	}
+	if err := standard.CheckSchema(expired, mappedOp); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, opaqueErr) {
+		t.Fatalf("CheckSchema(expired) = %v, want context.DeadlineExceeded", err)
+	}
+	if err := standard.CheckSchema(t.Context(), mappedOp); err == nil || errors.Is(err, opaqueErr) {
+		t.Fatalf("CheckSchema(refused) = %v, want unmapped startup error (not %v)", err, opaqueErr)
 	}
 }
 

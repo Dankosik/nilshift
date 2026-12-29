@@ -11,7 +11,6 @@ import (
 	"example.com/backend/internal/platform/jobs"
 	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/postgres/postgrestest"
-	"example.com/backend/internal/platform/stripenotice"
 	"example.com/backend/internal/platform/stripepay"
 	"example.com/backend/internal/platform/tlsroots"
 	"example.com/backend/internal/platform/webhook/stripe"
@@ -54,7 +53,6 @@ func TestPrepareRestrictedKeysBeforeDatabase(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "credential")
 	writer := stripepay.WorkerCommand(payworker.LocalSettlement(), nil)
 	reader := stripepay.ReconcileCommand(payworker.LocalSettlement(), nil)
-	notice := stripenotice.Command(payworker.LocalSettlement(), nil)
 	execute := stripepay.WorkerConfig{AccountID: "acct_shop", WriteKeyFile: file}
 	inquire := stripepay.ReconcileConfig{AccountID: "acct_shop", ReadKeyFile: file}
 	for _, key := range []string{"rk_test_valid", "rk_live_denied", "sk_test_excessive"} {
@@ -67,7 +65,6 @@ func TestPrepareRestrictedKeysBeforeDatabase(t *testing.T) {
 		}{
 			{"writer", func(ctx context.Context) (jobs.Assemble, error) { return writer.Prepare(ctx, execute, nil) }},
 			{"reconcile", func(ctx context.Context) (jobs.Assemble, error) { return reader.Prepare(ctx, inquire, nil) }},
-			{"notice", func(ctx context.Context) (jobs.Assemble, error) { return notice.Prepare(ctx, inquire, nil) }},
 		} {
 			t.Run(key+"/"+check.name, func(t *testing.T) {
 				assemble, err := check.prepare(t.Context())

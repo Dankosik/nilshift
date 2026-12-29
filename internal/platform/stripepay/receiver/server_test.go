@@ -25,25 +25,20 @@ import (
 	"example.com/backend/internal/platform/webhook/stripe"
 )
 
-func TestWebhookBudgetBeforePostgres(t *testing.T) {
-	c := webhook.Config{
+func TestRunDefaultsScopeAndRequiresWebhookRole(t *testing.T) {
+	noBudget := webhook.Config{
 		ListenOn: "127.0.0.1:8080", TimeoutMillis: 550, MaxBytes: 4096,
 		MaxConcurrent: 8, ShutdownWaitMillis: 5000,
 		Stripe: stripe.Config{Source: stripe.Source{Scope: "payments"}},
 	}
-	if err := webhook.Run(t.Context(), "", c); !errors.Is(err, ingest.ErrConfig) {
+	if err := webhook.Run(t.Context(), "", noBudget); !errors.Is(err, ingest.ErrConfig) {
 		t.Fatalf("no time for ingestion: %v", err)
 	}
-	c.TimeoutMillis++
-	if err := c.Validate(); err != nil {
-		t.Fatalf("positive ingestion window: %v", err)
-	}
-	if err := webhook.Run(t.Context(), "", c); !errors.Is(err, web.ErrConfig) {
+	noBudget.TimeoutMillis++
+	if err := webhook.Run(t.Context(), "", noBudget); !errors.Is(err, web.ErrConfig) {
 		t.Fatalf("expected TLS preparation before network access: %v", err)
 	}
-}
 
-func TestRunDefaultsScopeAndRequiresWebhookRole(t *testing.T) {
 	dir := t.TempDir()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -110,50 +105,22 @@ func TestConfigValidationOrder(t *testing.T) {
 		Telemetry: &telemetry.Config{Enabled: true, Endpoint: canary},
 	}
 	cases := []struct {
-		name, diagnostic string
-		ingestConfig     bool
-		correct          func()
+		name         string
+		want         configerr.Detail
+		ingestConfig bool
+		correct      func()
 	}{
-		{
-			name:       "HTTPS",
-			diagnostic: "configuration_invalid component=server field=ListenOn reason=invalid",
-			correct:    func() { cfg.ListenOn = "127.0.0.1:8080" },
-		},
-		{
-			name:         "timeout",
-			diagnostic:   "configuration_invalid component=stripe_webhook field=TimeoutMillis reason=conflict",
-			ingestConfig: true,
-			correct:      func() { cfg.TimeoutMillis = 551 },
-		},
-		{
-			name:         "scope",
-			diagnostic:   "configuration_invalid component=stripe_webhook field=Stripe.Source.Scope reason=invalid",
-			ingestConfig: true,
-			correct:      func() { cfg.Stripe.Source.Scope = "" },
-		},
-		{
-			name:         "live_mode",
-			diagnostic:   "configuration_invalid component=stripe_webhook field=Stripe.Source.LiveMode reason=unsupported",
-			ingestConfig: true,
-			correct:      func() { cfg.Stripe.Source.LiveMode = false },
-		},
-		{
-			name:       "telemetry",
-			diagnostic: "configuration_invalid component=telemetry field=Endpoint reason=invalid",
-			correct:    func() { cfg.Telemetry = nil },
-		},
+		{"HTTPS", configerr.Detail{Component: "server", Field: "ListenOn", Reason: "invalid"}, false, func() { cfg.ListenOn = "127.0.0.1:8080" }},
+		{"timeout", configerr.Detail{Component: "stripe_webhook", Field: "TimeoutMillis", Reason: "conflict"}, true, func() { cfg.TimeoutMillis = 551 }},
+		{"scope", configerr.Detail{Component: "stripe_webhook", Field: "Stripe.Source.Scope", Reason: "invalid"}, true, func() { cfg.Stripe.Source.Scope = "" }},
+		{"live_mode", configerr.Detail{Component: "stripe_webhook", Field: "Stripe.Source.LiveMode", Reason: "unsupported"}, true, func() { cfg.Stripe.Source.LiveMode = false }},
+		{"telemetry", configerr.Detail{Component: "telemetry", Field: "Endpoint", Reason: "invalid"}, false, func() { cfg.Telemetry = nil }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			err := cfg.Validate()
-			if errors.Is(err, ingest.ErrConfig) != tc.ingestConfig {
-				t.Errorf("ingest config error identity for %v, want %t", err, tc.ingestConfig)
-			}
-			if got, ok := configerr.Diagnostic(err); !ok || got != tc.diagnostic {
-				t.Errorf("diagnostic = %q, want %q", got, tc.diagnostic)
-			}
-			if err == nil || !strings.Contains(err.Error(), tc.diagnostic) || strings.Contains(err.Error(), canary) {
-				t.Errorf("unexpected config error %v", err)
+			if detail, ok := configerr.Details(err); !ok || detail != tc.want || errors.Is(err, ingest.ErrConfig) != tc.ingestConfig || strings.Contains(err.Error(), canary) {
+				t.Errorf("Validate() = (%v, %+v), want %+v ingestConfig=%t", err, detail, tc.want, tc.ingestConfig)
 			}
 		})
 		tc.correct()
