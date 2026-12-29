@@ -315,6 +315,33 @@ func TestUnconfirmedDrainKeepsClientsOpen(t *testing.T) {
 	}
 }
 
+type pendingDeadline struct {
+	context.Context
+	deadline time.Time
+}
+
+func (c pendingDeadline) Deadline() (time.Time, bool) { return c.deadline, true }
+
+func TestReleaseAtDeadlineBeforeTimerNotification(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := pendingDeadline{t.Context(), time.Now().Add(time.Second)}
+		refused := errors.New("release failed")
+		r, err := proc.Assemble(func(s *proc.Scope) error {
+			return s.OnClose(func(context.Context) error {
+				time.Sleep(time.Second)
+				return refused
+			})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = r.Close(ctx)
+		if !errors.Is(err, refused) || !errors.Is(err, proc.ErrCleanupTimeout) || proc.CanReleaseDependencies(err) {
+			t.Fatalf("release at deadline: %v", err)
+		}
+	})
+}
+
 func TestCanceledCleanupKeepsDependencies(t *testing.T) {
 	for _, before := range []bool{true, false} {
 		ctx, cancel := context.WithCancel(t.Context())
