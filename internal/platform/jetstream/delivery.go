@@ -41,31 +41,31 @@ func (c *Client) Bind(ctx context.Context, spec ConsumerSpec) (js.Consumer, erro
 	}
 	consumer, err := c.JS.Consumer(ctx, spec.Stream, spec.Durable)
 	if err != nil {
-		switch {
-		case errors.Is(err, js.ErrInvalidConsumerName):
-			return nil, ErrConfig.Field("Durable", configerr.Invalid)
-		case errors.Is(err, js.ErrInvalidStreamName), errors.Is(err, js.ErrStreamNameRequired):
-			return nil, ErrConfig.Field("Stream", configerr.Invalid)
-		case errors.Is(err, js.ErrConsumerNotFound), errors.Is(err, js.ErrNotPullConsumer), errors.Is(err, js.ErrStreamNotFound):
-			return nil, ErrConsumer
-		case errors.Is(err, context.Canceled):
-			return nil, context.Canceled
-		case c.permissionDenied():
-			return nil, ErrPermission
-		case errors.Is(err, context.DeadlineExceeded):
-			return nil, context.DeadlineExceeded
-		default:
-			return nil, ErrUnavailable
-		}
+		return nil, c.bindError(err)
 	}
-	info := consumer.CachedInfo()
-	if info == nil {
-		return nil, ErrConsumer
-	}
-	if err := checkConsumer(info.Config, spec); err != nil {
-		return nil, errors.Join(ErrConsumer, err)
+	if err := spec.checkConsumer(consumer.CachedInfo()); err != nil {
+		return nil, err
 	}
 	return consumer, nil
+}
+
+func (c *Client) bindError(err error) error {
+	switch {
+	case errors.Is(err, js.ErrInvalidConsumerName):
+		return ErrConfig.Field("Durable", configerr.Invalid)
+	case errors.Is(err, js.ErrInvalidStreamName), errors.Is(err, js.ErrStreamNameRequired):
+		return ErrConfig.Field("Stream", configerr.Invalid)
+	case errors.Is(err, js.ErrConsumerNotFound), errors.Is(err, js.ErrNotPullConsumer), errors.Is(err, js.ErrStreamNotFound):
+		return ErrConsumer
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	case c.permissionDenied():
+		return ErrPermission
+	case errors.Is(err, context.DeadlineExceeded):
+		return context.DeadlineExceeded
+	default:
+		return ErrUnavailable
+	}
 }
 
 func PullBytes(cfg js.ConsumerConfig) int {
@@ -81,11 +81,8 @@ func (spec ConsumerSpec) CheckDelivery(stream js.StreamConfig, consumer *js.Cons
 		stream.Retention != js.LimitsPolicy || stream.NoAck || stream.Sealed || stream.MaxMsgSize <= 0 || stream.SubjectTransform != nil {
 		return ErrStream
 	}
-	if consumer == nil || consumer.Stream != spec.Stream {
-		return ErrConsumer
-	}
-	if err := checkConsumer(consumer.Config, spec); err != nil {
-		return errors.Join(ErrConsumer, err)
+	if err := spec.checkConsumer(consumer); err != nil {
+		return err
 	}
 	const maxUint64Digits = 20
 	const ackFields = 5
@@ -96,15 +93,24 @@ func (spec ConsumerSpec) CheckDelivery(stream js.StreamConfig, consumer *js.Cons
 	return nil
 }
 
-func checkConsumer(cfg js.ConsumerConfig, spec ConsumerSpec) error {
-	if spec.Durable == "" || cfg.Durable != spec.Durable {
-		return ErrConfig.Field("Durable", configerr.Conflict)
+func (spec ConsumerSpec) checkConsumer(info *js.ConsumerInfo) error {
+	if info == nil || info.Stream != spec.Stream {
+		return ErrConsumer
 	}
-	if spec.Subject == "" || cfg.FilterSubject != spec.Subject {
-		return ErrConfig.Field("FilterSubject", configerr.Conflict)
+	cfg := info.Config
+	var err error
+	switch {
+	case spec.Durable == "" || cfg.Durable != spec.Durable:
+		err = ErrConfig.Field("Durable", configerr.Conflict)
+	case spec.Subject == "" || cfg.FilterSubject != spec.Subject:
+		err = ErrConfig.Field("FilterSubject", configerr.Conflict)
+	default:
+		_, err = checkPullProfile(cfg, spec.HandlerBudget)
 	}
-	_, err := checkPullProfile(cfg, spec.HandlerBudget)
-	return err
+	if err != nil {
+		return errors.Join(ErrConsumer, err)
+	}
+	return nil
 }
 
 func CheckedPullInfo(consumer js.Consumer, handlerBudget time.Duration) (info *js.ConsumerInfo, maxDeliver uint64) {

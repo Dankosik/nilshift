@@ -40,7 +40,7 @@ func verificationError(ctx context.Context, err error) error {
 	return ErrRead
 }
 
-func publishError(err error) error {
+func publishError(err error) reasonError {
 	if errors.Is(err, nats.ErrReconnectBufExceeded) || errors.Is(err, js.ErrNoStreamResponse) {
 		return ErrUnavailable
 	}
