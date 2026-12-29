@@ -15,7 +15,6 @@ import (
 
 	"example.com/backend/internal/platform/httpclient"
 	"example.com/backend/internal/platform/secretfile"
-
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/tlsroots"
 	stripehook "example.com/backend/internal/platform/webhook/stripe"
