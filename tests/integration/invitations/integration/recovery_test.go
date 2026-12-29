@@ -441,6 +441,14 @@ func (s *dispatchSuite) testSMTPDispatch(t *testing.T) {
 		PrepareTx:   prepare.Prepare,
 	}.Command("invitations", "mail.yaml")
 	run := func(ctx context.Context) error { return cmd.Run(ctx, cfg) }
+	s.exec(t, "REVOKE SELECT ON app.invitation_mail_source FROM invitations_worker")
+	startup, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	err := run(startup)
+	cancel()
+	if !errors.Is(err, platform.ErrAccess) {
+		t.Fatalf("SMTP worker with no access to the invitation source: %v", err)
+	}
+	s.exec(t, "GRANT SELECT ON app.invitation_mail_source TO invitations_worker")
 	revoked := uuid.New().String()
 	cancelled := s.createInvitation(t, revoked, "revoked-smtp@example.test")
 	s.exec(t, "UPDATE app.invitations SET access_revoked=true WHERE id=$1", revoked)
