@@ -2015,7 +2015,7 @@ func TestErrorHeaderBoundaries(t *testing.T) {
 			w.Header().Set("X-Private", "secret")
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			w.Header().Set("Location", "/secret")
-			web.JSON(w, http.StatusCreated, brokenReply{})
+			web.JSON(transparentWriter{w}, http.StatusCreated, brokenReply{})
 		})
 		mux.HandleFunc("POST /timeout", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("X-Private", "secret")

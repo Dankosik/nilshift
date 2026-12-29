@@ -89,7 +89,7 @@ func interruptedRequest(w http.ResponseWriter, err error) {
 func resetHeaders(w http.ResponseWriter) {
 	h := w.Header()
 	encoding := h.Values("Content-Encoding")
-	if rw, ok := w.(*response); ok {
+	if rw := observedResponse(w); rw != nil {
 		encoding = rw.outerEncoding
 	}
 	noStore := h.Get("Cache-Control") == "no-store"
@@ -111,12 +111,17 @@ func WriteProblem(w http.ResponseWriter, status int, code, title string) {
 	if rw != nil && rw.status != 0 {
 		return
 	}
+	if status < 400 || status > 599 || code == "" || title == "" {
+		resetHeaders(w)
+		status = http.StatusInternalServerError
+		code, title = problemCodes[status], http.StatusText(status)
+	}
 	body, err := json.Marshal(struct {
 		Status int    `json:"status"`
 		Code   string `json:"code"`
 		Title  string `json:"title"`
 	}{Status: status, Code: code, Title: title})
-	if err != nil || status < 400 || status > 599 || code == "" || title == "" {
+	if err != nil {
 		internalProblem(w)
 		return
 	}
