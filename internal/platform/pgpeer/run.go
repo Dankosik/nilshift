@@ -115,6 +115,9 @@ func RunServer(ctx context.Context, opts ServerOptions, readinessCheck Check, re
 		if err != nil {
 			return err
 		}
+		if server == nil {
+			return configerr.ErrAssembly
+		}
 		if opts.Telemetry != nil && opts.Telemetry.Enabled {
 			tel, err = telemetry.Start(startup, opts.Name, *opts.Telemetry)
 			if err != nil {
