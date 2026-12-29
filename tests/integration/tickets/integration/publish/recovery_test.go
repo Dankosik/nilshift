@@ -28,6 +28,8 @@ import (
 
 func run(ctx context.Context, pool, work *pgxpool.Pool) error {
 	r := jobs.NewRegistry()
+	r.SetStopBudget(time.Second, 3*time.Second)
+	r.RequireLocalCompletion()
 	jobs.Register(r, export.Queue, 1, river.WorkFunc(worker.Exports(work).Generate))
 	return jobs.Run(ctx, pool, r)
 }
