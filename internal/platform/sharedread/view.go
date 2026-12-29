@@ -4,36 +4,12 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"net/url"
-	"reflect"
-	"strings"
 	"time"
 
 	"golang.org/x/sync/singleflight"
 
 	"example.com/backend/internal/platform/service/configerr"
 )
-
-func Key(parts ...string) string {
-	var key strings.Builder
-	for i, part := range parts {
-		if i > 0 {
-			key.WriteByte(':')
-		}
-		key.WriteString(url.QueryEscape(part))
-	}
-	return key.String()
-}
-
-type Projection[K comparable, V any] struct {
-	Name              string
-	Participants      int
-	LoadTimeout       time.Duration
-	SharedKey         func(K) string
-	AuthorizeDelivery func(context.Context, K) error
-	Load              func(context.Context, K) (V, error)
-	Validate          func(K, V) error
-}
 
 type Lookup uint8
 
@@ -77,48 +53,6 @@ func New[K comparable, V any](source *Source, p Projection[K, V], copies Copies[
 	}, nil
 }
 
-func (p Projection[K, V]) check() error {
-	switch {
-	case p.Name == "":
-		return configuration.Field("Name", configerr.Required)
-	case p.Participants <= 0:
-		return configuration.Field("Participants", configerr.OutOfRange)
-	case p.LoadTimeout <= 0:
-		return configuration.Field("LoadTimeout", configerr.OutOfRange)
-	case p.SharedKey == nil:
-		return configuration.Field("SharedKey", configerr.Required)
-	case p.AuthorizeDelivery == nil:
-		return configuration.Field("AuthorizeDelivery", configerr.Required)
-	case p.Load == nil:
-		return configuration.Field("Load", configerr.Required)
-	case p.Validate == nil:
-		return configuration.Field("Validate", configerr.Required)
-	case !immutable(reflect.TypeFor[K]()):
-		return configuration.Field("KeyType", configerr.Unsupported)
-	case !immutable(reflect.TypeFor[V]()):
-		return configuration.Field("ValueType", configerr.Unsupported)
-	}
-	return nil
-}
-
-func immutable(t reflect.Type) bool {
-	switch t.Kind() {
-	case reflect.Array:
-		return immutable(t.Elem())
-	case reflect.Struct:
-		for field := range t.Fields() {
-			if !immutable(field.Type) {
-				return false
-			}
-		}
-		return true
-	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice, reflect.UnsafePointer:
-		return false
-	default:
-		return true
-	}
-}
-
 func (v *View[K, V]) Get(ctx context.Context, key K) (V, error) {
 	var zero V
 	if err := ctx.Err(); err != nil {
@@ -146,7 +80,10 @@ func (v *View[K, V]) Get(ctx context.Context, key K) (V, error) {
 	select {
 	case <-ctx.Done():
 		detached = true
-		go v.finishAfterResult(done)
+		go func() {
+			<-done
+			v.finish()
+		}()
 		count(ctx, v.projection.Name, "canceled")
 		return zero, ctx.Err()
 	case result := <-done:
@@ -166,11 +103,6 @@ func (v *View[K, V]) admit(ctx context.Context) bool {
 		count(ctx, v.projection.Name, "view_rejected")
 		return false
 	}
-}
-
-func (v *View[K, V]) finishAfterResult(done <-chan singleflight.Result) {
-	<-done
-	v.finish()
 }
 
 func (v *View[K, V]) finish() {
@@ -221,18 +153,18 @@ func (v *View[K, V]) lookup(sharedKey string, key K) (result V, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), p.LoadTimeout)
 	defer cancel()
 
-	disposition := Bypass
+	refill := false
 	if v.copies != nil {
-		var cached V
-		cached, disposition = v.copies.Get(ctx, sharedKey, func(value V) error {
+		cached, lookup := v.copies.Get(ctx, sharedKey, func(value V) error {
 			return p.Validate(key, value)
 		})
-		if disposition == Hit {
+		if lookup == Hit {
 			return cached, nil
 		}
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
+		refill = lookup == Refill
 	}
 
 	value, err := v.readSource(ctx, key)
@@ -242,7 +174,7 @@ func (v *View[K, V]) lookup(sharedKey string, key K) (result V, err error) {
 	if err := p.Validate(key, value); err != nil {
 		return result, err
 	}
-	if disposition == Refill && ctx.Err() == nil && v.source.allowsCacheWrites() {
+	if refill && ctx.Err() == nil && v.source.allowsCacheWrites() {
 		v.copies.Set(ctx, sharedKey, value)
 	}
 	return value, nil
