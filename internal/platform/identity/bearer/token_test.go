@@ -171,14 +171,17 @@ func TestAccessClockSkewLeeway(t *testing.T) {
 		}
 		now := iss.Clock.Load()
 		for raw, expiry := range map[string]time.Time{
-			"2147483648.123456789": time.Unix(2147483648, 123456789),
-			"2.147483648e9":        time.Unix(2147483648, 0),
+			"2147483648.123456789":            time.Unix(2147483648, 123456789),
+			"2.147483648e9":                   time.Unix(2147483648, 0),
+			"1.800000600000000001e9":          time.Unix(1800000600, 1),
+			"1800000600.00000000100000000000": time.Unix(1800000600, 1),
+			"1800000600.000000001":            time.Unix(1800000600, 1),
 		} {
 			exact := iss.Claims("at+jwt")
 			exact["exp"] = jsontext.Value(raw)
 			got, err := trust.Access(t.Context(), key.Sign(t, "at+jwt", exact), p)
 			if err != nil || !got.ExpiresAt.Equal(expiry) {
-				t.Fatalf("exp %s = %v, %v", raw, got.ExpiresAt, err)
+				t.Errorf("exp %s = %v, %v, want %v", raw, got.ExpiresAt, err, expiry)
 			}
 		}
 		withinExp := iss.Claims("at+jwt")

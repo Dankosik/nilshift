@@ -602,6 +602,7 @@ func TestBearerTelemetry(t *testing.T) {
 }
 
 func TestBearerExpiredRequest(t *testing.T) {
+	reader := oteltest.RecordMetrics(t)
 	issuer := newBearerIssuer(t)
 	api := mountBearer(t, issuer.Trust(t), "a")
 	expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
@@ -613,6 +614,43 @@ func TestBearerExpiredRequest(t *testing.T) {
 	checkBearerProblem(t, w.Result(), http.StatusGatewayTimeout, "timeout")
 	if api.calls.Load() != 0 {
 		t.Fatal("expired request reached operation")
+	}
+	if _, ok := oteltest.CollectMetrics(t, reader)["auth_source_errors_total"]; ok {
+		t.Fatal("expired request reported a source failure")
+	}
+}
+
+func TestBearerSourceTimeout(t *testing.T) {
+	for _, stage := range []string{"discovery", "keys"} {
+		t.Run(stage, func(t *testing.T) {
+			reader := oteltest.RecordMetrics(t)
+			issuer := newBearerIssuer(t)
+			stall := func(w http.ResponseWriter, r *http.Request) {
+				_ = http.NewResponseController(w).Flush()
+				<-r.Context().Done()
+			}
+			if stage == "discovery" {
+				issuer.SetDiscoveryHandler(stall)
+			} else {
+				issuer.SetCertsHandler(stall)
+			}
+			trust := issuer.Trust(t, func(c *identity.Config) { c.Timeout = 200 * time.Millisecond })
+			api := mountBearer(t, trust, "a")
+			valid := issuer.signBearer(t, issuer.claims("a"))
+			api.post(t, 503, valid)
+			api.post(t, 503, valid)
+			points := oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, reader), "auth_source_errors_total")
+			if len(points) != 1 || points[0].Value != 2 {
+				t.Fatalf("source errors = %+v, want two timeouts", points)
+			}
+			if reason, ok := points[0].Attributes.Value("access.reason"); !ok || reason.AsString() != "source_timeout" {
+				t.Errorf("timeout reason = %v, want source_timeout", reason)
+			}
+			issuer.SetDiscoveryHandler(nil)
+			issuer.SetCertsHandler(nil)
+			issuer.Clock.Add(60)
+			api.post(t, 200, valid)
+		})
 	}
 }
 

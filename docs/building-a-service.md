@@ -150,10 +150,10 @@ Managed HTTPS with or without PostgreSQL handles trust, protected registration, 
 
 1. Configure the provider's [access token profile](decisions/004-contracts.md) with one HTTPS issuer, explicit system roots or private CA, requesting client and API audience. Test a real access token from that client. Login and opaque tokens cannot substitute.
 2. Copy the Bearer generator profile beside the contract with its template. Adjust nested paths. Give each operation a unique ID and explicit OpenID Connect or OAuth `bearerAuth` with nonempty scopes. Regenerate.
-3. Return registration and independent matching policies per document. Exclude owner-only extensions from portals. Registration checks complete agreement. Required scopes precede product authorization and binding. PostgreSQL APIs check service-wide scope before routing even unknown paths.
+3. Return registration and independent matching policies per document. Exclude owner-only extensions from portals. Registration checks complete agreement. Required scopes precede product authorization and binding. PostgreSQL APIs can also require a service-wide scope. When configured, it applies before routing, even on unknown paths.
 4. Use issuer and subject directly in owner queries or resolve account or membership first. Check current tenant and resource access on reads, writes and replay. Test mounted access, one missing scope and a different tenant.
 
-On PostgreSQL APIs reserve an exact notification path outside Bearer. Verify provider signatures before acceptance.
+On PostgreSQL APIs reserve an exact notification path outside Bearer. Use a clean, literal path that needs no URL escaping and has no trailing slash. Verify provider signatures before acceptance.
 
 ### Sign in with a browser session
 

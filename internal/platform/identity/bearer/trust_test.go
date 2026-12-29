@@ -159,6 +159,29 @@ func TestDiscoveryArbitraryIssuerPaths(t *testing.T) {
 	}
 }
 
+func TestDiscoveryPreservesOAuthEndpoints(t *testing.T) {
+	iss := bearertest.NewIssuer(t)
+	want := identity.Endpoints{
+		AuthURL:  iss.URL + "/authorize?tenant=staff%20account",
+		TokenURL: iss.URL + "/token/?realm=staff",
+		JWKSURL:  iss.JWKSURL,
+	}
+	iss.SetDiscoveryHandler(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.MarshalWrite(w, map[string]string{
+			"issuer": iss.URL, "jwks_uri": want.JWKSURL,
+			"authorization_endpoint": want.AuthURL, "token_endpoint": want.TokenURL,
+		})
+	})
+	trust := iss.Trust(t)
+	if token, err := trust.TokenEndpoint(t.Context()); err != nil || token != want.TokenURL {
+		t.Errorf("token endpoint = %q, %v", token, err)
+	}
+	if got, err := trust.Endpoints(t.Context()); err != nil || got != want {
+		t.Errorf("browser endpoints = %+v, %v", got, err)
+	}
+}
+
 func TestDiscoveryOnlyRequiresSigningMetadataForBearer(t *testing.T) {
 	iss := bearertest.NewIssuer(t)
 	for _, field := range []string{"revocation_endpoint", "token_endpoint", "authorization_endpoint", "end_session_endpoint"} {
@@ -690,6 +713,41 @@ func TestClientPreservesRequestCancellation(t *testing.T) {
 	}
 }
 
+func TestTrustBoundsTLSHandshake(t *testing.T) {
+	iss := bearertest.NewIssuer(t)
+	trust := iss.Trust(t, func(c *identity.Config) { c.Timeout = 200 * time.Millisecond })
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	if err := listener.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() {
+		resp, err := trust.Client(time.Second).Get("https://" + listener.Addr().String())
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		result <- err
+	}()
+	conn, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := io.Copy(io.Discard, conn); n == 0 || err != nil {
+		t.Fatalf("waiting for closure after ClientHello: bytes=%d error=%v", n, err)
+	}
+	if err := <-result; err == nil {
+		t.Fatal("request succeeded without a TLS handshake")
+	}
+}
+
 func TestShutdownAndTimeoutCancelProviderRequest(t *testing.T) {
 	for _, stop := range []bool{false, true} {
 		iss := bearertest.NewIssuer(t)
@@ -788,15 +846,19 @@ func TestZeroTrustFailsClosed(t *testing.T) {
 	}
 	trust.Close()
 	for name, client := range map[string]*http.Client{"existing": clientBeforeClose, "fresh": trust.Client(time.Second)} {
-		if resp, err := client.Get(iss.JWKSURL); !errors.Is(err, identity.ErrUnavailable) {
+		body := &redirectBody{Reader: strings.NewReader("grant")}
+		if resp, err := client.Post(iss.TokenURL, "text/plain", body); !errors.Is(err, identity.ErrUnavailable) {
 			if resp != nil {
 				_ = resp.Body.Close()
 			}
 			t.Fatalf("%s Client() after Close() = %v, want ErrUnavailable", name, err)
 		}
+		if !body.closed {
+			t.Errorf("%s client left request body open after Close", name)
+		}
 	}
-	if iss.JWKSRequests.Load() != 0 {
-		t.Fatalf("closed trust client made %d outbound requests", iss.JWKSRequests.Load())
+	if iss.TokenRequests.Load() != 0 {
+		t.Fatalf("closed trust client made %d outbound requests", iss.TokenRequests.Load())
 	}
 }
 

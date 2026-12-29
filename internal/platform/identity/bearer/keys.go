@@ -50,9 +50,9 @@ func (t *Trust) fetchKeys(ctx context.Context, endpoint string) (map[string]jose
 	if err != nil {
 		return nil, ErrUnavailable
 	}
-	resp, err := t.boundedClient().Do(req)
+	resp, err := t.httpClient(t.cfg.Timeout, t.cfg.MaxBytes).Do(req)
 	if err != nil {
-		return nil, ErrUnavailable
+		return nil, fetchError(ctx, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
@@ -61,7 +61,7 @@ func (t *Trust) fetchKeys(ctx context.Context, endpoint string) (map[string]jose
 	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, ErrUnavailable
+		return nil, fetchError(ctx, err)
 	}
 	return parseJWKS(body, t.allowedAlgs)
 }
