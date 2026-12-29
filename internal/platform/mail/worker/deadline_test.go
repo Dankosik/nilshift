@@ -40,10 +40,12 @@ func TestQuotaDelayUsesRemainingDatabaseWindow(t *testing.T) {
 		for _, offset := range []time.Duration{-2 * time.Minute, 0, 2 * time.Minute} {
 			dbNow := now.Add(offset)
 			row := readyDelivery{dbSendBy: dbNow.Add(time.Minute)}
-			if delay := row.retryDelay(dbNow, dbNow.Add(30*time.Second), 0, limit); delay < 15*time.Second || delay >= 30*time.Second {
+			attempt := sendAttempt{count: 1, dbNow: dbNow, sendBy: dbNow.Add(30 * time.Second)}
+			if delay := row.retryDelay(attempt, 0, limit); delay < 15*time.Second || delay >= 30*time.Second {
 				t.Fatalf("database offset %v: retry after %v outside eligible window", offset, delay)
 			}
-			if delay := row.retryDelay(dbNow, dbNow.Add(10*time.Second), 0, limit); delay != 10*time.Second {
+			attempt.sendBy = dbNow.Add(10 * time.Second)
+			if delay := row.retryDelay(attempt, 0, limit); delay != 10*time.Second {
 				t.Fatalf("database offset %v: expiry after %v", offset, delay)
 			}
 		}
@@ -82,15 +84,19 @@ func TestQuotaWakeHonorsProviderAndDeliveryWindow(t *testing.T) {
 
 func TestDeliveryAttemptExpiry(t *testing.T) {
 	deadline := time.Unix(1_000, 0)
-	attempt := deliveryRow{localSendBy: deadline}
-	if attempt.expiredAt(deadline.Add(-time.Nanosecond)) {
+	attempt := deliveryRow{status: "pending", localSendBy: deadline}
+	if !attempt.canPrepare(deadline.Add(-time.Nanosecond)) {
 		t.Fatal("delivery expired before its deadline")
 	}
-	if !attempt.expiredAt(deadline) {
+	if attempt.canPrepare(deadline) {
 		t.Fatal("delivery remained eligible at its deadline")
 	}
-	if !attempt.expiredAt(deadline.Add(time.Nanosecond)) {
+	if attempt.canPrepare(deadline.Add(time.Nanosecond)) {
 		t.Fatal("delivery remained eligible after its deadline")
+	}
+	attempt.status = "sent"
+	if attempt.canPrepare(deadline.Add(-time.Nanosecond)) {
+		t.Fatal("sent delivery remained eligible before its deadline")
 	}
 }
 
