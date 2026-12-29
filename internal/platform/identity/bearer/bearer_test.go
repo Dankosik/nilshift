@@ -466,11 +466,16 @@ func TestBearerTrustFailuresAndRecovery(t *testing.T) {
 }
 
 func TestBearerReadinessDuringSlowRefresh(t *testing.T) {
+	reader := oteltest.RecordMetrics(t)
+	logs := oteltest.CaptureLogs(t)
 	issuer := newBearerIssuer(t)
 	trust := issuer.Trust(t, func(c *identity.Config) {
 		c.Timeout = time.Second
 		c.MaxAge = time.Hour
 	})
+	if err := trust.Ready(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	api := mountBearer(t, trust, "a")
 	api.request(t, 200, "GET", "/readyz", "", nil)
 
@@ -480,7 +485,7 @@ func TestBearerReadinessDuringSlowRefresh(t *testing.T) {
 	issuer.SetCertsHandler(func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-release:
-			w.WriteHeader(http.StatusServiceUnavailable)
+			http.Error(w, "private-jwks-error", http.StatusServiceUnavailable)
 		case <-r.Context().Done():
 			t.Error("JWKS refresh ended before the probe returned")
 		}
@@ -492,9 +497,18 @@ func TestBearerReadinessDuringSlowRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	api.request(t, 200, "GET", "/readyz", "", nil)
-	api.post(t, 200, issuer.signBearer(t, issuer.claims("a")))
+	auth := issuer.signBearer(t, issuer.claims("a"))
+	api.post(t, 200, auth)
+	api.post(t, 200, auth)
 	if got := issuer.JWKSRequests.Load(); got != 2 {
 		t.Fatalf("JWKS requests = %d, want warmup and one failed refresh", got)
+	}
+	if got := logs.String(); strings.Count(got, `"msg":"identity trust refresh","outcome":"source_unavailable"`) != 1 ||
+		strings.Contains(got, issuer.URL) || strings.Contains(got, "private-jwks-error") {
+		t.Fatalf("unexpected refresh telemetry: %s", got)
+	}
+	if got, ok := oteltest.CollectMetrics(t, reader)["auth_source_errors_total"]; ok {
+		t.Fatalf("successful cached access recorded a request source error: %+v", got)
 	}
 }
 

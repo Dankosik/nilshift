@@ -169,6 +169,9 @@ func bearer(trust *Trust, profile Profile, scope string) (func(http.Handler) htt
 				ctx = context.WithValue(ctx, subjectKey{}, auth.subject)
 				req := r.WithContext(ctx)
 				defer func() {
+					if req.MultipartForm != nil {
+						r.MultipartForm = req.MultipartForm
+					}
 					if r.Pattern == "" && req.Pattern != "" {
 						r.Pattern = req.Pattern
 					}
