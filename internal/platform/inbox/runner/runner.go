@@ -174,9 +174,9 @@ func (s Subscriber) serve(runCtx, startup context.Context, pool *pgxpool.Pool, c
 		}
 		started()
 		signal.Start(func(probe context.Context) bool {
-			return client.Conn.IsConnected() && inbox.CheckInboxAccess(probe, pool) == nil &&
+			return client.Ready() && inbox.CheckInboxAccess(probe, pool) == nil &&
 				s.CheckAccess(probe, pool) == nil &&
-				client.Conn.IsConnected()
+				client.Ready()
 		})
 		slog.InfoContext(runCtx, s.readyEvent())
 		return func() { signal.Close() }, nil
@@ -196,6 +196,7 @@ func classifyStartupError(ctx, startup context.Context, err error) error {
 		return proc.CheckStartup(ctx, err)
 	}
 	if errors.Is(err, jetstream.ErrConfig) ||
+		errors.Is(err, jetstream.ErrPermission) ||
 		errors.Is(err, jetstream.ErrConsumer) ||
 		errors.Is(err, jetstream.ErrUnavailable) {
 		return err
@@ -218,6 +219,8 @@ func (s Subscriber) reason(err error) string {
 		return ErrAccess.Error()
 	case errors.Is(err, jetstream.ErrConsumer):
 		return jetstream.ErrConsumer.Error()
+	case errors.Is(err, jetstream.ErrPermission):
+		return jetstream.ErrPermission.Error()
 	case errors.Is(err, jetstream.ErrUnavailable):
 		return jetstream.ErrUnavailable.Error()
 	case errors.Is(err, context.Canceled):

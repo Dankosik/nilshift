@@ -53,27 +53,26 @@ func Application(writes postgres.WriteBudget) Database {
 }
 
 type ServerOptions struct {
-	Telemetry *telemetry.Config
-	Postgres  postgres.Config
-	Name      string
-	Open      func(context.Context, string, postgres.Config) (*pgxpool.Pool, error)
-	Preflight Check
+	Telemetry  *telemetry.Config
+	Postgres   postgres.Config
+	Name       string
+	Open       func(context.Context, string, postgres.Config) (*pgxpool.Pool, error)
+	Preflight  Check
+	readerView string
+}
+
+func (o ServerOptions) checkReader(ctx context.Context, pool *pgxpool.Pool) error {
+	if o.readerView == "" {
+		return nil
+	}
+	return postgres.CheckReaderAccess(ctx, pool, o.readerView)
 }
 
 func Run(ctx context.Context, c Config, opts Options, readinessCheck Check, register Register) error {
 	common := ServerOptions{Postgres: c.Postgres, Name: opts.Name, Open: postgres.NewPool, Preflight: opts.Preflight, Telemetry: c.Telemetry}
 	if view := opts.Database.view; strings.TrimSpace(view) != "" {
 		common.Open = postgres.NewReaderPool
-		extra := opts.Preflight
-		common.Preflight = func(ctx context.Context, pool *pgxpool.Pool) error {
-			if err := postgres.CheckReaderAccess(ctx, pool, view); err != nil {
-				return err
-			}
-			if extra != nil {
-				return extra(ctx, pool)
-			}
-			return nil
-		}
+		common.readerView = view
 	} else if opts.Database.writes == nil {
 		return configerr.ErrAssembly
 	} else if err := opts.Database.writes.ValidateTimeout(c.RPC.Server.TimeoutMillis); err != nil {
@@ -101,7 +100,7 @@ func RunServer(ctx context.Context, opts ServerOptions, readinessCheck Check, re
 	)
 	mount := func(g *grpc.Server) { register(g, pool) }
 	ready := peer.WithReadiness(func(ctx context.Context) bool {
-		return resources.CheckAccess(ctx) == nil && readinessCheck(ctx, pool) == nil
+		return resources.CheckAccess(ctx) == nil && opts.checkReader(ctx, pool) == nil && readinessCheck(ctx, pool) == nil
 	})
 	drain := peer.WithDrainSignal(func(end time.Time) {
 		shutdownDeadline = end
@@ -131,6 +130,9 @@ func RunServer(ctx context.Context, opts ServerOptions, readinessCheck Check, re
 		}
 		if tel != nil {
 			stopMetrics = postgres.ObservePool(pool, poolRole(pool))
+		}
+		if err := opts.checkReader(startup, pool); err != nil {
+			return err
 		}
 		if opts.Preflight != nil {
 			if err := opts.Preflight(startup, pool); err != nil {

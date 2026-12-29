@@ -30,6 +30,7 @@ import (
 	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
@@ -227,6 +228,7 @@ func TestSubscriberRunnerLifecycle(t *testing.T) {
 	env := newRunnerEnv(t)
 	t.Run("iterator_startup", env.testIteratorStartup)
 	t.Run("readiness", env.testReadiness)
+	t.Run("denied_pull", env.testDeniedPull)
 	t.Run("closed_client", env.testClosedClient)
 	t.Run("revoked_db_grants_no_pull_releases_pool_and_recovers", env.testRevokedDBGrants)
 	t.Run("consumer_bind_error_no_pull_releases_pg_and_nats_and_recovers", env.testConsumerBindError)
@@ -326,6 +328,42 @@ func (e *runnerEnv) testIteratorStartup(t *testing.T) {
 	e.awaitReleased(t, 0, func(int64) bool { return true })
 	_, err = prov.JS.UpdateConsumer(ctx, drafted.Destination, cfg)
 	check(t, err)
+}
+
+func (e *runnerEnv) testDeniedPull(t *testing.T) {
+	logs := oteltest.CaptureLogs(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cfg, spec := e.baseCfg, e.baseSpec
+	cfg.JetStream = e.broker.Config(broker.Recovery)
+	probes := make(chan func(context.Context) bool, 1)
+	spec.BeforeIntake = func(_ context.Context, ready func(context.Context) bool) error {
+		probes <- ready
+		return nil
+	}
+	done := make(chan error, 1)
+	go func() { done <- spec.Run(ctx, cfg) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("shutdown after denied pull: %v", err)
+		}
+	}()
+	select {
+	case ready := <-probes:
+		_, err := backoff.Retry(ctx, func() (bool, error) {
+			if !strings.Contains(logs.String(), "jetstream_access_denied") {
+				return false, errors.New("missing pull denial")
+			}
+			return true, nil
+		}, backoff.WithBackOff(backoff.NewConstantBackOff(25*time.Millisecond)))
+		check(t, err)
+		if ready(ctx) {
+			t.Fatal("subscriber ready after denied pull")
+		}
+	case <-ctx.Done():
+		t.Fatal("subscriber did not bind")
+	}
 }
 
 func (e *runnerEnv) testReadiness(t *testing.T) {
@@ -563,8 +601,8 @@ func (e *runnerEnv) testConsumerBindError(t *testing.T) {
 
 	missingCfg := e.baseCfg
 	missingCfg.Durable = "MISSING_DURABLE"
-	if err := e.baseSpec.Run(ctx, missingCfg); !errors.Is(err, jetstream.ErrUnavailable) {
-		t.Fatalf("missing durable Run = %v, want jetstream.ErrUnavailable", err)
+	if err := e.baseSpec.Run(ctx, missingCfg); !errors.Is(err, jetstream.ErrPermission) {
+		t.Fatalf("unauthorized durable Run = %v, want jetstream.ErrPermission", err)
 	}
 	e.awaitReleased(t, pgBefore+1, func(total int64) bool { return total > natsBefore })
 	e.expectPending(t, p)

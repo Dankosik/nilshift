@@ -62,6 +62,9 @@ func reason(err error) string {
 		}
 		return diagnostic.Text
 	}
+	if errors.Is(err, jetstream.ErrPermission) {
+		return jetstream.ErrPermission.Error()
+	}
 	if errors.Is(err, jetstream.ErrUnavailable) {
 		return jetstream.ErrUnavailable.Error()
 	}
@@ -96,6 +99,6 @@ func (s Setup) attach(_ context.Context, pool *pgxpool.Pool, c Config, life *pro
 		return err
 	}
 	ready := r.Ready
-	r.Ready = func(ctx context.Context) bool { return client.Conn.IsConnected() && (ready == nil || ready(ctx)) }
+	r.Ready = func(ctx context.Context) bool { return client.Ready() && (ready == nil || ready(ctx)) }
 	return r, nil
 }

@@ -25,6 +25,7 @@ SELECT bool_or(worker) AND bool_or(NOT worker) AND bool_and(scoped
     ` + schema.ProducerInsertColumns + `))
  AND has_column_privilege(login,attrelid,attnum,'UPDATE') = (worker AND attname IN (
     ` + schema.WorkerUpdateColumns + `)))
+ AND EXISTS (SELECT FROM pg_class WHERE oid='app.export_runs'::regclass AND relpersistence='p')
  AND EXISTS (SELECT FROM pg_constraint WHERE conrelid='app.export_runs'::regclass
     AND contype='p' AND NOT condeferrable AND convalidated AND pg_get_constraintdef(oid)='PRIMARY KEY (export_id)')
  AND EXISTS (SELECT FROM pg_constraint WHERE conrelid='app.export_runs'::regclass
@@ -36,6 +37,7 @@ SELECT bool_or(worker) AND bool_or(NOT worker) AND bool_and(scoped
     'result_bytes bytea','size_bytes bigint','cleaned_at timestamp with time zone','failure_code text']
     AND bool_and(attnotnull = (attname IN ('export_id','tenant_id','user_id','intent_version',
         'input','river_job_id','status','created_at'))
+        AND (NOT attnotnull OR ` + migrate.ValidatedNotNullSQL + `)
         AND pg_get_expr(adbin,adrelid) IS NOT DISTINCT FROM CASE attname
             WHEN 'status' THEN $$'pending'::text$$
             WHEN 'created_at' THEN 'clock_timestamp()'

@@ -1645,8 +1645,8 @@ func (e *sagaEnv) testSubscriberStartupConnectionCleanup(t *testing.T) {
 		cfg := baseConfig()
 		cfg.Durable = "DOES_NOT_EXIST"
 
-		if err := invSub.Run(subCtx, cfg); !errors.Is(err, jetstream.ErrUnavailable) {
-			t.Fatalf("run with missing durable: got %v, want jetstream.ErrUnavailable", err)
+		if err := invSub.Run(subCtx, cfg); !errors.Is(err, jetstream.ErrPermission) {
+			t.Fatalf("run with unauthorized durable: got %v, want jetstream.ErrPermission", err)
 		}
 		waitCtx, cancelWait := context.WithTimeout(subCtx, 3*time.Second)
 		defer cancelWait()

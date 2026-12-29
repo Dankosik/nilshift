@@ -46,16 +46,15 @@ func TestPaidCompatibility(t *testing.T) {
 
 	const campaignPoints = 24
 	pg := pgtest.Start(t)
-	j := salesStream(t)
 	t.Run("current_reader", func(t *testing.T) {
-		deliver := deliveries(t, pg, j, "currentreader")
+		deliver := deliveries(t, pg, salesStream(t), "currentreader")
 		wantPoints(t, deliver(newReader, before), 12)
 		wantPoints(t, deliver(newReader, ordinary), 12)
 		wantPoints(t, deliver(newReader, campaign), campaignPoints)
 		wantPoints(t, deliver(newReader, campaign), campaignPoints)
 	})
 	t.Run("previous_then_upgraded", func(t *testing.T) {
-		deliver := deliveries(t, pg, j, "previousreader")
+		deliver := deliveries(t, pg, salesStream(t), "previousreader")
 		wantPoints(t, deliver(oldReader, ordinary), 12)
 		credited := deliver(oldReader, campaign)
 		if campaignPoints-credited != 12 {

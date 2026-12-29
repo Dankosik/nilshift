@@ -182,7 +182,7 @@ func classifyFailure(ctx context.Context, err error) attemptResult {
 		switch {
 		case remote && (isControlSignal(err, rivertype.ErrJobCancelledRemotely) || validSnooze):
 			return cancelledAttempt(errRemoteCancel)
-		case cancel == nil && interrupted(ctx, err):
+		case cancel == nil && Interrupted(ctx, err):
 			if remote {
 				return cancelledAttempt(errRemoteCancel)
 			}
@@ -197,14 +197,14 @@ func classifyFailure(ctx context.Context, err error) attemptResult {
 	return attemptWithError(outcomeFailed, reason)
 }
 
-func interrupted(ctx context.Context, err error) bool {
+func Interrupted(ctx context.Context, err error) bool {
 	if ctx.Err() != context.Canceled {
 		return false
 	}
 	if joined, multi := errors.AsType[joinedError](err); multi {
 		causes := joined.Unwrap()
 		for _, cause := range causes {
-			if !interrupted(ctx, cause) {
+			if !Interrupted(ctx, cause) {
 				return false
 			}
 		}
