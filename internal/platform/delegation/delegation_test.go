@@ -108,6 +108,9 @@ func TestNewServerAndExchangerValidation(t *testing.T) {
 	if zeroServer.AllowedPeers() != nil {
 		t.Fatal("zero server returned peers")
 	}
+	if server, err := zeroServer.NewTLSServer(service.Server{}, peer.TLS{}, nil); server != nil || !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("zero guard returned server %v, error %v", server, err)
+	}
 	if _, err := zeroServer.UnaryServerInterceptor()(t.Context(), nil, &grpc.UnaryServerInfo{FullMethod: "/svc/Op"}, func(context.Context, any) (any, error) {
 		return nil, nil
 	}); status.Code(err) != codes.PermissionDenied {

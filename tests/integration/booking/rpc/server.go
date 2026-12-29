@@ -72,7 +72,7 @@ func NewServer(ctx context.Context, cfg ServerConfig, trust *identity.Trust, poo
 	server, err := guard.NewTLSServer(cfg.Server, cfg.TLS, func(g *grpc.Server) {
 		bookingv1.RegisterBookingServiceServer(g, handler)
 	}, peer.WithReadiness(func(ctx context.Context) bool {
-		return guard.Ready(ctx) == nil && resources.CheckAccess(ctx) == nil
+		return resources.CheckAccess(ctx) == nil
 	}), peer.WithDrainSignal(func(end time.Time) { deadline = end; resources.Stop() }))
 	if err != nil {
 		return nil, err

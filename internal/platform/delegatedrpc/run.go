@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc"
 	health "google.golang.org/grpc/health/grpc_health_v1"
 
@@ -50,18 +51,39 @@ func Run(ctx context.Context, cfg Config, opts Options, readinessCheck pgpeer.Ch
 	if err := opts.validateProbes(); err != nil {
 		return err
 	}
+	var guard *delegation.Server
 	build := func(life *proc.Scope, mount func(*grpc.Server), serverOpts ...peer.ServerOption) (*peer.Server, error) {
-		guard, err := attachGuard(life, cfg, opts)
+		trust, err := trustassembly.AttachTrust(life, cfg.Trust)
+		if err != nil {
+			return nil, err
+		}
+		guard, err = delegation.NewServer(trust, delegation.ServerConfig{
+			Audience: cfg.Audience,
+			Peers:    opts.Peers,
+			Scopes:   opts.Scopes,
+		})
 		if err != nil {
 			return nil, err
 		}
 		return guard.NewTLSServer(cfg.Server, cfg.TLS, mount, serverOpts...)
 	}
+	preflight := func(ctx context.Context, pool *pgxpool.Pool) error {
+		if opts.Preflight != nil {
+			if err := opts.Preflight(ctx, pool); err != nil {
+				return err
+			}
+		}
+		err := guard.Ready(ctx)
+		if errors.Is(err, identity.ErrUnavailable) {
+			return errors.Join(pgpeer.ErrTrust, err)
+		}
+		return err
+	}
 	return pgpeer.RunServer(ctx, pgpeer.ServerOptions{
 		Name:      opts.Name,
 		Postgres:  cfg.Postgres,
 		Open:      postgres.NewPool,
-		Preflight: opts.Preflight,
+		Preflight: preflight,
 		Telemetry: cfg.Telemetry,
 	}, readinessCheck, register, build)
 }
@@ -78,29 +100,4 @@ func (opts Options) validateProbes() error {
 		return identity.ErrConfig.Field("Methods", configerr.Required)
 	}
 	return nil
-}
-
-func attachGuard(life *proc.Scope, cfg Config, opts Options) (*delegation.Server, error) {
-	trust, err := trustassembly.AttachTrust(life, cfg.Trust)
-	if err != nil {
-		return nil, err
-	}
-	guard, err := delegation.NewServer(trust, delegation.ServerConfig{
-		Audience: cfg.Audience,
-		Peers:    opts.Peers,
-		Scopes:   opts.Scopes,
-	})
-	if err != nil {
-		return nil, err
-	}
-	if err := life.Require(func(ctx context.Context) error {
-		err := guard.Ready(ctx)
-		if errors.Is(err, identity.ErrUnavailable) {
-			return errors.Join(pgpeer.ErrTrust, err)
-		}
-		return err
-	}); err != nil {
-		return nil, err
-	}
-	return guard, nil
 }

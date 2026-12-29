@@ -132,7 +132,8 @@ func (s *Server) AllowedPeers() []string {
 }
 
 func (s *Server) NewTLSServer(cfg service.Server, files peer.TLS, register func(*grpc.Server), opts ...peer.ServerOption) (*peer.Server, error) {
-	if s == nil || len(s.peers) == 0 {
+	allowed := s.AllowedPeers()
+	if len(allowed) == 0 {
 		return nil, configerr.ErrAssembly
 	}
 	var methods []string
@@ -144,8 +145,9 @@ func (s *Server) NewTLSServer(cfg service.Server, files peer.TLS, register func(
 	policy := []peer.ServerOption{
 		peer.WithUnaryInterceptors(s.UnaryServerInterceptor()),
 		peer.WithRequiredUnaryMethods(methods...),
+		peer.WithReadiness(func(ctx context.Context) bool { return s.Ready(ctx) == nil }),
 	}
-	return peer.NewTLSServer(cfg, files, s.AllowedPeers(), register, append(policy, opts...)...)
+	return peer.NewTLSServer(cfg, files, allowed, register, append(policy, opts...)...)
 }
 
 func (s *Server) UnaryServerInterceptor() grpc.UnaryServerInterceptor {
