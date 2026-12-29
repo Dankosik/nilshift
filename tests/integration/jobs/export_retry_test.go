@@ -136,7 +136,7 @@ func testExhaustedReport(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool) {
 	registry := jobs.NewRegistry()
 	check(t, reports.Register(registry))
 	check(t, registerMail(registry, pool))
-	startRunner(t, pool, jobs.Runner{}, registry)
+	startRunner(t, pool, jobs.Runner{}, registry, false)
 	awaitFailure := func(attempt int) {
 		t.Helper()
 		pgtest.AwaitSQL(t, db, 8*time.Second, 20*time.Millisecond, `SELECT e.status='failed' AND e.failure_code='attempts_exhausted'

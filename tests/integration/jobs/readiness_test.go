@@ -51,7 +51,7 @@ func (e *telemetryEnv) testReadiness(t *testing.T) {
 	t.Run("start_deadline", func(t *testing.T) {
 		release := lockTableExclusive(t, e.c, "app.river_queue")
 		defer release()
-		ctx := worker.WithStartupBudget(t.Context(), time.Second)
+		ctx := worker.WithStartupBudget(t.Context(), 250*time.Millisecond)
 		var before func(context.Context) bool
 		runner := jobs.Runner{BeforeIntake: func(_ context.Context, signal func(context.Context) bool) error {
 			before = signal
@@ -69,14 +69,18 @@ func (e *telemetryEnv) testReadiness(t *testing.T) {
 		e.reset(t, "app.river_job")
 		r := newStartupRegistry()
 		jobs.RegisterPeriodic[startupJobArgs](r, testQueue, time.Hour)
-		ready := startRunner(t, pool, jobs.Runner{}, r)
+		ready := startRunner(t, pool, jobs.Runner{}, r, false)
 		e.checkEnqueue(t, ready, false)
 	})
 }
 
-func startRunner(t *testing.T, pool *pgxpool.Pool, runner jobs.Runner, registry *jobs.Registry) func(context.Context) bool {
+func startRunner(t *testing.T, pool *pgxpool.Pool, runner jobs.Runner, registry *jobs.Registry, waitStartupExpiry bool) func(context.Context) bool {
 	t.Helper()
-	run, stop := context.WithCancel(worker.WithStartupBudget(t.Context(), 2*time.Second))
+	budget := 2 * time.Second
+	if waitStartupExpiry {
+		budget = 300 * time.Millisecond
+	}
+	run, stop := context.WithCancel(worker.WithStartupBudget(t.Context(), budget))
 	startup, cancelStartup := worker.StartupContext(run)
 	defer cancelStartup()
 	prepared := make(chan func(context.Context) bool, 1)
@@ -113,9 +117,11 @@ func startRunner(t *testing.T, pool *pgxpool.Pool, runner jobs.Runner, registry 
 			return true, nil
 		}, backoff.WithBackOff(backoff.NewConstantBackOff(10*time.Millisecond)))
 		check(t, err)
-		<-startup.Done()
-		if !ready(ctx) {
-			t.Fatal("startup timeout stopped the running client")
+		if waitStartupExpiry {
+			<-startup.Done()
+			if !ready(ctx) {
+				t.Fatal("startup timeout stopped the running client")
+			}
 		}
 		return ready
 	}
@@ -154,7 +160,7 @@ func (e *telemetryEnv) liveReadiness(t *testing.T, pool *pgxpool.Pool) {
 		}
 		return true
 	}}
-	ready := startRunner(t, pool, runner, registry)
+	ready := startRunner(t, pool, runner, registry, true)
 	e.checkEnqueue(t, ready, true)
 	unknown := e.insertJob(t, orderDraftExpiryArgs{}, "other", 1, "", "")
 	if !ready(t.Context()) {
