@@ -13,6 +13,7 @@ import (
 	payenqueue "example.com/backend/internal/platform/paymentjob"
 	"example.com/backend/internal/platform/paymentstate"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/service/ctxerr"
 	"example.com/backend/internal/platform/service/strict"
 )
 
@@ -106,7 +107,7 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[payenqueue.Args]) erro
 
 func (s settlement) poll(ctx context.Context, expected Inquiry, jobID int64) error {
 	result, found, err := inquire(ctx, s.callTimeout, expected, s.status)
-	if jobs.Interrupted(ctx, err) {
+	if ctxerr.Canceled(ctx, err) {
 		return context.Canceled
 	}
 	if err != nil || !found {
@@ -130,7 +131,7 @@ func (w *Worker) dispatch(ctx context.Context, req ChargeRequest, jobID int64) e
 	callCtx, cancel := context.WithTimeout(ctx, s.callTimeout)
 	result, err := w.Gateway.Charge(callCtx, req)
 	cancel()
-	if jobs.Interrupted(ctx, err) {
+	if ctxerr.Canceled(ctx, err) {
 		return context.Canceled
 	}
 	if err != nil {

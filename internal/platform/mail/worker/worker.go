@@ -16,6 +16,7 @@ import (
 	mailenqueue "example.com/backend/internal/platform/mail/enqueue"
 	"example.com/backend/internal/platform/mail/internal/reason"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/service/ctxerr"
 	"example.com/backend/internal/platform/service/strict"
 )
 
@@ -188,7 +189,7 @@ func (w *Worker) prepareRemote(ctx context.Context, job *river.Job[mailenqueue.A
 	prepCtx, cancel := context.WithTimeout(ctx, cmp.Or(w.PrepareTimeout, DefaultPrepareTimeout))
 	prep, prepErr := w.Source.prepareRemote(prepCtx, row.delivery)
 	cancel()
-	if ctx.Err() == context.Canceled && errors.Is(prepErr, context.Canceled) {
+	if ctxerr.Canceled(ctx, prepErr) {
 		return nil, context.Canceled
 	}
 	prep, err = resolvePrepared(prep, prepErr)

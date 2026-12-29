@@ -11,6 +11,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/service/ctxerr"
 	"example.com/backend/internal/platform/telemetry/correlation"
 )
 
@@ -52,13 +53,7 @@ func traceRedrive(ctx context.Context, work func(context.Context) error) error {
 		span.End()
 	}()
 	err := work(ctx)
-	failed = err != nil
-	if ctx.Err() == context.Canceled && errors.Is(err, context.Canceled) {
-		_, failed = errors.AsType[interface {
-			error
-			Unwrap() []error
-		}](err)
-	}
+	failed = err != nil && !ctxerr.Canceled(ctx, err)
 	return err
 }
 

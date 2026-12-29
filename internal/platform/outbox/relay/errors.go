@@ -11,6 +11,7 @@ import (
 
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/outbox/record"
+	"example.com/backend/internal/platform/service/ctxerr"
 )
 
 type reasonError string
@@ -34,8 +35,8 @@ func verificationError(ctx context.Context, err error) error {
 	case errors.Is(err, pgx.ErrNoRows):
 		return river.JobCancel(ErrMissing)
 	}
-	if cause := ctx.Err(); cause != nil && errors.Is(err, cause) {
-		return cause
+	if ctxerr.Only(ctx, err) {
+		return ctx.Err()
 	}
 	return ErrRead
 }

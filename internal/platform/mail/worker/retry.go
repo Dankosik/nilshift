@@ -15,6 +15,7 @@ import (
 	"example.com/backend/internal/platform/mail/enqueue"
 	"example.com/backend/internal/platform/mail/internal/reason"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/service/ctxerr"
 )
 
 const inProgressDelay = 30 * time.Second
@@ -27,7 +28,7 @@ func (*Worker) NextRetry(job *river.Job[mailenqueue.Args]) time.Time {
 }
 
 func (w *Worker) handleSendError(ctx context.Context, job *river.Job[mailenqueue.Args], row *readyDelivery, sendErr error) error {
-	if ctx.Err() == context.Canceled && errors.Is(sendErr, context.Canceled) && !errors.Is(sendErr, mail.ErrRetryable) {
+	if ctxerr.Canceled(ctx, sendErr) {
 		return context.Canceled
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), persistTimeout)

@@ -17,6 +17,7 @@ import (
 	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/secretfile"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/service/ctxerr"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/tlsroots"
 )
@@ -172,7 +173,7 @@ func classifyError(ctx context.Context, err error, started time.Time) error {
 	if apiErr, ok := errors.AsType[*resendapi.ResendError](err); ok {
 		return classifyAPIError(apiErr)
 	}
-	if ctx.Err() == context.Canceled && errors.Is(err, context.Canceled) {
+	if ctxerr.Canceled(ctx, err) {
 		return context.Canceled
 	}
 	return mail.ErrRetryable

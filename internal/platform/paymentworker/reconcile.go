@@ -12,6 +12,7 @@ import (
 	payenqueue "example.com/backend/internal/platform/paymentjob"
 	"example.com/backend/internal/platform/paymentstate"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/service/ctxerr"
 	"example.com/backend/internal/platform/service/strict"
 )
 
@@ -57,7 +58,7 @@ func reconcilePayment[T any](
 		return err
 	}
 	obs, found, err := inquire(ctx, s.callTimeout, expected, status)
-	if jobs.Interrupted(ctx, err) {
+	if ctxerr.Canceled(ctx, err) {
 		return context.Canceled
 	}
 	if err != nil || !found {
