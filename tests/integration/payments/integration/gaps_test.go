@@ -24,6 +24,7 @@ import (
 )
 
 func TestStripeGap(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	f := stripeWebhook(t, true)
 	reader := pgtest.DiagnosticReader(t, f.db, "payments_saga.sql")

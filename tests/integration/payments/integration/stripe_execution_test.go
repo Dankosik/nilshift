@@ -65,10 +65,10 @@ func (send stripeRoundTrip) RoundTrip(req *http.Request) (*http.Response, error)
 	return send(req)
 }
 
-func TestStripeWriteFailures(t *testing.T) {
+func stripeWriteFailures(t *testing.T, c *pgtest.Cluster, app, worker *pgxpool.Pool, admin *pgx.Conn, client *river.Client[pgx.Tx]) {
+	t.Helper()
 	ctx := t.Context()
-	f := stripeWebhookWithPlan(t, payments.StripeLocalMigrations())
-	client, err := enqueue.NewInserter()
+	_, err := admin.Exec(ctx, "TRUNCATE app.payments, app.river_job CASCADE")
 	check(t, err)
 	start := func(amount int64) string {
 		t.Helper()
@@ -77,21 +77,21 @@ func TestStripeWriteFailures(t *testing.T) {
 			OrderID: uuid.NewV7().String(), ReservationID: uuid.NewV7().String(), PaymentToken: payenqueue.StripeTestToken,
 			Currency: "USD", AmountMinor: amount, PayBy: time.Now().Add(time.Hour),
 		}
-		check(t, postgres.Transact(ctx, f.app, func(tx pgx.Tx) error {
-			_, err := payenqueue.StartStripeTx(ctx, tx, client, spec, f.source.AccountID)
+		check(t, postgres.Transact(ctx, app, func(tx pgx.Tx) error {
+			_, err := payenqueue.StartStripeTx(ctx, tx, client, spec, stripeAccount)
 			return err
 		}))
 		return spec.PaymentID
 	}
 	invalid, denied, changed := start(49), start(1200), start(1500)
-	editor := connectAdmin(t, ctx, f.cluster.AdminDSN("paystripe"))
-	_, err = f.db.Exec(ctx, "UPDATE app.river_job SET max_attempts=2")
+	editor := connectAdmin(t, ctx, c.AdminDSN("paystripe"))
+	_, err = admin.Exec(ctx, "UPDATE app.river_job SET max_attempts=2")
 	check(t, err)
 	var invalidCreates, confirms atomic.Int32
 	transport := stripeTransport(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /v1/account":
-			_, _ = w.Write([]byte(`{"object":"account","id":"acct_shop"}`))
+			_, _ = w.Write([]byte(`{"object":"account","id":"` + stripeAccount + `"}`))
 		case "POST /v1/payment_intents":
 			switch r.FormValue("amount") {
 			case "49":
@@ -128,18 +128,20 @@ func TestStripeWriteFailures(t *testing.T) {
 		}
 		return transport.RoundTrip(r)
 	})
-	cfg := stripepay.WorkerConfig{AccountID: f.source.AccountID, WriteKeyFile: f.readKey}
-	registry, err := assembleStripe(t, f.worker, cfg, stripepay.WorkerCommand(payworker.LocalSettlement(), bounded))
+	keyFile := filepath.Join(t.TempDir(), "write")
+	check(t, os.WriteFile(keyFile, []byte("rk_test_write"), 0o600))
+	cfg := stripepay.WorkerConfig{AccountID: stripeAccount, WriteKeyFile: keyFile}
+	registry, err := assembleStripe(t, worker, cfg, stripepay.WorkerCommand(payworker.LocalSettlement(), bounded))
 	check(t, err)
-	_, err = f.db.Exec(ctx, `UPDATE app.payments SET status='uncertain', uncertain_since=now()-interval '23:59:56' WHERE payment_id=$1`, invalid)
+	_, err = admin.Exec(ctx, `UPDATE app.payments SET status='uncertain', uncertain_since=now()-interval '23:59:56' WHERE payment_id=$1`, invalid)
 	check(t, err)
 	cutoff = time.Now().Add(4 * time.Second)
-	done, wait, stop := startBackground(t, ctx, func(ctx context.Context) error { return jobs.Run(ctx, f.worker, registry) })
-	awaitSQLOrDone(t, ctx, f.db, done, wait, 15*time.Second, 25*time.Millisecond, `SELECT count(*)=3 AND bool_and(finalized_at IS NOT NULL)
+	done, wait, stop := startBackground(t, ctx, func(ctx context.Context) error { return jobs.Run(ctx, worker, registry) })
+	awaitSQLOrDone(t, ctx, admin, done, wait, 15*time.Second, 25*time.Millisecond, `SELECT count(*)=3 AND bool_and(finalized_at IS NOT NULL)
 		FROM app.river_job WHERE queue='stripe_payments'`)
 	check(t, stop())
 	var correct bool
-	check(t, f.db.QueryRow(ctx, `SELECT count(*)=3 AND bool_and(CASE p.payment_id
+	check(t, admin.QueryRow(ctx, `SELECT count(*)=3 AND bool_and(CASE p.payment_id
 		WHEN $1 THEN j.state='cancelled' AND j.errors[1]->>'error' IS NOT DISTINCT FROM 'JobCancelError: payment_rejected' AND p.status='uncertain'
 			AND p.dispatch_count=0 AND p.outcome_event_id IS NULL
 		WHEN $2 THEN j.state='discarded' AND j.errors[1]->>'error' IS NOT DISTINCT FROM 'payment_provider_access'
@@ -155,9 +157,11 @@ func TestStripeWriteFailures(t *testing.T) {
 }
 
 func TestStripeProfile(t *testing.T) {
-	ctx := t.Context()
+	t.Parallel()
 	for mode, plan := range map[string]migrate.Options{"local": payments.StripeLocalMigrations(), "events": payments.StripeEventsMigrations()} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
 			c := pgtest.Start(t)
 			c.Prepare(t, "paystripe", "app,worker,webhook")
 			plan.Config = c.Config("paystripe_migrator")
@@ -225,6 +229,7 @@ func TestStripeProfile(t *testing.T) {
 			}
 			if mode == "local" {
 				stripeRecovery(t, app, worker, admin, spec, client)
+				stripeWriteFailures(t, c, app, worker, admin, client)
 				verifySeparateDatabase(t, c, spec, client)
 			} else {
 				stripeCompetition(t, app, worker, admin, spec, client)
@@ -616,7 +621,7 @@ func stripeCompetition(t *testing.T, app, worker *pgxpool.Pool, admin *pgx.Conn,
 	if !completed {
 		t.Error("late Stripe errors failed jobs after successful settlement")
 	}
-	exec("UPDATE app.payments SET pay_by=clock_timestamp()+interval '2 seconds' WHERE payment_id=$1", crossing)
+	exec("UPDATE app.payments SET pay_by=clock_timestamp()+interval '200 milliseconds' WHERE payment_id=$1", crossing)
 	lock, err := admin.Begin(ctx)
 	check(t, err)
 	defer func() { _ = postgres.Rollback(ctx, lock) }()
