@@ -42,7 +42,7 @@ func (c Config) cursors() (*cursor.Codec[uuid.UUID, pages.Binding], error) {
 	for i, file := range c.CursorKeyFiles {
 		key, err := regfile.Read(file, 32)
 		if err != nil {
-			return nil, errConfig.Field("CursorKeyFiles", configerr.FileReason(err, regfile.ErrTooLarge))
+			return nil, errConfig.File("CursorKeyFiles", err, regfile.ErrTooLarge)
 		}
 		keys[i] = key
 	}

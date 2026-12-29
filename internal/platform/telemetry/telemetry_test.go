@@ -46,6 +46,7 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
+	"example.com/backend/internal/platform/regfile"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
@@ -139,6 +140,14 @@ func TestConfigValidation(t *testing.T) {
 	valid := telemetry.Config{Enabled: true, Endpoint: endpoint, CAFile: caFile, SampleRatio: 1}
 	if err := valid.Validate(); err != nil {
 		t.Fatalf("rejected valid config: %v", err)
+	}
+	dir := t.TempDir()
+	wrongType := valid
+	wrongType.CAFile = dir
+	err := wrongType.Validate()
+	if diagnostic, ok := configerr.Diagnostic(err); !ok || diagnostic != "configuration_invalid component=telemetry field=CAFile reason=not_regular" ||
+		!errors.Is(err, regfile.ErrNotRegular) || strings.Contains(err.Error(), dir) {
+		t.Fatalf("unexpected CA directory diagnostic %q, err=%v", diagnostic, err)
 	}
 	if err := (telemetry.Config{}).Validate(); err != nil {
 		t.Fatalf("rejected disabled config: %v", err)

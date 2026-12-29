@@ -70,15 +70,15 @@ func New(cfg Config) (*Store, error) {
 	timeout := time.Duration(cfg.RequestTimeoutMillis) * time.Millisecond
 	roots, err := tlsroots.Load(cfg.CAFile)
 	if err != nil {
-		return nil, ErrConfig.Field("CAFile", configerr.FileReason(err, tlsroots.ErrInvalid))
+		return nil, ErrConfig.File("CAFile", err, tlsroots.ErrInvalid)
 	}
 	access, err := readCredentialToken(cfg.AccessKeyIDFile)
 	if err != nil {
-		return nil, ErrConfig.Field("AccessKeyIDFile", configerr.FileReason(err, secretfile.ErrInvalid))
+		return nil, ErrConfig.File("AccessKeyIDFile", err, secretfile.ErrInvalid)
 	}
 	secret, err := readCredentialToken(cfg.SecretAccessKeyFile)
 	if err != nil {
-		return nil, ErrConfig.Field("SecretAccessKeyFile", configerr.FileReason(err, secretfile.ErrInvalid))
+		return nil, ErrConfig.File("SecretAccessKeyFile", err, secretfile.ErrInvalid)
 	}
 	transport := &http.Transport{
 		DialContext:         (&net.Dialer{Timeout: timeout}).DialContext,
