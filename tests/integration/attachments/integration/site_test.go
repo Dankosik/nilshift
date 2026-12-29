@@ -12,7 +12,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -28,26 +27,23 @@ import (
 
 type site struct {
 	database
-	issuer                                 *identitytest.Provider
-	tenant, ticket, second, other, foreign string
-	bin                                    string
-	config                                 app.Config
-	client                                 *http.Client
+	issuer                         *identitytest.Provider
+	tenant, ticket, other, foreign string
+	bin                            string
+	config                         app.Config
+	client                         *http.Client
 }
 
-func newSite(t *testing.T) *site {
+func newSite(t *testing.T, db database) *site {
 	t.Helper()
 	dir := t.TempDir()
 	cfg, err := service.Load[app.Config]("../cmd/api/attachments.yaml")
 	check(t, err)
 	s := &site{
-		database: newDatabase(t),
+		database: db,
 		issuer:   identitytest.New(t, "ticket-web", "ticket-api", "attachments.access uploads.write"),
-		tenant:   uuid.New().String(), ticket: uuid.New().String(), second: uuid.New().String(), other: uuid.New().String(), foreign: uuid.New().String(),
-		bin: dir + "/server",
-	}
-	if out, err := exec.CommandContext(t.Context(), "go", "build", "-mod=readonly", "-o", s.bin, "../cmd/api").CombinedOutput(); err != nil {
-		t.Fatalf("build: %v %s", err, out)
+		tenant:   uuid.New().String(), ticket: uuid.New().String(), other: uuid.New().String(), foreign: uuid.New().String(),
+		bin: apiBin,
 	}
 	roots := x509.NewCertPool()
 	roots.AppendCertsFromPEM(probe.IssueTLS(t, dir, "api"))
@@ -79,7 +75,7 @@ func (s *site) seed(t *testing.T) {
 	s.exec(t, `INSERT INTO app.account(issuer,subject,tenant_id,account_id) VALUES
  ($1,'author',$2,$3),($1,'staff',$2,gen_random_uuid()),($1,'other',$2,gen_random_uuid()),($1,'foreign',$4,$3)`,
 		s.issuer.Issuer, s.tenant, author, s.foreign)
-	s.exec(t, `INSERT INTO app.ticket VALUES ($1,$2),($1,$3),($1,$4),($5,$2)`, s.tenant, s.ticket, s.second, s.other, s.foreign)
+	s.exec(t, `INSERT INTO app.ticket VALUES ($1,$2),($1,$3),($4,$2)`, s.tenant, s.ticket, s.other, s.foreign)
 	s.exec(t, `INSERT INTO app.ticket_member (tenant_id,ticket_id,account_id,role,active)
  SELECT tenant_id,ticket_id,account_id,CASE WHEN subject='staff' THEN 'staff' ELSE 'author' END,true
  FROM app.account JOIN app.ticket USING (tenant_id)

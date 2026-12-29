@@ -14,8 +14,7 @@ import (
 	"example.com/backend/tests/integration/attachments/internal/cleanup"
 )
 
-func TestCleanupAccess(t *testing.T) {
-	db := newDatabase(t)
+func testCleanupAccess(t *testing.T, db database) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	pool, err := postgres.NewWorkerPool(ctx, "attachments", db.cluster.Config("attachments_worker"))
@@ -31,13 +30,21 @@ func TestCleanupAccess(t *testing.T) {
 	check(t, err)
 	admitted := errors.New("reached intake")
 	runner := jobs.Runner{BeforeIntake: func(context.Context, func(context.Context) bool) error { return admitted }}
-	for _, permission := range []string{
+	permissions := []string{
 		"SELECT (next_cleanup_at) ON app.attachment_upload",
 		"UPDATE (state) ON app.attachment_upload",
 		"UPDATE (next_cleanup_at) ON app.attachment_upload",
 		"SELECT ON app.file_cleanup",
 		"UPDATE (next_cleanup_at) ON app.file_cleanup",
-	} {
+	}
+	t.Cleanup(func() {
+		for _, permission := range permissions {
+			db.cleanupExec(t, "GRANT "+permission+" TO attachments_worker")
+		}
+		db.cleanupExec(t, "REVOKE UPDATE (object_key) ON app.file_cleanup FROM attachments_worker")
+		db.cleanupExec(t, "REVOKE UPDATE (object_key) ON app.attachment_upload FROM attachments_worker")
+	})
+	for _, permission := range permissions {
 		db.exec(t, "REVOKE "+permission+" FROM attachments_worker")
 		if err := runner.Run(ctx, pool, registry); !errors.Is(err, jobs.ErrAccess) {
 			t.Fatalf("missing %s: %v", permission, err)
@@ -63,8 +70,7 @@ func TestCleanupAccess(t *testing.T) {
 	check(t, checkAccess())
 }
 
-func TestCleanupPreviewReadOnly(t *testing.T) {
-	db := newDatabase(t)
+func testCleanupPreviewReadOnly(t *testing.T, db database) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	due := object{key: "attachments/preview", body: "abc"}

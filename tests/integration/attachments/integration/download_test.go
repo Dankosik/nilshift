@@ -27,10 +27,9 @@ func (r *replica) publish(t *testing.T, id string) string {
 	return attachment.AttachmentPath
 }
 
-func TestDownload(t *testing.T) {
-	s := newSite(t)
+func testDownload(t *testing.T, db database, bucket *seaweed.Server) {
+	s := newSite(t, db)
 	s.config.Postgres.MaxConns = 1
-	bucket := seaweed.Start(t)
 	hold := make(chan func(*http.Response) error, 1)
 	proxy := s.storage(t, bucket, func(res *http.Response) error {
 		if res.Request.Method == http.MethodGet {
@@ -196,13 +195,15 @@ func (r *replica) downloadRecheck(t *testing.T, path, id string, hold chan<- fun
 			switch scenario {
 			case "revoke":
 				r.exec(t, member, false, r.tenant, r.ticket)
-				defer r.exec(t, member, true, r.tenant, r.ticket)
+				t.Cleanup(func() { r.cleanupExec(t, member, true, r.tenant, r.ticket) })
 			case "unavailable":
 				r.exec(t, "REVOKE SELECT (active) ON app.ticket_member FROM attachments_app")
-				defer r.exec(t, "GRANT SELECT (active) ON app.ticket_member TO attachments_app")
+				t.Cleanup(func() { r.cleanupExec(t, "GRANT SELECT (active) ON app.ticket_member TO attachments_app") })
 			case "rebind":
 				r.exec(t, "UPDATE app.attachment_upload SET object_key=object_key||'/new' WHERE upload_id=$1", id)
-				defer r.exec(t, "UPDATE app.attachment_upload SET object_key=left(object_key,-4) WHERE upload_id=$1", id)
+				t.Cleanup(func() {
+					r.cleanupExec(t, "UPDATE app.attachment_upload SET object_key=left(object_key,-4) WHERE upload_id=$1", id)
+				})
 			}
 			close(release)
 			got := <-result

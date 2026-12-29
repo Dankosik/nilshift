@@ -3,6 +3,7 @@
 package integration_test
 
 import (
+	"context"
 	"encoding/json/v2"
 	"net/http"
 	"testing"
@@ -54,7 +55,11 @@ func begin(t *testing.T, conn *pgx.Conn) pgx.Tx {
 	t.Helper()
 	tx, err := conn.Begin(t.Context())
 	check(t, err)
-	t.Cleanup(func() { _ = postgres.Rollback(t.Context(), tx) })
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 5*time.Second)
+		defer cancel()
+		_ = postgres.Rollback(ctx, tx)
+	})
 	return tx
 }
 
@@ -83,6 +88,9 @@ func (r *replica) interruptConfirmation(t *testing.T, gate *postgrestest.Gate, i
  CREATE CONSTRAINT TRIGGER hold_confirmation AFTER UPDATE ON app.attachment_upload
  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.state='confirmed' AND OLD.state='verified')
  EXECUTE FUNCTION app.hold_confirmation()`)
+	t.Cleanup(func() {
+		r.cleanupExec(t, `DROP TRIGGER IF EXISTS hold_confirmation ON app.attachment_upload; DROP FUNCTION IF EXISTS app.hold_confirmation()`)
+	})
 	tx := begin(t, r.admin)
 	_, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(71)")
 	check(t, err)

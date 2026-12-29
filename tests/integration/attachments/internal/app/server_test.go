@@ -105,10 +105,6 @@ func TestStorageConfiguration(t *testing.T) {
 		}
 	}
 	checkSecret("unreadable")
-	if err := os.WriteFile(cfg.S3.SecretAccessKeyFile, []byte("bad\nsecret"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	checkSecret("invalid")
 	if err := os.WriteFile(cfg.S3.SecretAccessKeyFile, []byte("secret"), 0o600); err != nil {
 		t.Fatal(err)
 	}

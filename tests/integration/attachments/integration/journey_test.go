@@ -14,7 +14,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"os/exec"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -32,6 +31,7 @@ type journeyUpload struct {
 	api.Created
 	object
 	operation, request, status, download string
+	statusExpires                        time.Time
 }
 
 func (s *journeySignals) reserve(t *testing.T, r *replica) journeyUpload {
@@ -47,11 +47,19 @@ func (s *journeySignals) reserve(t *testing.T, r *replica) journeyUpload {
 	s.private = append(s.private, strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer "))
 	got := r.send(t, req, 201, "")
 	check(t, json.Unmarshal(got.Body, &u.Created, json.RejectUnknownMembers(true)))
+	u.statusExpires = u.ExpiresAt
 	u.status = got.Header.Get("Location")
 	u.download = "/v1/tickets/" + r.ticket + "/attachments/" + u.UploadID + "/content"
 	if u.status != "/v1/uploads/"+u.UploadID || u.UploadPath != u.status+"/content" || u.ExpiresAt.IsZero() {
 		t.Fatal("invalid reservation")
 	}
+	return u
+}
+
+func (u journeyUpload) age(t *testing.T, r *replica) journeyUpload {
+	t.Helper()
+	r.ageUpload(t, u.UploadID)
+	check(t, r.admin.QueryRow(t.Context(), `SELECT expires_at FROM app.attachment_upload WHERE upload_id=$1`, u.UploadID).Scan(&u.statusExpires))
 	return u
 }
 
@@ -116,7 +124,7 @@ func (u journeyUpload) replay(t *testing.T, r *replica, at time.Time) {
 	got = r.send(t, r.post(t, "author", r.ticket, u.operation, u.request), 201, "")
 	var created api.Created
 	check(t, json.Unmarshal(got.Body, &created, json.RejectUnknownMembers(true)))
-	if status.State != "confirmed" || status.UploadID != u.UploadID || !status.ExpiresAt.Equal(u.ExpiresAt) ||
+	if status.State != "confirmed" || status.UploadID != u.UploadID || !status.ExpiresAt.Equal(u.statusExpires) ||
 		got.Header.Get("Location") != u.status || created != u.Created {
 		t.Fatal("reservation or status changed on replay")
 	}
@@ -161,10 +169,6 @@ func (u journeyUpload) permissions(t *testing.T, r *replica) {
 func (s *journeySignals) cleaner(t *testing.T, site *site, cfg filecleanup.Config) func(string) {
 	t.Helper()
 	dir := t.TempDir()
-	bin := dir + "/worker"
-	if output, err := exec.CommandContext(t.Context(), "go", "build", "-mod=readonly", "-o", bin, "../cmd/worker").CombinedOutput(); err != nil {
-		t.Fatalf("worker build: %v %s", err, output)
-	}
 	cfg.DeleteObjects = true
 	data, err := json.Marshal(cfg)
 	check(t, err)
@@ -172,15 +176,14 @@ func (s *journeySignals) cleaner(t *testing.T, site *site, cfg filecleanup.Confi
 	check(t, os.WriteFile(path, data, 0o600))
 	return func(predicate string) {
 		t.Helper()
-		p := probe.StartProcess(t, probe.ProcessConfig{Stdout: &s.worker, Stderr: &s.worker}, bin, "-f", path)
+		p := probe.StartProcess(t, probe.ProcessConfig{Stdout: &s.worker, Stderr: &s.worker}, workerBin, "-f", path)
 		pgtest.AwaitSQLWhileRunning(t, site.admin, p, 20*time.Second, 25*time.Millisecond, predicate)
 		check(t, p.Stop())
 	}
 }
 
-func TestAttachmentJourney(t *testing.T) {
-	site := newSite(t)
-	bucket := seaweed.Start(t)
+func testAttachmentJourney(t *testing.T, db database, bucket *seaweed.Server) {
+	site := newSite(t, db)
 	gate := site.cluster.Gate(t, "attachments_app")
 	site.config.Postgres = gate.Config
 	var signals journeySignals
@@ -202,12 +205,10 @@ func TestAttachmentJourney(t *testing.T) {
 	cfg.Telemetry = site.config.Telemetry
 	cfg.S3.Endpoint, cfg.S3.CAFile = proxy.Endpoint, proxy.CAFile
 	clean := signals.cleaner(t, site, cfg)
-	lifetime := site.config.UploadLifetimeSeconds
-	site.config.UploadLifetimeSeconds = 6
 	r := site.start(t)
 	a, b := signals.upload(t, r), signals.upload(t, r)
 	at := a.lostConfirmation(t, r)
-	pgtest.AwaitSQL(t, site.admin, 10*time.Second, 50*time.Millisecond, `SELECT count(*)=2 FROM app.attachment_upload WHERE expires_at<=clock_timestamp()`)
+	a, b = a.age(t, r), b.age(t, r)
 	report, err := openCleanup(t, cfg).Run(t.Context(), 8)
 	check(t, err)
 	if report.Expired != 0 || report.Deleted != 0 || report.Candidates != 1 {
@@ -223,7 +224,6 @@ func TestAttachmentJourney(t *testing.T) {
 	a.replay(t, r, at)
 	site.count(t, 2)
 	signals.stop(t, r)
-	site.config.UploadLifetimeSeconds = lifetime
 	r = site.start(t)
 	c := signals.upload(t, r)
 	committed := r.interruptConfirmation(t, gate, c.UploadID)

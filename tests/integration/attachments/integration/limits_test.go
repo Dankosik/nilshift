@@ -17,9 +17,8 @@ import (
 	"example.com/backend/tests/integration/attachments/internal/api"
 )
 
-func TestSmallerAdmissionKeepsPriorFiles(t *testing.T) {
-	site := newSite(t)
-	bucket := seaweed.Start(t)
+func testSmallerAdmissionKeepsPriorFiles(t *testing.T, db database, bucket *seaweed.Server) {
+	site := newSite(t, db)
 	site.storage(t, bucket, nil)
 	r := site.start(t)
 	body := strings.Repeat("x", 1<<20)

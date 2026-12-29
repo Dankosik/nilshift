@@ -18,10 +18,9 @@ import (
 	"example.com/backend/tests/fixtures/seaweed"
 )
 
-func TestUploadContent(t *testing.T) {
-	s := newSite(t)
+func testUploadContent(t *testing.T, db database, bucket *seaweed.Server) {
+	s := newSite(t, db)
 	s.config.Postgres.MaxConns = 1
-	bucket := seaweed.Start(t)
 	var losePut atomic.Bool
 	hold := make(chan func(*http.Response) error, 1)
 	proxy := s.storage(t, bucket, func(res *http.Response) error {
@@ -162,9 +161,8 @@ func (r *replica) uploadDecision(t *testing.T, hold chan<- func(*http.Response) 
 	}
 }
 
-func TestLatePut(t *testing.T) {
-	site := newSite(t)
-	bucket := seaweed.Start(t)
+func testLatePut(t *testing.T, db database, bucket *seaweed.Server) {
+	site := newSite(t, db)
 	cfg := cleanupConfig(t, site.database, bucket)
 	cfg.DeleteObjects = true
 	worker := openCleanup(t, cfg)
