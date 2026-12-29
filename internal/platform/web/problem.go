@@ -69,16 +69,15 @@ func DependencyUnavailable(w http.ResponseWriter) {
 }
 
 func RequestCanceled(w http.ResponseWriter) {
-	resetHeaders(w.Header())
 	WriteProblem(w, 499, "request_canceled", "Request canceled")
 }
 
 func interruptedRequest(w http.ResponseWriter, err error) {
+	resetHeaders(w.Header())
 	if err == context.Canceled {
 		RequestCanceled(w)
 		return
 	}
-	resetHeaders(w.Header())
 	Problem(w, http.StatusInternalServerError)
 }
 
