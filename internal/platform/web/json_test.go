@@ -84,8 +84,12 @@ func TestProductProblem(t *testing.T) {
 		{422, "bad\xff", "private-marker"},
 	} {
 		w := httptest.NewRecorder()
+		w.Header().Set("X-Private", "secret")
 		web.WriteProblem(w, tc.status, tc.code, tc.title)
 		checkProblem(t, w, 500, "internal")
+		if w.Result().Header.Get("X-Private") != "" {
+			t.Errorf("invalid problem retained pending headers for status %d", tc.status)
+		}
 	}
 	w := httptest.NewRecorder()
 	w.Header().Set("Location", "/stale")

@@ -81,7 +81,7 @@ func bodyReadError(w http.ResponseWriter, r *http.Request, read int64, err error
 			interruptedRequest(w, interrupted)
 			return
 		}
-		resetHeaders(w.Header())
+		resetHeaders(w)
 	}
 	Problem(w, http.StatusBadRequest)
 }

@@ -7,10 +7,13 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"reflect"
+	"strings"
 	"time"
 )
 
 const formatVersion = 1
+
+var tokenEncoding = base64.RawURLEncoding.Strict()
 
 var (
 	ErrConfig  = errors.New("invalid cursor configuration")
@@ -78,11 +81,11 @@ func (c *Codec[P, C]) Issue(position P, binding C, expiresAt time.Time) (string,
 	data := payload[P]{Version: formatVersion, ExpiresAt: expiresAt.UTC(), Position: position}
 	raw, ok := marshalLossless(data, json.RejectUnknownMembers(true))
 	key := c.keys[0]
-	if !ok || base64.RawURLEncoding.EncodedLen(len(raw)+key.Overhead()) > c.maxTokenLength {
+	if !ok || tokenEncoding.EncodedLen(len(raw)+key.Overhead()) > c.maxTokenLength {
 		return "", ErrIssue
 	}
 	sealed := key.Seal(nil, nil, raw, aad) //nolint:gosec // G407: NewGCMWithRandomNonce generates the nonce and requires nil here.
-	return base64.RawURLEncoding.EncodeToString(sealed), nil
+	return tokenEncoding.EncodeToString(sealed), nil
 }
 
 func (c *Codec[P, C]) Open(token string, binding C) (P, error) {
@@ -90,11 +93,11 @@ func (c *Codec[P, C]) Open(token string, binding C) (P, error) {
 	if !c.Valid() {
 		return zero, ErrConfig
 	}
-	if len(token) > c.maxTokenLength {
+	if len(token) > c.maxTokenLength || strings.ContainsAny(token, "\r\n") {
 		return zero, ErrInvalid
 	}
-	sealed, err := base64.RawURLEncoding.DecodeString(token)
-	if err != nil || base64.RawURLEncoding.EncodeToString(sealed) != token {
+	sealed, err := tokenEncoding.DecodeString(token)
+	if err != nil {
 		return zero, ErrInvalid
 	}
 	aad, ok := marshalLossless(binding)

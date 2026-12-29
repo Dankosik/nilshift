@@ -1368,6 +1368,31 @@ type gzipResponse struct {
 
 func (w gzipResponse) Write(p []byte) (int, error) { return w.body.Write(p) }
 
+type unwrappingGzipResponse struct{ gzipResponse }
+
+func (w unwrappingGzipResponse) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func TestInvalidProblemThroughUnwrappingCompressor(t *testing.T) {
+	serve := mounted(t, nil, func(mux *http.ServeMux) {
+		mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Encoding", "gzip")
+			w.Header().Set("X-Private", "secret")
+			body := gzip.NewWriter(w)
+			web.WriteProblem(unwrappingGzipResponse{gzipResponse{w, body}}, 422, "invalid", "truncated \xc3")
+			if err := body.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+	})
+	server := httptest.NewTestServer(t, serve)
+	server.Start()
+	resp := getHTTP(t, server, "/")
+	if !resp.uncompressed || resp.header.Get("X-Private") != "" {
+		t.Fatalf("unexpected fallback headers %v, uncompressed=%t", resp.header, resp.uncompressed)
+	}
+	checkProblemParts(t, resp.status, resp.header, resp.body, 500, "internal")
+}
+
 func compressed(t *testing.T, next http.Handler) http.Handler {
 	t.Helper()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1383,7 +1408,12 @@ func compressed(t *testing.T, next http.Handler) http.Handler {
 func TestProblemFallbackPreservesCompression(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Private", "secret")
 		web.WriteProblem(w, 422, "invalid", "truncated \xc3")
+	})
+	mux.HandleFunc("GET /marshal", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Private", "secret")
+		web.JSON(w, http.StatusOK, brokenReply{})
 	})
 	mux.HandleFunc("POST /restricted", func(w http.ResponseWriter, _ *http.Request) {
 		t.Error("unexpected POST")
@@ -1403,11 +1433,13 @@ func TestProblemFallbackPreservesCompression(t *testing.T) {
 		t.Run(placement, func(t *testing.T) {
 			server := httptest.NewTestServer(t, handler)
 			server.Start()
-			resp := getHTTP(t, server, "/")
-			if !resp.uncompressed {
-				t.Fatal("problem fallback lost compression")
+			for _, path := range []string{"/", "/marshal"} {
+				resp := getHTTP(t, server, path)
+				if !resp.uncompressed || resp.header.Get("X-Private") != "" {
+					t.Errorf("%s: unexpected fallback headers %v, uncompressed=%t", path, resp.header, resp.uncompressed)
+				}
+				checkProblemParts(t, resp.status, resp.header, resp.body, 500, "internal")
 			}
-			checkProblemParts(t, resp.status, resp.header, resp.body, 500, "internal")
 			missing := getHTTP(t, server, "/missing")
 			checkProblemParts(t, missing.status, missing.header, missing.body, 404, "not_found")
 			restricted := getHTTP(t, server, "/restricted")
@@ -2004,10 +2036,11 @@ func TestErrorHeaderBoundaries(t *testing.T) {
 			web.Problem(w, http.StatusBadRequest)
 		})
 		mux.HandleFunc("POST /marshal", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Encoding", "gzip")
 			w.Header().Set("X-Private", "secret")
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			w.Header().Set("Location", "/secret")
-			web.JSON(w, http.StatusCreated, brokenReply{})
+			web.JSON(transparentWriter{w}, http.StatusCreated, brokenReply{})
 		})
 		mux.HandleFunc("POST /timeout", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("X-Private", "secret")
@@ -2039,7 +2072,7 @@ func TestErrorHeaderBoundaries(t *testing.T) {
 		if tc.path == "/panic" && (h.Get("Cache-Control") != "no-store" || h.Get("Referrer-Policy") != "no-referrer") {
 			t.Errorf("panic lost privacy headers: %v", h)
 		}
-		for _, forbidden := range []string{"X-Private", "Location", "Allow", "WWW-Authenticate"} {
+		for _, forbidden := range []string{"X-Private", "Location", "Allow", "WWW-Authenticate", "Content-Encoding"} {
 			if h.Get(forbidden) != "" {
 				t.Errorf("%s leaked header %s=%q on %d", tc.path, forbidden, h.Get(forbidden), tc.status)
 			}

@@ -72,8 +72,13 @@ func RequestCanceled(w http.ResponseWriter) {
 	WriteProblem(w, 499, "request_canceled", "Request canceled")
 }
 
+func internalProblem(w http.ResponseWriter) {
+	resetHeaders(w)
+	Problem(w, http.StatusInternalServerError)
+}
+
 func interruptedRequest(w http.ResponseWriter, err error) {
-	resetHeaders(w.Header())
+	resetHeaders(w)
 	if errors.Is(err, context.Canceled) {
 		RequestCanceled(w)
 		return
@@ -81,10 +86,21 @@ func interruptedRequest(w http.ResponseWriter, err error) {
 	Problem(w, http.StatusInternalServerError)
 }
 
-func resetHeaders(h http.Header) {
+func resetHeaders(w http.ResponseWriter) {
+	if rw := observedResponse(w); rw != nil {
+		rw.restoreEncoding()
+	}
+	resetProblemHeaders(w.Header())
+}
+
+func resetProblemHeaders(h http.Header) {
+	encoding := h.Values("Content-Encoding")
 	noStore := h.Get("Cache-Control") == "no-store"
 	noReferrer := h.Get("Referrer-Policy") == "no-referrer"
 	clear(h)
+	for _, value := range encoding {
+		h.Add("Content-Encoding", value)
+	}
 	if noStore {
 		h.Set("Cache-Control", "no-store")
 	}
@@ -99,6 +115,7 @@ func WriteProblem(w http.ResponseWriter, status int, code, title string) {
 		return
 	}
 	if status < 400 || status > 599 || code == "" || title == "" {
+		resetProblemHeaders(w.Header())
 		status = http.StatusInternalServerError
 		code, title = problemCodes[status], http.StatusText(status)
 	}
@@ -108,11 +125,12 @@ func WriteProblem(w http.ResponseWriter, status int, code, title string) {
 		Title  string `json:"title"`
 	}{Status: status, Code: code, Title: title})
 	if err != nil {
+		resetProblemHeaders(w.Header())
 		Problem(w, http.StatusInternalServerError)
 		return
 	}
 	if status == http.StatusRequestTimeout {
-		resetHeaders(w.Header())
+		resetHeaders(w)
 	}
 	if rw != nil && rw.code == "" {
 		rw.code = code

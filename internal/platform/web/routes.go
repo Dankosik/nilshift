@@ -34,6 +34,12 @@ type stagedRoute struct {
 	handler http.Handler
 }
 
+type routePlan struct {
+	check  func(context.Context, []string) error
+	seen   map[string]bool
+	routes []stagedRoute
+}
+
 func Protect(mux *http.ServeMux, check func(context.Context, []string) error, groups ...Routes) error {
 	if mux == nil {
 		return configerr.ErrAssembly
@@ -41,29 +47,26 @@ func Protect(mux *http.ServeMux, check func(context.Context, []string) error, gr
 	if len(groups) == 0 {
 		return errRoutes.WithReason("missing_routes")
 	}
-	seen := make(map[string]bool)
-	var staged []stagedRoute
+	plan := routePlan{check: check, seen: make(map[string]bool)}
 	for _, group := range groups {
-		routes, err := protectGroup(seen, check, group)
-		if err != nil {
+		if err := plan.add(group); err != nil {
 			return err
 		}
-		staged = append(staged, routes...)
 	}
-	for _, route := range staged {
+	for _, route := range plan.routes {
 		mux.Handle(route.pattern, route.handler)
 	}
 	return nil
 }
 
-func protectGroup(seen map[string]bool, check func(context.Context, []string) error, group Routes) ([]stagedRoute, error) {
+func (plan *routePlan) add(group Routes) error {
 	if group.Register == nil {
-		return nil, errRoutes.WithReason("missing_routes")
+		return errRoutes.WithReason("missing_routes")
 	}
 	if len(group.Policies) == 0 {
-		return nil, errRoutes.WithReason("missing_policy")
+		return errRoutes.WithReason("missing_policy")
 	}
-	staged := make([]stagedRoute, 0, len(group.Policies))
+	start := len(plan.routes)
 	var err error
 	group.Register(func(pattern, operation string, scopes []string, next http.HandlerFunc) {
 		if err != nil {
@@ -75,27 +78,27 @@ func protectGroup(seen map[string]bool, check func(context.Context, []string) er
 			err = errRoutes.WithReason("missing_operation")
 		case pattern == "":
 			err = errRoutes.WithReason("missing_pattern")
-		case seen[operation]:
+		case plan.seen[operation]:
 			err = errRoutes.WithReason("duplicate_operation")
 		case next == nil:
 			err = errRoutes.WithReason("missing_handler")
 		default:
-			handler, err = group.Policies[operation].wrap(next, scopes, check)
+			handler, err = group.Policies[operation].wrap(next, scopes, plan.check)
 		}
 		if err != nil {
 			err = fmt.Errorf("operation %q: %w", operation, err)
 			return
 		}
-		seen[operation] = true
-		staged = append(staged, stagedRoute{pattern: pattern, handler: handler})
+		plan.seen[operation] = true
+		plan.routes = append(plan.routes, stagedRoute{pattern: pattern, handler: handler})
 	}, BindingError)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if len(staged) != len(group.Policies) {
-		return nil, errRoutes.WithReason("unused_policy")
+	if len(plan.routes)-start != len(group.Policies) {
+		return errRoutes.WithReason("unused_policy")
 	}
-	return staged, nil
+	return nil
 }
 
 func (p RoutePolicy) wrap(next http.HandlerFunc, scopes []string, check func(context.Context, []string) error) (http.Handler, error) {

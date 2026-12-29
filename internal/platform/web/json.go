@@ -12,8 +12,7 @@ import (
 func JSON(w http.ResponseWriter, status int, value any) {
 	body, err := json.Marshal(value)
 	if err != nil {
-		resetHeaders(w.Header())
-		Problem(w, http.StatusInternalServerError)
+		internalProblem(w)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
