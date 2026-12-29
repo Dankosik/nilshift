@@ -3,6 +3,7 @@ package resend
 import (
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 	"testing"
@@ -61,6 +62,29 @@ func TestQuotaResetUsesUTCCalendar(t *testing.T) {
 			if got := nextQuotaReset(now, kind).Format(time.RFC3339); got != want+"T00:00:00Z" {
 				t.Errorf("reset for %v at %s = %s, want %s midnight UTC", kind, tc.now, got, want)
 			}
+		}
+	}
+}
+
+func TestParseRetryAfter(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want time.Duration
+	}{
+		{"4", 4 * time.Second},
+		{" 7200\t", 2 * time.Hour},
+		{"9223372036", 9223372036 * time.Second},
+		{"9223372037", math.MaxInt64},
+		{"184467440737095516160", math.MaxInt64},
+		{"184467440737095516160x", 0},
+		{"0", 0},
+		{"-4", 0},
+		{"+4", 0},
+		{"invalid", 0},
+		{"", 0},
+	} {
+		if got := parseRetryAfter(tc.raw); got != tc.want {
+			t.Errorf("parseRetryAfter(%q) = %v, want %v", tc.raw, got, tc.want)
 		}
 	}
 }

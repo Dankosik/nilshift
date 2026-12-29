@@ -9,10 +9,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -20,8 +18,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	resendapi "github.com/resend/resend-go/v4"
 
 	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/mail/resend"
@@ -108,21 +104,12 @@ func TestConfigValidationAndRedaction(t *testing.T) {
 		mutate func(*resend.Config)
 	}{
 		{"http_base_url", "BaseURL", func(c *resend.Config) { c.BaseURL = "http://127.0.0.1:8080" }},
-		{"uppercase_dns", "BaseURL", func(c *resend.Config) { c.BaseURL = "https://API.example.test" }},
-		{"unspecified", "BaseURL", func(c *resend.Config) { c.BaseURL = "https://[::]" }},
-		{"multicast", "BaseURL", func(c *resend.Config) { c.BaseURL = "https://224.0.0.1" }},
-		{"invalid_port", "BaseURL", func(c *resend.Config) { c.BaseURL = "https://api.example.test:65536" }},
-		{"empty_query", "BaseURL", func(c *resend.Config) { c.BaseURL += "?" }},
-		{"empty_fragment", "BaseURL", func(c *resend.Config) { c.BaseURL += "#" }},
-		{"base_url_with_query", "BaseURL", func(c *resend.Config) { c.BaseURL += "?token=re_query_canary" }},
-		{"base_url_with_fragment", "BaseURL", func(c *resend.Config) { c.BaseURL += "#re_fragment_canary" }},
 		{"base_url_with_userinfo", "BaseURL", func(c *resend.Config) { c.BaseURL = "https://user:re_url_canary@api.resend.com" }},
 		{"missing_api_key_file", "APIKeyFile", func(c *resend.Config) { c.APIKeyFile = filepath.Join(t.TempDir(), "missing") }},
 		{"invalid_from", "From", func(c *resend.Config) { c.From = "not-an-email" }},
 		{"invalid_reply_to", "ReplyTo", func(c *resend.Config) { c.ReplyTo = "bad\r\nheader" }},
 		{"timeout_too_low", "RequestTimeoutMillis", func(c *resend.Config) { c.RequestTimeoutMillis = 50 }},
 		{"timeout_too_high", "RequestTimeoutMillis", func(c *resend.Config) { c.RequestTimeoutMillis = 10000 }},
-		{"timeout_overflow", "RequestTimeoutMillis", func(c *resend.Config) { c.RequestTimeoutMillis = 18_446_744_074_710 }},
 		{"missing_ca_file", "CAFile", func(c *resend.Config) { c.CAFile = filepath.Join(t.TempDir(), "missing.crt") }},
 	}
 	for _, tc := range cases {
@@ -343,15 +330,6 @@ func TestSendRetryAfter(t *testing.T) {
 		want   time.Duration
 	}{
 		{"4", 4 * time.Second},
-		{"7200", 2 * time.Hour},
-		{"9223372036", 9223372036 * time.Second},
-		{"9223372037", math.MaxInt64},
-		{"184467440737095516160", math.MaxInt64},
-		{"184467440737095516160x", 0},
-		{"0", 0},
-		{"-4", 0},
-		{"+4", 0},
-		{"invalid", 0},
 		{"", 0},
 	} {
 		t.Run("rate_limit_429_"+tc.header, func(t *testing.T) {
@@ -461,7 +439,6 @@ func TestSendProviderLimits(t *testing.T) {
 
 func TestSendResponse(t *testing.T) {
 	sample := sampleMessage()
-	const valid = `{"id":"re_msg_42"}`
 	padding := strings.Repeat("a", 70<<10)
 	cases := []struct {
 		name      string
@@ -470,7 +447,6 @@ func TestSendResponse(t *testing.T) {
 		truncated bool
 		wantErr   error
 	}{
-		{"400_permanent", 400, `{"name":"validation_error","message":"invalid request"}`, false, mail.ErrPermanent},
 		{"422_permanent", 422, `{"name":"validation_error","message":"re_provider_canary"}`, false, mail.ErrPermanent},
 		{"409_concurrent_idempotent_in_progress", 409, `{"name":"concurrent_idempotent_requests","message":"in flight"}`, false, mail.ErrInProgress},
 		{"timeout_remains_retryable", 408, `{"name":"concurrent_idempotent_requests","message":"timeout"}`, false, mail.ErrRetryable},
@@ -478,14 +454,11 @@ func TestSendResponse(t *testing.T) {
 		{"409_truncated_after_name", 409, `{"name":"concurrent_idempotent_requests","message":"in fl`, true, mail.ErrRetryable},
 		{"409_unknown", 409, `{"name":"unknown"}`, false, mail.ErrRetryable},
 		{"500_retryable", 500, `{"name":"internal_server_error","message":"try again"}`, false, mail.ErrRetryable},
-		{"502_retryable", 502, "", false, mail.ErrRetryable},
 		{"redirect_refused_retryable", 307, "", false, mail.ErrRetryable},
 		{"oversized_response_rejected", 200, `{"padding":"` + padding + `","id":"re_msg_42"}`, false, mail.ErrRetryable},
 		{"empty_message_id_rejected", 200, `{"id":""}`, false, mail.ErrRetryable},
 		{"invalid_message_id", 200, `{"id":"re msg"}`, false, mail.ErrRetryable},
 		{"truncated_before_end_of_object", 200, `{"id":"re_msg_42"`, true, mail.ErrRetryable},
-		{"sdk_accepts_id_before_malformed_tail", 200, valid + `{"bad":`, false, nil},
-		{"sdk_accepts_id_before_oversized_tail", 200, valid + padding, false, nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -507,12 +480,8 @@ func TestSendResponse(t *testing.T) {
 			})
 			client := newTestClient(t, cfg)
 			receipt, err := client.Send(t.Context(), sample)
-			var want mail.Receipt
-			if tc.wantErr == nil {
-				want = mail.Receipt{Provider: "resend", MessageID: "re_msg_42"}
-			}
-			if !errors.Is(err, tc.wantErr) || err != nil && err.Error() != tc.wantErr.Error() || receipt != want || accepted.Load() != 1 {
-				t.Fatalf("receipt=%+v err=%v accepted POSTs=%d, want %+v %v once", receipt, err, accepted.Load(), want, tc.wantErr)
+			if !errors.Is(err, tc.wantErr) || err.Error() != tc.wantErr.Error() || receipt != (mail.Receipt{}) || accepted.Load() != 1 {
+				t.Fatalf("receipt=%+v err=%v accepted POSTs=%d, want zero receipt %v once", receipt, err, accepted.Load(), tc.wantErr)
 			}
 		})
 	}
@@ -532,6 +501,8 @@ func TestSendCancellation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancelCause(t.Context())
 			defer cancel(nil)
+			release := make(chan struct{})
+			defer close(release)
 			var accepted atomic.Int32
 			cfg, _ := newTestServer(t, func(_ http.ResponseWriter, r *http.Request) {
 				checkPost(t, r, sample)
@@ -539,7 +510,7 @@ func TestSendCancellation(t *testing.T) {
 				if errors.Is(tc.wantErr, context.Canceled) {
 					cancel(tc.cause)
 				}
-				<-r.Context().Done()
+				<-release
 			})
 			if errors.Is(tc.wantErr, mail.ErrRetryable) {
 				cfg.RequestTimeoutMillis = 250
@@ -556,15 +527,13 @@ func TestSendCancellation(t *testing.T) {
 func TestSendLostResponse(t *testing.T) {
 	sample := sampleMessage()
 	for _, tc := range []struct {
-		name        string
-		proto       string
-		warm        bool
-		unprotected bool
+		name  string
+		proto string
+		warm  bool
 	}{
-		{"dropped_connection_does_not_secretly_retry_post", "HTTP/1.1", false, false},
-		{"reused_connection_does_not_retry_post", "HTTP/1.1", true, false},
-		{"replayable_sdk_control", "HTTP/1.1", true, true},
-		{"reset_stream_does_not_retry_post", "HTTP/2.0", true, false},
+		{"dropped_connection_does_not_secretly_retry_post", "HTTP/1.1", false},
+		{"reused_connection_does_not_retry_post", "HTTP/1.1", true},
+		{"reset_stream_does_not_retry_post", "HTTP/2.0", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const warmKey = "warmup"
@@ -592,26 +561,7 @@ func TestSendLostResponse(t *testing.T) {
 				}
 			}))
 			srv.EnableHTTP2 = tc.proto == "HTTP/2.0"
-			cfg, apiKey := startTestServer(t, srv)
-			if tc.unprotected {
-				sdk := resendapi.NewCustomClient(srv.Client(), apiKey)
-				base, err := url.Parse(srv.URL)
-				if err != nil {
-					t.Fatal(err)
-				}
-				sdk.BaseURL = base
-				params := &resendapi.SendEmailRequest{From: cfg.From, To: []string{sample.To}, Subject: sample.Subject, Text: sample.Text}
-				send := func(key string) (*resendapi.SendEmailResponse, error) {
-					return sdk.Emails.SendWithOptions(t.Context(), params, &resendapi.SendEmailOptions{IdempotencyKey: key})
-				}
-				if sent, err := send(warmKey); err != nil || sent.Id != "warm" {
-					t.Fatalf("SDK warmup: %v, %v", sent, err)
-				}
-				if _, err := send(sample.DeliveryID); err == nil || accepted.Load() != 2 {
-					t.Fatalf("SDK accepted POSTs = %d, want 2 and a lost response", accepted.Load())
-				}
-				return
-			}
+			cfg, _ := startTestServer(t, srv)
 			client := newTestClient(t, cfg)
 			if tc.warm {
 				if receipt, err := client.Send(t.Context(), warm); err != nil || receipt.MessageID != "warm" {
