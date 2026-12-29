@@ -659,6 +659,11 @@ func TestListenerFailureStopsWorker(t *testing.T) {
 }
 
 func TestServeBoundReturnsErrServeOnStuckHandler(t *testing.T) {
+	t.Run("canceled", func(t *testing.T) { testStuckHandler(t, false) })
+	t.Run("listener_failed", func(t *testing.T) { testStuckHandler(t, true) })
+}
+
+func testStuckHandler(t *testing.T, closeListener bool) {
 	oteltest.SetLogOutput(t, io.Discard)
 
 	entered := make(chan struct{})
@@ -708,11 +713,18 @@ func TestServeBoundReturnsErrServeOnStuckHandler(t *testing.T) {
 		t.Fatal("stuck request did not enter handler")
 	}
 
-	cancel()
+	if closeListener {
+		if err := ln.Close(); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		cancel()
+	}
 	select {
 	case err := <-done:
-		if !errors.Is(err, ErrServe) || !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("serveBound stuck handler = %v, want ErrServe + context.DeadlineExceeded", err)
+		if !errors.Is(err, ErrServe) || !errors.Is(err, context.DeadlineExceeded) ||
+			!errors.Is(err, ErrDrainTimeout) || errors.Is(err, net.ErrClosed) != closeListener {
+			t.Fatalf("stuck handler shutdown lost failure classification: %v", err)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("serveBound did not bound stuck handler shutdown")

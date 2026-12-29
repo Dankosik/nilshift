@@ -1,6 +1,7 @@
 package peer
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -262,13 +263,14 @@ func (s *Server) serve(ctx context.Context, open func() (net.Listener, error)) e
 		g.Stop()
 	}
 	<-served
+	var stopErr error
 	if unfinished {
-		return errors.Join(ErrServe, ErrDrainTimeout)
+		stopErr = errors.Join(ErrServe, ErrDrainTimeout)
 	}
 	if err != nil && !errors.Is(err, grpc.ErrServerStopped) {
-		return service.ListenerFailure(ErrServe, err)
+		return service.ListenerFailure(cmp.Or(stopErr, ErrServe), err)
 	}
-	return nil
+	return stopErr
 }
 
 func (s *Server) registerServices(g *grpc.Server) (err error) {

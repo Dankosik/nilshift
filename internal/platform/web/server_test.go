@@ -113,8 +113,10 @@ func TestLocalServer(t *testing.T) {
 	if get(serveReady, "/readyz").Code != 200 || !checked {
 		t.Fatal("readiness exceeded its separate 250 ms budget")
 	}
-	if _, err := web.New(web.LocalServer(c), nil); err == nil {
-		t.Fatal("accepted nil handler")
+	for _, missing := range []http.Handler{nil, http.HandlerFunc(nil)} {
+		if _, err := web.New(web.LocalServer(c), missing); !errors.Is(err, configerr.ErrAssembly) {
+			t.Fatalf("nil handler %T: %v", missing, err)
+		}
 	}
 	bad := c
 	bad.ListenOn = "not-an-addr"
@@ -340,20 +342,21 @@ func (b cancelOnRead) Read(p []byte) (int, error) {
 
 func TestCancellationDuringBodyRead(t *testing.T) {
 	for _, tc := range []struct {
-		limit  int64
-		err    error
-		status int
-		code   string
+		limit, length int64
+		err           error
+		status        int
+		code          string
 	}{
-		{256, io.EOF, 500, "internal"},
-		{256, io.ErrUnexpectedEOF, 500, "internal"},
-		{256, os.ErrDeadlineExceeded, 408, "request_timeout"},
-		{10, io.EOF, 413, "too_large"},
+		{256, -1, io.EOF, 500, "internal"},
+		{256, -1, io.ErrUnexpectedEOF, 500, "internal"},
+		{256, 64, io.ErrUnexpectedEOF, 500, "internal"},
+		{256, -1, os.ErrDeadlineExceeded, 408, "request_timeout"},
+		{10, -1, io.EOF, 413, "too_large"},
 	} {
 		ctx, cancel := context.WithCancel(t.Context())
 		r := request("").WithContext(ctx)
 		r.Body = io.NopCloser(cancelOnRead{cancel, tc.err})
-		r.ContentLength = -1
+		r.ContentLength = tc.length
 		w := httptest.NewRecorder()
 		if tc.status != 413 {
 			w.Header().Set("X-Private", "secret")
@@ -1127,6 +1130,7 @@ func TestHandlerPlainTextErrorNormalization(t *testing.T) {
 		})
 		mux.HandleFunc("GET /restricted", func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Allow", "POST")
+			w.Header().Set("Transfer-Encoding", "gzip")
 			http.Error(w, "private-marker", http.StatusMethodNotAllowed)
 		})
 		mux.HandleFunc("GET /invalid", func(w http.ResponseWriter, _ *http.Request) {
@@ -1138,6 +1142,7 @@ func TestHandlerPlainTextErrorNormalization(t *testing.T) {
 	server := httptest.NewTestServer(t, serve)
 	server.Start()
 	checkResponses(t, server, "GET /missing HTTP/1.1\r\nHost: local\r\n\r\n", wantReply{404, "not_found"})
+	checkResponses(t, server, "GET /restricted HTTP/1.1\r\nHost: local\r\n\r\n", wantReply{405, "method_not_allowed"})
 	restricted := get(serve, "/restricted")
 	checkProblem(t, restricted, http.StatusMethodNotAllowed, "method_not_allowed")
 	checkAllow(t, restricted.Result().Header, "POST")
@@ -1374,28 +1379,53 @@ func TestReadJSONBodyBeforeParsing(t *testing.T) {
 }
 
 func TestMultipartCleanupAfterHTTP1Response(t *testing.T) {
+	t.Run("success", func(t *testing.T) { testMultipartCleanup(t, false) })
+	t.Run("abort", func(t *testing.T) { testMultipartCleanup(t, true) })
+}
+
+func testMultipartCleanup(t *testing.T, abort bool) {
 	dir := t.TempDir()
 	t.Setenv("TMPDIR", dir)
+	t.Setenv("TEMP", dir)
 	c := config()
 	c.MaxBytes = 4096
-	server := httptest.NewTestServer(t, mountConfig(t, c, nil, func(mux *http.ServeMux) {
-		mux.HandleFunc("POST /upload", func(w http.ResponseWriter, r *http.Request) {
-			if err := r.ParseMultipartForm(1); err != nil {
-				t.Error(err)
-				return
-			}
-			files, err := os.ReadDir(dir)
-			if err != nil || len(files) != 1 {
-				t.Errorf("expected a file on disk during upload: %v, %v", files, err)
-			}
-			w.WriteHeader(http.StatusNoContent)
+	upload := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(1); err != nil {
+			t.Error(err)
+			return
+		}
+		files, err := os.ReadDir(dir)
+		if err != nil || len(files) != 1 {
+			t.Errorf("expected a file on disk during upload: %v, %v", files, err)
+		}
+		if abort {
+			panic(http.ErrAbortHandler)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	handler, err := web.NewWithAuth(t.Context(), c.Server(), upload, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(r.Context()))
 		})
-	}))
+	}, func(context.Context) bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewTestServer(t, handler)
 	web.ConfigureServerForTest(server.Config, c.Server())
 	server.Start()
 	const body = "--part\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\n\r\nabc\r\n--part--\r\n"
 	wire := fmt.Sprintf("POST /upload HTTP/1.1\r\nHost: local\r\nContent-Type: multipart/form-data; boundary=part\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
-	checkResponses(t, server, wire, wantReply{204, ""})
+	if abort {
+		conn := connect(t, server)
+		defer conn.Close()
+		send(t, conn, wire)
+		if _, err := bufio.NewReader(conn).ReadByte(); !errors.Is(err, io.EOF) {
+			t.Fatalf("expected abort after upload, got %v", err)
+		}
+	} else {
+		checkResponses(t, server, wire, wantReply{204, ""})
+	}
 	server.Close()
 	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
 		t.Fatalf("multipart files after request: %v, %v", files, err)
@@ -1717,10 +1747,12 @@ func writeProtectedCertPair(t *testing.T, dir, name string, notBefore, notAfter 
 }
 
 func TestNewWithAuthRequiresMiddlewareResult(t *testing.T) {
-	server, err := web.NewWithAuth(t.Context(), config().Server(), http.NotFoundHandler(),
-		func(http.Handler) http.Handler { return nil }, func(context.Context) bool { return true })
-	if server != nil || !errors.Is(err, configerr.ErrAssembly) {
-		t.Fatalf("missing protected handler: server created=%t, err=%v", server != nil, err)
+	for _, missing := range []http.Handler{nil, http.HandlerFunc(nil)} {
+		server, err := web.NewWithAuth(t.Context(), config().Server(), http.NotFoundHandler(),
+			func(http.Handler) http.Handler { return missing }, func(context.Context) bool { return true })
+		if server != nil || !errors.Is(err, configerr.ErrAssembly) {
+			t.Fatalf("missing protected handler %T: server created=%t, err=%v", missing, server != nil, err)
+		}
 	}
 }
 

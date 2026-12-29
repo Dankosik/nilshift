@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -252,11 +253,8 @@ func (s *Server) serveBound(ctx context.Context, server *http.Server, listener n
 	}
 	stopErr := shutdownServer(ctx, server, min(budget, time.Until(deadline.Add(-CleanupTimeout))))
 	<-done
-	if stopErr != nil {
-		return stopErr
-	}
 	if !errors.Is(serveErr, http.ErrServerClosed) {
-		return service.ListenerFailure(ErrServe, serveErr)
+		return service.ListenerFailure(cmp.Or(stopErr, ErrServe), serveErr)
 	}
-	return nil
+	return stopErr
 }

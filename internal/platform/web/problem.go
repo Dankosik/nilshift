@@ -106,6 +106,7 @@ func WriteProblem(w http.ResponseWriter, status int, code, title string) {
 	}
 	w.Header().Del("Location")
 	w.Header().Del("Content-Length")
+	w.Header().Del("Transfer-Encoding")
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(status)
 	_, _ = w.Write(body)

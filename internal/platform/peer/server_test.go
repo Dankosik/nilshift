@@ -766,11 +766,12 @@ func TestServerLifecycleAndErrors(t *testing.T) {
 }
 
 func TestForcedDrainReturnsBeforeBlockedHandler(t *testing.T) {
-	t.Run("business_operation", func(t *testing.T) { testBlockedDrain(t, false) })
-	t.Run("completion_log", func(t *testing.T) { testBlockedDrain(t, true) })
+	t.Run("business_operation", func(t *testing.T) { testBlockedDrain(t, false, false) })
+	t.Run("completion_log", func(t *testing.T) { testBlockedDrain(t, true, false) })
+	t.Run("listener_failed", func(t *testing.T) { testBlockedDrain(t, false, true) })
 }
 
-func testBlockedDrain(t *testing.T, blockLog bool) {
+func testBlockedDrain(t *testing.T, blockLog, closeListener bool) {
 	discardLogs(t)
 	lis := listenLocal(t)
 	addr := lis.Addr().String()
@@ -823,10 +824,16 @@ func testBlockedDrain(t *testing.T, blockLog bool) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("RPC never entered")
 	}
-	cancel()
+	if closeListener {
+		if err := lis.Close(); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		cancel()
+	}
 	select {
 	case err := <-done:
-		if !errors.Is(err, ErrServe) || !errors.Is(err, ErrDrainTimeout) {
+		if !errors.Is(err, ErrServe) || !errors.Is(err, ErrDrainTimeout) || errors.Is(err, net.ErrClosed) != closeListener {
 			t.Fatalf("forced shutdown returned %v", err)
 		}
 	case <-time.After(3 * time.Second):

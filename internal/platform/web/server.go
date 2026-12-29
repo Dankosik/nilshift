@@ -120,10 +120,15 @@ func validateBase(cfg service.Server, handler http.Handler, hasTLS bool) error {
 			return ErrConfig.Field("TLS", configerr.Required)
 		}
 	}
-	if handler == nil {
+	if missingHandler(handler) {
 		return fmt.Errorf("HTTP server requires a handler: %w", configerr.ErrAssembly)
 	}
 	return nil
+}
+
+func missingHandler(h http.Handler) bool {
+	f, ok := h.(http.HandlerFunc)
+	return h == nil || ok && f == nil
 }
 
 func checkAuthStartup(ctx context.Context, middleware func(http.Handler) http.Handler, ready func(context.Context) bool) error {
@@ -168,12 +173,12 @@ func NewWithAuth(
 	}
 	o.ready = append([]func(context.Context) bool{ready}, o.ready...)
 	protected := middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if captured, ok := r.Context().Value(routeCaptureKey{}).(*string); ok {
-			defer func() { *captured = r.Pattern }()
+		if state, ok := r.Context().Value(requestKey{}).(*requestState); ok {
+			state.routed = r
 		}
 		handler.ServeHTTP(w, r)
 	}))
-	if protected == nil {
+	if missingHandler(protected) {
 		return nil, configerr.ErrAssembly
 	}
 	return finishServer(cfg, protected, o), nil
@@ -225,10 +230,11 @@ func validServerLeaf(leaf *x509.Certificate, now time.Time) bool {
 	return slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageServerAuth) || slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageAny)
 }
 
-type (
-	requestKey      struct{}
-	routeCaptureKey struct{}
-)
+type requestKey struct{}
+
+type requestState struct {
+	original, routed *http.Request
+}
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s == nil || s.otel == nil {
@@ -248,14 +254,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if tp := r.Header.Get("Traceparent"); tp != "" {
 		obsReq.Header = http.Header{"Traceparent": {tp}}
 	}
-	ctx := context.WithValue(r.Context(), requestKey{}, r)
+	ctx := context.WithValue(r.Context(), requestKey{}, &requestState{original: r})
 	s.otel.ServeHTTP(w, obsReq.WithContext(ctx))
 }
 
 func (s *Server) handle(w http.ResponseWriter, obsReq *http.Request) {
 	start := time.Now()
 	ctx := obsReq.Context()
-	orig, _ := ctx.Value(requestKey{}).(*http.Request)
+	state, _ := ctx.Value(requestKey{}).(*requestState)
+	orig := state.original
 	live := !s.withoutProbes && isExactProbe(orig, "/livez")
 	ready := !s.withoutProbes && isExactProbe(orig, "/readyz")
 	if !live && !ready {
@@ -266,7 +273,7 @@ func (s *Server) handle(w http.ResponseWriter, obsReq *http.Request) {
 			defer cancel()
 		}
 	}
-	r := orig.WithContext(context.WithValue(ctx, routeCaptureKey{}, &obsReq.Pattern))
+	r := orig.WithContext(ctx)
 	labeler, _ := otelhttp.LabelerFromContext(ctx)
 	rw := &response{
 		ResponseWriter: w,
@@ -276,18 +283,22 @@ func (s *Server) handle(w http.ResponseWriter, obsReq *http.Request) {
 	}
 	defer func() {
 		failure := recover()
-		orig.MultipartForm = r.MultipartForm
 		explicitAbort := failure == http.ErrAbortHandler //nolint:errorlint // net/http recognizes only the exact panic sentinel.
 		panicked := failure != nil && !explicitAbort
-		if obsReq.Pattern == "" {
-			obsReq.Pattern = r.Pattern
+		if state.routed != nil {
+			r = state.routed
 		}
+		obsReq.Pattern = r.Pattern
 		interrupted := ctx.Err()
 		abort := explicitAbort || rw.finalize(interrupted, panicked)
 		rw.recordObservation(obsReq, time.Since(start), interrupted, panicked, abort)
 		if abort {
+			if r.MultipartForm != nil && r.MultipartForm != orig.MultipartForm {
+				_ = r.MultipartForm.RemoveAll()
+			}
 			panic(http.ErrAbortHandler)
 		}
+		orig.MultipartForm = r.MultipartForm
 	}()
 
 	if live {

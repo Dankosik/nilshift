@@ -69,6 +69,12 @@ func TestProtectedRegistration(t *testing.T) {
 			},
 			Policies: map[string]web.RoutePolicy{"read": emptyScope},
 		}}},
+		{"nil_handler_func", "missing_policy", nil, []web.Routes{{
+			Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+				register("GET /one", "read", []string{"read"}, okHandler)
+			},
+			Policies: map[string]web.RoutePolicy{"read": {Scopes: []string{"read"}, Protect: func(http.Handler) http.Handler { return http.HandlerFunc(nil) }}},
+		}}},
 		{"scope_mismatch_missing", "scope_mismatch", nil, []web.Routes{routes("read", "account")}},
 		{"scope_mismatch_changed", "scope_mismatch", nil, []web.Routes{routes("read", "files.write", "account")}},
 		{"first_error_preserved", "missing_policy", nil, []web.Routes{{
