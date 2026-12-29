@@ -9,9 +9,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -38,7 +35,6 @@ import (
 	"example.com/backend/internal/platform/striperelay"
 	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/pgtest"
-	"example.com/backend/tests/fixtures/probe"
 	"example.com/backend/tests/integration/inventory"
 	inventoryevents "example.com/backend/tests/integration/inventory/events"
 	"example.com/backend/tests/integration/inventory/events/subscriber"
@@ -72,24 +68,6 @@ func TestPaymentsRelayLifecycleAndRecovery(t *testing.T) {
 	payWorkerPool := openWorkerPool(t, "payments", cluster.Config("payments_worker"))
 
 	brk := broker.StartPayments(t)
-
-	relayBin := filepath.Join(t.TempDir(), "payments-relay")
-	build := exec.CommandContext(ctx, "go", "build", "-mod=readonly", "-o", relayBin, "../events/cmd/relay")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build payments relay: %v\n%s", err, out)
-	}
-
-	writeCfg := func(t *testing.T, jsCfg jetstream.Config) string {
-		t.Helper()
-		raw, err := json.Marshal(map[string]any{
-			"Postgres":  cluster.Config("payments_worker"),
-			"JetStream": jsCfg,
-		})
-		check(t, err)
-		p := filepath.Join(t.TempDir(), "relay.yaml")
-		check(t, os.WriteFile(p, raw, 0o600))
-		return p
-	}
 
 	inserter, err := jobenqueue.NewInserter()
 	check(t, err)
@@ -203,15 +181,18 @@ func TestPaymentsRelayLifecycleAndRecovery(t *testing.T) {
 		r0, o0 := seedReservation(t)
 		_, _, pubJobID := recordSettledOutcome(t, r0, o0, payworker.StatusSucceeded, "")
 
-		relayProc := probe.StartProcess(t, probe.ProcessConfig{
-			Env:       []string{},
-			WaitDelay: 10 * time.Second,
-		}, relayBin, "-f", writeCfg(t, brk.Config(broker.Publisher)))
+		runCfg := relay.Config{
+			Postgres:  cluster.Config("payments_worker"),
+			JetStream: brk.Config(broker.Publisher),
+		}
+		relayDone, relayErr, stopRelay := startBackground(t, subCtx, func(runCtx context.Context) error {
+			return paymentrelay.Runner(outcome.Publication()).Command("").Run(runCtx, runCfg)
+		})
 
-		awaitSQLOrDone(t, subCtx, payAdmin, relayProc.Done(), relayProc.Wait, 20*time.Second, 25*time.Millisecond,
+		awaitSQLOrDone(t, subCtx, payAdmin, relayDone, relayErr, 20*time.Second, 25*time.Millisecond,
 			`SELECT state='completed' AND metadata->'publication'->>'stream'='PAYMENTS'
 				FROM app.river_job WHERE id=$1`, pubJobID)
-		awaitSQLOrDone(t, subCtx, payAdmin, relayProc.Done(), relayProc.Wait, 20*time.Second, 25*time.Millisecond,
+		awaitSQLOrDone(t, subCtx, payAdmin, relayDone, relayErr, 20*time.Second, 25*time.Millisecond,
 			`SELECT state='available' AND attempt=1 FROM app.river_job WHERE id=$1`, stuckJobID)
 
 		var pendingState string
@@ -228,9 +209,7 @@ func TestPaymentsRelayLifecycleAndRecovery(t *testing.T) {
 				pendingState, pendingAttempt, stuckStatus, pendingStatus)
 		}
 
-		if relayErr := relayProc.Stop(); relayErr != nil || relayProc.Stderr() != "" {
-			t.Fatalf("payments-relay clean shutdown failed: err=%v stderr=%q", relayErr, relayProc.Stderr())
-		}
+		check(t, stopRelay())
 	})
 
 	t.Run("outage_lost_puback_and_stop_after_puback_deliver_one_inventory_effect", func(t *testing.T) {
@@ -500,10 +479,10 @@ func TestPaymentsRelayLifecycleAndRecovery(t *testing.T) {
 }
 
 func TestPublishOnlyBoundPaymentFacts(t *testing.T) {
+	cluster := pgtest.Start(t)
 	for owner, runner := range map[string]relay.Setup{"payments": paymentrelay.Runner(outcome.Publication()), "paystripe": striperelay.Runner(outcome.Publication())} {
 		t.Run(owner, func(t *testing.T) {
 			ctx := t.Context()
-			cluster := pgtest.Start(t)
 			opts := payments.EventsMigrations()
 			if owner == "paystripe" {
 				opts = payments.StripeEventsMigrations()
