@@ -18,11 +18,22 @@ func (s Status) IsFinal() bool {
 
 const ReviewCode = "payment_review"
 
+const InitialPaymentDefaultsSQL = `(SELECT count(*)=4
+	FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+	WHERE a.attrelid='app.payments'::regclass AND NOT a.attisdropped
+	AND pg_get_expr(d.adbin,d.adrelid) = CASE a.attname
+		WHEN 'status' THEN $$'pending'::text$$
+		WHEN 'dispatch_count' THEN '0'
+		WHEN 'inquiry_count' THEN '0'
+		WHEN 'created_at' THEN 'clock_timestamp()'
+	END)`
+
 const (
-	ReconcilableStatusSQL = "p.status IN ('" + string(StatusUncertain) + "', '" + string(StatusProcessing) + "')"
-	HasDisputeSQL         = `EXISTS (SELECT FROM app.payment_disputes d WHERE d.payment_id = p.payment_id)`
-	NoDisputeSQL          = `NOT ` + HasDisputeSQL
-	UnfinishedJobSQL      = `j.state NOT IN ('discarded','cancelled','completed')`
+	ReconcilableStatusSQL    = "p.status IN ('" + string(StatusUncertain) + "', '" + string(StatusProcessing) + "')"
+	LockForReconciliationSQL = "SELECT FROM app.payments p WHERE payment_id=$1 AND " + ReconcilableStatusSQL + " FOR UPDATE"
+	HasDisputeSQL            = `EXISTS (SELECT FROM app.payment_disputes d WHERE d.payment_id = p.payment_id)`
+	NoDisputeSQL             = `NOT ` + HasDisputeSQL
+	UnfinishedJobSQL         = `j.state NOT IN ('discarded','cancelled','completed')`
 )
 
 const OverdueWithoutActiveJobSQL = `COALESCE(p.poll_until,p.pay_by) <= now()

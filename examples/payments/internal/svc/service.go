@@ -151,9 +151,11 @@ func (s *Service) StartPayment(ctx context.Context, actor Actor, key string, req
 			}
 			return nil
 		},
-		AuthorizeTx: func(context.Context, pgx.Tx) (time.Time, error) {
+		AuthorizeTx: func(ctx context.Context, tx pgx.Tx) (time.Time, error) {
 			seconds := cmp.Or(req.PayBySeconds, defaultPayBySeconds)
-			return time.Now().UTC().Add(time.Duration(seconds) * time.Second), nil
+			var deadline time.Time
+			err := tx.QueryRow(ctx, "SELECT clock_timestamp() + $1::bigint * interval '1 second'", seconds).Scan(&deadline)
+			return deadline, err
 		},
 		AuthorizeReplay: func(context.Context, idempotency.RowQuerier, payenqueue.Intent) error {
 			return nil

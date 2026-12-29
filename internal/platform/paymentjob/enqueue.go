@@ -117,8 +117,9 @@ func StartTx(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], spec 
 }
 
 const (
-	StripeQueue     = "stripe_payments"
-	StripeTestToken = "tok_stripe_visa"
+	StripeQueue              = "stripe_payments"
+	StripeTestToken          = "tok_stripe_visa"
+	maxStripeCardAmountMinor = 999_999_999_999
 )
 
 type StripeArgs Args
@@ -127,7 +128,7 @@ func (StripeArgs) Kind() string                 { return "stripe_settle_v1" }
 func (StripeArgs) InsertOpts() river.InsertOpts { return river.InsertOpts{Queue: StripeQueue} }
 
 func StartStripeTx(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], spec Spec, accountID string) (string, error) {
-	if accountID == "" || spec.PaymentToken != StripeTestToken {
+	if accountID == "" || spec.PaymentToken != StripeTestToken || spec.AmountMinor > maxStripeCardAmountMinor {
 		return "", ErrInvalid
 	}
 	return startTx(ctx, tx, client, spec, accountID)

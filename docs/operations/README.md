@@ -204,6 +204,8 @@ Roll back only to verified builds enforcing mode and handling all retained oblig
 
 Payments owns review. Mark before inquiry. Interrupted, inconclusive or still-processing results leave reservations held. Track payments after inquiry job cleanup. After recovery authorized operators may enqueue status-only River reconciliation by original payment ID. Verify fact, required publication and reservation independently. Escalate missing or conflicting evidence to the provider.
 
+A late empty lookup cannot undo a recorded outcome or fail its settlement job.
+
 Verified results commit with facts and required publication. Interrupted execution resumes by reading terminal state and exiting. Job completion alone cannot prove settlement. A late different charge opens a dispute without replacing decisions. Redeliver only original publication and event ID.
 
 Leadership starts scheduling. Keep readers compatible with all jobs and review markers on every leader.

@@ -169,6 +169,22 @@ func TestPaymentsAPIAccess(t *testing.T) {
 	exec("GRANT SELECT (pay_by) ON app.payments TO payments_app")
 	_, err = migrate.Run(ctx, opts)
 	check(t, err)
+	exec("ALTER TABLE app.payments ALTER COLUMN status DROP DEFAULT")
+	if err := paymentSvc.CheckSchema(ctx); !errors.Is(err, postgres.ErrTarget) {
+		t.Errorf("startup without initial payment status: %v", err)
+	}
+	if _, err := migrate.Run(ctx, opts); !errors.Is(err, migrate.ErrPostconditions) {
+		t.Errorf("release without initial payment status: %v", err)
+	}
+	exec("ALTER TABLE app.payments ALTER COLUMN status SET DEFAULT 'pending'")
+	check(t, paymentSvc.CheckSchema(ctx))
+	exec("ALTER TABLE app.payment_disputes ALTER COLUMN opened_at DROP DEFAULT")
+	if _, err := migrate.Run(ctx, opts); !errors.Is(err, migrate.ErrPostconditions) {
+		t.Errorf("release without dispute opening timestamp: %v", err)
+	}
+	exec("ALTER TABLE app.payment_disputes ALTER COLUMN opened_at SET DEFAULT clock_timestamp()")
+	_, err = migrate.Run(ctx, opts)
+	check(t, err)
 	for _, create := range []string{
 		"CREATE INDEX payments_reservation_unique_idx ON app.payments (tenant_id, reservation_id)",
 		"CREATE UNIQUE INDEX payments_reservation_unique_idx ON app.payments (tenant_id, reservation_id) WHERE status = 'pending'",
