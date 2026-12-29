@@ -23,7 +23,10 @@ const (
 			'template_name','template_version','send_by']) AS col)`
 )
 
-var ErrInvalid = errors.New("mail_spec_invalid")
+var (
+	ErrInvalid    = errors.New("mail_spec_invalid")
+	ErrNotCreated = errors.New("mail_delivery_not_created")
+)
 
 type Args struct {
 	DeliveryID string    `json:"delivery_id"`
@@ -61,12 +64,12 @@ func (s Spec) Validate() error {
 	return nil
 }
 
-func RecordTx(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], spec Spec) (created bool, err error) {
+func RecordTx(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], spec Spec) error {
 	if tx == nil || client == nil {
-		return false, fmt.Errorf("missing transaction or River client: %w", ErrInvalid)
+		return fmt.Errorf("missing transaction or River client: %w", ErrInvalid)
 	}
 	if err := spec.Validate(); err != nil {
-		return false, err
+		return err
 	}
 	deliveryID := uuid.NewV7().String()
 	tag, err := tx.Exec(ctx, `INSERT INTO app.mail_deliveries
@@ -76,13 +79,11 @@ func RecordTx(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], spec
 		deliveryID, spec.DeliveryKey, spec.SourceKind, spec.SourceID,
 		spec.Template.Name, spec.Template.Version, spec.SendBy.UTC())
 	if err != nil {
-		return false, err
+		return err
 	}
 	if tag.RowsAffected() == 0 {
-		return false, nil
+		return ErrNotCreated
 	}
-	if _, err := client.InsertTx(ctx, tx, Args{DeliveryID: deliveryID}, nil); err != nil {
-		return false, err
-	}
-	return true, nil
+	_, err = client.InsertTx(ctx, tx, Args{DeliveryID: deliveryID}, nil)
+	return err
 }

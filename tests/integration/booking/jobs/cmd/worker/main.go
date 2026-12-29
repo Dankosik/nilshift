@@ -9,5 +9,5 @@ func main() {
 	resendworker.Local{
 		CheckAccess: prepare.CheckSourceAccess,
 		PrepareTx:   prepare.Prepare,
-	}.Main("booking", "tests/integration/booking/jobs/cmd/worker/worker.yaml")
+	}.Command("booking", "tests/integration/booking/jobs/cmd/worker/worker.yaml").Main()
 }

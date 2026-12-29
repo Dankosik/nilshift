@@ -54,6 +54,9 @@ func TestLocalValidationAndConfigStartup(t *testing.T) {
 			if err := local.RunWithConfig(t.Context(), pool, resendworker.Config{}); !errors.Is(err, jobs.ErrRegistry) {
 				t.Fatalf("%s RunWithConfig = %v, want jobs.ErrRegistry", name, err)
 			}
+			if err := local.Command("test", "").Run(t.Context(), resendworker.Config{}); !errors.Is(err, jobs.ErrRegistry) {
+				t.Fatalf("%s Command.Run = %v, want jobs.ErrRegistry", name, err)
+			}
 		}
 		if checkCalls != 0 {
 			t.Fatalf("CheckAccess called %d times when callbacks were incomplete", checkCalls)

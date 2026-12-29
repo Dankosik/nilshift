@@ -49,8 +49,8 @@ func TestSpecValidation(t *testing.T) {
 			}
 		})
 	}
-	if created, err := RecordTx(t.Context(), nil, nil, valid); created || !errors.Is(err, ErrInvalid) ||
+	if err := RecordTx(t.Context(), nil, nil, valid); !errors.Is(err, ErrInvalid) ||
 		!strings.Contains(err.Error(), "transaction or River client") {
-		t.Fatalf("nil handles returned (%t, %v), want (false, ErrInvalid)", created, err)
+		t.Fatalf("nil handles returned %v, want ErrInvalid", err)
 	}
 }

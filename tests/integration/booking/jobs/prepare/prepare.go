@@ -27,7 +27,7 @@ type bookingTemplateData struct {
 var templates = mustTemplates()
 
 func mustTemplates() *mailtemplate.Set {
-	set := mailtemplate.New()
+	set := new(mailtemplate.Set)
 	if err := set.AddFS(templateFiles, intent.ConfirmationV1(), mailtemplate.Files{
 		Subject: "templates/booking_confirmation.v1.subject.txt",
 		Text:    "templates/booking_confirmation.v1.txt",

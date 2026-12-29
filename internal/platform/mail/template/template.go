@@ -43,10 +43,6 @@ type Set struct {
 	entries map[mail.TemplateRef]entry
 }
 
-func New() *Set {
-	return new(Set)
-}
-
 func (s *Set) Add(ref mail.TemplateRef, src Parts) error {
 	if s == nil {
 		return fmt.Errorf("nil template set: %w", ErrInvalid)

@@ -21,11 +21,11 @@ type Config struct {
 	Source              resendhook.Source `yaml:"Source"`
 }
 
-func (l Local) Main(owner, configFile string) {
-	jobs.Command[Config]{
+func (l Local) Command(owner, configFile string) jobs.Command[Config] {
+	return jobs.Command[Config]{
 		Owner: owner, ConfigFile: configFile,
 		Prepare: l.prepare,
-	}.Main()
+	}
 }
 
 func (l Local) Run(ctx context.Context, pool *pgxpool.Pool, c Config) error {
