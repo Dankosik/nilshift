@@ -18,6 +18,21 @@ import (
 	"example.com/backend/internal/platform/tlsroots"
 )
 
+func TestLoadFileRejectsPartiallyDamagedBundle(t *testing.T) {
+	_, valid := testCertPEM(t, 1, true)
+	damaged := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte{0x30, 4, 2}})
+	file := filepath.Join(t.TempDir(), "roots.pem")
+	withHeader := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Headers: map[string]string{"Label": "next"}, Bytes: []byte{0}})
+	for _, bundle := range [][]byte{append(bytes.Clone(valid), damaged...), append(damaged, valid...), append(valid, withHeader...)} {
+		if err := os.WriteFile(file, bundle, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if roots, err := tlsroots.LoadFile(file); roots != nil || !errors.Is(err, tlsroots.ErrInvalid) {
+			t.Errorf("accepted partially damaged CA bundle: %v", err)
+		}
+	}
+}
+
 func testCertPEM(t *testing.T, serial int64, isCA bool) (*x509.Certificate, []byte) {
 	t.Helper()
 	pub, key, err := ed25519.GenerateKey(rand.Reader)

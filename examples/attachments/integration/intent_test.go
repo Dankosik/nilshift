@@ -45,7 +45,7 @@ func TestUploadIntent(t *testing.T) {
 		t.Fatalf("invalid creation: %s", res.Body)
 	}
 	check(t, r.Stop())
-	s.config.AcceptUploads = false
+	s.config.AcceptUploads = new(false)
 	s.config.NewUploadBytes = 512
 	r = s.start(t)
 	status := r.send(t, r.request(t, "author", http.MethodGet, path, ""), 200, "")
@@ -72,7 +72,7 @@ func TestUploadIntent(t *testing.T) {
 	if strings.Count(logs, `"cause":"admission_closed"`) != 1 || !strings.Contains(logs, `"op_outcome":"denied"`) || strings.Contains(logs, `"op_outcome":"aborted"`) {
 		t.Fatal("paused upload should produce one database admission refusal and no aborted command")
 	}
-	s.config.AcceptUploads = true
+	s.config.AcceptUploads = new(true)
 	r = s.start(t)
 	r.send(t, r.post(t, "author", s.second, next, large), 413, "too_large")
 	r.send(t, r.post(t, "author", s.second, next, file), 201, "")

@@ -3,7 +3,6 @@ package tlskeypair
 import (
 	"crypto/tls"
 	"crypto/x509"
-	"errors"
 
 	"example.com/backend/internal/platform/regfile"
 	"example.com/backend/internal/platform/service/configerr"
@@ -13,11 +12,11 @@ func Load(certFile, keyFile string, component configerr.ComponentError) (tls.Cer
 	const maxFileBytes = 4 << 20
 	cert, err := regfile.Read(certFile, maxFileBytes)
 	if err != nil {
-		return tls.Certificate{}, configerr.Validation(errors.Join(component.Field("CertFile", configerr.Unreadable), err))
+		return tls.Certificate{}, component.File("CertFile", err, nil)
 	}
 	key, err := regfile.Read(keyFile, maxFileBytes)
 	if err != nil {
-		return tls.Certificate{}, configerr.Validation(errors.Join(component.Field("KeyFile", configerr.Unreadable), err))
+		return tls.Certificate{}, component.File("KeyFile", err, nil)
 	}
 	pair, err := tls.X509KeyPair(cert, key)
 	if err != nil {

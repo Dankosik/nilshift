@@ -3,7 +3,6 @@ package rpctls
 import (
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"slices"
@@ -12,7 +11,6 @@ import (
 	"google.golang.org/grpc/credentials"
 
 	"example.com/backend/internal/platform/endpoint"
-	"example.com/backend/internal/platform/regfile"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/service/tlskeypair"
 	"example.com/backend/internal/platform/tlsroots"
@@ -20,23 +18,17 @@ import (
 
 var ErrConfig = configerr.New("rpc")
 
-const maxTLSFileBytes int64 = 4 << 20
-
 type TLS struct {
 	CAFile   string `json:"CAFile" yaml:"CAFile"`
 	CertFile string `json:"CertFile" yaml:"CertFile"`
 	KeyFile  string `json:"KeyFile" yaml:"KeyFile"`
 }
 
-func trustBundle(data []byte, now time.Time) *x509.CertPool {
+func trustBundle(certs []*x509.Certificate, now time.Time) *x509.CertPool {
 	roots := x509.NewCertPool()
 	current := false
-	for block, rest := pem.Decode(data); block != nil; block, rest = pem.Decode(rest) {
-		if block.Type != "CERTIFICATE" || len(block.Headers) != 0 {
-			continue
-		}
-		cert, err := x509.ParseCertificate(block.Bytes)
-		if err != nil || !cert.IsCA || cert.KeyUsage != 0 && cert.KeyUsage&x509.KeyUsageCertSign == 0 {
+	for _, cert := range certs {
+		if !cert.IsCA || cert.KeyUsage != 0 && cert.KeyUsage&x509.KeyUsageCertSign == 0 {
 			continue
 		}
 		roots.AddCert(cert)
@@ -138,9 +130,9 @@ func (f TLS) baseConfig(peers []string, usage x509.ExtKeyUsage) (*tls.Config, *x
 	if f.CAFile == tlsroots.System {
 		return nil, nil, fmt.Errorf("RPC requires an explicit CA file: %w", ErrConfig.Field("CAFile", configerr.Unsupported))
 	}
-	ca, err := regfile.Read(f.CAFile, maxTLSFileBytes)
+	ca, err := tlsroots.ReadCertificates(f.CAFile)
 	if err != nil {
-		return nil, nil, configerr.Validation(errors.Join(ErrConfig.Field("CAFile", configerr.Unreadable), err))
+		return nil, nil, fmt.Errorf("invalid RPC trust bundle: %w", ErrConfig.File("CAFile", err, tlsroots.ErrInvalid))
 	}
 	now := time.Now()
 	roots := trustBundle(ca, now)

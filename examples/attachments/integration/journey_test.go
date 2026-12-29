@@ -280,7 +280,7 @@ func TestAttachmentJourney(t *testing.T) {
 	pending.read(t, r)
 	a.read(t, r)
 	signals.stop(t, r)
-	site.config.AcceptUploads = false
+	site.config.AcceptUploads = new(false)
 	r = site.start(t)
 	r.send(t, r.post(t, "author", r.ticket, uuid.New().String(), a.request), 503, "unavailable")
 	a.replay(t, r, at)

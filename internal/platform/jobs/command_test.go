@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgerrcode"
@@ -169,6 +170,26 @@ func (c *batchConfig) Validate() error {
 		return configerr.New("orders").Field("Batch", configerr.OutOfRange)
 	}
 	return nil
+}
+
+func TestCommandReportsPreparationDeadline(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "jobs.yaml")
+	if err := os.WriteFile(file, []byte("Batch: 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := Command[batchConfig]{
+		Owner: "orders", ConfigFile: file,
+		Prepare: func(startup context.Context, _ batchConfig, _ *proc.Scope) (Assemble, error) {
+			<-startup.Done()
+			return nil, startup.Err()
+		},
+	}
+	synctest.Test(t, func(t *testing.T) {
+		var out bytes.Buffer
+		if code := cmd.execute(t.Context(), nil, &out); code != 1 || out.String() != "orders jobs failed startup_timeout\n" {
+			t.Fatalf("exit %d message %q", code, out.String())
+		}
+	})
 }
 
 func TestCommandValidatesBeforeDiagnosticsAndPreparation(t *testing.T) {

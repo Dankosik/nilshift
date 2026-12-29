@@ -10,11 +10,12 @@ import (
 )
 
 var (
-	ErrRegistration   = errors.New("invalid resource registration")
-	ErrAssembly       = errors.New("assembly_failed")
-	ErrDrain          = errors.New("resource_drain_failed")
-	ErrCleanup        = errors.New("cleanup_failed")
-	ErrCleanupTimeout = errors.New("cleanup_timeout")
+	ErrRegistration    = errors.New("invalid resource registration")
+	ErrAssembly        = errors.New("assembly_failed")
+	ErrDrain           = errors.New("resource_drain_failed")
+	ErrCleanup         = errors.New("cleanup_failed")
+	ErrCleanupTimeout  = errors.New("cleanup_timeout")
+	errCleanupCanceled = errors.New("cleanup_canceled")
 )
 
 type StartupError struct{ Primary, Cleanup error }
@@ -51,7 +52,7 @@ func ServerResult(primary, cleanup, serveErr error) error {
 }
 
 func ShutdownCause(err, drainTimeout error) error {
-	for _, cause := range []error{drainTimeout, ErrDrain, ErrCleanupTimeout, ErrCleanup} {
+	for _, cause := range []error{drainTimeout, ErrDrain, ErrCleanupTimeout, errCleanupCanceled, ErrCleanup} {
 		if errors.Is(err, cause) {
 			return cause
 		}
@@ -197,7 +198,11 @@ func CleanupContext(parent context.Context, shutdownDeadline time.Time, maxWait 
 }
 
 func CanReleaseDependencies(err error) bool {
-	return !errors.Is(err, ErrDrain) && !errors.Is(err, ErrCleanupTimeout)
+	return !errors.Is(err, ErrDrain) && !cleanupInterrupted(err)
+}
+
+func cleanupInterrupted(err error) bool {
+	return errors.Is(err, ErrCleanupTimeout) || errors.Is(err, errCleanupCanceled)
 }
 
 func (r *Resources) shutdown(ctx context.Context) error {
@@ -210,7 +215,7 @@ func (r *Resources) shutdown(ctx context.Context) error {
 	for _, release := range slices.Backward(r.cleanup) {
 		if err := run(ctx, release); err != nil {
 			result = errors.Join(result, ErrCleanup, err)
-			if errors.Is(err, ErrCleanupTimeout) {
+			if cleanupInterrupted(err) {
 				break
 			}
 		}
@@ -220,24 +225,33 @@ func (r *Resources) shutdown(ctx context.Context) error {
 
 func run(ctx context.Context, step func(context.Context) error) error {
 	deadline, timed := ctx.Deadline()
-	expired := func() bool { return ctx.Err() != nil || timed && !time.Now().Before(deadline) }
-	if expired() {
-		return ErrCleanupTimeout
+	interruption := func() error {
+		err := ctx.Err()
+		if errors.Is(err, context.Canceled) {
+			return errors.Join(errCleanupCanceled, context.Canceled)
+		}
+		if err != nil || timed && !time.Now().Before(deadline) {
+			return ErrCleanupTimeout
+		}
+		return nil
+	}
+	if err := interruption(); err != nil {
+		return err
 	}
 	done := make(chan error, 1)
 	go func() {
-		if expired() {
-			done <- ErrCleanupTimeout
+		if err := interruption(); err != nil {
+			done <- err
 			return
 		}
 		done <- step(ctx)
 	}()
 	select {
 	case <-ctx.Done():
-		return ErrCleanupTimeout
+		return interruption()
 	case err := <-done:
-		if expired() {
-			return errors.Join(ErrCleanupTimeout, err)
+		if cause := interruption(); cause != nil {
+			return errors.Join(cause, err)
 		}
 		return err
 	}
