@@ -55,8 +55,6 @@ var (
 		"tests/integration/notes/cmd/notes",
 		"tests/integration/notes/cmd/display",
 		"tests/integration/invitations/events/cmd/mail-source",
-		"tests/contract/rpc/calculations/cmd/calculations",
-		"tests/contract/rpc/catalog/cmd/catalog",
 		"tests/contract/rpc/quotes/cmd/quotes",
 		"tests/contract/rpc/rates/cmd/rates",
 	}

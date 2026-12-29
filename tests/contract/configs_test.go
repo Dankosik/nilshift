@@ -15,7 +15,6 @@ import (
 )
 
 func TestCheckedInExampleYAMLConfigsDecode(t *testing.T) {
-	checkExampleConfig[service.LocalConfig](t, "tests/contract/rpc/catalog/etc/catalog.yaml")
 	checkExampleConfig[resendworker.Config](t, "tests/integration/booking/jobs/cmd/worker/worker.yaml")
 	checkExampleConfig[resendworker.Config](t, "tests/integration/invitations/jobs/cmd/worker/worker.yaml")
 	checkExampleConfig[relay.Config](t, "tests/integration/invitations/events/cmd/worker/worker.yaml")

@@ -19,6 +19,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"example.com/backend/tests/contract/rpc/gen/ratesv1"
+	"example.com/backend/tests/fixtures/probe"
 )
 
 type controlledPeer struct {
@@ -76,6 +77,28 @@ func startControlledPeer(t *testing.T, quotes string) (*process, string, *contro
 	return api, addr, peer
 }
 
+func (p *controlledPeer) beginLookup(t *testing.T, addr string) (context.Context, context.CancelFunc, <-chan response) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	req := quote(t, addr, paid).WithContext(ctx)
+	result := make(chan response, 1)
+	var wg sync.WaitGroup
+	wg.Go(func() { result <- send(req) })
+	t.Cleanup(func() {
+		cancel()
+		wg.Wait()
+	})
+	var rpc context.Context
+	select {
+	case rpc = <-p.entered:
+	case early := <-result:
+		t.Fatalf("no lookup before HTTP %d: %s %v", early.Status, early.Body, early.Err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("lookup did not start")
+	}
+	return rpc, cancel, result
+}
+
 func checkPeer(t *testing.T, quotes string) {
 	t.Run("freeAndZeroPaid", func(t *testing.T) {
 		t.Parallel()
@@ -92,26 +115,20 @@ func checkPeer(t *testing.T, quotes string) {
 		send(quote(t, addr, `{"source":"remote","tier":"priority","amount_cents":0}`)).
 			check(t, 200, `{"source":"remote","tier":"priority","amount_cents":0,"rate_bps":250,"fee_cents":0}`)
 	})
+	t.Run("drain", func(t *testing.T) {
+		t.Parallel()
+		api, addr, peer := startControlledPeer(t, quotes)
+		_, _, result := peer.beginLookup(t, addr)
+		api.signal(t)
+		probe.WaitClosed(t, addr, peerBudget)
+		close(peer.release)
+		(<-result).check(t, 200, paidReply)
+		api.wait(t)
+	})
 	t.Run("overloadAndCancel", func(t *testing.T) {
 		t.Parallel()
 		api, addr, peer := startControlledPeer(t, quotes)
-		ctx, cancel := context.WithCancel(t.Context())
-		req := quote(t, addr, paid).WithContext(ctx)
-		result := make(chan response, 1)
-		var wg sync.WaitGroup
-		wg.Go(func() { result <- send(req) })
-		t.Cleanup(func() {
-			cancel()
-			wg.Wait()
-		})
-		var rpc context.Context
-		select {
-		case rpc = <-peer.entered:
-		case early := <-result:
-			t.Fatalf("no lookup before HTTP %d: %s %v", early.Status, early.Body, early.Err)
-		case <-time.After(2 * time.Second):
-			t.Fatal("lookup did not start")
-		}
+		rpc, cancel, result := peer.beginLookup(t, addr)
 		if deadline, ok := rpc.Deadline(); !ok || time.Until(deadline) > peerBudget+50*time.Millisecond {
 			t.Fatalf("expected peer deadline within %s plus clock tolerance, got %v", peerBudget, deadline)
 		}
