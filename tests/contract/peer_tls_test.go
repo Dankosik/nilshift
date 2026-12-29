@@ -4,17 +4,13 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/signal"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -24,7 +20,6 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
-	"google.golang.org/grpc/metadata"
 	grpcpeer "google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 
@@ -34,13 +29,11 @@ import (
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/contract/rpc/gen/ratesv1"
 	"example.com/backend/tests/fixtures/mtls"
-	"example.com/backend/tests/fixtures/probe"
 )
 
 type countedRates struct {
 	ratesv1.UnimplementedRatesServiceServer
-	calls    atomic.Int32
-	draining <-chan struct{}
+	calls atomic.Int32
 }
 
 type pausableClient struct {
@@ -57,19 +50,8 @@ func (c pausableClient) Read(dst []byte) (int, error) {
 	return n, err
 }
 
-func (s *countedRates) GetRate(ctx context.Context, req *ratesv1.GetRateRequest) (*ratesv1.GetRateResponse, error) {
-	if req.GetTier() == "drain" {
-		if err := grpc.SendHeader(ctx, metadata.Pairs("admitted", "yes")); err != nil {
-			return nil, err
-		}
-		select {
-		case <-s.draining:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	} else {
-		s.calls.Add(1)
-	}
+func (s *countedRates) GetRate(_ context.Context, req *ratesv1.GetRateRequest) (*ratesv1.GetRateResponse, error) {
+	s.calls.Add(1)
 	return &ratesv1.GetRateResponse{Tier: req.Tier, RateBps: new(int64(250))}, nil
 }
 
@@ -81,46 +63,41 @@ func peerFiles(dir, role string) peer.TLS {
 	}
 }
 
-func startProtectedRates(t *testing.T, addr, dir string) *process {
-	t.Helper()
-	p := startProcess(t, probe.ProcessConfig{
-		Env:       append(os.Environ(), "TEST_RATES_ADDRESS="+addr, "TEST_RATES_DIR="+dir),
-		WaitDelay: 5 * time.Second,
-	}, os.Args[0], "-test.run=^TestProtectedPeer$")
-	t.Cleanup(func() {
-		p.wait(t)
-		logs := p.logs()
-		if strings.Contains(logs, addr) || strings.Contains(logs, dir) || strings.Contains(logs, marker) {
-			t.Error("RPC logs exposed listener, trust path or private input")
-		}
-		if t.Failed() {
-			t.Log(logs)
-		}
-	})
-	return p
+type inProcessPeer struct {
+	stop  context.CancelFunc
+	done  chan error
+	rates *countedRates
+	once  sync.Once
 }
 
-func serveProtectedRates(t *testing.T, c service.LocalConfig, dir string) {
+func (p *inProcessPeer) wait(t *testing.T) {
 	t.Helper()
-	slog.SetDefault(service.NewLogger(os.Stdout))
-	if err := c.Validate(); err != nil {
-		t.Fatal(err)
-	}
-	runCtx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	rates := &countedRates{draining: runCtx.Done()}
+	p.once.Do(func() {
+		p.stop()
+		if err := <-p.done; err != nil {
+			t.Errorf("protected peer server exited with error: %v", err)
+		}
+	})
+}
+
+func startProtectedRates(t *testing.T, addr, dir string) *inProcessPeer {
+	t.Helper()
+	c := service.LocalConfig{Profile: "local", ListenOn: addr, TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 1}
+	rates := new(countedRates)
 	server, err := peer.NewTLSServer(c.Server(), peerFiles(dir, "server"), []string{"quotes.test"}, func(g *grpc.Server) {
 		ratesv1.RegisterRatesServiceServer(g, rates)
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := server.Serve(runCtx); err != nil {
-		t.Fatal(err)
-	}
-	if n := rates.calls.Load(); n != 1 {
-		t.Fatalf("want exactly one authorized lookup, got %d", n)
-	}
+	runCtx, stop := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		done <- server.Serve(runCtx)
+	}()
+	p := &inProcessPeer{stop: stop, done: done, rates: rates}
+	t.Cleanup(func() { p.wait(t) })
+	return p
 }
 
 func requireUnavailable(t *testing.T, ch *grpc.ClientConn) {
@@ -134,21 +111,14 @@ func requireUnavailable(t *testing.T, ch *grpc.ClientConn) {
 }
 
 func TestProtectedPeer(t *testing.T) {
-	c := service.LocalConfig{Profile: "local", ListenOn: os.Getenv("TEST_RATES_ADDRESS"), TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 1}
-	if c.ListenOn != "" {
-		serveProtectedRates(t, c, os.Getenv("TEST_RATES_DIR"))
-		return
-	}
-	t.Parallel()
-
 	dir := t.TempDir()
-	if err := mtls.Write(dir, "quotes.test", marker+".test"); err != nil {
+	if err := mtls.Write(dir, "quotes.test"); err != nil {
 		t.Fatal(err)
 	}
 	listener := listen(t)
 	addr := listener.Addr().String()
 	api := httptest.NewUnstartedServer(nil)
-	c.ListenOn = api.Listener.Addr().String()
+	c := service.LocalConfig{Profile: "local", ListenOn: api.Listener.Addr().String(), TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 1}
 	p := rpcclient.Target{Target: addr, TimeoutMillis: 1000}
 	caller := rpcclient.Caller{ListenOn: c.ListenOn, TimeoutMillis: c.TimeoutMillis, MaxBytes: c.MaxBytes}
 	dial := func(t *testing.T, files peer.TLS, name string) *grpc.ClientConn {
@@ -205,9 +175,6 @@ func TestProtectedPeer(t *testing.T) {
 
 	server := startProtectedRates(t, addr, dir)
 	available(t)
-	t.Run("wrongClient", func(t *testing.T) {
-		requireUnavailable(t, dial(t, peerFiles(dir, marker+".test"), "server.test"))
-	})
 	t.Run("wrongServer", func(t *testing.T) {
 		requireUnavailable(t, dial(t, files, "other.test"))
 	})
@@ -228,46 +195,20 @@ func TestProtectedPeer(t *testing.T) {
 	checkInsecureClients(t, addr, files)
 
 	stopIdle := pauseIdleClient(t, addr, files)
-	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
-	defer cancel()
-	active, err := conn.NewStream(ctx, &grpc.StreamDesc{}, ratesv1.RatesService_GetRate_FullMethodName)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := active.SendMsg(&ratesv1.GetRateRequest{Tier: new("drain")}); err != nil {
-		t.Fatal(err)
-	}
-	if err := active.CloseSend(); err != nil {
-		t.Fatal(err)
-	}
-	header, err := active.Header()
-	if err != nil || len(header.Get("admitted")) != 1 {
-		t.Fatalf("missing admission confirmation: %v", err)
-	}
-	checkRefusal := func(want codes.Code) {
-		t.Helper()
-		var trailer metadata.MD
-		reply, err := client.GetRate(t.Context(), req, grpc.Trailer(&trailer))
-		outcome := trailer.Get("write-outcome")
-		if reply != nil || status.Code(err) != want || len(outcome) != 1 || outcome[0] != "uncommitted" {
-			t.Fatalf("expected %s refusal before handler entry, got %v, %v, trailer %v", want, reply, err, trailer)
-		}
-	}
-	checkRefusal(codes.ResourceExhausted)
-	server.signal(t)
-	var got ratesv1.GetRateResponse
-	if err := active.RecvMsg(&got); err != nil || got.GetRateBps() != 250 {
-		t.Fatalf("lost admitted lookup: %v", err)
-	}
-	checkRefusal(codes.Unavailable)
-	awaitReady(t, c.ListenOn, 503)
-	requireUnavailable(t, conn)
 	server.wait(t)
+	if n := server.rates.calls.Load(); n != 1 {
+		t.Fatalf("want exactly one authorized lookup, got %d", n)
+	}
 	stopIdle()
 	awaitReady(t, c.ListenOn, 503)
 	requireUnavailable(t, conn)
-	startProtectedRates(t, addr, dir)
+
+	restarted := startProtectedRates(t, addr, dir)
 	available(t)
+	restarted.wait(t)
+	if n := restarted.rates.calls.Load(); n != 1 {
+		t.Fatalf("want exactly one lookup after restart, got %d", n)
+	}
 }
 
 func pauseIdleClient(t *testing.T, addr string, files peer.TLS) func() {

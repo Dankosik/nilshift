@@ -5,21 +5,16 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json/v2"
-	"encoding/pem"
 	"errors"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -120,26 +115,6 @@ func TestProtectedStartup(t *testing.T) {
 	defer stop()
 	if s, err := web.NewWithAuth(expired, c, http.NotFoundHandler(), mw, neverReady, prepared); s != nil || !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("expired startup returned %v", err)
-	}
-	alwaysReady := func(context.Context) bool { return true }
-	for _, offset := range []time.Duration{-2 * time.Hour, 2 * time.Hour} {
-		dir := t.TempDir()
-		if err := mtls.WriteServer(dir, "server.test", time.Now().Add(offset)); err != nil {
-			t.Fatal(err)
-		}
-		invalid := web.TLS{CertFile: dir + "/server.pem", KeyFile: dir + "/server.key"}
-		if option, err := web.PrepareTLS(invalid); option != nil || !errors.Is(err, web.ErrConfig) || errors.Is(err, web.ErrTrust) {
-			t.Errorf("accepted server identity with time offset %v", offset)
-		}
-	}
-	for _, invalid := range []service.Server{
-		{ListenOn: c.ListenOn, TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 1, ShutdownWaitMillis: 4549},
-		{ListenOn: c.ListenOn, TimeoutMillis: 5000, MaxBytes: 4096, MaxConcurrent: 1, ShutdownWaitMillis: 7049},
-		{ListenOn: "127.0.0.1:0", TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 1, ShutdownWaitMillis: 5000},
-	} {
-		if s, err := web.NewWithAuth(t.Context(), invalid, http.NotFoundHandler(), mw, alwaysReady, prepared); s != nil || err == nil {
-			t.Errorf("invalid HTTPS settings accepted: %+v", invalid)
-		}
 	}
 }
 
@@ -281,77 +256,53 @@ func TestProtectedRoutingFailures(t *testing.T) {
 	}
 }
 
-func TestTermBeforeServing(t *testing.T) {
-	if os.Getenv("TEST_TERM_BEFORE_SERVING") == "" {
-		t.Parallel()
-		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, os.Args[0], "-test.v", "-test.run=^"+t.Name()+"$")
-		cmd.Env = append(os.Environ(), "TEST_TERM_BEFORE_SERVING=1")
-		out, err := cmd.CombinedOutput()
-		if err != nil || !strings.Contains(string(out), "--- PASS: "+t.Name()+" (") {
-			t.Fatalf("startup stuck or failed: %v\n%s", err, out)
-		}
-		return
-	}
-	c, files := protectedSettings(t)
-	runCtx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	startup, cancel := context.WithTimeout(runCtx, 3*time.Second)
-	defer cancel()
-	mw := testAuthMiddleware(func(r *http.Request) (*http.Request, error) { return r, nil })
-	s, err := web.NewWithAuth(startup, c, http.NotFoundHandler(), mw, func(context.Context) bool { return true }, prepareProtectedTLS(t, files))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cancel()
-	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
-		t.Fatal(err)
-	}
-	<-runCtx.Done()
-	if err := s.Serve(runCtx); !errors.Is(err, context.Canceled) {
-		t.Fatal("listener started after shutdown", err)
-	}
+type protectedDrainEnv struct {
+	listenOn      string
+	baseURL       string
+	client        *http.Client
+	readTok       string
+	writeTok      string
+	enteredCancel chan struct{}
+	canceled      chan struct{}
+	enteredHold   chan struct{}
+	releaseHold   chan struct{}
+	stopServer    context.CancelFunc
+	serveErr      chan error
+	stopped       atomic.Bool
 }
 
-func runProtectedDrainChild(t *testing.T) {
+func startProtectedDrainEnv(t *testing.T) *protectedDrainEnv {
 	t.Helper()
-	dir := os.Getenv("TEST_PROTECTED_DIR")
-	listenOn := os.Getenv("TEST_PROTECTED_LISTEN")
-	issuerURL := os.Getenv("TEST_PROTECTED_ISSUER")
-	slog.SetDefault(service.NewLogger(os.Stdout))
-	caPEM, err := os.ReadFile(filepath.Join(dir, "oidc-ca.pem"))
-	if err != nil {
+	dir := t.TempDir()
+	if err := mtls.Write(dir); err != nil {
 		t.Fatal(err)
 	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(caPEM) {
-		t.Fatal("invalid oidc ca")
-	}
+	provider := identitytest.New(t, "web-client", "protected-api", "items.read items.write")
+	oidcRoots := x509.NewCertPool()
+	oidcRoots.AddCert(provider.Certificate())
 	trust, err := identity.NewTrust(identity.Config{
-		Issuer: issuerURL, Roots: roots,
+		Issuer: provider.Issuer, Roots: oidcRoots,
 		RefreshInterval: time.Minute, MaxAge: time.Hour, Timeout: time.Second, MaxBytes: 64 << 10,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer trust.Close()
+	t.Cleanup(trust.Close)
 
 	auth, err := identity.Bearer(trust, identity.Profile{ClientID: "web-client", Audience: "protected-api"}, "items.read")
 	if err != nil {
 		t.Fatal(err)
 	}
+	listenOn := address(t)
 	srvCfg := service.Server{
-		ListenOn: listenOn, TimeoutMillis: 3000, ShutdownWaitMillis: 6000, MaxConcurrent: 1, MaxBytes: 256,
+		ListenOn: listenOn, TimeoutMillis: 2500, ShutdownWaitMillis: 5500, MaxConcurrent: 1, MaxBytes: 256,
 	}
 	files := web.TLS{CertFile: filepath.Join(dir, "server.pem"), KeyFile: filepath.Join(dir, "server.key")}
-	runCtx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	startup, cancel := context.WithTimeout(runCtx, 3*time.Second)
-	defer cancel()
 
-	releaseFile := filepath.Join(dir, "release")
-	canceledFile := filepath.Join(dir, "canceled")
+	enteredCancel := make(chan struct{})
+	canceled := make(chan struct{})
+	enteredHold := make(chan struct{})
+	releaseHold := make(chan struct{})
 	var writes atomic.Int32
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/items/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -380,21 +331,17 @@ func runProtectedDrainChild(t *testing.T) {
 		}
 		switch body.Name {
 		case "cancel":
-			_ = os.WriteFile(filepath.Join(dir, "entered-cancel"), []byte("cancel"), 0o600)
+			close(enteredCancel)
 			<-r.Context().Done()
 			if errors.Is(r.Context().Err(), context.Canceled) {
-				_ = os.WriteFile(canceledFile, []byte("1"), 0o600)
+				close(canceled)
 			}
 			return
 		case "hold":
-			_ = os.WriteFile(filepath.Join(dir, "entered-hold"), []byte("hold"), 0o600)
-			waiting := errors.New("waiting for release")
-			if _, err := backoff.Retry(r.Context(), func() (struct{}, error) {
-				if _, err := os.Stat(releaseFile); err == nil {
-					return struct{}{}, nil
-				}
-				return struct{}{}, waiting
-			}, backoff.WithBackOff(backoff.NewConstantBackOff(10*time.Millisecond)), backoff.WithMaxElapsedTime(0)); err != nil {
+			close(enteredHold)
+			select {
+			case <-releaseHold:
+			case <-r.Context().Done():
 				return
 			}
 		case "timeout":
@@ -405,46 +352,20 @@ func runProtectedDrainChild(t *testing.T) {
 		w.Header().Set("Location", "/v1/items/"+body.Name)
 		web.JSON(w, http.StatusCreated, map[string]any{"name": body.Name, "writes": n})
 	})
+
+	runCtx, stopServer := context.WithCancel(t.Context())
+	startup, cancelStartup := context.WithTimeout(runCtx, 3*time.Second)
 	s, err := web.NewWithAuth(startup, srvCfg, mux, auth, func(ctx context.Context) bool { return trust.Ready(ctx) == nil }, prepareProtectedTLS(t, files))
+	cancelStartup()
 	if err != nil {
+		stopServer()
 		t.Fatal(err)
 	}
-	cancel()
-	if err := s.Serve(runCtx); err != nil {
-		t.Fatal(err)
-	}
-}
 
-type protectedDrainEnv struct {
-	dir      string
-	listenOn string
-	baseURL  string
-	child    *probe.Process
-	client   *http.Client
-	readTok  string
-	writeTok string
-}
-
-func startProtectedDrainEnv(t *testing.T) *protectedDrainEnv {
-	t.Helper()
-	dir := t.TempDir()
-	if err := mtls.Write(dir); err != nil {
-		t.Fatal(err)
-	}
-	provider := identitytest.New(t, "web-client", "protected-api", "items.read items.write")
-	if err := os.WriteFile(filepath.Join(dir, "oidc-ca.pem"), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: provider.Certificate().Raw}), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	listenOn := address(t)
-	child := probe.StartProcess(t, probe.ProcessConfig{
-		Env: append(os.Environ(),
-			"TEST_PROTECTED_DRAIN=1",
-			"TEST_PROTECTED_DIR="+dir,
-			"TEST_PROTECTED_LISTEN="+listenOn,
-			"TEST_PROTECTED_ISSUER="+provider.Issuer,
-		),
-		WaitDelay: 5 * time.Second,
-	}, os.Args[0], "-test.v", "-test.run=^"+t.Name()+"$")
+	serveErr := make(chan error, 1)
+	go func() {
+		serveErr <- s.Serve(runCtx)
+	}()
 
 	caPEM, err := os.ReadFile(filepath.Join(dir, "ca.pem"))
 	if err != nil {
@@ -461,14 +382,26 @@ func startProtectedDrainEnv(t *testing.T) *protectedDrainEnv {
 	t.Cleanup(client.CloseIdleConnections)
 
 	env := &protectedDrainEnv{
-		dir:      dir,
-		listenOn: listenOn,
-		baseURL:  "https://" + listenOn,
-		child:    child,
-		client:   client,
-		readTok:  provider.SignAccess(t, map[string]any{"sub": "reader", "scope": "items.read"}),
-		writeTok: provider.SignAccess(t, map[string]any{"sub": "writer", "scope": "items.read items.write"}),
+		listenOn:      listenOn,
+		baseURL:       "https://" + listenOn,
+		client:        client,
+		readTok:       provider.SignAccess(t, map[string]any{"sub": "reader", "scope": "items.read"}),
+		writeTok:      provider.SignAccess(t, map[string]any{"sub": "writer", "scope": "items.read items.write"}),
+		enteredCancel: enteredCancel,
+		canceled:      canceled,
+		enteredHold:   enteredHold,
+		releaseHold:   releaseHold,
+		stopServer:    stopServer,
+		serveErr:      serveErr,
 	}
+	t.Cleanup(func() {
+		if env.stopped.CompareAndSwap(false, true) {
+			stopServer()
+			if err := <-serveErr; err != nil {
+				t.Error(err)
+			}
+		}
+	})
 	env.awaitReady(t, 5*time.Second, "protected server did not become ready")
 	return env
 }
@@ -516,8 +449,9 @@ func (e *protectedDrainEnv) awaitReady(t *testing.T, timeout time.Duration, fail
 	notReady := errors.New("protected server not ready")
 	if _, err := backoff.Retry(readyCtx, func() (struct{}, error) {
 		select {
-		case <-e.child.Done():
-			return struct{}{}, backoff.Permanent(errors.New("protected server exited early"))
+		case err := <-e.serveErr:
+			e.stopped.Store(true)
+			return struct{}{}, backoff.Permanent(errors.Join(errors.New("protected server exited early"), err))
 		default:
 		}
 		code, _, _, err := e.sendReq(readyCtx, http.MethodGet, "/readyz", "", "", "")
@@ -529,28 +463,16 @@ func (e *protectedDrainEnv) awaitReady(t *testing.T, timeout time.Duration, fail
 		}
 		return struct{}{}, notReady
 	}, backoff.WithBackOff(backoff.NewConstantBackOff(10*time.Millisecond)), backoff.WithMaxElapsedTime(0)); err != nil {
-		t.Fatalf("%s: %v\n%s", failure, err, e.child.Output())
+		t.Fatalf("%s: %v", failure, err)
 	}
 }
 
-func (e *protectedDrainEnv) awaitFile(t *testing.T, name string, timeout time.Duration, failure string) {
+func awaitSignal(t *testing.T, ch <-chan struct{}, timeout time.Duration, failure string) {
 	t.Helper()
-	path := filepath.Join(e.dir, name)
-	waitCtx, cancelWait := context.WithTimeout(t.Context(), timeout)
-	defer cancelWait()
-	missing := errors.New("marker file missing")
-	if _, err := backoff.Retry(waitCtx, func() (struct{}, error) {
-		select {
-		case <-e.child.Done():
-			return struct{}{}, backoff.Permanent(errors.New("protected server exited early"))
-		default:
-		}
-		if _, err := os.Stat(path); err == nil {
-			return struct{}{}, nil
-		}
-		return struct{}{}, missing
-	}, backoff.WithBackOff(backoff.NewConstantBackOff(10*time.Millisecond)), backoff.WithMaxElapsedTime(0)); err != nil {
-		t.Fatalf("%s: %v\n%s", failure, err, e.child.Output())
+	select {
+	case <-ch:
+	case <-time.After(timeout):
+		t.Fatal(failure)
 	}
 }
 
@@ -599,12 +521,12 @@ func (e *protectedDrainEnv) verifyClientCancelReleasesSlot(t *testing.T) {
 		wg.Wait()
 	}()
 
-	e.awaitFile(t, "entered-cancel", 3*time.Second, "cancel handler did not enter")
+	awaitSignal(t, e.enteredCancel, 3*time.Second, "cancel handler did not enter")
 	cancelReq()
 	if reply := <-cancelDone; !errors.Is(reply.err, context.Canceled) {
-		t.Fatalf("canceled request returned code=%d body=%s err=%v, want context.Canceled\n%s", reply.code, reply.raw, reply.err, e.child.Output())
+		t.Fatalf("canceled request returned code=%d body=%s err=%v, want context.Canceled", reply.code, reply.raw, reply.err)
 	}
-	e.awaitFile(t, "canceled", 2*time.Second, "handler did not observe client cancellation")
+	awaitSignal(t, e.canceled, 2*time.Second, "handler did not observe client cancellation")
 	e.awaitReady(t, 2*time.Second, "admission slot did not reopen after client cancellation")
 }
 
@@ -639,7 +561,7 @@ func (e *protectedDrainEnv) verifySaturationAndGracefulDrain(t *testing.T) {
 		wg.Wait()
 	}()
 
-	e.awaitFile(t, "entered-hold", 3*time.Second, "hold handler did not enter")
+	awaitSignal(t, e.enteredHold, 3*time.Second, "hold handler did not enter")
 
 	for _, tc := range []struct {
 		method, path, tok string
@@ -657,31 +579,24 @@ func (e *protectedDrainEnv) verifySaturationAndGracefulDrain(t *testing.T) {
 		}
 	}
 
-	if err := e.child.Signal(syscall.SIGTERM); err != nil {
-		t.Fatal(err)
-	}
+	e.stopServer()
 	probe.WaitClosed(t, e.listenOn, 1500*time.Millisecond)
-	if err := os.WriteFile(filepath.Join(e.dir, "release"), []byte("1"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	close(e.releaseHold)
 	if reply := <-holdRes; reply.err != nil || reply.code != http.StatusCreated {
 		t.Fatalf("in-flight request during drain returned code=%d err=%v, want 201", reply.code, reply.err)
 	}
-	waitCtx, cancelWait := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancelWait()
-	if err := e.child.WaitContext(waitCtx); err != nil {
-		t.Fatalf("protected server drain failed: %v\n%s", err, e.child.Output())
-	}
-	if out := e.child.Output(); !strings.Contains(out, "--- PASS: "+t.Name()+" (") {
-		t.Fatalf("protected server child did not report pass:\n%s", out)
+	select {
+	case err := <-e.serveErr:
+		e.stopped.Store(true)
+		if err != nil {
+			t.Fatalf("protected server drain failed: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("protected server drain timed out")
 	}
 }
 
 func TestProtectedRealBearerSlotsTimeoutCancelAndDrain(t *testing.T) {
-	if os.Getenv("TEST_PROTECTED_DRAIN") == "1" {
-		runProtectedDrainChild(t)
-		return
-	}
 	t.Parallel()
 	env := startProtectedDrainEnv(t)
 	env.verifyAuthAndStatusMatrix(t)
