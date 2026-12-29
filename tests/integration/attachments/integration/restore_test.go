@@ -14,18 +14,15 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
-	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 	"example.com/backend/tests/fixtures/seaweed"
 	"example.com/backend/tests/integration/attachments/internal/api"
 )
 
-func TestAttachmentRestore(t *testing.T) {
-	s := newSite(t)
-	bucket := seaweed.Start(t)
+func testAttachmentRestore(t *testing.T, bucket *seaweed.Server) {
+	s := newSite(t, newDatabase(t))
 	proxy := s.storage(t, bucket, nil)
 	operator := database{s.cluster, connect(t, s.cluster.AdminDSN("postgres"))}
-	s.config.UploadLifetimeSeconds = 12
 	r := s.start(t)
 	abandoned := s.restoreBinding(t, r.upload(t), "verified")
 	id := r.upload(t)
@@ -55,8 +52,7 @@ func TestAttachmentRestore(t *testing.T) {
 	s.openRestoredDatabase(t, operator)
 	s.config.AcceptUploads = new(false)
 	t.Logf("Attachments owner protecting the entire fixture bucket and database pending history from %s through %s", from, through)
-	pgtest.AwaitSQL(t, s.admin, 15*time.Second, 50*time.Millisecond,
-		"SELECT bool_and(expires_at <= clock_timestamp()) FROM app.attachment_upload")
+	s.exec(t, "UPDATE app.attachment_upload SET created_at=created_at-interval '1 day', expires_at=expires_at-interval '1 day'")
 	fence := begin(t, s.admin)
 	_, err := fence.Exec(t.Context(), "LOCK TABLE app.attachment_upload IN SHARE MODE NOWAIT")
 	check(t, err)
@@ -77,6 +73,7 @@ func TestAttachmentRestore(t *testing.T) {
 	operator.exec(t, "ALTER DATABASE attachments RENAME TO isolated_copy")
 	operator.exec(t, "CREATE DATABASE attachments TEMPLATE confirmed_copy ALLOW_CONNECTIONS false")
 	s.openRestoredDatabase(t, operator)
+	s.exec(t, "UPDATE app.attachment_upload SET created_at=created_at-interval '1 day', expires_at=expires_at-interval '1 day'")
 	if s.restoreBinding(t, id, "confirmed") != accepted {
 		t.Fatal("later backup lost the original binding")
 	}

@@ -24,7 +24,7 @@ import (
 	"example.com/backend/tests/integration/attachments"
 )
 
-func TestUpgradeObjects(t *testing.T) {
+func testUpgradeObjects(t *testing.T, bucket *seaweed.Server) {
 	ctx := t.Context()
 	cluster := pgtest.Start(t)
 	cluster.Prepare(t, "attachments", "app,worker")
@@ -41,7 +41,6 @@ func TestUpgradeObjects(t *testing.T) {
 	old.Config = cluster.Config("attachments_migrator")
 	_, err := migrate.Run(ctx, old)
 	check(t, err)
-	bucket := seaweed.Start(t)
 	operator := bucket.Client(bucket.Operator)
 	source := "old-private"
 	_, err = operator.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: &source})

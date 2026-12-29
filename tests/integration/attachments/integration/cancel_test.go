@@ -15,8 +15,7 @@ import (
 	"example.com/backend/tests/fixtures/seaweed"
 )
 
-func TestCleanupScheduleCancellation(t *testing.T) {
-	db := newDatabase(t)
+func testCleanupScheduleCancellation(t *testing.T, db database) {
 	due := object{key: "attachments/schedule", body: "payload"}
 	due.seed(t, db, "verified", true)
 	db.exec(t, `CREATE FUNCTION app.hold_schedule() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -26,6 +25,9 @@ func TestCleanupScheduleCancellation(t *testing.T) {
  END $$;
  CREATE TRIGGER hold_schedule BEFORE UPDATE OF next_cleanup_at ON app.attachment_upload
  FOR EACH ROW WHEN (NEW.object_key='attachments/schedule') EXECUTE FUNCTION app.hold_schedule()`)
+	t.Cleanup(func() {
+		db.cleanupExec(t, `DROP TRIGGER IF EXISTS hold_schedule ON app.attachment_upload; DROP FUNCTION IF EXISTS app.hold_schedule()`)
+	})
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/" + seaweed.Bucket + "/attachments/lost":
@@ -83,9 +85,7 @@ func TestCleanupScheduleCancellation(t *testing.T) {
 	}
 }
 
-func TestCleanupCancellation(t *testing.T) {
-	db := newDatabase(t)
-	bucket := seaweed.Start(t)
+func testCleanupCancellation(t *testing.T, db database, bucket *seaweed.Server) {
 	cfg := cleanupConfig(t, db, bucket)
 	cfg.DeleteObjects = true
 	due := uploadObject(t, bucket, "attachments/cancel")

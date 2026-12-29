@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -81,8 +80,7 @@ func cleanupHTTPConfig(t *testing.T, db database, server *httptest.Server) filec
 	}
 }
 
-func TestExpiryCommitUnknown(t *testing.T) {
-	db := newDatabase(t)
+func testExpiryCommitUnknown(t *testing.T, db database) {
 	due := object{key: "attachments/" + rand.Text(), body: rand.Text()}
 	due.seed(t, db, "verified", true)
 	var requests atomic.Int64
@@ -103,6 +101,9 @@ func TestExpiryCommitUnknown(t *testing.T) {
         CREATE CONSTRAINT TRIGGER hold_expiry AFTER UPDATE ON app.attachment_upload
         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.state='expired')
         EXECUTE FUNCTION app.hold_expiry()`)
+	t.Cleanup(func() {
+		db.cleanupExec(t, `DROP TRIGGER IF EXISTS hold_expiry ON app.attachment_upload; DROP FUNCTION IF EXISTS app.hold_expiry()`)
+	})
 	observer := connect(t, db.cluster.AdminDSN("attachments"))
 	lock := begin(t, db.admin)
 	_, err := lock.Exec(t.Context(), "SELECT pg_advisory_xact_lock(73)")
@@ -128,10 +129,6 @@ func TestExpiryCommitUnknown(t *testing.T) {
 
 func stoppedRiver(t *testing.T, db database, s *seaweed.Server, cfg filecleanup.Config, key string) {
 	t.Helper()
-	bin := t.TempDir() + "/worker"
-	if out, err := exec.CommandContext(t.Context(), "go", "build", "-mod=readonly", "-o", bin, "../cmd/worker").CombinedOutput(); err != nil {
-		t.Fatalf("worker build: %v %s", err, out)
-	}
 	proxy := s.Proxy(t, nil)
 	cfg.S3.Endpoint, cfg.S3.CAFile = proxy.Endpoint, proxy.CAFile
 	path := t.TempDir() + "/worker.yaml"
@@ -140,7 +137,7 @@ func stoppedRiver(t *testing.T, db database, s *seaweed.Server, cfg filecleanup.
 		check(t, err)
 		check(t, os.WriteFile(path, raw, 0o600))
 	}
-	start := func() *probe.Process { return probe.StartProcess(t, probe.ProcessConfig{}, bin, "-f", path) }
+	start := func() *probe.Process { return probe.StartProcess(t, probe.ProcessConfig{}, workerBin, "-f", path) }
 	v := uploadObject(t, s, key)
 	v.seed(t, db, "verified", true)
 	preview := cfg
@@ -158,6 +155,7 @@ func stoppedRiver(t *testing.T, db database, s *seaweed.Server, cfg filecleanup.
 	check(t, db.admin.QueryRow(t.Context(), `INSERT INTO app.river_job (kind,queue,args,max_attempts)
         VALUES('attachment_reconcile_v1','attachments','{}',5) RETURNING id`).Scan(&pending))
 	db.exec(t, "ALTER ROLE attachments_worker NOLOGIN")
+	t.Cleanup(func() { db.cleanupExec(t, "ALTER ROLE attachments_worker LOGIN") })
 	stopped := start()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -274,9 +272,7 @@ func (v object) seed(t *testing.T, db database, state string, due bool) {
 	}
 }
 
-func TestAttachmentCleanup(t *testing.T) {
-	db := newDatabase(t)
-	bucket := seaweed.Start(t)
+func testAttachmentCleanup(t *testing.T, db database, bucket *seaweed.Server) {
 	cfg := cleanupConfig(t, db, bucket)
 	ctx := t.Context()
 	confirmed := uploadObject(t, bucket, "attachments/confirmed")
@@ -335,8 +331,7 @@ func TestAttachmentCleanup(t *testing.T) {
 	stoppedRiver(t, db, bucket, cfg, "attachments/stopped")
 }
 
-func TestCleanupDenialAfterLostReply(t *testing.T) {
-	db := newDatabase(t)
+func testCleanupDenialAfterLostReply(t *testing.T, db database) {
 	for _, key := range []string{"attachments/one", "attachments/two"} {
 		object{key: key, body: "payload"}.seed(t, db, "verified", true)
 	}
@@ -355,8 +350,7 @@ func TestCleanupDenialAfterLostReply(t *testing.T) {
 	}
 }
 
-func TestCleanupClaims(t *testing.T) {
-	db := newDatabase(t)
+func testCleanupClaims(t *testing.T, db database) {
 	ctx := t.Context()
 	stalled := object{key: "attachments/stalled", body: "a"}
 	healthy := object{key: "attachments/healthy", body: "b"}

@@ -16,8 +16,7 @@ import (
 	"example.com/backend/tests/fixtures/seaweed"
 )
 
-func TestStore(t *testing.T) {
-	s := seaweed.Start(t)
+func testStore(t *testing.T, s *seaweed.Server) {
 	proxy := s.Proxy(t, nil)
 	proxy.Offline.Store(true)
 	file := func(value string) string {
