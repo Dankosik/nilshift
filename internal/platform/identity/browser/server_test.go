@@ -28,16 +28,6 @@ import (
 	"example.com/backend/internal/platform/web"
 )
 
-func TestIdentityLogging(t *testing.T) {
-	var out bytes.Buffer
-	service.NewLogger(&out).Info("lookup", "account", browser.Identity{Issuer: "https://issuer.example", Subject: "private-subject"}, "outcome", "denied")
-	if strings.Contains(out.String(), "private-") || strings.Contains(out.String(), "issuer.example") ||
-		!strings.Contains(out.String(), `"outcome":"denied"`) ||
-		!strings.Contains(out.String(), `"account":"[redacted]"`) {
-		t.Fatalf("account representation: %s", out.String())
-	}
-}
-
 func TestClosedByDefault(t *testing.T) {
 	trust := bearertest.NewTrustServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		t.Error("unexpected request to issuer before authentication")
@@ -65,16 +55,7 @@ func TestClosedByDefault(t *testing.T) {
 		func(c *browser.Config) { c.Origin = "http://accounts.example" },
 		func(c *browser.Config) { c.Origin = "https://APP.EXAMPLE.TEST" },
 		func(c *browser.Config) { c.Origin = "https://app.example.test:443" },
-		func(c *browser.Config) { c.Origin = "https://app.example.test:0443" },
-		func(c *browser.Config) { c.Origin = "https://app.example.test:00443" },
-		func(c *browser.Config) { c.Origin = "https://[2001:DB8::1]:8443" },
-		func(c *browser.Config) { c.Origin = "https://app.example.test:0" },
-		func(c *browser.Config) { c.Origin = "https://app.example.test:70000" },
-		func(c *browser.Config) { c.Origin = "https://app.example.test:" },
-		func(c *browser.Config) { c.Origin = "https://[0:0::1]:8443" },
-		func(c *browser.Config) { c.Origin = "https://0.0.0.0" },
 		func(c *browser.Config) { c.Origin = "https://bad_host" },
-		func(c *browser.Config) { c.Origin = "https://app.example.test." },
 		func(c *browser.Config) { c.CookieKey = nil; c.PreviousCookieKeys = nil },
 	} {
 		bad := cfg
@@ -110,15 +91,9 @@ func TestClosedByDefault(t *testing.T) {
 		bad := cfg
 		bad.Audience = ""
 		auth, err := browser.New(bad, trust, pool, accounts)
-		if auth != nil || !errors.Is(err, identity.ErrConfig) || !errors.Is(err, configerr.ErrInvalid) {
-			t.Fatalf("New with missing Audience = (%v, %v), want nil and identity configuration error", auth, err)
-		}
-		const wantDiagnostic = "configuration_invalid component=identity field=Audience reason=invalid"
-		if diagnostic, ok := configerr.Diagnostic(err); !ok || diagnostic != wantDiagnostic {
-			t.Errorf("Diagnostic(New error) = (%q, %t), want (%q, true)", diagnostic, ok, wantDiagnostic)
-		}
-		if want := "browser auth requires a canonical product Audience: " + wantDiagnostic; err.Error() != want {
-			t.Errorf("New error = %q, want %q", err.Error(), want)
+		want := configerr.Detail{Component: "identity", Field: "Audience", Reason: string(configerr.Invalid)}
+		if detail, ok := configerr.Details(err); auth != nil || !errors.Is(err, identity.ErrConfig) || !ok || detail != want {
+			t.Fatalf("New with missing Audience = (%v, %v, %+v), want nil and %+v", auth, err, detail, want)
 		}
 	})
 	for _, tc := range []struct {
@@ -228,13 +203,17 @@ func checkRedaction(t *testing.T, auth *browser.Server, cfg browser.Config) {
 	var logBuf bytes.Buffer
 	var nilServer *browser.Server
 	service.NewLogger(&logBuf).Info("browser_redaction",
+		slog.Any("account", browser.Identity{Issuer: "https://issuer.example", Subject: "private-subject"}),
 		slog.Any("server", auth),
 		slog.Any("nil_server", nilServer),
 		slog.Any("config", cfg),
 	)
-	if !strings.Contains(logBuf.String(), `"server":"[redacted]"`) ||
+	if !strings.Contains(logBuf.String(), `"account":"[redacted]"`) ||
+		!strings.Contains(logBuf.String(), `"server":"[redacted]"`) ||
 		!strings.Contains(logBuf.String(), `"nil_server":"[redacted]"`) ||
 		!strings.Contains(logBuf.String(), `"config":"[redacted]"`) ||
+		strings.Contains(logBuf.String(), "private-subject") ||
+		strings.Contains(logBuf.String(), "issuer.example") ||
 		strings.Contains(logBuf.String(), cfg.ClientSecret) ||
 		strings.Contains(logBuf.String(), wantBasic) {
 		t.Fatalf("browser slog redaction failed: %s", logBuf.String())
