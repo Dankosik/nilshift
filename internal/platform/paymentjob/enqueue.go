@@ -159,7 +159,7 @@ func startTx(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], spec 
 	tag, err := tx.Exec(ctx, query, args...)
 	if err != nil {
 		if pg, ok := errors.AsType[*pgconn.PgError](err); ok && pg.Code == pgerrcode.UniqueViolation &&
-			pg.ConstraintName == "payments_reservation_unique_idx" {
+			pg.ConstraintName == paymentstate.ReservationUniqueIndex {
 			return "", ErrReservationPaymentExists
 		}
 		return "", err

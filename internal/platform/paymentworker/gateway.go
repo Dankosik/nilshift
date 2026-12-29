@@ -42,6 +42,21 @@ type ChargeResult struct {
 	PollAfter        time.Duration
 }
 
+func (r ChargeResult) hasProviderEvidence() bool {
+	switch r.Status {
+	case StatusProcessing, StatusSucceeded:
+		return r.DeclineCode == "" && ValidProviderProof(r.ProviderName, r.ProviderChargeID)
+	case StatusDeclined:
+		return ValidProviderProof(r.ProviderName, r.ProviderChargeID) &&
+			strict.CleanBounded(r.DeclineCode, MaxDeclineCodeBytes)
+	case StatusConflict:
+		return r.DeclineCode == "" && ValidProviderName(r.ProviderName) &&
+			(r.ProviderChargeID == "" || strict.CleanBounded(r.ProviderChargeID, MaxProviderChargeIDBytes))
+	default:
+		return false
+	}
+}
+
 type Inquiry struct {
 	PaymentID   string
 	AmountMinor int64

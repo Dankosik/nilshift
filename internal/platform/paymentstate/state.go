@@ -18,6 +18,18 @@ func (s Status) IsFinal() bool {
 
 const ReviewCode = "payment_review"
 
+const ReservationUniqueIndex = "payments_reservation_unique_idx"
+
+const ReservationUniquenessSQL = `EXISTS (
+	SELECT FROM pg_catalog.pg_index i
+	WHERE i.indrelid = 'app.payments'::regclass
+		AND i.indexrelid = to_regclass('app.` + ReservationUniqueIndex + `')
+		AND i.indisunique AND i.indisvalid AND i.indimmediate AND i.indpred IS NULL
+		AND i.indnkeyatts = 2
+		AND pg_get_indexdef(i.indexrelid, 1, false) = 'tenant_id'
+		AND pg_get_indexdef(i.indexrelid, 2, false) = 'reservation_id'
+)`
+
 const InitialPaymentDefaultsSQL = `(SELECT count(*)=4
 	FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
 	WHERE a.attrelid='app.payments'::regclass AND NOT a.attisdropped

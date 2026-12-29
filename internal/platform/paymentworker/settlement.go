@@ -51,21 +51,17 @@ const (
 	InquiryAttempt ProviderAttempt = EvidenceProviderInquiry
 )
 
-func (attempt ProviderAttempt) inquiryIncrement() int64 {
+func providerWrite(attempt ProviderAttempt, jobID *int64) settlementWrite {
+	write := settlementWrite{evidenceSource: string(attempt), jobID: jobID}
 	if attempt == InquiryAttempt {
-		return 1
+		write.inquiryIncrement = 1
 	}
-	return 0
+	return write
 }
 
-func providerWrite(attempt ProviderAttempt) settlementWrite {
-	return settlementWrite{evidenceSource: string(attempt), inquiryIncrement: attempt.inquiryIncrement()}
-}
-
-func (s settlement) persist(ctx context.Context, id string, res ChargeResult, write settlementWrite, jobID *int64) error {
+func (s settlement) persist(ctx context.Context, id string, res ChargeResult, write settlementWrite) error {
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), PersistTimeout)
 	defer cancel()
-	write.jobID = jobID
 	var decision Decision
 	err := postgres.Transact(persistCtx, s.pool, func(tx pgx.Tx) error {
 		if write.verifyTx != nil {
@@ -80,7 +76,7 @@ func (s settlement) persist(ctx context.Context, id string, res ChargeResult, wr
 	if err != nil {
 		return err
 	}
-	if jobID == nil && decision.Kind == DecisionInsufficient {
+	if write.jobID == nil && decision.Kind == DecisionInsufficient {
 		return river.JobCancel(decision.insufficientReason)
 	}
 	return decision.JobResult()
