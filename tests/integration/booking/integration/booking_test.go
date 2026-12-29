@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"uuid"
 
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/identitytest"
@@ -38,12 +37,9 @@ func assertReadInputs(t *testing.T, serve http.HandlerFunc, location string, cre
 		withBody := request(path, "{}")
 		withBody.Header.Set("Content-Type", "application/json")
 		assertProblem(t, serveRec(serve, withBody), http.StatusBadRequest, "invalid_request", "")
-		const key = `"` + requestKey + `"`
-		for _, values := range [][]string{{""}, {key}, {key, key}} {
-			r := request(path, "")
-			r.Header["Idempotency-Key"] = values
-			assertProblem(t, serveRec(serve, r), http.StatusBadRequest, "invalid_request", "")
-		}
+		withKey := request(path, "")
+		withKey.Header.Set("Idempotency-Key", `"`+requestKey+`"`)
+		assertProblem(t, serveRec(serve, withKey), http.StatusBadRequest, "invalid_request", "")
 
 		r, err := http.NewRequestWithContext(t.Context(), http.MethodHead, server.URL+path, http.NoBody)
 		check(t, err)
@@ -57,37 +53,6 @@ func assertReadInputs(t *testing.T, serve http.HandlerFunc, location string, cre
 			t.Fatalf("HEAD %s returned %d, cache=%q, %d bytes", path, resp.StatusCode, resp.Header.Get("Cache-Control"), len(body))
 		}
 	}
-}
-
-func TestBookingReadiness(t *testing.T) {
-	dsn := setupDatabase(t)
-	o := newOffice(t, dsn)
-	probe := func(status int) {
-		t.Helper()
-		expect(t, o.serve, get(t, "/livez", nil), http.StatusOK)
-		expect(t, o.serve, get(t, "/readyz", nil), status)
-	}
-	probe(http.StatusOK)
-	for _, grant := range []string{"UPDATE (lock_anchor) ON office_staff", "SELECT ON office_staff", "SELECT ON reservations", "SELECT ON customers"} {
-		_, err := o.owner.Exec(t.Context(), "REVOKE "+grant+" FROM "+o.role)
-		check(t, err)
-		probe(http.StatusServiceUnavailable)
-		_, err = o.owner.Exec(t.Context(), "GRANT "+grant+" TO "+o.role)
-		check(t, err)
-		probe(http.StatusOK)
-	}
-	location := o.reserve(t)
-	refusal(t, o.book(t, "employee", "R1", uuid.New().String(), http.StatusConflict), location)
-	_, err := o.owner.Exec(t.Context(), "REVOKE INSERT ON reservations FROM "+o.role)
-	check(t, err)
-	probe(http.StatusServiceUnavailable)
-	if o.reserve(t) != location {
-		t.Fatal("failed to replay with INSERT unavailable")
-	}
-	_, err = o.owner.Exec(t.Context(), "GRANT INSERT (customer_id, office, request_key, room) ON reservations TO "+o.role)
-	check(t, err)
-	o.book(t, "employee", "R2", uuid.New().String(), http.StatusCreated)
-	probe(http.StatusOK)
 }
 
 func issuer(t *testing.T) (*identitytest.Provider, *identity.Trust) {

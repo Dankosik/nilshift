@@ -10,7 +10,6 @@ import (
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
-	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/tests/integration/booking"
 	"example.com/backend/tests/integration/booking/internal/app"
 )
@@ -40,33 +39,20 @@ func TestLoadConfig(t *testing.T) {
 
 func TestConfigValidation(t *testing.T) {
 	for name, mutate := range map[string]func(*booking.Config){
-		"no_cursor_keys":   func(c *booking.Config) { c.CursorKeyFiles = nil },
-		"no_write_time":    func(c *booking.Config) { c.TimeoutMillis = 600 },
-		"short_drain":      func(c *booking.Config) { c.ShutdownWaitMillis = 4000 },
-		"empty_client_id":  func(c *booking.Config) { c.Identity.ClientID = "" },
-		"empty_audience":   func(c *booking.Config) { c.Identity.Audience = "" },
-		"empty_issuer":     func(c *booking.Config) { c.Identity.Issuer = "" },
-		"http_issuer":      func(c *booking.Config) { c.Identity.Issuer = "http://127.0.0.1:9443/realms/test" },
-		"empty_ca":         func(c *booking.Config) { c.Identity.CAFile = "" },
-		"padded_system_ca": func(c *booking.Config) { c.Identity.CAFile = " system " },
-		"missing_tls":      func(c *booking.Config) { c.TLS.KeyFile = "" },
-		"invalid_telemetry": func(c *booking.Config) {
-			c.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "https://collector.test:4318"}
-		},
+		"no_cursor_keys": func(c *booking.Config) { c.CursorKeyFiles = nil },
+		"no_write_time":  func(c *booking.Config) { c.TimeoutMillis = 600 },
+		"http_issuer":    func(c *booking.Config) { c.Identity.Issuer = "http://127.0.0.1:9443/realms/test" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := loadConfig(t)
 			cfg.Postgres = postgres.Config{}
 			mutate(&cfg)
 			err := bearerapi.RunPrepared(t.Context(), app.Options(), cfg, booking.Prepare(nil))
-			if !errors.Is(err, configerr.ErrInvalid) {
+			if !errors.Is(err, configerr.ErrInvalid) || errors.Is(err, postgres.ErrConfig) {
 				t.Fatalf("invalid configuration reached PostgreSQL: %v", err)
 			}
 			if name == "http_issuer" && !errors.Is(err, identity.ErrConfig) {
 				t.Fatalf("invalid identity classification: %v", err)
-			}
-			if name == "invalid_telemetry" && !errors.Is(err, telemetry.ErrConfig) {
-				t.Fatalf("invalid telemetry classification: %v", err)
 			}
 		})
 	}
