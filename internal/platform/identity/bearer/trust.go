@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"cmp"
 	"context"
 	"crypto/x509"
 	"errors"
@@ -234,16 +235,20 @@ func (t *Trust) Ready(ctx context.Context) error {
 	return snap.refreshErr
 }
 
+func (t *Trust) contextErr(ctx context.Context) error {
+	if t.ctx.Err() != nil {
+		return ErrUnavailable
+	}
+	return ctx.Err()
+}
+
 func (t *Trust) snapshot(ctx context.Context) keySnapshot {
 	if !t.initialized() {
 		return keySnapshot{refreshErr: ErrUnavailable}
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.ctx.Err() != nil {
-		return keySnapshot{refreshErr: ErrUnavailable}
-	}
-	if err := ctx.Err(); err != nil {
+	if err := t.contextErr(ctx); err != nil {
 		return keySnapshot{refreshErr: err}
 	}
 	now := t.cfg.Now()
@@ -251,8 +256,7 @@ func (t *Trust) snapshot(ctx context.Context) keySnapshot {
 		t.refreshPending = make(chan struct{})
 		go t.refresh(t.endpoints)
 	}
-	pending := t.refreshPending
-	if pending != nil {
+	if pending := t.refreshPending; pending != nil {
 		t.mu.Unlock()
 		select {
 		case <-ctx.Done():
@@ -261,20 +265,13 @@ func (t *Trust) snapshot(ctx context.Context) keySnapshot {
 		t.mu.Lock()
 		now = t.cfg.Now()
 	}
-	if t.ctx.Err() != nil {
-		return keySnapshot{refreshErr: ErrUnavailable}
-	}
-	if err := ctx.Err(); err != nil {
+	if err := t.contextErr(ctx); err != nil {
 		return keySnapshot{refreshErr: err}
 	}
-	snap := keySnapshot{keys: t.keys, refreshErr: t.refreshErr}
-	if !now.Before(t.validUntil) {
-		snap.keys = nil
+	if len(t.keys) == 0 || !now.Before(t.validUntil) {
+		return keySnapshot{refreshErr: cmp.Or(t.refreshErr, ErrUnavailable)}
 	}
-	if len(snap.keys) == 0 && snap.refreshErr == nil {
-		snap.refreshErr = ErrUnavailable
-	}
-	return snap
+	return keySnapshot{keys: t.keys, refreshErr: t.refreshErr}
 }
 
 func (t *Trust) refresh(ep Endpoints) {

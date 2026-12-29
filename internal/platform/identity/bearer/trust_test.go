@@ -159,6 +159,30 @@ func TestDiscoveryArbitraryIssuerPaths(t *testing.T) {
 	}
 }
 
+func TestDiscoveryRequiresUnambiguousSigningMetadata(t *testing.T) {
+	iss := bearertest.NewIssuer(t)
+	for _, doc := range []string{
+		`{"issuer":"` + iss.URL + `","jwks_uri":"https://other.example/keys","jwks_uri":"` + iss.JWKSURL + `"}`,
+		`{"ISSUER":"` + iss.URL + `","jwks_uri":"` + iss.JWKSURL + `"}`,
+		`{"issuer":"` + iss.URL + `","JWKS_URI":"` + iss.JWKSURL + `"}`,
+	} {
+		iss.SetDiscoveryHandler(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, doc)
+		})
+		if err := iss.Trust(t).Ready(t.Context()); !errors.Is(err, identity.ErrUnavailable) {
+			t.Errorf("discovery %s returned %v, want ErrUnavailable", doc, err)
+		}
+	}
+	if got := iss.JWKSRequests.Load(); got != 0 {
+		t.Errorf("invalid discovery triggered %d key requests", got)
+	}
+	iss.SetDiscoveryHandler(nil)
+	if err := iss.Trust(t).Ready(t.Context()); err != nil {
+		t.Fatalf("valid discovery failed: %v", err)
+	}
+}
+
 func TestDiscoveryPreservesOAuthEndpoints(t *testing.T) {
 	iss := bearertest.NewIssuer(t)
 	want := identity.Endpoints{

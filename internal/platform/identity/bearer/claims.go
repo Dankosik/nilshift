@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"math/big"
@@ -24,15 +25,22 @@ type tokenClaims struct {
 	Nonce           jsontext.Value `json:"nonce"`
 	AccessHash      jsontext.Value `json:"at_hash"`
 	Events          jsontext.Value `json:"events"`
+
+	payload []byte
 }
 
-func decodeBoundClaims(payload []byte, issuer, audience string) (*tokenClaims, bool) {
-	var claims tokenClaims
-	if err := json.Unmarshal(payload, &claims); err != nil || claims.Issuer != issuer ||
-		len(claims.Audience) != 1 || claims.Audience[0] != audience {
-		return nil, false
+func (t *Trust) verifyClaims(ctx context.Context, raw, tokenType, audience string) (*tokenClaims, error) {
+	payload, err := t.verifyJWS(ctx, raw, tokenType)
+	if err != nil {
+		return nil, err
 	}
-	return &claims, true
+	var claims tokenClaims
+	if err := json.Unmarshal(payload, &claims); err != nil || claims.Issuer != t.cfg.Issuer ||
+		len(claims.Audience) != 1 || claims.Audience[0] != audience {
+		return nil, ErrInvalid
+	}
+	claims.payload = payload
+	return &claims, nil
 }
 
 func stringClaim(raw jsontext.Value) string {
@@ -59,7 +67,7 @@ func timeClaim(raw jsontext.Value) (time.Time, bool) {
 	return time.Unix(0, ns.Int64()), true
 }
 
-func evaluateClaimTimes(claims *tokenClaims, now time.Time, skew time.Duration) (time.Time, error) {
+func (claims *tokenClaims) validateTimes(now time.Time, skew time.Duration) (time.Time, error) {
 	exp, ok := timeClaim(claims.Expires)
 	if !ok {
 		return time.Time{}, ErrInvalid
