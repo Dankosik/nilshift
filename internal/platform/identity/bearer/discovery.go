@@ -2,6 +2,8 @@ package identity
 
 import (
 	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"net/url"
 	"strings"
 
@@ -78,9 +80,16 @@ func (t *Trust) fetchDiscovery(ctx context.Context) (Endpoints, error) {
 	if err != nil {
 		return Endpoints{}, fetchError(ctx, err)
 	}
-	var endpoints Endpoints
-	if err := provider.Claims(&endpoints); err != nil || !validHTTPSURL(endpoints.JWKSURL) {
+	var raw jsontext.Value
+	if err := provider.Claims(&raw); err != nil {
 		return Endpoints{}, ErrUnavailable
 	}
-	return endpoints, nil
+	var doc struct {
+		Issuer string `json:"issuer"`
+		Endpoints
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil || doc.Issuer != t.cfg.Issuer || !validHTTPSURL(doc.JWKSURL) {
+		return Endpoints{}, ErrUnavailable
+	}
+	return doc.Endpoints, nil
 }
