@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
-	"github.com/pressly/goose/v3/database"
 	"github.com/pressly/goose/v3/lock"
 
 	"example.com/backend/internal/platform/postgres"
@@ -80,9 +79,8 @@ func (o Options) Plan() (Plan, error) {
 }
 
 func (o Options) Main() {
-	opts := o
 	if len(os.Args) == 2 && os.Args[1] == "--plan" {
-		p, err := opts.Plan()
+		p, err := o.Plan()
 		if err != nil || json.MarshalWrite(os.Stdout, p) != nil {
 			fmt.Fprintln(os.Stderr, ErrSources)
 			os.Exit(1)
@@ -93,17 +91,17 @@ func (o Options) Main() {
 		fmt.Fprintln(os.Stderr, "migration_usage")
 		os.Exit(2)
 	}
-	opts.Config.Address = os.Getenv("DATA_ADDRESS")
-	opts.Config.Database = opts.Owner
-	opts.Config.User = opts.Owner + "_migrator"
-	opts.Config.PasswordFile = os.Getenv("DATA_PASSWORD_FILE")
-	opts.Config.CAFile = os.Getenv("DATA_CA_FILE")
+	o.Config.Address = os.Getenv("DATA_ADDRESS")
+	o.Config.Database = o.Owner
+	o.Config.User = o.Owner + "_migrator"
+	o.Config.PasswordFile = os.Getenv("DATA_PASSWORD_FILE")
+	o.Config.CAFile = os.Getenv("DATA_CA_FILE")
 	timeout := sync.OnceFunc(func() {
 		fmt.Fprintln(os.Stderr, "migration_timeout")
 		os.Exit(1)
 	})
 	watchdog := time.AfterFunc(35*time.Second, timeout)
-	applied, err := Run(context.Background(), opts)
+	applied, err := Run(context.Background(), o)
 	if !watchdog.Stop() {
 		timeout()
 	}
@@ -131,32 +129,24 @@ func Run(ctx context.Context, o Options) (applied int, err error) {
 	db := stdlib.OpenDBFromPool(pool)
 	defer func() { err = errors.Join(err, db.Close()) }()
 
-	locker, err := lock.NewPostgresSessionLocker(lock.WithLockTimeout(1, 10), lock.WithUnlockTimeout(1, 2))
+	locker, err := lockSession(ctx, db)
 	if err != nil {
-		return 0, errSession
-	}
-	if err := lockSession(ctx, db, locker); err != nil {
 		return 0, err
 	}
 	defer func() {
 		unlock := unlockSession(ctx, db, locker)
-		if unlock != nil && err != nil {
+		if err == nil {
+			err = unlock
+		} else if unlock != nil {
 			err = unlockError{err, unlock}
-			return
 		}
-		err = errors.Join(err, unlock)
 	}()
 
-	journal, err := database.NewStore(database.DialectPostgres, journalTable)
+	store, err := newChecksumStore(sources)
 	if err != nil {
-		return 0, ErrSources
+		return 0, err
 	}
-	store, ok := journal.(database.StoreExtender)
-	if !ok {
-		return 0, ErrSources
-	}
-
-	if err := verifyHistory(ctx, db, store, sources, o.River != nil); err != nil {
+	if err := store.verifyHistory(ctx, db, o.River != nil); err != nil {
 		return 0, err
 	}
 	if err := checkValidIndexes(ctx, db); err != nil {
@@ -167,23 +157,21 @@ func Run(ctx context.Context, o Options) (applied int, err error) {
 			return 0, stageError{"river", err}
 		}
 	}
-	applied, err = applyGoose(ctx, db, store, sources)
+	applied, err = store.applyGoose(ctx, db)
 	if err != nil {
 		return applied, err
 	}
 	return applied, verifyPostconditions(ctx, db, checks)
 }
 
-func applyGoose(ctx context.Context, db *sql.DB, store database.StoreExtender, sources []source) (int, error) {
-	files := make(fstest.MapFS, len(sources))
-	byVersion := make(map[int64]source, len(sources))
-	for _, s := range sources {
-		files[s.Name] = &fstest.MapFile{Data: s.Data, Mode: 0o444}
-		byVersion[s.Version] = s
+func (s checksumStore) applyGoose(ctx context.Context, db *sql.DB) (int, error) {
+	files := make(fstest.MapFS, len(s.sources))
+	for _, src := range s.sources {
+		files[src.Name] = &fstest.MapFile{Data: src.Data, Mode: 0o444}
 	}
 	provider, err := goose.NewProvider(goose.DialectCustom, db, files,
 		goose.WithDisableGlobalRegistry(true),
-		goose.WithStore(checksumStore{store, byVersion}))
+		goose.WithStore(s))
 	if err != nil {
 		return 0, ErrSources
 	}
@@ -198,17 +186,21 @@ func applyGoose(ctx context.Context, db *sql.DB, store database.StoreExtender, s
 	}
 }
 
-func lockSession(ctx context.Context, db *sql.DB, locker lock.SessionLocker) error {
+func lockSession(ctx context.Context, db *sql.DB) (lock.SessionLocker, error) {
+	locker, err := lock.NewPostgresSessionLocker(lock.WithLockTimeout(1, 10), lock.WithUnlockTimeout(1, 2))
+	if err != nil {
+		return nil, errSession
+	}
 	conn, err := db.Conn(ctx)
 	if err != nil {
-		return stageError{"connect", err}
+		return nil, stageError{"connect", err}
 	}
 	lockErr := locker.SessionLock(ctx, conn)
 	closeErr := conn.Close()
 	if lockErr != nil || closeErr != nil {
-		return stageError{"lock", cmp.Or(ctx.Err(), withSQLState(errSession, lockErr))}
+		return nil, stageError{"lock", cmp.Or(ctx.Err(), withSQLState(errSession, lockErr))}
 	}
-	return nil
+	return locker, nil
 }
 
 func unlockSession(ctx context.Context, db *sql.DB, locker lock.SessionLocker) error {

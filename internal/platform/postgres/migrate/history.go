@@ -13,13 +13,30 @@ import (
 
 const journalTable = "migrations.goose_db_version"
 
+type checksumStore struct {
+	database.StoreExtender
+	sources []source
+}
+
+func newChecksumStore(sources []source) (checksumStore, error) {
+	journal, err := database.NewStore(database.DialectPostgres, journalTable)
+	if err != nil {
+		return checksumStore{}, ErrSources
+	}
+	store, ok := journal.(database.StoreExtender)
+	if !ok {
+		return checksumStore{}, ErrSources
+	}
+	return checksumStore{StoreExtender: store, sources: sources}, nil
+}
+
 func rollback(tx *sql.Tx, result *error) {
 	if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
 		*result = errors.Join(*result, errSession)
 	}
 }
 
-func verifyHistory(ctx context.Context, db *sql.DB, store database.Store, sources []source, hasRiver bool) (err error) {
+func (s checksumStore) verifyHistory(ctx context.Context, db *sql.DB, hasRiver bool) (err error) {
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return cmp.Or(ctx.Err(), errSession)
@@ -39,7 +56,7 @@ func verifyHistory(ctx context.Context, db *sql.DB, store database.Store, source
 
 	var applied []source
 	if hasGoose {
-		applied, err = appliedPrefix(ctx, tx, store, sources)
+		applied, err = s.appliedPrefix(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -68,8 +85,8 @@ func verifyHistory(ctx context.Context, db *sql.DB, store database.Store, source
 	return nil
 }
 
-func appliedPrefix(ctx context.Context, tx *sql.Tx, store database.Store, sources []source) ([]source, error) {
-	versions, err := store.ListMigrations(ctx, tx)
+func (s checksumStore) appliedPrefix(ctx context.Context, tx *sql.Tx) ([]source, error) {
+	versions, err := s.ListMigrations(ctx, tx)
 	if err != nil {
 		return nil, cmp.Or(ctx.Err(), withSQLState(fmt.Errorf("read Goose versions: %w", ErrHistory), err))
 	}
@@ -78,15 +95,15 @@ func appliedPrefix(ctx context.Context, tx *sql.Tx, store database.Store, source
 		return nil, fmt.Errorf("invalid initial Goose version: %w", ErrHistory)
 	}
 	versions = versions[1:]
-	if len(versions) > len(sources) {
+	if len(versions) > len(s.sources) {
 		return nil, fmt.Errorf("more applied versions than migration files: %w", ErrHistory)
 	}
 	for i, row := range versions {
-		if !row.IsApplied || row.Version != sources[i].Version {
-			return nil, fmt.Errorf("unexpected applied version for %s: %w", sources[i].Name, ErrHistory)
+		if !row.IsApplied || row.Version != s.sources[i].Version {
+			return nil, fmt.Errorf("unexpected applied version for %s: %w", s.sources[i].Name, ErrHistory)
 		}
 	}
-	return sources[:len(versions)], nil
+	return s.sources[:len(versions)], nil
 }
 
 func verifyChecksums(ctx context.Context, tx *sql.Tx, applied []source) error {
@@ -114,19 +131,17 @@ func verifyChecksums(ctx context.Context, tx *sql.Tx, applied []source) error {
 	return nil
 }
 
-type checksumStore struct {
-	database.StoreExtender
-	byVersion map[int64]source
-}
-
 func (s checksumStore) Insert(ctx context.Context, db database.DBTxConn, req database.InsertRequest) (err error) {
 	if req.Version == 0 {
 		return s.StoreExtender.Insert(ctx, db, req)
 	}
-	src, ok := s.byVersion[req.Version]
+	i, ok := slices.BinarySearchFunc(s.sources, req.Version, func(src source, version int64) int {
+		return cmp.Compare(src.Version, version)
+	})
 	if !ok {
 		return fmt.Errorf("unknown version applied by Goose: %w", ErrHistory)
 	}
+	src := s.sources[i]
 	if tx, ok := db.(*sql.Tx); ok {
 		return s.insertVersion(ctx, tx, req, src)
 	}
