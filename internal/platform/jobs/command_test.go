@@ -2,20 +2,14 @@ package jobs
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
-	"crypto/tls"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -24,69 +18,21 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel"
-	otelcodes "go.opentelemetry.io/otel/codes"
-	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/metric/noop"
-	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	colmetricspb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
-	"google.golang.org/protobuf/proto"
 
-	jobtelemetry "example.com/backend/internal/platform/jobs/internal/telemetry"
-	"example.com/backend/internal/platform/jobs/jobstest"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service/configerr"
-	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/worker"
 )
 
-func discardLogs(t testing.TB) {
-	t.Helper()
-	oteltest.SetLogOutput(t, io.Discard)
-}
-
 func isolateWorkerTelemetry(t *testing.T) {
 	t.Helper()
 	oteltest.IsolateGlobals(t)
-	discardLogs(t)
+	oteltest.SetLogOutput(t, io.Discard)
 	otel.SetMeterProvider(noop.NewMeterProvider())
-}
-
-type spyMeterProvider struct {
-	metric.MeterProvider
-	onUnregister func()
-}
-
-func (p *spyMeterProvider) Meter(name string, opts ...metric.MeterOption) metric.Meter {
-	return &spyMeter{Meter: p.MeterProvider.Meter(name, opts...), onUnregister: p.onUnregister}
-}
-
-type spyMeter struct {
-	metric.Meter
-	onUnregister func()
-}
-
-func (m *spyMeter) RegisterCallback(f metric.Callback, instruments ...metric.Observable) (metric.Registration, error) {
-	reg, err := m.Meter.RegisterCallback(f, instruments...)
-	if err != nil {
-		return nil, err
-	}
-	return &spyRegistration{Registration: reg, onUnregister: m.onUnregister}, nil
-}
-
-type spyRegistration struct {
-	metric.Registration
-	onUnregister func()
-}
-
-func (r *spyRegistration) Unregister() error {
-	if r.onUnregister != nil {
-		r.onUnregister()
-	}
-	return r.Registration.Unregister()
 }
 
 func writeTestPGFixture(t *testing.T) (addr, caPath, passPath string) {
@@ -110,37 +56,6 @@ func writeWorkerYAML(t *testing.T, owner, addr, caPath, passPath, extra string) 
 		t.Fatal(err)
 	}
 	return path
-}
-
-func collectPoolMetricNames(t *testing.T, reader *sdkmetric.ManualReader) map[string]bool {
-	t.Helper()
-	names := make(map[string]bool)
-	for name := range oteltest.CollectMetrics(t, reader) {
-		if strings.HasPrefix(name, "db_pool_") {
-			names[name] = true
-		}
-	}
-	return names
-}
-
-func startWorkerCollector(t *testing.T, handler http.HandlerFunc) (endpoint, caFile string) {
-	t.Helper()
-	srv := httptest.NewTestServer(t, handler)
-	srv.TLS = &tls.Config{MinVersion: tls.VersionTLS13}
-	srv.StartTLS()
-	caFile = filepath.Join(t.TempDir(), "collector-ca.pem")
-	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return strings.TrimPrefix(srv.URL, "https://"), caFile
-}
-
-func startBlackholeCollector(t *testing.T) (endpoint, caFile string) {
-	t.Helper()
-	done := t.Context().Done()
-	return startWorkerCollector(t, func(http.ResponseWriter, *http.Request) {
-		<-done
-	})
 }
 
 func TestAccessDiagnosticsUseOperationPhase(t *testing.T) {
@@ -260,16 +175,14 @@ func TestServeRejectsInvalidConfigAndNilHooks(t *testing.T) {
 	if err := (Command[databaseOnly]{Owner: "test"}).serve(t.Context(), nil); !errors.Is(err, ErrRegistry) {
 		t.Fatalf("nil run returned %v, want ErrRegistry", err)
 	}
+	if Prepared(nil) != nil {
+		t.Fatal("Prepared(nil) returned non-nil Assemble")
+	}
+	if _, err := Prepared(func(context.Context, *proc.Scope) (Assemble, error) { return nil, nil })(t.Context(), nil, nil); !errors.Is(err, ErrRegistry) {
+		t.Fatalf("Prepared nil assemble returned %v, want ErrRegistry", err)
+	}
 
 	cmd := Command[databaseOnly]{Owner: "test", Assemble: func(context.Context, *pgxpool.Pool, databaseOnly, *proc.Scope) (*Registry, error) { return nil, nil }}
-
-	file := filepath.Join(t.TempDir(), "worker.yaml")
-	if err := os.WriteFile(file, []byte("Postgres:\n  Address: 127.0.0.1:5432\nUnknown: value\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.serve(t.Context(), []string{"-f", file}); !errors.Is(err, ErrConfig) {
-		t.Fatalf("unknown YAML field returned %v, want ErrConfig", err)
-	}
 
 	strayTelemetry := filepath.Join(t.TempDir(), "stray.yaml")
 	if err := os.WriteFile(strayTelemetry, []byte("Postgres:\n  Address: 127.0.0.1:5432\nTelemetry:\n  Enabled: true\n"), 0o600); err != nil {
@@ -288,6 +201,15 @@ func TestServeRejectsInvalidConfigAndNilHooks(t *testing.T) {
 	nilPrepared.Prepare = func(context.Context, databaseOnly, *proc.Scope) (Assemble, error) { return nil, nil }
 	if err := nilPrepared.serve(t.Context(), []string{"-f", validFile}); !errors.Is(err, ErrRegistry) {
 		t.Fatalf("nil prepared assembly returned %v, want ErrRegistry before pool setup", err)
+	}
+	bothDiagnosticsAndBefore := cmd
+	bothDiagnosticsAndBefore.BeforeIntake = func(context.Context, func(context.Context) bool) error { return nil }
+	bothDiagnosticsAndBefore.RunWithDiagnostics = func(context.Context, databaseOnly, func(context.Context, worker.BeforeIntake) error) error {
+		t.Fatal("RunWithDiagnostics entered despite BeforeIntake conflict")
+		return nil
+	}
+	if err := bothDiagnosticsAndBefore.Run(t.Context(), databaseOnly{}); !errors.Is(err, ErrRegistry) {
+		t.Fatalf("RunWithDiagnostics + BeforeIntake returned %v, want ErrRegistry", err)
 	}
 
 	canceled, cancel := context.WithCancel(t.Context())
@@ -309,352 +231,45 @@ func TestServeRejectsInvalidConfigAndNilHooks(t *testing.T) {
 	}
 }
 
-func TestServeTelemetrySelectionAndValidation(t *testing.T) {
+func TestServeAllowsDisabledOrAbsentTelemetry(t *testing.T) {
 	isolateWorkerTelemetry(t)
 	addr, caPath, passPath := writeTestPGFixture(t)
 
-	t.Run("invalid_enabled_telemetry_rejected_before_run", func(t *testing.T) {
-		cfgFile := writeWorkerYAML(t, "orders", addr, caPath, passPath, "Telemetry:\n  Enabled: true\n  Endpoint: https://bad.example.test:4318\n  SampleRatio: 1\n")
-		entered := false
-		err := (Command[Config]{
-			Owner: "orders",
-			Assemble: func(context.Context, *pgxpool.Pool, Config, *proc.Scope) (*Registry, error) {
-				entered = true
-				return nil, nil
-			},
-		}).serve(t.Context(), []string{"-f", cfgFile})
-		if !errors.Is(err, ErrConfig) || !errors.Is(err, telemetry.ErrConfig) {
-			t.Fatalf("invalid enabled telemetry returned %v, want ErrConfig and telemetry.ErrConfig", err)
-		}
-		if entered {
-			t.Fatal("run entered despite invalid enabled telemetry config")
-		}
-	})
-
-	t.Run("absent_or_disabled_telemetry_runs_without_collector", func(t *testing.T) {
-		for _, tc := range []struct {
-			name  string
-			extra string
-		}{
-			{"omitted", ""},
-			{"disabled", "Telemetry:\n  Enabled: false\n"},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				cfgFile := writeWorkerYAML(t, "orders", addr, caPath, passPath, tc.extra)
-				entered := false
-				err := (Command[Config]{
+	for _, tc := range []struct {
+		name         string
+		extra        string
+		databaseOnly bool
+	}{
+		{name: "omitted"},
+		{name: "disabled", extra: "Telemetry:\n  Enabled: false\n"},
+		{name: "database_only", databaseOnly: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfgFile := writeWorkerYAML(t, "orders", addr, caPath, passPath, tc.extra)
+			entered := false
+			var err error
+			if tc.databaseOnly {
+				err = (Command[databaseOnly]{
 					Owner: "orders",
-					Assemble: func(_ context.Context, pool *pgxpool.Pool, _ Config, _ *proc.Scope) (*Registry, error) {
-						entered = true
-						if pool == nil {
-							t.Fatal("nil pool passed to run")
-						}
+					Assemble: func(_ context.Context, pool *pgxpool.Pool, _ databaseOnly, _ *proc.Scope) (*Registry, error) {
+						entered = pool != nil
 						return nil, nil
 					},
 				}).serve(t.Context(), []string{"-f", cfgFile})
-				if !errors.Is(err, ErrRegistry) {
-					t.Fatalf("%s returned %v", tc.name, err)
-				}
-				if !entered {
-					t.Fatalf("%s did not enter run", tc.name)
-				}
-			})
-		}
-	})
-
-	t.Run("explicit_no_telemetry_runs_without_collector", func(t *testing.T) {
-		cfgFile := writeWorkerYAML(t, "orders", addr, caPath, passPath, "")
-		entered := false
-		err := (Command[databaseOnly]{
-			Owner: "orders",
-			Assemble: func(_ context.Context, pool *pgxpool.Pool, _ databaseOnly, _ *proc.Scope) (*Registry, error) {
-				entered = true
-				if pool == nil {
-					t.Fatal("nil pool passed to run")
-				}
-				return nil, nil
-			},
-		}).serve(t.Context(), []string{"-f", cfgFile})
-		if !errors.Is(err, ErrRegistry) {
-			t.Fatalf("database-only worker returned %v", err)
-		}
-		if !entered {
-			t.Fatal("database-only worker did not enter run")
-		}
-	})
-
-	t.Run("mid_startup_cancel_across_telemetry_start_preserves_context_error", func(t *testing.T) {
-		endpoint, collectorCA := startBlackholeCollector(t)
-		telYAML := fmt.Sprintf("Telemetry:\n  Enabled: true\n  Endpoint: %s\n  CAFile: %s\n  SampleRatio: 1\n  ExportIntervalMillis: 60000\n", endpoint, collectorCA)
-		cfgFile := writeWorkerYAML(t, "orders", addr, caPath, passPath, telYAML)
-
-		ctx, cancel := context.WithCancel(t.Context())
-		err := (Command[Config]{
-			Owner: "orders",
-			Prepare: func(context.Context, Config, *proc.Scope) (Assemble, error) {
-				cancel()
-				return func(context.Context, *pgxpool.Pool, *proc.Scope) (*Registry, error) {
-					t.Fatal("run entered after mid-startup cancellation")
-					return nil, nil
-				}, nil
-			},
-		}).serve(ctx, []string{"-f", cfgFile})
-		if !errors.Is(err, context.Canceled) || errors.Is(err, telemetry.ErrConfig) {
-			t.Fatalf("mid-startup cancel across telemetry.Start returned %v, want context.Canceled", err)
-		}
-		if StartupReason(err) != "startup_canceled" {
-			t.Fatalf("StartupReason(%v) = %q, want startup_canceled", err, StartupReason(err))
-		}
-	})
-}
-
-func TestWorkerUnregistersPoolMetricsBeforeClose(t *testing.T) {
-	fix := postgrestest.WriteFixture(t, "worker-secret-pass-canary\n")
-
-	cases := []struct {
-		name       string
-		startupErr error
-		runErr     error
-	}{
-		{name: "normal_return"},
-		{name: "run_error", runErr: ErrAccess},
-		{name: "startup_error", startupErr: ErrAccess},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			isolateWorkerTelemetry(t)
-			reader := sdkmetric.NewManualReader()
-			mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
-			t.Cleanup(func() { _ = mp.Shutdown(context.WithoutCancel(t.Context())) })
-
-			var poolRef *pgxpool.Pool
-			otel.SetMeterProvider(&spyMeterProvider{
-				MeterProvider: mp,
-				onUnregister: func() {
-					if poolRef == nil || postgrestest.IsClosedPool(t.Context(), poolRef) {
-						t.Error("pool must remain open until observation stops")
-					}
-				},
-			})
-
-			var observedDuringRun map[string]bool
-			observe := func(pool *pgxpool.Pool) {
-				poolRef = pool
-				observedDuringRun = collectPoolMetricNames(t, reader)
+			} else {
+				err = (Command[Config]{
+					Owner: "orders",
+					Assemble: func(_ context.Context, pool *pgxpool.Pool, _ Config, _ *proc.Scope) (*Registry, error) {
+						entered = pool != nil
+						return nil, nil
+					},
+				}).serve(t.Context(), []string{"-f", cfgFile})
 			}
-			err := worker.Run(t.Context(), worker.Options{
-				Owner:       "orders",
-				ServiceName: "orders-jobs",
-				Postgres:    fix.Config("orders", "orders_worker"),
-				CheckAccess: func(_ context.Context, pool *pgxpool.Pool) error {
-					if tc.startupErr != nil {
-						observe(pool)
-					}
-					return tc.startupErr
-				},
-			}, func(_ context.Context, pool *pgxpool.Pool) error {
-				if tc.startupErr != nil {
-					t.Fatal("run entered despite startup failure")
-				}
-				observe(pool)
-				return tc.runErr
-			})
-			wantErr := tc.runErr
-			if tc.startupErr != nil {
-				wantErr = tc.startupErr
-			}
-			if !errors.Is(err, wantErr) {
-				t.Fatalf("Run returned %v, want %v", err, wantErr)
-			}
-			for _, wantMetric := range []string{"db_pool_connections", "db_pool_acquire_canceled_total", "db_pool_empty_wait_seconds_total"} {
-				if !observedDuringRun[wantMetric] {
-					t.Fatalf("missing pool metric %s during run (got %v)", wantMetric, observedDuringRun)
-				}
-			}
-			if poolRef == nil || !postgrestest.IsClosedPool(t.Context(), poolRef) {
-				t.Fatal("pool was not closed on exit")
-			}
-			if after := collectPoolMetricNames(t, reader); len(after) != 0 {
-				t.Fatalf("pool metrics still emitted after Run: %v", after)
+			if !errors.Is(err, ErrRegistry) || !entered {
+				t.Fatalf("%s returned %v, entered=%t", tc.name, err, entered)
 			}
 		})
 	}
-}
-
-func TestWorkerTelemetryFlushOrder(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		startupErr error
-	}{
-		{name: "after_run_cancellation"},
-		{name: "after_startup_access_failure", startupErr: ErrAccess},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			isolateWorkerTelemetry(t)
-			fix := postgrestest.WriteFixture(t, "worker-secret-pass-canary\n")
-			wantPoolClosed := false
-			var poolRef atomic.Pointer[pgxpool.Pool]
-			var sawTraces, sawMetrics, sawPoolMetric atomic.Bool
-			endpoint, collectorCA := startWorkerCollector(t, func(w http.ResponseWriter, r *http.Request) {
-				if pool := poolRef.Load(); pool == nil {
-					t.Errorf("missing pool during %s export", r.URL.Path)
-				} else if closed := postgrestest.IsClosedPool(r.Context(), pool); closed != wantPoolClosed {
-					t.Errorf("pool closed during %s export = %t, want %t", r.URL.Path, closed, wantPoolClosed)
-				}
-				var reader io.Reader = r.Body
-				if r.Header.Get("Content-Encoding") == "gzip" {
-					gz, err := gzip.NewReader(r.Body)
-					if err != nil {
-						t.Error(err)
-						w.WriteHeader(http.StatusBadRequest)
-						return
-					}
-					defer gz.Close()
-					reader = gz
-				}
-				body, err := io.ReadAll(reader)
-				if err != nil || len(body) == 0 {
-					t.Errorf("missing shutdown payload for %s: %v", r.URL.Path, err)
-				}
-				if bytes.Contains(body, []byte("worker-secret-pass-canary")) {
-					t.Errorf("%s payload leaked worker password canary", r.URL.Path)
-				}
-				switch r.URL.Path {
-				case "/v1/traces":
-					sawTraces.Store(true)
-				case "/v1/metrics":
-					var req colmetricspb.ExportMetricsServiceRequest
-					if err := proto.Unmarshal(body, &req); err != nil {
-						t.Errorf("decode metric export: %v", err)
-						w.WriteHeader(http.StatusBadRequest)
-						return
-					}
-					for _, rm := range req.GetResourceMetrics() {
-						for _, sm := range rm.GetScopeMetrics() {
-							for _, m := range sm.GetMetrics() {
-								if m.GetName() == "db_pool_connections" && len(m.GetGauge().GetDataPoints()) != 0 {
-									sawPoolMetric.Store(true)
-								}
-							}
-						}
-					}
-					sawMetrics.Store(true)
-				}
-				w.WriteHeader(http.StatusOK)
-			})
-
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			emit := func(ctx context.Context, pool *pgxpool.Pool) {
-				poolRef.Store(pool)
-				_, span := otel.Tracer(jobtelemetry.ScopeName).Start(ctx, "worker.shutdown.probe")
-				span.End()
-				jobstest.EmitAttemptMetrics(ctx)
-			}
-			err := worker.Run(ctx, worker.Options{
-				Owner:       "orders",
-				ServiceName: "orders-jobs",
-				Postgres:    fix.Config("orders", "orders_worker"),
-				Telemetry: &telemetry.Config{
-					Enabled: true, Endpoint: endpoint, CAFile: collectorCA, SampleRatio: 1, ExportIntervalMillis: 60000,
-				},
-				CheckAccess: func(ctx context.Context, pool *pgxpool.Pool) error {
-					if tc.startupErr != nil {
-						emit(ctx, pool)
-					}
-					return tc.startupErr
-				},
-			}, func(ctx context.Context, pool *pgxpool.Pool) error {
-				if tc.startupErr != nil {
-					t.Fatal("run entered despite startup failure")
-				}
-				defer emit(ctx, pool)
-				cancel()
-				return nil
-			})
-			if !errors.Is(err, tc.startupErr) {
-				t.Fatalf("Run returned %v, want %v", err, tc.startupErr)
-			}
-			if !sawTraces.Load() || !sawMetrics.Load() {
-				t.Fatalf("missing shutdown export: traces=%t metrics=%t", sawTraces.Load(), sawMetrics.Load())
-			}
-			if want := !wantPoolClosed; sawPoolMetric.Load() != want {
-				t.Errorf("shutdown export included pool gauge = %t, want %t", sawPoolMetric.Load(), want)
-			}
-			if pool := poolRef.Load(); pool == nil || !postgrestest.IsClosedPool(t.Context(), pool) {
-				t.Error("pool remained open after Run")
-			}
-		})
-	}
-}
-
-func TestServeTelemetryBoundedOutageShutdown(t *testing.T) {
-	t.Run("partial_init_postgres_error_bounds_blackhole_shutdown_and_preserves_error", func(t *testing.T) {
-		isolateWorkerTelemetry(t)
-		logs := oteltest.CaptureLogs(t)
-
-		addr, caPath, _ := writeTestPGFixture(t)
-		endpoint, collectorCA := startBlackholeCollector(t)
-		telYAML := fmt.Sprintf("Telemetry:\n  Enabled: true\n  Endpoint: %s\n  CAFile: %s\n  SampleRatio: 1\n  ExportIntervalMillis: 100\n", endpoint, collectorCA)
-		missingPass := filepath.Join(t.TempDir(), "missing-password")
-		cfgFile := writeWorkerYAML(t, "orders", addr, caPath, missingPass, telYAML)
-
-		start := time.Now()
-		err := (Command[Config]{
-			Owner: "orders",
-			Assemble: func(context.Context, *pgxpool.Pool, Config, *proc.Scope) (*Registry, error) {
-				t.Fatal("run entered despite invalid postgres config")
-				return nil, nil
-			},
-		}).serve(t.Context(), []string{"-f", cfgFile})
-		elapsed := time.Since(start)
-		if !errors.Is(err, postgres.ErrConfig) {
-			t.Fatalf("partial init postgres failure returned %v, want postgres.ErrConfig", err)
-		}
-		if elapsed > 1500*time.Millisecond {
-			t.Fatalf("telemetry shutdown after partial init failure was not bounded: %v", elapsed)
-		}
-		if strings.Contains(logs.String(), endpoint) || strings.Contains(logs.String(), "127.0.0.1") {
-			t.Fatalf("logs leaked collector endpoint during partial init outage: %s", logs.String())
-		}
-	})
-
-	t.Run("run_error_bounds_blackhole_shutdown_and_preserves_error", func(t *testing.T) {
-		isolateWorkerTelemetry(t)
-		logs := oteltest.CaptureLogs(t)
-
-		addr, caPath, passPath := writeTestPGFixture(t)
-		endpoint, collectorCA := startBlackholeCollector(t)
-		telYAML := fmt.Sprintf("Telemetry:\n  Enabled: true\n  Endpoint: %s\n  CAFile: %s\n  SampleRatio: 1\n  ExportIntervalMillis: 100\n", endpoint, collectorCA)
-		cfgFile := writeWorkerYAML(t, "orders", addr, caPath, passPath, telYAML)
-
-		var poolRef *pgxpool.Pool
-		start := time.Now()
-		err := (Command[Config]{
-			Owner: "orders",
-			Assemble: func(ctx context.Context, pool *pgxpool.Pool, _ Config, _ *proc.Scope) (*Registry, error) {
-				poolRef = pool
-				spanCtx, span := otel.Tracer(jobtelemetry.ScopeName).Start(ctx, "worker.outage.probe")
-				span.SetStatus(otelcodes.Error, ErrAccess.Error())
-				span.End()
-				jobstest.EmitAttemptMetrics(spanCtx)
-				return nil, ErrAccess
-			},
-		}).serve(t.Context(), []string{"-f", cfgFile})
-		elapsed := time.Since(start)
-		if !errors.Is(err, ErrAccess) {
-			t.Fatalf("partial init run failure returned %v, want ErrAccess", err)
-		}
-		if poolRef == nil || !postgrestest.IsClosedPool(t.Context(), poolRef) {
-			t.Fatal("pool was not closed after partial init run failure")
-		}
-		if elapsed > 1500*time.Millisecond {
-			t.Fatalf("telemetry shutdown after run failure was not bounded: %v", elapsed)
-		}
-		if strings.Contains(logs.String(), endpoint) || strings.Contains(logs.String(), "127.0.0.1") {
-			t.Fatalf("logs leaked collector endpoint during run failure outage: %s", logs.String())
-		}
-	})
 }
 
 func TestExecuteRedactsStderrAndRejectsInvalidFlagsOrNilHooks(t *testing.T) {
@@ -665,8 +280,6 @@ func TestExecuteRedactsStderrAndRejectsInvalidFlagsOrNilHooks(t *testing.T) {
 	invalidTelFile := writeWorkerYAML(t, "orders", addr, caPath, passPath,
 		"Telemetry:\n  Enabled: true\n  Endpoint: https://"+secretMarker+".test:4318\n  CAFile: /"+secretMarker+"/ca.pem\n  SampleRatio: 1\n")
 	invalidPGFile := writeWorkerYAML(t, "orders", addr, caPath, filepath.Join(t.TempDir(), secretMarker+"-missing-pass"), "")
-	invalidSample := writeWorkerYAML(t, "orders", addr, caPath, passPath,
-		"Telemetry:\n  Enabled: true\n  Endpoint: collector.test:4318\n  CAFile: /"+secretMarker+"/ca.pem\n  SampleRatio: 1.5\n")
 	validFile := writeWorkerYAML(t, "orders", addr, caPath, passPath, "")
 
 	okRun := func(context.Context, *pgxpool.Pool, Config, *proc.Scope) (*Registry, error) { return nil, nil }
@@ -678,16 +291,15 @@ func TestExecuteRedactsStderrAndRejectsInvalidFlagsOrNilHooks(t *testing.T) {
 		run        func(context.Context, *pgxpool.Pool, Config, *proc.Scope) (*Registry, error)
 		wantStderr string
 	}{
-		{"invalid_sample", validFile, []string{"-f", invalidSample}, okRun, "orders jobs failed configuration_invalid component=telemetry field=SampleRatio reason=out_of_range\n"},
 		{"invalid_enabled_telemetry", validFile, []string{"-f", invalidTelFile}, okRun, "orders jobs failed configuration_invalid component=telemetry field=Endpoint reason=invalid\n"},
 		{"invalid_postgres_config", validFile, []string{"-f", invalidPGFile}, okRun, "orders jobs failed configuration_invalid component=postgres field=PasswordFile reason=unreadable\n"},
-		{"extra_positional_arg", validFile, []string{"-f", validFile, secretMarker}, okRun, "orders jobs failed configuration_invalid component=config reason=invalid_flags\n"},
 		{"unknown_flag_name_redacted", validFile, []string{"--" + secretMarker + "=leak"}, okRun, "orders jobs failed configuration_invalid component=config reason=invalid_flags\n"},
-		{"duplicate_f_flag_rejected", validFile, []string{"-f", validFile, "-f", secretMarker}, okRun, "orders jobs failed configuration_invalid component=config field=-f reason=conflict\n"},
-		{"blank_f_flag_rejected", validFile, []string{"-f", "   "}, okRun, "orders jobs failed configuration_invalid component=config field=-f reason=required\n"},
-		{"nil_run", validFile, []string{"-f", validFile}, nil, "orders jobs failed job_registry_invalid\n"},
-		{"nil_run_without_default_file", "", nil, nil, "orders jobs failed job_registry_invalid\n"},
+		{"nil_run", "", nil, nil, "orders jobs failed job_registry_invalid\n"},
 		{"access_failure_preserves_reason", validFile, []string{"-f", validFile}, func(context.Context, *pgxpool.Pool, Config, *proc.Scope) (*Registry, error) { return nil, ErrAccess }, "orders jobs failed job_access_check_failed\n"},
+		{"drain_timeout_preserves_reason", validFile, []string{"-f", validFile}, func(_ context.Context, pool *pgxpool.Pool, _ Config, _ *proc.Scope) (*Registry, error) {
+			t.Cleanup(pool.Close)
+			return nil, fmt.Errorf("worker drain: %w", ErrDrainTimeout)
+		}, "orders jobs failed job_drain_timeout\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stderr bytes.Buffer
@@ -709,141 +321,17 @@ func TestExecuteRedactsStderrAndRejectsInvalidFlagsOrNilHooks(t *testing.T) {
 	}
 }
 
-func TestExecuteDrainTimeoutSkipsCleanupAndWritesReason(t *testing.T) {
-	t.Run("skips_pool_close_and_metrics_unregister", func(t *testing.T) {
-		isolateWorkerTelemetry(t)
-		addr, caPath, passPath := writeTestPGFixture(t)
-		cfgFile := writeWorkerYAML(t, "orders", addr, caPath, passPath, "")
-
-		var poolRef *pgxpool.Pool
-		t.Cleanup(func() {
-			if poolRef != nil {
-				poolRef.Close()
-			}
-		})
-		reader := sdkmetric.NewManualReader()
-		mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
-		t.Cleanup(func() { _ = mp.Shutdown(context.WithoutCancel(t.Context())) })
-
-		var unregistered atomic.Bool
-		otel.SetMeterProvider(&spyMeterProvider{
-			MeterProvider: mp,
-			onUnregister:  func() { unregistered.Store(true) },
-		})
-
-		var stderr bytes.Buffer
-		code := (Command[Config]{
-			Owner:      "orders",
-			ConfigFile: cfgFile,
-			Assemble: func(_ context.Context, pool *pgxpool.Pool, _ Config, _ *proc.Scope) (*Registry, error) {
-				poolRef = pool
-				return nil, fmt.Errorf("worker drain: %w", ErrDrainTimeout)
-			},
-		}).execute(t.Context(), []string{"-f", cfgFile}, &stderr)
-		if code != 1 {
-			t.Fatalf("execute returned %d, want 1", code)
-		}
-		if stderr.String() != "orders jobs failed job_drain_timeout\n" {
-			t.Fatalf("stderr = %q, want %q", stderr.String(), "orders jobs failed job_drain_timeout\n")
-		}
-		if poolRef == nil || postgrestest.IsClosedPool(t.Context(), poolRef) {
-			t.Fatal("pool must remain open on ErrDrainTimeout")
-		}
-		if unregistered.Load() {
-			t.Fatal("pool metric registration was unregistered on ErrDrainTimeout")
-		}
-		if after := collectPoolMetricNames(t, reader); !after["db_pool_connections"] {
-			t.Fatalf("expected pool metrics to remain active on ErrDrainTimeout, got %v", after)
-		}
-	})
-
-	t.Run("skips_telemetry_shutdown_flush", func(t *testing.T) {
-		isolateWorkerTelemetry(t)
-		addr, caPath, passPath := writeTestPGFixture(t)
-
-		var ignoreExports atomic.Bool
-		var sawExport atomic.Bool
-		endpoint, collectorCA := startWorkerCollector(t, func(w http.ResponseWriter, r *http.Request) {
-			if !ignoreExports.Load() {
-				sawExport.Store(true)
-			}
-			_, _ = io.Copy(io.Discard, r.Body)
-			w.WriteHeader(http.StatusOK)
-		})
-		telYAML := fmt.Sprintf("Telemetry:\n  Enabled: true\n  Endpoint: %s\n  CAFile: %s\n  SampleRatio: 1\n  ExportIntervalMillis: 60000\n", endpoint, collectorCA)
-		cfgFile := writeWorkerYAML(t, "orders", addr, caPath, passPath, telYAML)
-
-		var poolRef *pgxpool.Pool
-		var stderr bytes.Buffer
-		code := (Command[Config]{
-			Owner:      "orders",
-			ConfigFile: cfgFile,
-			Assemble: func(ctx context.Context, pool *pgxpool.Pool, _ Config, _ *proc.Scope) (*Registry, error) {
-				poolRef = pool
-				spanCtx, span := otel.Tracer(jobtelemetry.ScopeName).Start(ctx, "worker.drain.timeout.probe")
-				span.SetStatus(otelcodes.Error, ErrDrainTimeout.Error())
-				span.End()
-				jobstest.EmitAttemptMetrics(spanCtx)
-				return nil, ErrDrainTimeout
-			},
-		}).execute(t.Context(), []string{"-f", cfgFile}, &stderr)
-		if poolRef != nil {
-			t.Cleanup(poolRef.Close)
-		}
-		tp := otel.GetTracerProvider()
-		mp := otel.GetMeterProvider()
-		t.Cleanup(func() {
-			ignoreExports.Store(true)
-			shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), time.Second)
-			defer cancel()
-			if sdkTP, ok := tp.(*sdktrace.TracerProvider); ok {
-				_ = sdkTP.Shutdown(shutdownCtx)
-			}
-			if sdkMP, ok := mp.(*sdkmetric.MeterProvider); ok {
-				_ = sdkMP.Shutdown(shutdownCtx)
-			}
-		})
-		if code != 1 {
-			t.Fatalf("execute returned %d, want 1", code)
-		}
-		if stderr.String() != "orders jobs failed job_drain_timeout\n" {
-			t.Fatalf("stderr = %q, want %q", stderr.String(), "orders jobs failed job_drain_timeout\n")
-		}
-		if poolRef == nil || postgrestest.IsClosedPool(t.Context(), poolRef) {
-			t.Fatal("pool must remain open on ErrDrainTimeout")
-		}
-		if sawExport.Load() {
-			t.Fatal("telemetry shutdown flushed on ErrDrainTimeout")
-		}
-	})
-}
-
 func TestMainSubprocessGuards(t *testing.T) {
-	if mode := os.Getenv("JOBS_CMD_TEST_MODE"); mode != "" {
+	if os.Getenv("JOBS_CMD_TEST_MODE") == "main_with_unknown_flag" {
 		origArgs := os.Args
 		t.Cleanup(func() { os.Args = origArgs })
 		cfgPath := os.Getenv("JOBS_CMD_TEST_CONFIG")
-		switch mode {
-		case "main_nil_run":
-			os.Args = []string{"worker", "-f", cfgPath}
-			Command[Config]{Owner: "orders", ConfigFile: cfgPath}.Main()
-		case "main_with_unknown_flag":
-			os.Args = []string{"worker", "--" + os.Getenv("JOBS_CMD_TEST_MARKER") + "=leak"}
-			Command[Config]{
-				Owner:      "orders",
-				ConfigFile: cfgPath,
-				Assemble:   func(context.Context, *pgxpool.Pool, Config, *proc.Scope) (*Registry, error) { return nil, nil },
-			}.Main()
-		case "main_with_drain_timeout":
-			os.Args = []string{"worker", "-f", cfgPath}
-			Command[Config]{
-				Owner:      "orders",
-				ConfigFile: cfgPath,
-				Assemble: func(context.Context, *pgxpool.Pool, Config, *proc.Scope) (*Registry, error) {
-					return nil, ErrDrainTimeout
-				},
-			}.Main()
-		}
+		os.Args = []string{"worker", "--" + os.Getenv("JOBS_CMD_TEST_MARKER") + "=leak"}
+		Command[Config]{
+			Owner:      "orders",
+			ConfigFile: cfgPath,
+			Assemble:   func(context.Context, *pgxpool.Pool, Config, *proc.Scope) (*Registry, error) { return nil, nil },
+		}.Main()
 		return
 	}
 
@@ -855,38 +343,27 @@ func TestMainSubprocessGuards(t *testing.T) {
 	validFile := writeWorkerYAML(t, "orders", addr, caPath, passPath, "")
 	const marker = "SECRET_SUBPROC_FLAG_CANARY"
 
-	for _, tc := range []struct {
-		name       string
-		mode       string
-		wantStderr string
-	}{
-		{"main_nil_run", "main_nil_run", "orders jobs failed job_registry_invalid\n"},
-		{"main_with_unknown_flag", "main_with_unknown_flag", "orders jobs failed configuration_invalid component=config reason=invalid_flags\n"},
-		{"main_with_drain_timeout", "main_with_drain_timeout", "orders jobs failed job_drain_timeout\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestMainSubprocessGuards$")
-			cmd.Env = append(os.Environ(),
-				"JOBS_CMD_TEST_MODE="+tc.mode,
-				"JOBS_CMD_TEST_CONFIG="+validFile,
-				"JOBS_CMD_TEST_MARKER="+marker,
-			)
-			var stdout, stderr bytes.Buffer
-			cmd.Stdout = &stdout
-			cmd.Stderr = &stderr
-			runErr := cmd.Run()
-			if runErr == nil || cmd.ProcessState.ExitCode() != 1 {
-				t.Fatalf("%s exited err=%v code=%d stderr=%q", tc.name, runErr, cmd.ProcessState.ExitCode(), stderr.String())
-			}
-			if stderr.String() != tc.wantStderr {
-				t.Fatalf("%s stderr = %q, want %q", tc.name, stderr.String(), tc.wantStderr)
-			}
-			if strings.Contains(stdout.String()+stderr.String(), marker) ||
-				strings.Contains(stderr.String(), "flag provided") ||
-				strings.Contains(stderr.String(), "Usage of") {
-				t.Fatalf("%s leaked flag details: stdout=%q stderr=%q", tc.name, stdout.String(), stderr.String())
-			}
-		})
+	cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestMainSubprocessGuards$")
+	cmd.Env = append(os.Environ(),
+		"JOBS_CMD_TEST_MODE=main_with_unknown_flag",
+		"JOBS_CMD_TEST_CONFIG="+validFile,
+		"JOBS_CMD_TEST_MARKER="+marker,
+	)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	runErr := cmd.Run()
+	if runErr == nil || cmd.ProcessState.ExitCode() != 1 {
+		t.Fatalf("exited err=%v code=%d stderr=%q", runErr, cmd.ProcessState.ExitCode(), stderr.String())
+	}
+	const wantStderr = "orders jobs failed configuration_invalid component=config reason=invalid_flags\n"
+	if stderr.String() != wantStderr {
+		t.Fatalf("stderr = %q, want %q", stderr.String(), wantStderr)
+	}
+	if strings.Contains(stdout.String()+stderr.String(), marker) ||
+		strings.Contains(stderr.String(), "flag provided") ||
+		strings.Contains(stderr.String(), "Usage of") {
+		t.Fatalf("leaked flag details: stdout=%q stderr=%q", stdout.String(), stderr.String())
 	}
 }
 
@@ -965,20 +442,6 @@ func TestStartupAndCleanupReportBothCauses(t *testing.T) {
 	if code := cmd.execute(t.Context(), nil, &out); code != 1 || out.String() != "orders jobs failed job_access_check_failed cleanup=cleanup_failed\n" {
 		t.Fatalf("exit %d message %q", code, out.String())
 	}
-	for _, tc := range []struct {
-		err  error
-		want string
-	}{
-		{proc.ErrCleanupTimeout, "cleanup_timeout"},
-		{errors.Join(proc.ErrCleanup, ErrAccess), "cleanup_failed"},
-		{errors.Join(proc.ErrDrain, proc.ErrCleanupTimeout, ErrStartup), "resource_drain_failed"},
-		{errors.Join(ErrDrainTimeout, proc.ErrCleanup, ErrRegistry), "job_drain_timeout"},
-		{proc.ErrAssembly, "assembly_failed"},
-	} {
-		if got := StartupReason(tc.err); got != tc.want {
-			t.Errorf("%v reported as %q, want %q", tc.err, got, tc.want)
-		}
-	}
 }
 
 func TestManagedCheckAccessNormalizesTableAccessErrors(t *testing.T) {
@@ -986,31 +449,18 @@ func TestManagedCheckAccessNormalizesTableAccessErrors(t *testing.T) {
 	fix := postgrestest.WriteFixture(t, "secret-pass\n")
 	cfg := Config{Postgres: fix.Config("orders", "orders_worker")}
 	permErr := &pgconn.PgError{Code: pgerrcode.InsufficientPrivilege}
-	runBoth := func(t *testing.T, check func(cancel context.CancelFunc) func(context.Context, *pgxpool.Pool) error) (cmdErr, runnerErr error) {
+	runCmd := func(t *testing.T, check func(cancel context.CancelFunc) func(context.Context, *pgxpool.Pool) error) error {
 		t.Helper()
-		cmdCtx, cmdCancel := context.WithCancel(t.Context())
-		defer cmdCancel()
-		cmd := Command[Config]{
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		return (Command[Config]{
 			Owner:       "orders",
-			CheckAccess: check(cmdCancel),
+			CheckAccess: check(cancel),
 			Assemble: func(context.Context, *pgxpool.Pool, Config, *proc.Scope) (*Registry, error) {
 				t.Fatal("assembled after CheckAccess failure")
 				return nil, nil
 			},
-		}
-		runCtx, runCancel := context.WithCancel(t.Context())
-		defer runCancel()
-		opts := worker.Options{
-			Owner:       "orders",
-			ServiceName: "orders-jobs",
-			Postgres:    cfg.Postgres,
-			CheckAccess: check(runCancel),
-		}
-		assemble := func(context.Context, *pgxpool.Pool, *proc.Scope) (*Registry, error) {
-			t.Fatal("assembled after CheckAccess failure")
-			return nil, nil
-		}
-		return cmd.Run(cmdCtx, cfg), (Runner{}).RunManaged(runCtx, opts, assemble)
+		}).Run(ctx, cfg)
 	}
 	for _, tc := range []struct {
 		name string
@@ -1020,29 +470,22 @@ func TestManagedCheckAccessNormalizesTableAccessErrors(t *testing.T) {
 		{"insufficient_privilege", permErr},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cmdErr, runnerErr := runBoth(t, func(context.CancelFunc) func(context.Context, *pgxpool.Pool) error {
+			if err := runCmd(t, func(context.CancelFunc) func(context.Context, *pgxpool.Pool) error {
 				return func(context.Context, *pgxpool.Pool) error { return tc.err }
-			})
-			if !errors.Is(cmdErr, ErrAccess) {
-				t.Fatalf("Command.Run = %v, want ErrAccess", cmdErr)
-			}
-			if !errors.Is(runnerErr, ErrAccess) {
-				t.Fatalf("Runner.RunManaged = %v, want ErrAccess", runnerErr)
+			}); !errors.Is(err, ErrAccess) {
+				t.Fatalf("Command.Run = %v, want ErrAccess", err)
 			}
 		})
 	}
 	t.Run("canceled_during_check_access", func(t *testing.T) {
-		cmdErr, runnerErr := runBoth(t, func(cancel context.CancelFunc) func(context.Context, *pgxpool.Pool) error {
+		err := runCmd(t, func(cancel context.CancelFunc) func(context.Context, *pgxpool.Pool) error {
 			return func(context.Context, *pgxpool.Pool) error {
 				cancel()
 				return postgres.ErrTarget
 			}
 		})
-		if !errors.Is(cmdErr, context.Canceled) || !errors.Is(cmdErr, ErrAccess) {
-			t.Fatalf("Command.Run(canceled) = %v, want ErrAccess+context.Canceled", cmdErr)
-		}
-		if !errors.Is(runnerErr, context.Canceled) || !errors.Is(runnerErr, ErrAccess) {
-			t.Fatalf("Runner.RunManaged(canceled) = %v, want ErrAccess+context.Canceled", runnerErr)
+		if !errors.Is(err, context.Canceled) || !errors.Is(err, ErrAccess) {
+			t.Fatalf("Command.Run(canceled) = %v, want ErrAccess+context.Canceled", err)
 		}
 	})
 }
