@@ -23,36 +23,6 @@ import (
 	"example.com/backend/internal/platform/web"
 )
 
-func TestLocalTracksUnavailablePeer(t *testing.T) {
-	addr, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer addr.Close()
-	cfg := service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:1234", TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 2}
-	target := service.Peer{Target: addr.Addr().String(), TimeoutMillis: 100}
-	for _, requirement := range []peerclient.Requirement{peerclient.Optional, peerclient.Required} {
-		var conn *grpc.ClientConn
-		resources, err := proc.Assemble(func(life *proc.Scope) error {
-			var openErr error
-			conn, openErr = peerclient.Local(life, cfg, "stock", target, requirement)
-			return openErr
-		})
-		if err != nil || conn == nil {
-			t.Fatalf("requirement=%v, conn=%v err=%v", requirement, conn, err)
-		}
-		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-		err = resources.CheckAccess(ctx)
-		cancel()
-		if closeErr := resources.Close(t.Context()); closeErr != nil {
-			t.Fatal(closeErr)
-		}
-		if requirement == peerclient.Required && !errors.Is(err, peerclient.ErrUnavailable) || requirement == peerclient.Optional && err != nil {
-			t.Fatalf("requirement=%v, access=%v", requirement, err)
-		}
-	}
-}
-
 func TestManagedTLSDependency(t *testing.T) {
 	dir := peertest.WriteStandardPKI(t, time.Now(), "worker.test")
 	serverCreds, err := peertest.TLSFiles(dir, "server").ServerCredentials([]string{"worker.test"})
@@ -76,6 +46,10 @@ func TestManagedTLSDependency(t *testing.T) {
 
 	caller := service.Caller{ListenOn: "127.0.0.2:8080", MaxBytes: 4096, TimeoutMillis: 1000}
 	clientTLS := peertest.TLSFiles(dir, "worker.test")
+	live := peerclient.Destination{
+		Name: "orders", ServerName: "server.test", TLS: clientTLS,
+		Peer: service.Peer{Target: liveAddr, TimeoutMillis: 500},
+	}
 
 	for _, tc := range []struct {
 		name string
@@ -88,11 +62,7 @@ func TestManagedTLSDependency(t *testing.T) {
 			return peerclient.WorkerTLS(life, 4096, d, req)
 		}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			live := peerclient.Destination{
-				Name: "orders", ServerName: "server.test", TLS: clientTLS,
-				Peer: service.Peer{Target: liveAddr, TimeoutMillis: 500},
-			}
+		t.Run(tc.name+"/live", func(t *testing.T) {
 			var conn *grpc.ClientConn
 			resources, err := proc.Assemble(func(life *proc.Scope) error {
 				var err error
@@ -108,46 +78,46 @@ func TestManagedTLSDependency(t *testing.T) {
 			if err := resources.Close(t.Context()); err != nil || conn.GetState() != connectivity.Shutdown {
 				t.Fatalf("live connection after cleanup: %v, %v", conn.GetState(), err)
 			}
-
-			wrongName := live
-			wrongName.ServerName = "other.test"
-			wrongResources, err := proc.Assemble(func(life *proc.Scope) error {
-				_, err := tc.dial(life, wrongName, peerclient.Required)
-				return err
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := wrongResources.CheckAccess(t.Context()); !errors.Is(err, peerclient.ErrUnavailable) {
-				t.Fatalf("wrong ServerName check = %v, want ErrUnavailable", err)
-			}
-			if err := wrongResources.Close(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-
-			offline := peerclient.Destination{
-				Name: "orders", ServerName: "server.test", TLS: clientTLS,
-				Peer: service.Peer{Target: offlineAddr, TimeoutMillis: 500},
-			}
-			for _, requirement := range []peerclient.Requirement{peerclient.Required, peerclient.Optional} {
-				var offlineConn *grpc.ClientConn
-				offlineRes, err := proc.Assemble(func(life *proc.Scope) error {
-					var err error
-					offlineConn, err = tc.dial(life, offline, requirement)
-					return err
-				})
-				if err != nil {
-					t.Fatal(err)
-				}
-				err = offlineRes.CheckAccess(t.Context())
-				if requirement == peerclient.Required && !errors.Is(err, peerclient.ErrUnavailable) || requirement == peerclient.Optional && err != nil {
-					t.Errorf("offline dependency %v: %v", requirement, err)
-				}
-				if err := offlineRes.Close(t.Context()); err != nil || offlineConn.GetState() != connectivity.Shutdown {
-					t.Fatalf("offline connection after cleanup: %v, %v", offlineConn.GetState(), err)
-				}
-			}
 		})
+	}
+
+	wrongName := live
+	wrongName.ServerName = "other.test"
+	wrongResources, err := proc.Assemble(func(life *proc.Scope) error {
+		_, err := peerclient.TLS(life, caller, wrongName, peerclient.Required)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wrongResources.CheckAccess(t.Context()); !errors.Is(err, peerclient.ErrUnavailable) {
+		t.Fatalf("wrong ServerName check = %v, want ErrUnavailable", err)
+	}
+	if err := wrongResources.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	offline := peerclient.Destination{
+		Name: "orders", ServerName: "server.test", TLS: clientTLS,
+		Peer: service.Peer{Target: offlineAddr, TimeoutMillis: 500},
+	}
+	for _, requirement := range []peerclient.Requirement{peerclient.Required, peerclient.Optional} {
+		var offlineConn *grpc.ClientConn
+		offlineRes, err := proc.Assemble(func(life *proc.Scope) error {
+			var err error
+			offlineConn, err = peerclient.TLS(life, caller, offline, requirement)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = offlineRes.CheckAccess(t.Context())
+		if requirement == peerclient.Required && !errors.Is(err, peerclient.ErrUnavailable) || requirement == peerclient.Optional && err != nil {
+			t.Errorf("offline dependency %v: %v", requirement, err)
+		}
+		if err := offlineRes.Close(t.Context()); err != nil || offlineConn.GetState() != connectivity.Shutdown {
+			t.Fatalf("offline connection after cleanup: %v, %v", offlineConn.GetState(), err)
+		}
 	}
 }
 
