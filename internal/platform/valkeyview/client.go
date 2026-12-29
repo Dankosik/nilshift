@@ -123,21 +123,20 @@ func (c *Client) writable(ctx context.Context) bool {
 func (c copies[V]) Set(parent context.Context, raw string, value V) {
 	ctx, cancel := context.WithTimeout(parent, c.timeouts.Write)
 	defer cancel()
-	start := time.Now()
 	defer func() {
 		if recover() != nil {
-			c.recordCommand(parent, "set", time.Since(start), cacheSignal{outcome: cacheError, cause: "codec"})
+			warn(parent, "set", cacheSignal{outcome: cacheError, cause: "codec"})
 		}
 	}()
 	data, err := json.Marshal(value)
 	if err != nil {
-		c.recordCommand(parent, "set", time.Since(start), cacheSignal{outcome: cacheError, cause: "codec"})
+		warn(parent, "set", cacheSignal{outcome: cacheError, cause: "codec"})
 		return
 	}
 	if !c.writable(ctx) {
 		return
 	}
-	start = time.Now()
+	start := time.Now()
 	err = c.raw.Set(ctx, raw, data, c.ttl).Err()
 	c.recordCommand(parent, "set", time.Since(start), commandOutcome(err))
 }

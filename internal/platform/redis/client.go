@@ -8,7 +8,6 @@ import (
 	"time"
 
 	goredis "github.com/redis/go-redis/v9"
-	"github.com/redis/go-redis/v9/logging"
 	"github.com/redis/go-redis/v9/maintnotifications"
 
 	"example.com/backend/internal/platform/endpoint"
@@ -52,7 +51,6 @@ func NewClient(cfg Config) (*goredis.Client, error) {
 		return nil, fmt.Errorf("%w: %w", issue, err)
 	}
 
-	logging.Disable()
 	return goredis.NewClient(&goredis.Options{
 		Addr:     cfg.Address,
 		Username: cfg.User,
@@ -62,19 +60,20 @@ func NewClient(cfg Config) (*goredis.Client, error) {
 			ServerName: host,
 			MinVersion: tls.VersionTLS12,
 		},
-		Protocol:                 3,
-		DisableIdentity:          true,
-		MaintNotificationsConfig: &maintnotifications.Config{Mode: maintnotifications.ModeDisabled},
-		MaxRetries:               -1,
-		DialerRetries:            1,
-		ContextTimeoutEnabled:    true,
-		PoolSize:                 cfg.MaxConns,
-		MaxActiveConns:           cfg.MaxConns,
-		MaxConcurrentDials:       min(2, cfg.MaxConns),
-		PipelinePoolSize:         -1,
-		PoolTimeout:              15 * time.Millisecond,
-		DialTimeout:              100 * time.Millisecond,
-		ReadTimeout:              120 * time.Millisecond,
-		WriteTimeout:             90 * time.Millisecond,
+		Protocol:                  3,
+		DisableIdentity:           true,
+		PushNotificationProcessor: goredis.NewVoidPushNotificationProcessor(),
+		MaintNotificationsConfig:  &maintnotifications.Config{Mode: maintnotifications.ModeDisabled},
+		MaxRetries:                -1,
+		DialerRetries:             1,
+		ContextTimeoutEnabled:     true,
+		PoolSize:                  cfg.MaxConns,
+		MaxActiveConns:            cfg.MaxConns,
+		MaxConcurrentDials:        min(2, cfg.MaxConns),
+		PipelinePoolSize:          -1,
+		PoolTimeout:               15 * time.Millisecond,
+		DialTimeout:               100 * time.Millisecond,
+		ReadTimeout:               120 * time.Millisecond,
+		WriteTimeout:              90 * time.Millisecond,
 	}), nil
 }
