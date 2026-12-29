@@ -88,11 +88,15 @@ func New(cfg Config) (*Store, error) {
 		DisableCompression:  true,
 	}
 	sdk := s3.New(s3.Options{
-		BaseEndpoint: aws.String("https://" + u.Host), Region: cfg.Region, UsePathStyle: true,
-		Credentials: credentials.NewStaticCredentialsProvider(access, secret, ""),
-		Retryer:     aws.NopRetryer{}, Logger: logging.Nop{},
+		BaseEndpoint: aws.String("https://" + u.Host),
+		Region:       cfg.Region,
+		UsePathStyle: true,
+		Credentials:  credentials.NewStaticCredentialsProvider(access, secret, ""),
+		Retryer:      aws.NopRetryer{},
+		Logger:       logging.Nop{},
 		HTTPClient: &http.Client{
-			Transport: boundedResponses{transport}, Timeout: timeout,
+			Transport:     boundedResponses{transport},
+			Timeout:       timeout,
 			CheckRedirect: httpclient.NoRedirect,
 		},
 	})
@@ -103,10 +107,14 @@ type boundedResponses struct{ *http.Transport }
 
 func (t boundedResponses) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := t.Transport.RoundTrip(req)
-	if err == nil && (req.Method == http.MethodPut || req.Method == http.MethodDelete || resp.StatusCode < 200 || resp.StatusCode >= 300) {
+	if err != nil {
+		return nil, err
+	}
+	writeAck := req.Method == http.MethodPut || req.Method == http.MethodDelete
+	if writeAck || resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		resp.Body = http.MaxBytesReader(nil, resp.Body, 64<<10)
 	}
-	return resp, err
+	return resp, nil
 }
 
 func readCredentialToken(path string) (string, error) {

@@ -83,7 +83,8 @@ func TestStripeWriteFailures(t *testing.T) {
 		}))
 		return spec.PaymentID
 	}
-	invalid, denied := start(49), start(1200)
+	invalid, denied, changed := start(49), start(1200), start(1500)
+	editor := connectAdmin(t, ctx, f.cluster.AdminDSN("paystripe"))
 	_, err = f.db.Exec(ctx, "UPDATE app.river_job SET max_attempts=2")
 	check(t, err)
 	var invalidCreates, confirms atomic.Int32
@@ -92,10 +93,19 @@ func TestStripeWriteFailures(t *testing.T) {
 		case "GET /v1/account":
 			_, _ = w.Write([]byte(`{"object":"account","id":"acct_shop"}`))
 		case "POST /v1/payment_intents":
-			if r.FormValue("amount") == "49" {
+			switch r.FormValue("amount") {
+			case "49":
 				invalidCreates.Add(1)
 				w.WriteHeader(http.StatusBadRequest)
 				_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","code":"amount_too_small","param":"amount","message":"private_price"}}`))
+				return
+			case "1500":
+				if _, err := editor.Exec(r.Context(), "UPDATE app.payments SET amount_minor=1600 WHERE payment_id=$1", changed); err != nil {
+					t.Error(err)
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				_, _ = w.Write([]byte(`{"object":"payment_intent","id":"pi_changed","amount":1500,"currency":"usd","amount_received":0,"livemode":false,"confirmation_method":"manual","capture_method":"automatic","status":"requires_payment_method"}`))
 				return
 			}
 			_, _ = w.Write([]byte(`{"object":"payment_intent","id":"pi_order","amount":1200,"currency":"usd","amount_received":0,"livemode":false,"confirmation_method":"manual","capture_method":"automatic","status":"requires_payment_method"}`))
@@ -125,17 +135,20 @@ func TestStripeWriteFailures(t *testing.T) {
 	check(t, err)
 	cutoff = time.Now().Add(4 * time.Second)
 	done, wait, stop := startBackground(t, ctx, func(ctx context.Context) error { return jobs.Run(ctx, f.worker, registry) })
-	awaitSQLOrDone(t, ctx, f.db, done, wait, 15*time.Second, 25*time.Millisecond, `SELECT count(*)=2 AND bool_and(finalized_at IS NOT NULL)
+	awaitSQLOrDone(t, ctx, f.db, done, wait, 15*time.Second, 25*time.Millisecond, `SELECT count(*)=3 AND bool_and(finalized_at IS NOT NULL)
 		FROM app.river_job WHERE queue='stripe_payments'`)
 	check(t, stop())
 	var correct bool
-	check(t, f.db.QueryRow(ctx, `SELECT count(*)=2 AND bool_and(CASE p.payment_id
+	check(t, f.db.QueryRow(ctx, `SELECT count(*)=3 AND bool_and(CASE p.payment_id
 		WHEN $1 THEN j.state='cancelled' AND j.errors[1]->>'error' IS NOT DISTINCT FROM 'JobCancelError: payment_rejected' AND p.status='uncertain'
 			AND p.dispatch_count=0 AND p.outcome_event_id IS NULL
 		WHEN $2 THEN j.state='discarded' AND j.errors[1]->>'error' IS NOT DISTINCT FROM 'payment_provider_access'
 			AND p.dispatch_count=1 AND p.inquiry_count=1 AND p.status='uncertain' AND p.outcome_event_id IS NULL
+		WHEN $3 THEN j.state='completed' AND p.status='uncertain' AND p.dispatch_count=0 AND p.outcome_event_id IS NULL
+			AND p.last_error_code IS NOT DISTINCT FROM 'payment_review'
+			AND EXISTS (SELECT FROM app.stripe_dispatch WHERE payment_id=$3 AND confirm_authorized_at IS NULL AND stop_reason='changed_terms')
 		ELSE false END)
-		FROM app.payments p JOIN app.river_job j ON j.id=p.river_job_id`, invalid, denied).Scan(&correct))
+		FROM app.payments p JOIN app.river_job j ON j.id=p.river_job_id`, invalid, denied, changed).Scan(&correct))
 	if !correct || invalidCreates.Load() != 1 || confirms.Load() != 1 {
 		t.Fatalf("unexpected Stripe outcomes: correct=%t invalid creates=%d confirms=%d", correct, invalidCreates.Load(), confirms.Load())
 	}

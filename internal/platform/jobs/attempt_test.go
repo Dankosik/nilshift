@@ -33,10 +33,7 @@ func (unconfirmedError) JobReason() string { return "publication_unconfirmed" }
 
 func TestAttemptMiddlewareOutcomesAndRedaction(t *testing.T) {
 	const secret = "SECRET_JOB_CANARY_9911"
-	mw, ok := attemptMiddleware().(rivertype.WorkerMiddleware)
-	if !ok {
-		t.Fatal("attemptMiddleware did not return rivertype.WorkerMiddleware")
-	}
+	mw := river.WorkerMiddlewareFunc(observeAttempt)
 	job := &rivertype.JobRow{
 		ID:          42,
 		Queue:       "mail",

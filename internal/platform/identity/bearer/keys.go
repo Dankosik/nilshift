@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -18,6 +19,12 @@ import (
 	jose "github.com/go-jose/go-jose/v4"
 
 	"example.com/backend/internal/platform/service/configerr"
+)
+
+const (
+	accessJWTType = "at+jwt"
+	loginJWTType  = "JWT"
+	logoutJWTType = "logout+jwt"
 )
 
 var allSafeAlgs = []jose.SignatureAlgorithm{
@@ -159,31 +166,14 @@ func (t *Trust) verifyJWS(ctx context.Context, raw, wantType string) ([]byte, er
 		return nil, ErrInvalid
 	}
 	hdr := jws.Signatures[0].Header
-	if !validName(hdr.KeyID) || hdr.JSONWebKey != nil {
-		return nil, ErrInvalid
-	}
-	for _, forbidden := range []jose.HeaderKey{"jku", "x5u", "crit", "b64"} {
-		if _, present := hdr.ExtraHeaders[forbidden]; present {
-			return nil, ErrInvalid
-		}
-	}
-	value, present := hdr.ExtraHeaders[jose.HeaderType]
-	typ, isString := value.(string)
-	if wantType == "at+jwt" {
-		typ = strings.TrimPrefix(strings.ToLower(typ), "application/")
-	}
-	optionalLoginType := wantType == "JWT" && typ == ""
-	if (present && !isString) || (typ != wantType && !optionalLoginType) {
+	if !validJWSHeader(hdr, wantType) {
 		return nil, ErrInvalid
 	}
 
 	snap := t.snapshot(ctx)
 	key, ok := snap.keys[hdr.KeyID]
 	if !ok {
-		if snap.refreshErr != nil {
-			return nil, snap.refreshErr
-		}
-		return nil, ErrInvalid
+		return nil, cmp.Or(snap.refreshErr, ErrInvalid)
 	}
 	if key.Algorithm != hdr.Algorithm {
 		return nil, ErrInvalid
@@ -193,4 +183,30 @@ func (t *Trust) verifyJWS(ctx context.Context, raw, wantType string) ([]byte, er
 		return nil, ErrInvalid
 	}
 	return payload, nil
+}
+
+func validJWSHeader(hdr jose.Header, wantType string) bool {
+	if !validName(hdr.KeyID) || hdr.JSONWebKey != nil {
+		return false
+	}
+	for _, forbidden := range []jose.HeaderKey{"jku", "x5u", "crit", "b64"} {
+		if _, present := hdr.ExtraHeaders[forbidden]; present {
+			return false
+		}
+	}
+	value, present := hdr.ExtraHeaders[jose.HeaderType]
+	typ, isString := value.(string)
+	if present && !isString {
+		return false
+	}
+	switch wantType {
+	case accessJWTType:
+		return strings.TrimPrefix(strings.ToLower(typ), "application/") == accessJWTType
+	case loginJWTType:
+		return typ == "" || typ == loginJWTType
+	case logoutJWTType:
+		return typ == logoutJWTType
+	default:
+		return false
+	}
 }

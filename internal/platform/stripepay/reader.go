@@ -51,6 +51,10 @@ func (r *Reader) Retrieve(ctx context.Context, b Binding) (payworker.ChargeResul
 
 var chargeID = regexp.MustCompile(`^ch_[a-zA-Z0-9_]+$`)
 
+func bindingConflict() payworker.ChargeResult {
+	return payworker.ChargeResult{Status: payworker.StatusConflict, ProviderName: "stripe"}
+}
+
 func observe(b Binding, intent *stripe.PaymentIntent) (result payworker.ChargeResult, requiresAction bool) {
 	var proof struct {
 		Object   string                     `json:"object"`
@@ -63,15 +67,15 @@ func observe(b Binding, intent *stripe.PaymentIntent) (result payworker.ChargeRe
 		Charge   string                     `json:"latest_charge"`
 	}
 	insufficient := payworker.ChargeResult{Status: payworker.StatusInsufficient}
-	conflict := payworker.ChargeResult{Status: payworker.StatusConflict, ProviderName: "stripe"}
-	if intent == nil || intent.LastResponse == nil || intent.LastResponse.StatusCode != http.StatusOK ||
-		json.Unmarshal(intent.LastResponse.RawJSON, &proof) != nil || proof.Object == "" || proof.ID == "" ||
-		proof.LiveMode == nil || proof.Amount == nil || proof.Currency == "" {
+	if intent == nil || json.Unmarshal(intent.LastResponse.RawJSON, &proof) != nil {
+		return insufficient, false
+	}
+	if proof.Object == "" || proof.ID == "" || proof.LiveMode == nil || proof.Amount == nil || proof.Currency == "" {
 		return insufficient, false
 	}
 	if proof.Object != "payment_intent" || proof.ID != b.IntentID || *proof.LiveMode != b.LiveMode ||
 		*proof.Amount != b.AmountMinor || proof.Currency != strings.ToLower(b.Currency) {
-		return conflict, false
+		return bindingConflict(), false
 	}
 	var status payworker.ChargeStatus
 	switch proof.Status {
@@ -82,7 +86,7 @@ func observe(b Binding, intent *stripe.PaymentIntent) (result payworker.ChargeRe
 			return insufficient, false
 		}
 		if *proof.Received != b.AmountMinor {
-			return conflict, false
+			return bindingConflict(), false
 		}
 		status = payworker.StatusSucceeded
 	case stripe.PaymentIntentStatusProcessing:

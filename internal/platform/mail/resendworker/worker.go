@@ -71,43 +71,36 @@ func (l Local) Prepare(_ context.Context, cfg Config, life *proc.Scope) (jobs.As
 	if err != nil {
 		return nil, err
 	}
-	return func(ctx context.Context, pool *pgxpool.Pool, _ *proc.Scope) (*jobs.Registry, error) {
-		return l.Assemble(ctx, pool, prepared)
-	}, nil
+	return l.assemble(prepared.Sender, prepared.WorkerCount, prepared.Sender.Timeout()), nil
 }
 
 func (l Local) RunWithConfig(ctx context.Context, pool *pgxpool.Pool, cfg Config) error {
 	if !l.valid() {
 		return jobs.ErrRegistry
 	}
-	return (jobs.Runner{BeforeIntake: l.BeforeIntake}).RunWithPool(ctx, pool, jobs.Prepared(func(startup context.Context, life *proc.Scope) (jobs.Assemble, error) {
+	runner := jobs.Runner{BeforeIntake: l.BeforeIntake}
+	return runner.RunWithPool(ctx, pool, jobs.Prepared(func(startup context.Context, life *proc.Scope) (jobs.Assemble, error) {
 		return l.Prepare(startup, cfg, life)
 	}))
 }
 
 func (l Local) Run(ctx context.Context, pool *pgxpool.Pool, sender mailworker.Sender, maxWorkers int, sendTimeout time.Duration) error {
-	return (jobs.Runner{BeforeIntake: l.BeforeIntake}).RunWithPool(ctx, pool, func(startup context.Context, pool *pgxpool.Pool, _ *proc.Scope) (*jobs.Registry, error) {
-		return l.assemble(startup, pool, sender, maxWorkers, sendTimeout)
-	})
+	runner := jobs.Runner{BeforeIntake: l.BeforeIntake}
+	return runner.RunWithPool(ctx, pool, l.assemble(sender, maxWorkers, sendTimeout))
 }
 
-func (l Local) Assemble(ctx context.Context, pool *pgxpool.Pool, prepared Prepared) (*jobs.Registry, error) {
-	if prepared.Sender == nil {
-		return nil, jobs.ErrRegistry
+func (l Local) assemble(sender mailworker.Sender, maxWorkers int, sendTimeout time.Duration) jobs.Assemble {
+	return func(ctx context.Context, pool *pgxpool.Pool, _ *proc.Scope) (*jobs.Registry, error) {
+		if !l.valid() {
+			return nil, jobs.ErrRegistry
+		}
+		w := &mailworker.Worker{
+			Pool:           pool,
+			Sender:         sender,
+			Source:         mailworker.TxSource(l.PrepareTx),
+			MaxDeliveryAge: resend.IdempotencyWindow,
+			SendTimeout:    sendTimeout,
+		}
+		return mailworker.Assemble(ctx, w, maxWorkers, l.CheckAccess, l.Register)
 	}
-	return l.assemble(ctx, pool, prepared.Sender, prepared.WorkerCount, prepared.Sender.Timeout())
-}
-
-func (l Local) assemble(ctx context.Context, pool *pgxpool.Pool, sender mailworker.Sender, maxWorkers int, sendTimeout time.Duration) (*jobs.Registry, error) {
-	if !l.valid() {
-		return nil, jobs.ErrRegistry
-	}
-	w := &mailworker.Worker{
-		Pool:           pool,
-		Sender:         sender,
-		Source:         mailworker.TxSource(l.PrepareTx),
-		MaxDeliveryAge: resend.IdempotencyWindow,
-		SendTimeout:    sendTimeout,
-	}
-	return mailworker.Assemble(ctx, w, maxWorkers, l.CheckAccess, l.Register)
 }

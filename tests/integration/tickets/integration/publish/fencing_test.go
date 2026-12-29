@@ -171,6 +171,23 @@ func (l *lab) consistentReads(t *testing.T) {
 	}
 }
 
+func (l *lab) publicationReserve(t *testing.T) {
+	job := l.deliver(t, l.enqueue(t, "closed"))
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	w := worker.Exports(l.pool)
+	snapshot := w.Snapshot
+	w.Snapshot = func(work context.Context, actor exportjob.Actor, filter export.Filter, dst io.Writer) (time.Time, error) {
+		if end, ok := work.Deadline(); !ok || !end.Before(deadline) {
+			t.Error("snapshot did not leave time for publication")
+		}
+		return snapshot(work, actor, filter, dst)
+	}
+	tickettest.Check(t, w.Generate(rivertest.WorkContext(ctx, l.inserter), job))
+	l.success(t, job, tickettest.ClosedCSV, 1)
+}
+
 func (l *lab) snapshot(t *testing.T) {
 	job := l.deliver(t, l.enqueue(t, "closed"))
 	l.exec(t, `ALTER TABLE app.tickets RENAME TO originals;

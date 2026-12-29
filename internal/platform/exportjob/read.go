@@ -48,8 +48,12 @@ func Open[T any](pool *pgxpool.Pool, p Profile[T], policy Policy[T]) (*Runs[T], 
 
 const owned = ` FROM app.export_runs WHERE export_id=$1 AND tenant_id=$2 AND user_id=$3`
 
+func validRunKey(id string, actor Actor) bool {
+	return strict.ValidUUID(id) && strict.ValidUUID(actor.TenantID) && strict.ValidUUID(actor.UserID)
+}
+
 func (p Profile[T]) load(ctx context.Context, q idempotency.RowQuerier, actor Actor, id string) (input[T], error) {
-	if !strict.ValidUUID(id) || !strict.ValidUUID(actor.TenantID) || !strict.ValidUUID(actor.UserID) {
+	if !validRunKey(id, actor) {
 		return input[T]{}, postgres.ErrTarget
 	}
 	var version int64
@@ -61,7 +65,7 @@ func (p Profile[T]) load(ctx context.Context, q idempotency.RowQuerier, actor Ac
 }
 
 func (r *Runs[T]) VerifyReceipt(ctx context.Context, q idempotency.RowQuerier, actor Actor, id string, matches func(T) bool) error {
-	if r == nil || r.policy == nil || q == nil || matches == nil || !strict.ValidUUID(id) {
+	if r == nil || r.policy == nil || q == nil || matches == nil {
 		return idempotency.ErrUnresolved
 	}
 	return r.profile.verify(ctx, q, actor, id, func(in input[T]) bool { return matches(in.Filter) })
@@ -69,10 +73,15 @@ func (r *Runs[T]) VerifyReceipt(ctx context.Context, q idempotency.RowQuerier, a
 
 func (p Profile[T]) verify(ctx context.Context, q idempotency.RowQuerier, actor Actor, id string, matches func(input[T]) bool) error {
 	in, err := p.load(ctx, q, actor, id)
-	if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, postgres.ErrTarget) || (err == nil && !matches(in)) {
+	switch {
+	case errors.Is(err, pgx.ErrNoRows), errors.Is(err, postgres.ErrTarget):
+		return idempotency.ErrUnresolved
+	case err != nil:
+		return err
+	case !matches(in):
 		return idempotency.ErrUnresolved
 	}
-	return err
+	return nil
 }
 
 func (r *Runs[T]) read(ctx context.Context, actor Actor, id string, query func(pgx.Tx, Access) error) error {
@@ -97,19 +106,20 @@ func (r *Runs[T]) read(ctx context.Context, actor Actor, id string, query func(p
 
 func (r *Runs[T]) Status(ctx context.Context, actor Actor, id string) (Status, error) {
 	var s Status
-	err := r.read(ctx, actor, id, func(tx pgx.Tx, a Access) error {
-		var live, missing bool
-		err := tx.QueryRow(ctx, `SELECT status,coalesce(failure_code,''),created_at,snapshot_at,finalized_at,
- expires_at,size_bytes,coalesce(expires_at>clock_timestamp(),false),result_bytes IS NULL`+owned, id, actor.TenantID, actor.UserID).
-			Scan(&s.State, &s.FailureCode, &s.CreatedAt, &s.SnapshotAt, &s.FinalizedAt, &s.ExpiresAt, &s.SizeBytes, &live, &missing)
+	err := r.read(ctx, actor, id, func(tx pgx.Tx, access Access) error {
+		var missing bool
+		err := tx.QueryRow(ctx, `SELECT status, coalesce(failure_code,''), created_at, snapshot_at, finalized_at,
+			expires_at, size_bytes, coalesce(expires_at > clock_timestamp(), false), result_bytes IS NULL`+owned,
+			id, actor.TenantID, actor.UserID).Scan(
+			&s.State, &s.FailureCode, &s.CreatedAt, &s.SnapshotAt, &s.FinalizedAt,
+			&s.ExpiresAt, &s.SizeBytes, &s.Available, &missing)
 		if err != nil {
 			return err
 		}
-		if live && missing {
+		if s.Available && missing {
 			return ErrUnavailable
 		}
-		s.Available = live
-		s.CanDownload = live && a.Download
+		s.CanDownload = s.Available && access.Download
 		return nil
 	})
 	if err != nil {
@@ -120,14 +130,17 @@ func (r *Runs[T]) Status(ctx context.Context, actor Actor, id string) (Status, e
 
 func (r *Runs[T]) File(ctx context.Context, actor Actor, id string) ([]byte, error) {
 	var file []byte
-	err := r.read(ctx, actor, id, func(tx pgx.Tx, a Access) error {
-		if !a.Download {
+	err := r.read(ctx, actor, id, func(tx pgx.Tx, access Access) error {
+		if !access.Download {
 			return pgx.ErrNoRows
 		}
 		var state string
 		var expired bool
-		err := tx.QueryRow(ctx, `WITH run AS (SELECT status,expires_at<=clock_timestamp() AS expired,result_bytes`+owned+`)
- SELECT status,coalesce(expired,false),CASE WHEN NOT expired THEN result_bytes END FROM run`, id, actor.TenantID, actor.UserID).Scan(&state, &expired, &file)
+		err := tx.QueryRow(ctx, `WITH run AS (
+			SELECT status, expires_at <= clock_timestamp() AS expired, result_bytes`+owned+`
+		)
+		SELECT status, coalesce(expired, false), CASE WHEN NOT expired THEN result_bytes END FROM run`,
+			id, actor.TenantID, actor.UserID).Scan(&state, &expired, &file)
 		switch {
 		case err != nil:
 			return err

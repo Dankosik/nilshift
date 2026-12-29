@@ -16,11 +16,7 @@ func Key(header http.Header) (string, error) {
 	if len(values) != 1 {
 		return "", ErrKey
 	}
-	return ParseKey(values[0])
-}
-
-func ParseKey(value string) (string, error) {
-	raw, hasPrefix := strings.CutPrefix(value, `"`)
+	raw, hasPrefix := strings.CutPrefix(values[0], `"`)
 	raw, hasSuffix := strings.CutSuffix(raw, `"`)
 	if !hasPrefix || !hasSuffix || len(raw) != canonicalUUIDLen {
 		return "", ErrKey

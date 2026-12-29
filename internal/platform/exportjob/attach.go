@@ -11,7 +11,6 @@ import (
 	"example.com/backend/internal/platform/jobs/producer"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/service/strict"
 )
 
 type Submit[T any] func(ctx context.Context, tx pgx.Tx, id string, actor Actor, filter T) error
@@ -41,7 +40,7 @@ func attach[T any](life *proc.Scope, pool *pgxpool.Pool, p Profile[T]) (insertRu
 		return nil, err
 	}
 	return func(ctx context.Context, tx pgx.Tx, id string, actor Actor, filter T, req *request) error {
-		if !strict.ValidUUID(id) || !strict.ValidUUID(actor.TenantID) || !strict.ValidUUID(actor.UserID) || !p.Validate(filter) {
+		if !validRunKey(id, actor) || !p.Validate(filter) {
 			return postgres.ErrTarget
 		}
 		raw, err := p.encode(filter, req)

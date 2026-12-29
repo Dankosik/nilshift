@@ -2,24 +2,18 @@ package bearerapi_test
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"errors"
-	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/bearerapi"
-	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/peer/peertest"
 	"example.com/backend/internal/platform/pgapi"
@@ -190,121 +184,16 @@ func TestRunEnforcesContractScopesBeforeCustomPolicy(t *testing.T) {
 	oteltest.IsolateGlobals(t)
 	fix := postgrestest.WriteFixture(t, "app-pass-canary\n")
 	dir := peertest.WriteStandardPKI(t, time.Now())
-	issuer := bearertest.NewIssuer(t)
-	profile := identity.Profile{ClientID: "orders-web", Audience: "orders-api"}
-	lis, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := lis.Addr().String()
-	if err := lis.Close(); err != nil {
-		t.Fatal(err)
-	}
 	opts := bearerapi.Options{Owner: "orders", ServiceName: "orders-api", StartupTimeout: 5 * time.Second}
-	cfg := bearerapi.Config{ListenOn: addr, MaxBytes: 4096, MaxConcurrent: 8, TimeoutMillis: 2000, ShutdownWaitMillis: 5000, Postgres: fix.Config("orders", "orders_app")}
-	cfg.TLS.CertFile, cfg.TLS.KeyFile = dir+"/server.pem", dir+"/server.key"
-	cfg.Identity = identity.BearerConfig{TrustSource: issuer.TrustSource(t), Profile: profile}
-	var policyCalls atomic.Int32
-	customPolicy := web.RoutePolicy{
-		Scopes: []string{"orders.read", "orders.cancel"},
-		Protect: func(next http.Handler) http.Handler {
-			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				policyCalls.Add(1)
-				next.ServeHTTP(w, r)
-			})
-		},
-	}
-	accepted := func(context.Context) error { return nil }
-	runCtx, stop := context.WithCancel(t.Context())
-	defer stop()
-	done := make(chan error, 1)
-	go func() {
-		done <- bearerapi.Run(runCtx, opts, cfg, func(*pgxpool.Pool, bearerapi.Config, *proc.Scope) (bearerapi.API, error) {
-			return bearerapi.API{
-				Routes: []web.Routes{{
-					Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
-						register("POST /orders/cancel", "cancel", []string{"orders.cancel", "orders.read"}, func(w http.ResponseWriter, _ *http.Request) {
-							w.WriteHeader(http.StatusNoContent)
-						})
-					},
-					Policies: map[string]web.RoutePolicy{"cancel": customPolicy},
-				}},
-				Schema: accepted,
-				Access: accepted,
-			}, nil
+	db := fix.Config("orders", "orders_app")
+	bearertest.CheckRouteScopes(t, dir+"/ca.pem", func(ctx context.Context, f bearertest.RouteFixture) error {
+		cfg := bearerapi.Config{
+			Server: f.Server, Identity: f.Identity, Postgres: db,
+			TLS: web.TLS{CertFile: dir + "/server.pem", KeyFile: dir + "/server.key"},
+		}
+		return bearerapi.Run(ctx, opts, cfg, func(*pgxpool.Pool, bearerapi.Config, *proc.Scope) (bearerapi.API, error) {
+			accepted := func(context.Context) error { return nil }
+			return bearerapi.API{Routes: f.Routes, Schema: accepted, Access: accepted}, nil
 		})
-	}()
-	pemBytes, err := os.ReadFile(dir + "/ca.pem")
-	if err != nil {
-		t.Fatal(err)
-	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(pemBytes) {
-		t.Fatal("invalid test CA")
-	}
-	client := &http.Client{
-		Timeout:   2 * time.Second,
-		Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: "server.test", MinVersion: tls.VersionTLS13}},
-	}
-	t.Cleanup(client.CloseIdleConnections)
-	deadline := time.Now().Add(5 * time.Second)
-	ready := false
-	for time.Now().Before(deadline) {
-		select {
-		case err := <-done:
-			t.Fatalf("server exited before ready: %v", err)
-		default:
-		}
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+addr+"/readyz", http.NoBody)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp, err := client.Do(req)
-		if err == nil {
-			_, _ = io.Copy(io.Discard, resp.Body)
-			_ = resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				ready = true
-				break
-			}
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	if !ready {
-		t.Fatal("server did not become ready")
-	}
-	for _, tc := range []struct {
-		name      string
-		token     string
-		wantCode  int
-		wantCalls int32
-	}{
-		{"missing_token", "", http.StatusUnauthorized, 0},
-		{"missing_scope", issuer.AccessToken(t, profile, "alice", "orders.read"), http.StatusForbidden, 0},
-		{"all_scopes", issuer.AccessToken(t, profile, "alice", "orders.read", "orders.cancel"), http.StatusNoContent, 1},
-	} {
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://"+addr+"/orders/cancel", http.NoBody)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if tc.token != "" {
-			req.Header.Set("Authorization", "Bearer "+tc.token)
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			t.Fatalf("%s: %v", tc.name, err)
-		}
-		body, _ := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		if resp.StatusCode != tc.wantCode || policyCalls.Load() != tc.wantCalls {
-			t.Fatalf("%s: status=%d calls=%d body=%s", tc.name, resp.StatusCode, policyCalls.Load(), body)
-		}
-		if tc.wantCode == http.StatusForbidden && !strings.Contains(string(body), `"code":"forbidden"`) {
-			t.Fatalf("%s: body=%s", tc.name, body)
-		}
-	}
-	stop()
-	if err := <-done; err != nil {
-		t.Fatalf("shutdown = %v", err)
-	}
+	})
 }

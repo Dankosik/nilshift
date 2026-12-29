@@ -37,8 +37,9 @@ func Declare[T RoutedArgs](r *Registry) {
 
 func Periodic[T RoutedArgs](r *Registry, every time.Duration) {
 	var args T
-	Declare[T](r)
-	RegisterPeriodic[T](r, args.InsertOpts().Queue, every)
+	queue := args.InsertOpts().Queue
+	DeclareKind[T](r, queue)
+	RegisterPeriodic[T](r, queue, every)
 }
 
 type registryError string
@@ -52,18 +53,21 @@ type WorkerValidator interface {
 
 type Registry struct {
 	Connect       func(context.Context) error
-	required      []func(context.Context) error
 	Ready         func(context.Context) bool
-	periodic      []*river.PeriodicJob
+	required      []func(context.Context) error
+	periodic      []periodicJob
 	queues        map[string]river.QueueConfig
 	kinds         map[string]binding
-	checks        []func(context.Context) error
 	invalid       error
 	guardAttempts bool
 	budgetSet     bool
 	drainReserve  time.Duration
 	softStop      time.Duration
 	totalDrain    time.Duration
+}
+
+func NewRegistry() *Registry {
+	return &Registry{}
 }
 
 func (r *Registry) fail(reason string) {
@@ -83,34 +87,46 @@ func (r *Registry) Require(check func(context.Context) error) {
 	r.required = append(r.required, check)
 }
 
+type periodicJob struct {
+	args  river.JobArgs
+	queue string
+	every time.Duration
+}
+
 func RegisterPeriodic[T river.JobArgs](r *Registry, queue string, every time.Duration) {
 	if r == nil {
 		return
 	}
 	var args T
-	construct := func() (river.JobArgs, *river.InsertOpts) {
-		return args, &river.InsertOpts{
-			Queue: queue,
-			UniqueOpts: river.UniqueOpts{ByState: []rivertype.JobState{
-				rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning,
-				rivertype.JobStateScheduled, rivertype.JobStateRetryable,
-			}},
-		}
-	}
-	r.checks = append(r.checks, func(ctx context.Context) error {
-		local, known := r.kinds[args.Kind()]
-		if !known || !enqueue.ValidQueue(queue) || every < time.Second || local.decoder != reflect.TypeFor[T]() || local.queue != queue {
-			return registryError("invalid_periodic_binding")
-		}
-		jobArgs, opts := construct()
-		return validatePeriodicInsert(ctx, jobArgs, opts)
-	})
-	job := river.NewPeriodicJob(river.PeriodicInterval(every), construct, &river.PeriodicJobOpts{ID: args.Kind(), RunOnStart: true})
-	r.periodic = append(r.periodic, job)
+	r.periodic = append(r.periodic, periodicJob{args: args, queue: queue, every: every})
 }
 
-func NewRegistry() *Registry {
-	return &Registry{queues: make(map[string]river.QueueConfig)}
+func (j periodicJob) insertParams() (river.JobArgs, *river.InsertOpts) {
+	return j.args, &river.InsertOpts{
+		Queue: j.queue,
+		UniqueOpts: river.UniqueOpts{ByState: []rivertype.JobState{
+			rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning,
+			rivertype.JobStateScheduled, rivertype.JobStateRetryable,
+		}},
+	}
+}
+
+func (r *Registry) periodicJobs(ctx context.Context) ([]*river.PeriodicJob, error) {
+	jobs := make([]*river.PeriodicJob, 0, len(r.periodic))
+	for _, job := range r.periodic {
+		kind := job.args.Kind()
+		b, known := r.kinds[kind]
+		if !known || b.queue != job.queue || b.decoder != reflect.TypeOf(job.args) || job.every < time.Second {
+			return nil, registryError("invalid_periodic_binding")
+		}
+		args, opts := job.insertParams()
+		if err := validatePeriodicInsert(ctx, args, opts); err != nil {
+			return nil, err
+		}
+		jobs = append(jobs, river.NewPeriodicJob(river.PeriodicInterval(job.every), job.insertParams,
+			&river.PeriodicJobOpts{ID: kind, RunOnStart: true}))
+	}
+	return jobs, nil
 }
 
 func (r *Registry) RequireAttemptGuard() {
@@ -159,9 +175,6 @@ func Register[T river.JobArgs](r *Registry, queue string, maxWorkers int, w rive
 		r.fail("missing_queue")
 		return
 	}
-	if r.queues == nil {
-		r.queues = make(map[string]river.QueueConfig)
-	}
 	if old, ok := r.queues[queue]; ok && old.MaxWorkers != maxWorkers {
 		r.fail("queue_concurrency_conflict")
 		return
@@ -171,6 +184,9 @@ func Register[T river.JobArgs](r *Registry, queue string, maxWorkers int, w rive
 		return
 	}
 	registerKind(r, queue, w, true)
+	if r.queues == nil {
+		r.queues = make(map[string]river.QueueConfig)
+	}
 	r.queues[queue] = river.QueueConfig{MaxWorkers: maxWorkers}
 }
 
@@ -194,16 +210,18 @@ func registerKind[T river.JobArgs](r *Registry, queue string, w river.Worker[T],
 		r.fail("missing_queue")
 		return
 	}
+	if !enqueue.ValidQueue(queue) {
+		r.fail("invalid_queue")
+		return
+	}
 	switch any(args).(type) {
 	case river.JobArgsWithHooks, river.JobArgsWithPlugins:
 		r.fail("unsupported_job_extension")
 		return
 	}
-	if r.kinds == nil {
-		r.kinds = make(map[string]binding)
-	}
-	if old, ok := r.kinds[args.Kind()]; ok {
-		if old.queue != queue || old.decoder != reflect.TypeFor[T]() || !slices.Equal(old.aliases, aliasesFor(args)) {
+	kind, decoder, aliases := args.Kind(), reflect.TypeFor[T](), aliasesFor(args)
+	if old, ok := r.kinds[kind]; ok {
+		if old.queue != queue || old.decoder != decoder || !slices.Equal(old.aliases, aliases) {
 			r.fail("job_binding_conflict")
 			return
 		}
@@ -215,8 +233,14 @@ func registerKind[T river.JobArgs](r *Registry, queue string, w river.Worker[T],
 			return
 		}
 	}
-	r.kinds[args.Kind()] = binding{
-		queue: queue, decoder: reflect.TypeFor[T](), aliases: slices.Clone(aliasesFor(args)), local: local,
+	if r.kinds == nil {
+		r.kinds = make(map[string]binding)
+	}
+	r.kinds[kind] = binding{
+		queue:   queue,
+		decoder: decoder,
+		aliases: slices.Clone(aliases),
+		local:   local,
 		add: func(workers *river.Workers) error {
 			if err := river.AddWorkerSafely(workers, w); err != nil {
 				return registryError("invalid_worker_binding")

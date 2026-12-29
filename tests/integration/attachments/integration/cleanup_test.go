@@ -335,6 +335,26 @@ func TestAttachmentCleanup(t *testing.T) {
 	stoppedRiver(t, db, bucket, cfg, "attachments/stopped")
 }
 
+func TestCleanupDenialAfterLostReply(t *testing.T) {
+	db := newDatabase(t)
+	for _, key := range []string{"attachments/one", "attachments/two"} {
+		object{key: key, body: "payload"}.seed(t, db, "verified", true)
+	}
+	var requests atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if requests.Add(1) == 1 {
+			panic(http.ErrAbortHandler)
+		}
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	t.Cleanup(srv.Close)
+	worker := openCleanup(t, cleanupHTTPConfig(t, db, srv))
+	report, err := worker.Run(t.Context(), 2)
+	if !errors.Is(err, filecleanup.ErrDeleteUnknown) || report.Candidates != 2 || report.Deleted != 0 || requests.Load() != 2 {
+		t.Fatalf("lost reply followed by denial: %+v requests=%d err=%v", report, requests.Load(), err)
+	}
+}
+
 func TestCleanupClaims(t *testing.T) {
 	db := newDatabase(t)
 	ctx := t.Context()

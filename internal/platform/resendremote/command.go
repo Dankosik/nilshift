@@ -51,9 +51,9 @@ func Command[C any](owner, configFile, peer string, client func(grpc.ClientConnI
 		if err != nil {
 			return nil, err
 		}
-		timeout := time.Duration(source.TimeoutMillis) * time.Millisecond
+		prepareTimeout := time.Duration(source.TimeoutMillis) * time.Millisecond
 		sendTimeout := prepared.Sender.Timeout()
-		if mailworker.ValidateTimeouts(timeout, sendTimeout) != nil {
+		if mailworker.ValidateTimeouts(prepareTimeout, sendTimeout) != nil {
 			return nil, jobs.ErrConfig.Field("Source.TimeoutMillis", configerr.Conflict)
 		}
 		conn, err := peerclient.WorkerTLS(life, 64<<10, peerclient.Destination{
@@ -67,13 +67,17 @@ func Command[C any](owner, configFile, peer string, client func(grpc.ClientConnI
 		if any(remote) == nil {
 			return nil, configerr.ErrAssembly
 		}
+		remoteSource := mailworker.RemoteSource(func(ctx context.Context, d mailworker.Delivery) (mailworker.Prepared, error) {
+			return prepare(ctx, remote, d)
+		})
 		return func(ctx context.Context, pool *pgxpool.Pool, _ *proc.Scope) (*jobs.Registry, error) {
 			w := &mailworker.Worker{
-				Pool: pool, Sender: prepared.Sender, PrepareTimeout: timeout, SendTimeout: sendTimeout,
+				Pool:           pool,
+				Sender:         prepared.Sender,
+				Source:         remoteSource,
+				PrepareTimeout: prepareTimeout,
+				SendTimeout:    sendTimeout,
 				MaxDeliveryAge: resend.IdempotencyWindow,
-				Source: mailworker.RemoteSource(func(ctx context.Context, d mailworker.Delivery) (mailworker.Prepared, error) {
-					return prepare(ctx, remote, d)
-				}),
 			}
 			r, err := mailworker.Assemble(ctx, w, prepared.WorkerCount, nil, nil)
 			if err != nil {
