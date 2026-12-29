@@ -4,15 +4,16 @@ import (
 	"log/slog"
 
 	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/propagation"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+
+	"example.com/backend/internal/platform/telemetry/correlation"
 )
 
 func Configure() {
 	if _, ok := otel.GetTracerProvider().(*sdktrace.TracerProvider); !ok {
 		otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.NeverSample())))
 	}
-	otel.SetTextMapPropagator(propagation.TraceContext{})
+	otel.SetTextMapPropagator(correlation.TraceparentOnly{})
 	redactTraceErrors()
 }
 

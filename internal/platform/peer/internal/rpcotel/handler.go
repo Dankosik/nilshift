@@ -6,16 +6,16 @@ import (
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
-	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/stats"
 
 	"example.com/backend/internal/platform/peer/internal/rpcstatus"
+	"example.com/backend/internal/platform/telemetry/correlation"
 )
 
 func options(mp metric.MeterProvider, tp trace.TracerProvider) []otelgrpc.Option {
-	opts := []otelgrpc.Option{otelgrpc.WithPropagators(propagation.TraceContext{})}
+	opts := []otelgrpc.Option{otelgrpc.WithPropagators(correlation.TraceparentOnly{})}
 	if mp != nil {
 		opts = append(opts, otelgrpc.WithMeterProvider(mp))
 	}
@@ -32,7 +32,7 @@ func Client(peerName string, mp metric.MeterProvider, tp trace.TracerProvider) s
 }
 
 func Server(mp metric.MeterProvider, tp trace.TracerProvider) stats.Handler {
-	return serverStatsHandler{redacted{otelgrpc.NewServerHandler(options(mp, tp)...)}}
+	return redacted{otelgrpc.NewServerHandler(options(mp, tp)...)}
 }
 
 type redacted struct {
@@ -75,32 +75,5 @@ func (h clientStatsHandler) TagRPC(ctx context.Context, info *stats.RPCTagInfo) 
 			ctx = metadata.NewOutgoingContext(ctx, out)
 		}
 	}
-	ctx = h.Handler.TagRPC(ctx, info)
-	if out, ok := metadata.FromOutgoingContext(ctx); ok {
-		if len(out.Get("tracestate")) > 0 || len(out.Get("baggage")) > 0 {
-			out.Delete("tracestate")
-			out.Delete("baggage")
-			ctx = metadata.NewOutgoingContext(ctx, out)
-		}
-	}
-	return ctx
-}
-
-type serverStatsHandler struct{ redacted }
-
-func (h serverStatsHandler) TagRPC(ctx context.Context, info *stats.RPCTagInfo) context.Context {
-	origMD, hasMD := metadata.FromIncomingContext(ctx)
-	extractCtx := ctx
-	if hasMD {
-		var tpMD metadata.MD
-		if vals := origMD.Get("traceparent"); len(vals) > 0 {
-			tpMD = metadata.Pairs("traceparent", vals[0])
-		}
-		extractCtx = metadata.NewIncomingContext(ctx, tpMD)
-	}
-	ctx = h.Handler.TagRPC(extractCtx, info)
-	if hasMD {
-		ctx = metadata.NewIncomingContext(ctx, origMD)
-	}
-	return ctx
+	return h.Handler.TagRPC(ctx, info)
 }

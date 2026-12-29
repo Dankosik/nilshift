@@ -65,14 +65,8 @@ func (s *Server) Handler(protected http.Handler) http.Handler {
 		if !ok {
 			return
 		}
-		req := r.WithContext(context.WithValue(r.Context(), accountKey{}, account))
-		defer func() {
-			r.MultipartForm = req.MultipartForm
-			if r.Pattern == "" {
-				r.Pattern = req.Pattern
-			}
-		}()
-		protected.ServeHTTP(w, req)
+		ctx := context.WithValue(r.Context(), accountKey{}, account)
+		web.ServeWithContext(ctx, protected, w, r)
 	})
 }
 

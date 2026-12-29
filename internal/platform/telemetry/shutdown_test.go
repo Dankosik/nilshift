@@ -3,7 +3,9 @@ package telemetry_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,7 +16,38 @@ import (
 	"go.opentelemetry.io/otel"
 
 	"example.com/backend/internal/platform/telemetry"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 )
+
+func TestShutdownRedactsCollectorReply(t *testing.T) {
+	saveGlobals(t)
+	logs := oteltest.CaptureLogs(t)
+	const marker = "private-collector-diagnostic"
+	var received atomic.Bool
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/metrics" {
+			received.Store(true)
+		}
+		http.Error(w, marker, http.StatusBadRequest)
+	}))
+	srv.StartTLS()
+	tel, err := telemetry.Start(t.Context(), "sample", telemetry.Config{
+		Enabled: true, Endpoint: strings.TrimPrefix(srv.URL, "https://"),
+		CAFile: writeCertPEM(t, srv.Certificate()), SampleRatio: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = tel.Shutdown(t.Context(), time.Second)
+	if !received.Load() || err == nil {
+		t.Fatal("collector rejection was lost")
+	}
+	slog.ErrorContext(t.Context(), "shutdown failed", "error", err)
+	out := fmt.Sprintf("%s %+v %#v", logs.String(), err, err)
+	if !strings.Contains(logs.String(), "telemetry shutdown failed") || strings.Contains(out, marker) || strings.Contains(out, srv.URL) {
+		t.Fatalf("unsafe shutdown diagnostic: %s", out)
+	}
+}
 
 func TestShutdownStopsBothExporters(t *testing.T) {
 	for _, blocked := range []string{"metrics", "traces"} {

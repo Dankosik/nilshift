@@ -14,12 +14,12 @@ import (
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel/metric"
-	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/service/tlskeypair"
+	"example.com/backend/internal/platform/telemetry/correlation"
 	"example.com/backend/internal/platform/telemetry/oteltrace"
 )
 
@@ -190,7 +190,7 @@ func finishServer(cfg service.Server, handler http.Handler, o options) *Server {
 		shutdownDelay: shutdownDelay,
 	}
 	otelOpts := []otelhttp.Option{
-		otelhttp.WithPropagators(propagation.TraceContext{}),
+		otelhttp.WithPropagators(correlation.TraceparentOnly{}),
 		otelhttp.WithRouteTracking(),
 	}
 	if o.meterProvider != nil {

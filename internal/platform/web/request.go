@@ -8,8 +8,6 @@ import (
 	"slices"
 	"time"
 
-	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
-
 	"example.com/backend/internal/platform/telemetry/correlation"
 )
 
@@ -17,6 +15,7 @@ type requestKey struct{}
 
 type requestState struct {
 	original, routed *http.Request
+	abort            bool
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -37,8 +36,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if tp := r.Header.Get("Traceparent"); tp != "" {
 		obsReq.Header = http.Header{"Traceparent": {tp}}
 	}
-	ctx := context.WithValue(r.Context(), requestKey{}, &requestState{original: r})
+	state := &requestState{original: r}
+	ctx := context.WithValue(r.Context(), requestKey{}, state)
 	s.otel.ServeHTTP(w, obsReq.WithContext(ctx))
+	if state.abort {
+		panic(http.ErrAbortHandler)
+	}
 }
 
 func (s *Server) handle(w http.ResponseWriter, obsReq *http.Request) {
@@ -57,25 +60,31 @@ func (s *Server) handle(w http.ResponseWriter, obsReq *http.Request) {
 		}
 	}
 	r := orig.WithContext(ctx)
-	labeler, _ := otelhttp.LabelerFromContext(ctx)
 	rw := &response{
 		ResponseWriter: w,
 		outerEncoding:  slices.Clone(w.Header().Values("Content-Encoding")),
-		labeler:        labeler,
 		traceparent:    correlation.Traceparent(ctx),
 		unreadBody:     hasHTTP1Body(r),
 	}
 	defer func() {
 		failure := recover()
+		explicitAbort := failure == http.ErrAbortHandler //nolint:errorlint // net/http recognizes only the exact panic sentinel.
+		panicked := failure != nil && !explicitAbort
 		routed := cmp.Or(state.routed, r)
 		obsReq.Pattern = routed.Pattern
-		if rw.finish(obsReq, start, ctx.Err(), failure) {
-			if routed.MultipartForm != nil && routed.MultipartForm != orig.MultipartForm {
-				_ = routed.MultipartForm.RemoveAll()
-			}
+		interrupted := ctx.Err()
+		state.abort = explicitAbort || rw.finalize(interrupted, panicked)
+		rw.recordObservation(obsReq, time.Since(start), interrupted, panicked, state.abort)
+		if !state.abort {
+			orig.MultipartForm = routed.MultipartForm
+			return
+		}
+		if routed.MultipartForm != nil && routed.MultipartForm != orig.MultipartForm {
+			_ = routed.MultipartForm.RemoveAll()
+		}
+		if explicitAbort {
 			panic(http.ErrAbortHandler)
 		}
-		orig.MultipartForm = routed.MultipartForm
 	}()
 
 	if live {

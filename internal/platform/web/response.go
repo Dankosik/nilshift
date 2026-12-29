@@ -17,7 +17,6 @@ import (
 type response struct {
 	http.ResponseWriter
 	outerEncoding []string
-	labeler       *otelhttp.Labeler
 	status        int
 	code          string
 	traceparent   string
@@ -40,16 +39,6 @@ func observedResponse(w http.ResponseWriter) *response {
 		default:
 			return nil
 		}
-	}
-}
-
-func (w *response) setErrorCode(code string) {
-	if w.status != 0 || w.code != "" || code == "" {
-		return
-	}
-	w.code = code
-	if w.labeler != nil {
-		w.labeler.Add(semconv.ErrorTypeKey.String(code))
 	}
 }
 
@@ -139,23 +128,20 @@ func supportsFlush(w http.ResponseWriter) bool {
 	}
 }
 
-func (w *response) finish(obsReq *http.Request, start time.Time, interrupted error, failure any) (abort bool) {
-	explicitAbort := failure == http.ErrAbortHandler //nolint:errorlint // net/http recognizes only the exact panic sentinel.
-	panicked := failure != nil && !explicitAbort
-	abort = explicitAbort || panicked && w.status != 0
-	if !abort && w.status == 0 {
-		switch {
-		case panicked:
-			resetHeaders(w.Header())
-			Problem(w, http.StatusInternalServerError)
-		case interrupted != nil:
-			interruptedRequest(w, interrupted)
-		default:
-			w.WriteHeader(http.StatusOK)
-		}
+func (w *response) finalize(interrupted error, panicked bool) (abort bool) {
+	if w.status != 0 {
+		return panicked
 	}
-	w.recordObservation(obsReq, time.Since(start), interrupted, panicked, abort)
-	return abort
+	switch {
+	case panicked:
+		resetHeaders(w.Header())
+		Problem(w, http.StatusInternalServerError)
+	case interrupted != nil:
+		interruptedRequest(w, interrupted)
+	default:
+		w.WriteHeader(http.StatusOK)
+	}
+	return false
 }
 
 func (w *response) recordObservation(obsReq *http.Request, elapsed time.Duration, interrupted error, panicked, abort bool) {
@@ -169,11 +155,17 @@ func (w *response) recordObservation(obsReq *http.Request, elapsed time.Duration
 	if idx := strings.IndexByte(obsReq.Pattern, '/'); idx >= 0 {
 		route = obsReq.Pattern[idx:]
 	}
-	if w.code != "" {
-		span.SetAttributes(semconv.ErrorTypeKey.String(w.code))
-	}
+	errorType := w.code
 	if abort && panicked {
 		span.SetStatus(codes.Error, "panic")
+		span.AddEvent("panic")
+		errorType = cmp.Or(errorType, "panic")
+	}
+	if errorType != "" {
+		attr := semconv.ErrorTypeKey.String(errorType)
+		span.SetAttributes(attr)
+		labeler, _ := otelhttp.LabelerFromContext(ctx)
+		labeler.Add(attr)
 	}
 
 	attrs := make([]slog.Attr, 0, 8)

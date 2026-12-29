@@ -169,14 +169,8 @@ func bearer(trust *Trust, profile Profile, scope string) (func(http.Handler) htt
 				auth.reject(w, r)
 				return
 			}
-			req := r.WithContext(context.WithValue(ctx, subjectKey{}, auth.subject))
-			defer func() {
-				r.MultipartForm = req.MultipartForm
-				if r.Pattern == "" && req.Pattern != "" {
-					r.Pattern = req.Pattern
-				}
-			}()
-			next.ServeHTTP(w, req)
+			ctx = context.WithValue(ctx, subjectKey{}, auth.subject)
+			web.ServeWithContext(ctx, next, w, r)
 		})
 	}, nil
 }
@@ -240,13 +234,14 @@ func authenticateBearer(r *http.Request, trust *Trust, profile Profile, scope st
 		return bearerAuth{outcome: "invalid", status: http.StatusUnauthorized}, true
 	}
 	caller, err := trust.Access(r.Context(), token, profile)
+	sourceFailure := AuthSourceFailure(err)
 	switch {
 	case r.Context().Err() == context.Canceled && errors.Is(err, context.Canceled):
 		return bearerAuth{}, false
 	case errors.Is(err, context.DeadlineExceeded):
 		return bearerAuth{outcome: "request_timeout", status: http.StatusGatewayTimeout}, true
-	case errors.Is(err, ErrUnavailable):
-		return bearerAuth{outcome: string(AuthSourceFailure(err)), status: http.StatusServiceUnavailable}, true
+	case sourceFailure != "":
+		return bearerAuth{outcome: string(sourceFailure), status: http.StatusServiceUnavailable}, true
 	case errors.Is(err, ErrExpired):
 		return bearerAuth{outcome: "expired", status: http.StatusUnauthorized, invalidToken: true}, true
 	case err != nil:

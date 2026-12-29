@@ -603,22 +603,33 @@ func TestImplicitOKAfterEarlyHints(t *testing.T) {
 	t.Fatalf("missing final 200 in span: %v", spans[0].Attributes())
 }
 
-func TestExplicitAbortBeforeResponse(t *testing.T) {
+func TestExplicitAbortDoesNotRecordCompletedResponse(t *testing.T) {
 	recorder := recordSpans(t)
+	reader := oteltest.RecordMetrics(t)
 	server := httptest.NewTestServer(t, mounted(t, nil, func(mux *http.ServeMux) {
-		mux.HandleFunc("GET /abort", func(http.ResponseWriter, *http.Request) {
+		mux.HandleFunc("GET /abort", func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.RawQuery == "committed" {
+				w.WriteHeader(http.StatusOK)
+			}
 			panic(http.ErrAbortHandler)
 		})
 	}))
 	server.Start()
-	conn := connect(t, server)
-	defer conn.Close()
-	send(t, conn, "GET /abort HTTP/1.1\r\nHost: local\r\n\r\n")
-	if b, err := bufio.NewReader(conn).ReadByte(); !errors.Is(err, io.EOF) {
-		t.Fatalf("abort wrote a response or failed to close: byte=%q err=%v", b, err)
-	}
-	if spans := recorder.Ended(); len(spans) != 1 || spans[0].Status().Description == "panic" {
-		t.Fatal("expected an abort span without a handler panic")
+	for _, path := range []string{"/abort", "/abort?committed"} {
+		recorder.Reset()
+		conn := connect(t, server)
+		send(t, conn, "GET "+path+" HTTP/1.1\r\nHost: local\r\n\r\n")
+		b, err := bufio.NewReader(conn).ReadByte()
+		_ = conn.Close()
+		if !errors.Is(err, io.EOF) {
+			t.Fatalf("%s: abort wrote a response or failed to close: byte=%q err=%v", path, b, err)
+		}
+		if spans := recorder.Ended(); len(spans) != 1 || spans[0].Status().Description == "panic" {
+			t.Fatalf("%s: expected an abort span without a handler panic", path)
+		}
+		if _, ok := oteltest.CollectMetrics(t, reader)["http.server.request.duration"]; ok {
+			t.Fatalf("%s: recorded a completed response for an explicit abort", path)
+		}
 	}
 	checkResponses(t, server, "GET /readyz HTTP/1.1\r\nHost: local\r\n\r\n", wantReply{200, ""})
 }
@@ -626,6 +637,8 @@ func TestExplicitAbortBeforeResponse(t *testing.T) {
 func TestPanicAfterCommitAbortsWithoutAppendingProblem(t *testing.T) {
 	for _, prefix := range []string{"", "partial"} {
 		t.Run("committed"+prefix, func(t *testing.T) {
+			recorder := recordSpans(t)
+			reader := oteltest.RecordMetrics(t)
 			serve := mounted(t, nil, func(mux *http.ServeMux) {
 				mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
 					if prefix == "" {
@@ -642,10 +655,52 @@ func TestPanicAfterCommitAbortsWithoutAppendingProblem(t *testing.T) {
 				if !ok || !errors.Is(got, http.ErrAbortHandler) || w.Body.String() != prefix {
 					t.Fatal("committed response was not safely aborted")
 				}
+				spans := recorder.Ended()
+				if len(spans) != 1 || spans[0].Status().Code != codes.Error ||
+					!slices.Contains(spans[0].Attributes(), attribute.Int("http.response.status_code", 200)) {
+					t.Errorf("expected a failed span with the committed status, got %v", spans)
+				}
+				points := oteltest.HistogramPoints(t, oteltest.CollectMetrics(t, reader), "http.server.request.duration")
+				if len(points) != 1 || points[0].Count != 1 ||
+					!slices.Contains(points[0].Attributes.ToSlice(), attribute.String("http.route", "/{$}")) ||
+					!slices.Contains(points[0].Attributes.ToSlice(), attribute.Int("http.response.status_code", 200)) ||
+					!slices.Contains(points[0].Attributes.ToSlice(), attribute.String("error.type", "panic")) {
+					t.Errorf("expected one observation of the interrupted response, got %v", points)
+				}
 			}()
 			serve.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", http.NoBody))
 		})
 	}
+}
+
+func TestPanicAfterProblemPreservesPublicOutcome(t *testing.T) {
+	recorder := recordSpans(t)
+	reader := oteltest.RecordMetrics(t)
+	serve := mounted(t, nil, func(mux *http.ServeMux) {
+		mux.HandleFunc("POST /orders", func(w http.ResponseWriter, _ *http.Request) {
+			web.OutcomeUnknown(w)
+			panic("private order detail")
+		})
+	})
+	w := httptest.NewRecorder()
+	defer func() {
+		if got, ok := recover().(error); !ok || !errors.Is(got, http.ErrAbortHandler) {
+			t.Fatalf("expected HTTP abort, got %v", got)
+		}
+		checkProblem(t, w, http.StatusInternalServerError, "outcome_unknown")
+		spans := recorder.Ended()
+		if len(spans) != 1 || spans[0].Status().Code != codes.Error ||
+			!slices.ContainsFunc(spans[0].Events(), func(e sdktrace.Event) bool { return e.Name == "panic" }) ||
+			strings.Contains(fmt.Sprint(spans[0].Events()), "private order detail") {
+			t.Error("expected a redacted panic event on the failed span")
+		}
+		points := oteltest.HistogramPoints(t, oteltest.CollectMetrics(t, reader), "http.server.request.duration")
+		if len(points) != 1 || points[0].Count != 1 ||
+			!slices.Contains(points[0].Attributes.ToSlice(), attribute.String("error.type", "outcome_unknown")) {
+			t.Errorf("lost the public outcome needed for alerting: %v", points)
+		}
+	}()
+	serve.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/orders", http.NoBody))
 }
 
 type brokenReply struct{}
@@ -1621,6 +1676,33 @@ func TestReadJSONBodyBeforeParsing(t *testing.T) {
 	}
 }
 
+const multipartUpload = "--part\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\n\r\nabc\r\n--part--\r\n"
+
+func TestAbortPreservesOuterHandlersUpload(t *testing.T) {
+	r := httptest.NewRequest(http.MethodPost, "/upload", strings.NewReader(multipartUpload))
+	r.Header.Set("Content-Type", "multipart/form-data; boundary=part")
+	if err := r.ParseMultipartForm(1); err != nil {
+		t.Fatal(err)
+	}
+	defer r.MultipartForm.RemoveAll()
+	serve := mounted(t, nil, func(mux *http.ServeMux) {
+		mux.HandleFunc("POST /upload", func(http.ResponseWriter, *http.Request) {
+			panic(http.ErrAbortHandler)
+		})
+	})
+	defer func() {
+		if got, ok := recover().(error); !ok || !errors.Is(got, http.ErrAbortHandler) {
+			t.Fatalf("expected HTTP abort, got %v", got)
+		}
+		file, _, err := r.FormFile("file")
+		if err != nil {
+			t.Fatalf("outer handler lost its upload: %v", err)
+		}
+		_ = file.Close()
+	}()
+	serve.ServeHTTP(httptest.NewRecorder(), r)
+}
+
 func TestMultipartCleanupAfterHTTP1Response(t *testing.T) {
 	t.Run("success", func(t *testing.T) { testMultipartCleanup(t, false) })
 	t.Run("abort", func(t *testing.T) { testMultipartCleanup(t, true) })
@@ -1656,8 +1738,7 @@ func testMultipartCleanup(t *testing.T, abort bool) {
 	}
 	server := testTransport(t, c, handler)
 	server.Start()
-	const body = "--part\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\n\r\nabc\r\n--part--\r\n"
-	wire := fmt.Sprintf("POST /upload HTTP/1.1\r\nHost: local\r\nContent-Type: multipart/form-data; boundary=part\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+	wire := fmt.Sprintf("POST /upload HTTP/1.1\r\nHost: local\r\nContent-Type: multipart/form-data; boundary=part\r\nContent-Length: %d\r\n\r\n%s", len(multipartUpload), multipartUpload)
 	if abort {
 		conn := connect(t, server)
 		defer conn.Close()
