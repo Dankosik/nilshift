@@ -25,7 +25,10 @@ func (c Config) Validate() error {
 	if err := web.ValidateHTTPS(c.Server); err != nil {
 		return err
 	}
-	return c.Identity.Validate()
+	if err := c.Identity.TrustSource.Validate(); err != nil {
+		return err
+	}
+	return c.Identity.SessionSettings.Validate()
 }
 
 func (c Config) loadSessionConfig() (browser.Config, error) {
