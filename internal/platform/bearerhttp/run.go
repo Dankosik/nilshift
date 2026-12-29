@@ -48,21 +48,17 @@ func Run(ctx context.Context, name string, startup time.Duration, c Config, moun
 	return managedhttp.RunProtectedHTTPS(ctx, managedhttp.Options{
 		ServiceName: name, StartupTimeout: startup, Server: c.Server, TLS: c.TLS, Telemetry: c.Telemetry,
 	}, func(start context.Context, mux *http.ServeMux, life *proc.Scope) (func(http.Handler) http.Handler, func(context.Context) bool, error) {
-		trust, err := trustassembly.AttachTrust(life, c.Identity.TrustSource)
+		auth, err := trustassembly.AttachBearer(life, c.Identity, "")
 		if err != nil {
 			return nil, nil, err
 		}
-		auth, err := identity.BearerForRoutes(trust, c.Identity.Profile)
-		if err != nil {
-			return nil, nil, err
-		}
-		routes, err := mount(start, life, trust)
+		routes, err := mount(start, life, auth.Trust)
 		if err != nil {
 			return nil, nil, err
 		}
 		if err := identity.Protect(mux, routes...); err != nil {
 			return nil, nil, err
 		}
-		return auth, func(ctx context.Context) bool { return trust.Ready(ctx) == nil }, nil
+		return auth.Middleware, auth.Ready, nil
 	})
 }

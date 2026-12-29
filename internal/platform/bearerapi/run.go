@@ -73,13 +73,6 @@ func (opts Options) validate(c Config) error {
 	return c.Identity.Validate()
 }
 
-func (opts Options) authenticate(trust *identity.Trust, profile identity.Profile) (func(http.Handler) http.Handler, error) {
-	if opts.Scope == "" {
-		return identity.BearerForRoutes(trust, profile)
-	}
-	return identity.Bearer(trust, profile, opts.Scope)
-}
-
 func (mount Mount[C]) prepare() Prepare[C] {
 	if mount == nil {
 		return nil
@@ -115,11 +108,7 @@ func runPrepared[C Settings](ctx context.Context, opts Options, c C, prepareBefo
 		if err != nil {
 			return nil, err
 		}
-		trust, err := trustassembly.AttachTrust(life, base.Identity.TrustSource)
-		if err != nil {
-			return nil, err
-		}
-		auth, err := opts.authenticate(trust, base.Identity.Profile)
+		auth, err := trustassembly.AttachBearer(life, base.Identity, opts.Scope)
 		if err != nil {
 			return nil, err
 		}
@@ -135,12 +124,12 @@ func runPrepared[C Settings](ctx context.Context, opts Options, c C, prepareBefo
 			if err != nil {
 				return nil, err
 			}
-			return api.server(startup, base.Server, trust, auth, tls)
+			return api.server(startup, base.Server, auth, tls)
 		}, nil
 	})
 }
 
-func (api API) server(ctx context.Context, cfg service.Server, trust *identity.Trust, auth func(http.Handler) http.Handler, tls web.Option) (*web.Server, error) {
+func (api API) server(ctx context.Context, cfg service.Server, auth trustassembly.Bearer, tls web.Option) (*web.Server, error) {
 	mux := http.NewServeMux()
 	if err := identity.Protect(mux, api.Routes...); err != nil {
 		return nil, err
@@ -148,10 +137,9 @@ func (api API) server(ctx context.Context, cfg service.Server, trust *identity.T
 	if err := api.Startup(ctx); err != nil {
 		return nil, err
 	}
-	protected, err := api.withSignedPOST(ctx, auth)
+	protected, err := api.withSignedPOST(ctx, auth.Middleware)
 	if err != nil {
 		return nil, err
 	}
-	ready := func(ctx context.Context) bool { return trust.Ready(ctx) == nil }
-	return web.NewWithAuth(ctx, cfg, mux, protected, ready, tls, web.WithReady(api.Ready))
+	return web.NewWithAuth(ctx, cfg, mux, protected, auth.Ready, tls, web.WithReady(api.Ready))
 }
