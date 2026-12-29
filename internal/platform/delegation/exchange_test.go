@@ -462,6 +462,32 @@ func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
 	}
 
 	recorder := oteltest.RecordSpans(t)
+	checkFailure := func(t *testing.T, exchanger *delegation.Exchanger, want error, outcome string) {
+		t.Helper()
+		logs := oteltest.CaptureLogs(t)
+		spanCtx, span := otel.Tracer("test").Start(ctx, t.Name())
+		_, err := exchanger.Exchange(spanCtx, "invitations.get")
+		span.End()
+		if !errors.Is(err, want) {
+			t.Fatalf("exchange error = %v, want %v", err, want)
+		}
+		logged := logs.String()
+		if strings.Count(logged, `"msg":"delegation exchange"`) != 1 ||
+			!strings.Contains(logged, `"outcome":"`+outcome+`"`) || !strings.Contains(logged, `"target":"invitations"`) {
+			t.Fatalf("want exactly one exchange log with outcome %q, got %s", outcome, logged)
+		}
+		spans := recorder.Ended()
+		if len(spans) == 0 || spans[len(spans)-1].Name() != t.Name() {
+			t.Fatal("missing exchange span")
+		}
+		events := spans[len(spans)-1].Events()
+		if len(events) != 1 || events[0].Name != "delegation exchange" ||
+			len(events[0].Attributes) != 2 || !slices.Contains(events[0].Attributes, attribute.String("outcome", outcome)) ||
+			!slices.Contains(events[0].Attributes, attribute.String("target", "invitations")) {
+			t.Fatalf("want exactly one exchange span event with outcome %q, got %+v", outcome, events)
+		}
+	}
+
 	statusCases := []struct {
 		name    string
 		status  int
@@ -488,7 +514,6 @@ func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
 	}
 	for _, tc := range statusCases {
 		t.Run(tc.name, func(t *testing.T) {
-			logs := oteltest.CaptureLogs(t)
 			p.SetTokenHandler(func(w http.ResponseWriter, _ *http.Request) {
 				if tc.status == 302 {
 					w.Header().Set("Location", p.URL+"/elsewhere")
@@ -499,27 +524,7 @@ func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
 				w.WriteHeader(tc.status)
 				_, _ = w.Write([]byte(tc.body))
 			})
-			spanCtx, span := otel.Tracer("test").Start(ctx, tc.name)
-			_, err := ex.Exchange(spanCtx, "invitations.get")
-			span.End()
-			if !errors.Is(err, tc.want) {
-				t.Fatalf("%s = %v, want %v", tc.name, err, tc.want)
-			}
-			logged := logs.String()
-			if strings.Count(logged, `"msg":"delegation exchange"`) != 1 ||
-				!strings.Contains(logged, `"outcome":"`+tc.outcome+`"`) || !strings.Contains(logged, `"target":"invitations"`) {
-				t.Fatalf("want exactly one exchange log with outcome %q, got %s", tc.outcome, logged)
-			}
-			spans := recorder.Ended()
-			if len(spans) == 0 || spans[len(spans)-1].Name() != tc.name {
-				t.Fatal("missing exchange span")
-			}
-			events := spans[len(spans)-1].Events()
-			if len(events) != 1 || events[0].Name != "delegation exchange" ||
-				len(events[0].Attributes) != 2 || !slices.Contains(events[0].Attributes, attribute.String("outcome", tc.outcome)) ||
-				!slices.Contains(events[0].Attributes, attribute.String("target", "invitations")) {
-				t.Fatalf("want exactly one exchange span event with outcome %q, got %+v", tc.outcome, events)
-			}
+			checkFailure(t, ex, tc.want, tc.outcome)
 		})
 	}
 
@@ -553,9 +558,7 @@ func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
 			case <-release:
 			}
 		})
-		if _, err := shortExchange.Exchange(ctx, "invitations.get"); !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("timeout = %v, want DeadlineExceeded", err)
-		}
+		checkFailure(t, shortExchange, context.DeadlineExceeded, "timeout")
 	})
 
 	t.Run("canceled", func(t *testing.T) {
@@ -585,9 +588,7 @@ func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
 			case <-release:
 			}
 		})
-		if _, err := shortExchange.Exchange(ctx, "invitations.get"); !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("non-200 slow body timeout = %v, want DeadlineExceeded", err)
-		}
+		checkFailure(t, shortExchange, context.DeadlineExceeded, "timeout")
 	})
 
 	t.Run("non_200_body_canceled", func(t *testing.T) {
