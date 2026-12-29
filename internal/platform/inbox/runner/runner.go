@@ -66,23 +66,11 @@ func Fixed(handler inbox.Handler) func(string) (inbox.Handler, error) {
 
 func (s Subscriber) Main(defaultConfig string) {
 	service.Main(func(ctx context.Context, args []string, stderr io.Writer) int {
-		noticeDone := make(chan struct{})
-		stopNotice := context.AfterFunc(ctx, func() {
-			defer close(noticeDone)
-			slog.Info(s.stoppingEvent())
-		})
-		waitNotice := func() {
-			if !stopNotice() {
-				<-noticeDone
-			}
-		}
-		defer waitNotice()
 		return s.execute(ctx, execEnv{
-			waitStopNotice: waitNotice,
-			defaultConfig:  defaultConfig,
-			args:           args,
-			run:            s.Run,
-			stderr:         stderr,
+			defaultConfig: defaultConfig,
+			args:          args,
+			run:           s.Run,
+			stderr:        stderr,
 		})
 	})
 }
@@ -247,11 +235,10 @@ func (s Subscriber) reason(err error) string {
 }
 
 type execEnv struct {
-	waitStopNotice func()
-	defaultConfig  string
-	args           []string
-	run            func(context.Context, Config) error
-	stderr         io.Writer
+	defaultConfig string
+	args          []string
+	run           func(context.Context, Config) error
+	stderr        io.Writer
 }
 
 func (s Subscriber) fail(stderr io.Writer, err error) int {
@@ -259,6 +246,17 @@ func (s Subscriber) fail(stderr io.Writer, err error) int {
 }
 
 func (s Subscriber) execute(ctx context.Context, env execEnv) int {
+	noticeDone := make(chan struct{})
+	stopNotice := context.AfterFunc(ctx, func() {
+		defer close(noticeDone)
+		slog.Info(s.stoppingEvent())
+	})
+	defer func() {
+		if !stopNotice() {
+			<-noticeDone
+		}
+	}()
+
 	if err := s.validate(); err != nil {
 		return s.fail(env.stderr, err)
 	}
@@ -269,8 +267,8 @@ func (s Subscriber) execute(ctx context.Context, env execEnv) int {
 	if err = ctx.Err(); err == nil {
 		err = env.run(ctx, cfg)
 	}
-	if ctx.Err() != nil && env.waitStopNotice != nil {
-		env.waitStopNotice()
+	if ctx.Err() != nil {
+		<-noticeDone
 	}
 	if err != nil {
 		return s.fail(env.stderr, err)

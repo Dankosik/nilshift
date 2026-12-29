@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgerrcode"
@@ -196,6 +197,46 @@ func TestRunPreservesStartupCancellationAndDependencyErrors(t *testing.T) {
 	}
 }
 
+type delayedCancellation struct {
+	context.Context
+	release <-chan struct{}
+}
+
+func (delayedCancellation) Value(any) any { return nil }
+
+func (c delayedCancellation) AfterFunc(f func()) func() bool {
+	return context.AfterFunc(c.Context, func() {
+		<-c.release
+		f()
+	})
+}
+
+func TestStopBeforeCancellationReachesSubscriber(t *testing.T) {
+	cfg := validYAMLFile(t)
+	logs := oteltest.CaptureLogs(t)
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		release := make(chan struct{})
+		code := validSpec().execute(delayedCancellation{ctx, release}, execEnv{
+			defaultConfig: cfg,
+			run: func(context.Context, Config) error {
+				cancel()
+				go func() {
+					synctest.Wait()
+					close(release)
+				}()
+				return nil
+			},
+		})
+		log := logs.String()
+		stop := strings.Index(log, "orders_subscriber_stopping")
+		if code != 0 || strings.Count(log, "orders_subscriber_stopping") != 1 || strings.Index(log, "orders_subscriber_drained") < stop {
+			t.Fatalf("exit %d, expected one stop before drain: %s", code, log)
+		}
+	})
+}
+
 func TestExecuteReleasesStopAndClassifiesReasons(t *testing.T) {
 	spec := validSpec()
 	cfgPath := validYAMLFile(t)
@@ -210,11 +251,11 @@ func TestExecuteReleasesStopAndClassifiesReasons(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		var buf bytes.Buffer
-		env.waitStopNotice = func() { wrapped = true }
+		logs := oteltest.CaptureLogs(t)
 		env.run = func(runCtx context.Context, cfg Config) error { return runFn(runCtx, cancel, cfg) }
 		env.stderr = &buf
 		code = s.execute(ctx, env)
-		return code, wrapped, buf.String()
+		return code, strings.Contains(logs.String(), "_stopping"), buf.String()
 	}
 
 	for _, tc := range []struct {
