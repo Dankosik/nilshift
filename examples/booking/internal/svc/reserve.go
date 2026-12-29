@@ -13,6 +13,7 @@ import (
 	"example.com/backend/examples/booking/internal/access"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/command"
+	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service/budget"
 )
@@ -71,8 +72,21 @@ func queryRow[T any](parent context.Context, pool *pgxpool.Pool, sql string, arg
 	})
 }
 
+func accessRow[T any](ctx context.Context, pool *pgxpool.Pool, sql string, args ...any) (T, error) {
+	value, err := queryRow[T](ctx, pool, sql, args...)
+	if err != nil && ctx.Err() == nil {
+		switch kind, _ := postgres.Classify(ctx, err); kind {
+		case postgres.Timeout:
+			identity.RecordAuthSourceError(ctx, identity.AuthSourceTimeout)
+		case postgres.Unavailable, postgres.Target:
+			identity.RecordAuthSourceError(ctx, identity.AuthSourceUnavailable)
+		}
+	}
+	return value, err
+}
+
 func (s Reservations) OfficeStaff(parent context.Context, customerID uuid.UUID) (Staff, error) {
-	office, err := queryRow[string](parent, s.Pool, "SELECT office FROM office_staff WHERE customer_id = $1", customerID)
+	office, err := accessRow[string](parent, s.Pool, "SELECT office FROM office_staff WHERE customer_id = $1", customerID)
 	if err != nil {
 		return Staff{}, err
 	}

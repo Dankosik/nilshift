@@ -91,7 +91,7 @@ type ServiceContext struct {
 }
 
 func CustomerID(parent context.Context, pool *pgxpool.Pool, issuer, subject string) (uuid.UUID, error) {
-	return queryRow[uuid.UUID](parent, pool, "SELECT account_id FROM customers WHERE issuer = $1 AND subject = $2", issuer, subject)
+	return accessRow[uuid.UUID](parent, pool, "SELECT account_id FROM customers WHERE issuer = $1 AND subject = $2", issuer, subject)
 }
 
 const ReservationProjection = `SELECT c.account_id, c.issuer, c.subject,
