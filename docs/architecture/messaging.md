@@ -66,7 +66,7 @@ Commit one Protobuf envelope per occurrence. Its versioned subject identifies th
 
 A separate River relay publishes under its own subject permissions and credentials. Deduplicate by event ID. Verify destination, contract and product evidence before sending.
 
-* **Informational.** Invitations checks route and invitation ID. This detects mismatch but cannot prove post-restore continuity. Pause until original commands and downstream effects reconcile.
+* **Informational.** Invitations checks route and invitation ID. Another job with the same valid content also passes. This check cannot prove post-restore continuity. Pause until original commands and downstream effects reconcile.
 * **Authoritative.** Orders and Payments bind event ID, job ID, full envelope digest and any variable destination to the decision. Verify permitted stream and reject replacement jobs even with identical bytes. Payments also compares decoded outcomes with recorded facts.
 
 Stop invalid or unsupported contracts. Retain missing or contradictory evidence cases for investigation. Distinguish temporary read errors and bound retries. Cancellation prevents sending only before dispatch. Retry lost replies under original identity and bytes. Require intended stream ACK with positive sequence.
