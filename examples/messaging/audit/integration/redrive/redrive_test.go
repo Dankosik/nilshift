@@ -376,22 +376,31 @@ func TestRedriveTx(t *testing.T) {
 		d := newDelivery(t, 501, uuid.New().String())
 		qID := captureQuarantine(t, pool, d, inbox.Exhausted)
 		recorder := oteltest.RecordSpans(t)
-		run, cancel := context.WithCancel(ctx)
-		defer cancel()
-		err := inbox.Redrive(run, pool, qID, inbox.Handle(d.LogicalConsumer, drafted.Contract.Decode, func(ctx context.Context, _ pgx.Tx, _ inbox.Delivery, _ event.Identity, _ *v1.OrderDrafted) error {
+		for _, tc := range []struct {
+			result error
+			want   codes.Code
+		}{
+			{context.Canceled, codes.Unset},
+			{errors.Join(context.Canceled, errors.New("apply failed")), codes.Error},
+		} {
+			recorder.Reset()
+			run, cancel := context.WithCancel(ctx)
+			err := inbox.Redrive(run, pool, qID, inbox.Handle(d.LogicalConsumer, drafted.Contract.Decode, func(context.Context, pgx.Tx, inbox.Delivery, event.Identity, *v1.OrderDrafted) error {
+				cancel()
+				return tc.result
+			}))
 			cancel()
-			return ctx.Err()
-		}))
-		ended := recorder.Ended()
-		if !errors.Is(err, context.Canceled) || len(ended) != 1 || ended[0].Status().Code != codes.Unset {
-			t.Fatalf("canceled replay = %v, want cancellation without error status", err)
+			ended := recorder.Ended()
+			if !errors.Is(err, tc.result) || len(ended) != 1 || ended[0].Status().Code != tc.want {
+				t.Fatalf("canceled replay = %v, want %v with status %v", err, tc.result, tc.want)
+			}
 		}
 	})
 
 	t.Run("rollback_on_apply_error_leaves_row_investigating", func(t *testing.T) {
 		d := newDelivery(t, 2, uuid.New().String())
 		qID := captureQuarantine(t, pool, d, inbox.Exhausted)
-		sentinel := errors.Join(context.Canceled, errors.New("apply failed"))
+		sentinel := context.Canceled
 		spans := oteltest.RecordSpans(t)
 
 		err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
