@@ -14,13 +14,14 @@ import (
 
 func newTrustTransport(roots *x509.CertPool, timeout time.Duration) *http.Transport {
 	return &http.Transport{
-		DialContext:         (&net.Dialer{Timeout: timeout}).DialContext,
-		TLSHandshakeTimeout: timeout,
-		TLSClientConfig:     &tls.Config{RootCAs: roots.Clone(), MinVersion: tls.VersionTLS13},
-		Proxy:               nil,
-		MaxIdleConnsPerHost: 8,
-		MaxIdleConns:        16,
-		IdleConnTimeout:     90 * time.Second,
+		DialContext:           (&net.Dialer{Timeout: timeout}).DialContext,
+		TLSHandshakeTimeout:   timeout,
+		ResponseHeaderTimeout: timeout,
+		TLSClientConfig:       &tls.Config{RootCAs: roots.Clone(), MinVersion: tls.VersionTLS13},
+		Proxy:                 nil,
+		MaxIdleConnsPerHost:   8,
+		MaxIdleConns:          16,
+		IdleConnTimeout:       90 * time.Second,
 	}
 }
 
@@ -37,7 +38,7 @@ func (t trustTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		return nil, ErrUnavailable
 	}
-	resp, err := t.base.RoundTrip(r)
+	resp, err := httpclient.RoundTripHTTPS(t.base, r)
 	if err != nil {
 		return nil, err
 	}

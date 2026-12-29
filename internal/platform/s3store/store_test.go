@@ -59,6 +59,36 @@ func openStore(t *testing.T, cfg s3store.Config) *s3store.Store {
 	return store
 }
 
+func TestClientPinsSignedRequests(t *testing.T) {
+	var calls atomic.Int32
+	accept := func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); w.WriteHeader(http.StatusNoContent) }
+	cfg := config(t, accept)
+	other := httptest.NewTLSServer(http.HandlerFunc(accept))
+	defer other.Close()
+	client := openStore(t, cfg).Client().Options().HTTPClient
+	for _, tc := range []struct {
+		url, host string
+		allowed   bool
+	}{
+		{cfg.Endpoint, "", true},
+		{cfg.Endpoint, "different.example", false},
+		{other.URL, "", false},
+	} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, tc.url+"/object", http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = tc.host
+		resp, err := client.Do(req)
+		if resp != nil {
+			resp.Body.Close()
+		}
+		if (err == nil) != tc.allowed || calls.Load() != 1 {
+			t.Errorf("target %s Host %q: err=%v requests=%d", tc.url, tc.host, err, calls.Load())
+		}
+	}
+}
+
 func TestLocalConfig(t *testing.T) {
 	var calls atomic.Int32
 	cfg := config(t, func(http.ResponseWriter, *http.Request) { calls.Add(1) })
