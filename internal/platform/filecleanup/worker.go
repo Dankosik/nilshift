@@ -209,22 +209,17 @@ func (w *Worker) deleteDue(ctx context.Context, report Report, limit int) (Repor
 		}
 		return report, err
 	}
-	for range limit {
-		if ctx.Err() != nil {
-			return stop(ctx.Err())
+	for attempt := range limit {
+		if err := ctx.Err(); err != nil {
+			return stop(err)
 		}
-		if report.Candidates > 0 && time.Until(deadline) < w.store.RequestTimeout() {
+		if attempt > 0 && time.Until(deadline) < w.store.RequestTimeout() {
 			break
 		}
+
 		var key string
-		var retry time.Time
-		err := w.pool.QueryRow(ctx, `WITH due AS (
-    SELECT object_key FROM app.file_cleanup WHERE next_cleanup_at<=statement_timestamp()
-    ORDER BY next_cleanup_at LIMIT 1 FOR UPDATE SKIP LOCKED
-   )
-   UPDATE app.file_cleanup u SET next_cleanup_at=clock_timestamp()+interval '1 minute'
-   FROM due WHERE u.object_key=due.object_key
-   RETURNING u.object_key,u.next_cleanup_at`).Scan(&key, &retry)
+		var retryAt time.Time
+		err := w.pool.QueryRow(ctx, claimDueSQL).Scan(&key, &retryAt)
 		if errors.Is(err, pgx.ErrNoRows) {
 			break
 		}
@@ -232,24 +227,32 @@ func (w *Worker) deleteDue(ctx context.Context, report Report, limit int) (Repor
 			return stop(databaseFailure(ctx, err))
 		}
 		report.Candidates++
-		if err := w.store.Delete(ctx, key); err != nil {
-			if errors.Is(err, fs.ErrPermission) {
-				if outcome == nil {
-					outcome = ErrDeleteDenied
-				}
-				continue
+
+		err = w.store.Delete(ctx, key)
+		switch {
+		case err == nil:
+			report.Deleted++
+			if _, err := w.pool.Exec(ctx, postponeClaimSQL, key, retryAt); err != nil {
+				return stop(databaseFailure(ctx, err))
 			}
+		case errors.Is(err, fs.ErrPermission):
+			if outcome == nil {
+				outcome = ErrDeleteDenied
+			}
+		default:
 			outcome = ErrDeleteUnknown
-			if ctx.Err() != nil {
-				break
-			}
-			continue
-		}
-		report.Deleted++
-		if _, err := w.pool.Exec(ctx, `UPDATE app.file_cleanup SET next_cleanup_at=clock_timestamp()+interval '1 day'
-    WHERE object_key=$1 AND next_cleanup_at=$2`, key, retry); err != nil {
-			return stop(databaseFailure(ctx, err))
 		}
 	}
 	return report, outcome
 }
+
+const claimDueSQL = `WITH due AS (
+    SELECT object_key FROM app.file_cleanup WHERE next_cleanup_at<=statement_timestamp()
+    ORDER BY next_cleanup_at LIMIT 1 FOR UPDATE SKIP LOCKED
+)
+UPDATE app.file_cleanup u SET next_cleanup_at=clock_timestamp()+interval '1 minute'
+FROM due WHERE u.object_key=due.object_key
+RETURNING u.object_key,u.next_cleanup_at`
+
+const postponeClaimSQL = `UPDATE app.file_cleanup SET next_cleanup_at=clock_timestamp()+interval '1 day'
+WHERE object_key=$1 AND next_cleanup_at=$2`

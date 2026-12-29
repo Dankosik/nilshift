@@ -29,10 +29,13 @@ func TestPutAndRead(t *testing.T) {
 		}
 		switch r.Method {
 		case http.MethodPut:
-			puts.Add(1)
 			body, err := io.ReadAll(r.Body)
 			if r.Header.Get("If-None-Match") != "*" || err != nil || string(body) != "abc" || r.ContentLength != 3 || r.Header.Get("X-Amz-Checksum-Sha256") != "ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=" {
 				t.Error("wrong PUT content, length or SHA-256")
+			}
+			if puts.Add(1) > 1 {
+				w.WriteHeader(http.StatusPreconditionFailed)
+				_, _ = io.WriteString(w, "<Error><Code>PreconditionFailed</Code></Error>")
 			}
 		case http.MethodGet:
 			gets.Add(1)
@@ -59,6 +62,10 @@ func TestPutAndRead(t *testing.T) {
 	if err != nil || string(body) != "abc" || gets.Load() != 1 {
 		t.Fatalf("want complete content: %v", err)
 	}
+	replayed, err := store.PutVerified(t.Context(), want.Key, body)
+	if err != nil || replayed != want || puts.Load() != 2 || gets.Load() != 2 {
+		t.Fatalf("want one conditional PUT and one verification GET on replay: %v", err)
+	}
 }
 
 func TestErrorBodyLimitDoesNotLimitObjects(t *testing.T) {
@@ -68,12 +75,16 @@ func TestErrorBodyLimitDoesNotLimitObjects(t *testing.T) {
 			_, _ = io.WriteString(w, strings.Repeat(" ", 1<<20))
 			return
 		}
-		if r.URL.Path == "/private-bucket/large" {
+		switch r.URL.Path {
+		case "/private-bucket/large":
 			_, _ = io.WriteString(w, data)
 			return
+		case "/private-bucket/choices":
+			w.WriteHeader(http.StatusMultipleChoices)
+		default:
+			w.WriteHeader(http.StatusNotFound)
 		}
-		w.WriteHeader(http.StatusNotFound)
-		if r.URL.Path == "/private-bucket/oversized" {
+		if r.URL.Path != "/private-bucket/missing" {
 			_, _ = io.WriteString(w, strings.Repeat(" ", 1<<20))
 		}
 		_, _ = io.WriteString(w, "<Error><Code>NoSuchKey</Code></Error>")
@@ -88,7 +99,11 @@ func TestErrorBodyLimitDoesNotLimitObjects(t *testing.T) {
 	if err := store.Delete(t.Context(), "key"); !errors.Is(err, s3store.ErrUnavailable) {
 		t.Errorf("oversized DELETE response: %v", err)
 	}
-	for key, want := range map[string]error{"missing": s3store.ErrNotFound, "oversized": s3store.ErrUnavailable} {
+	for key, want := range map[string]error{
+		"missing":   s3store.ErrNotFound,
+		"oversized": s3store.ErrUnavailable,
+		"choices":   s3store.ErrUnavailable,
+	} {
 		obj.Key = key
 		if body, err := store.ReadVerified(t.Context(), obj, obj.Size); body != nil || !errors.Is(err, want) {
 			t.Errorf("%s: got %v, want %v", key, err, want)
@@ -150,6 +165,23 @@ func TestDeleteDenied(t *testing.T) {
 	}))
 	if err := store.Delete(t.Context(), reference().Key); !errors.Is(err, fs.ErrPermission) || strings.Contains(err.Error(), "secretCanary") {
 		t.Fatal("expected redacted permission denial")
+	}
+}
+
+func TestDeleteRejectsVersioning(t *testing.T) {
+	for header, value := range map[string]string{
+		"X-Amz-Version-Id":    "null",
+		"X-Amz-Delete-Marker": "true",
+	} {
+		t.Run(header, func(t *testing.T) {
+			store := openStore(t, config(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set(header, value)
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			if err := store.Delete(t.Context(), reference().Key); !errors.Is(err, s3store.ErrIntegrity) {
+				t.Fatalf("accepted versioned deletion: %v", err)
+			}
+		})
 	}
 }
 

@@ -62,8 +62,8 @@ func Mount(pool *pgxpool.Pool, cfg Config, life *proc.Scope) (bearerapi.API, err
 	return bearerapi.API{Routes: []web.Routes{routes}, Schema: service.CheckSchema, Access: service.CheckAccess}, nil
 }
 
-func (s *server) StartTicketExport(w http.ResponseWriter, r *http.Request, p api.StartTicketExportParams) {
-	httpcommand.RunJSON(s.start, w, r, p.IdempotencyKey, s.maxBytes,
+func (s *server) StartTicketExport(w http.ResponseWriter, r *http.Request, _ api.StartTicketExportParams) {
+	httpcommand.RunJSON(s.start, w, r, s.maxBytes,
 		func(ctx context.Context, c caller, key string, body api.StartTicketExportRequest) (api.AcceptedTicketExport, error) {
 			receipt, _, err := s.service.StartExport(ctx, c.actor, key, body)
 			return receipt, err

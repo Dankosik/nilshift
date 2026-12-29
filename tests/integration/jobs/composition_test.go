@@ -11,7 +11,9 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/exportjob"
@@ -50,6 +52,14 @@ func TestExportAndMail(t *testing.T) {
 	pool, err := postgres.NewWorkerPool(startup, "reports", c.Config("reports_worker"))
 	check(t, err)
 	defer pool.Close()
+
+	t.Run("reject_array_as_export_input", func(t *testing.T) {
+		queueReportAndReceipt(t, db)
+		_, err := db.Exec(t.Context(), `UPDATE app.export_runs SET input='["filter","lifetime_us"]'`)
+		if pg, ok := errors.AsType[*pgconn.PgError](err); !ok || pg.Code != pgerrcode.CheckViolation {
+			t.Fatalf("expected export input constraint violation, got %v", err)
+		}
+	})
 
 	for _, order := range []string{"mail_first", "export_first"} {
 		t.Run(order, func(t *testing.T) {

@@ -29,12 +29,12 @@ import (
 	"example.com/backend/internal/platform/telemetry/oteltest"
 )
 
-func newTestServer(t *testing.T, h http.HandlerFunc) (*httptest.Server, resend.Config, string) {
+func newTestServer(t *testing.T, h http.HandlerFunc) (resend.Config, string) {
 	t.Helper()
 	return startTestServer(t, httptest.NewUnstartedServer(h))
 }
 
-func startTestServer(t *testing.T, srv *httptest.Server) (*httptest.Server, resend.Config, string) {
+func startTestServer(t *testing.T, srv *httptest.Server) (resend.Config, string) {
 	t.Helper()
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
@@ -48,7 +48,7 @@ func startTestServer(t *testing.T, srv *httptest.Server) (*httptest.Server, rese
 	if err := os.WriteFile(keyPath, []byte(apiKey+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return srv, resend.Config{
+	return resend.Config{
 		BaseURL:              srv.URL,
 		APIKeyFile:           keyPath,
 		CAFile:               caPath,
@@ -58,8 +58,18 @@ func startTestServer(t *testing.T, srv *httptest.Server) (*httptest.Server, rese
 	}, apiKey
 }
 
+func newTestClient(t *testing.T, cfg resend.Config) *resend.Client {
+	t.Helper()
+	client, err := resend.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.CloseIdleConnections)
+	return client
+}
+
 func TestConfigValidationAndRedaction(t *testing.T) {
-	_, valid, apiKey := newTestServer(t, func(http.ResponseWriter, *http.Request) {
+	valid, apiKey := newTestServer(t, func(http.ResponseWriter, *http.Request) {
 		t.Error("configuration reached provider")
 	})
 
@@ -152,16 +162,12 @@ func checkPost(t *testing.T, r *http.Request, msg mail.Message) {
 func TestResponseHeadersAndIdleConnections(t *testing.T) {
 	msg := mail.Message{DeliveryID: "one", To: "alice@example.test", Subject: "Hello", Text: "Alice"}
 	var address atomic.Value
-	_, cfg, _ := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+	cfg, _ := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 		address.Store(r.RemoteAddr)
 		w.Header().Set("X-Trace", strings.Repeat("a", 17<<10))
 		_, _ = w.Write([]byte(`{"id":"receipt"}`))
 	})
-	client, err := resend.New(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.CloseIdleConnections()
+	client := newTestClient(t, cfg)
 	if client.Timeout() != 2*time.Second {
 		t.Fatalf("sender timeout = %v", client.Timeout())
 	}
@@ -184,8 +190,8 @@ func TestResponseHeadersAndIdleConnections(t *testing.T) {
 	}
 }
 
-func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
-	sample := mail.Message{
+func sampleMessage() mail.Message {
+	return mail.Message{
 		DeliveryID:      "019ff8c0-7248-795e-8260-53bec31e66a1",
 		To:              "alice@example.test",
 		Subject:         "Welcome",
@@ -194,7 +200,10 @@ func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 		TemplateName:    "invitation",
 		TemplateVersion: 1,
 	}
+}
 
+func TestSendValidation(t *testing.T) {
+	sample := sampleMessage()
 	t.Run("uninitialized_sender", func(t *testing.T) {
 		for _, client := range []*resend.Client{nil, {}} {
 			if receipt, err := client.Send(t.Context(), sample); !errors.Is(err, mail.ErrPermanent) || receipt.Valid() {
@@ -204,14 +213,10 @@ func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 	})
 
 	t.Run("invalid_message", func(t *testing.T) {
-		_, cfg, _ := newTestServer(t, func(http.ResponseWriter, *http.Request) {
+		cfg, _ := newTestServer(t, func(http.ResponseWriter, *http.Request) {
 			t.Error("invalid message reached provider")
 		})
-		client, err := resend.New(cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer client.CloseIdleConnections()
+		client := newTestClient(t, cfg)
 		for name, invalidate := range map[string]func(*mail.Message){
 			"subject":   func(m *mail.Message) { m.Subject = "Hello\r\nBcc: other@example.test" },
 			"recipient": func(m *mail.Message) { m.To = "invalid" },
@@ -228,25 +233,24 @@ func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 			}
 		}
 	})
+}
 
+func TestSendRequest(t *testing.T) {
+	sample := sampleMessage()
 	for prefix, want := range map[string]string{
 		"/gateway/a%2Fb": "/gateway/a%2Fb/emails",
 		"/tenants/a%2F":  "/tenants/a%2F/emails",
 		"/gateway//":     "/gateway/emails",
 	} {
 		t.Run(prefix, func(t *testing.T) {
-			_, cfg, _ := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+			cfg, _ := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 				if got := r.URL.EscapedPath(); got != want {
 					t.Errorf("send path = %q, want %q", got, want)
 				}
 				_, _ = io.WriteString(w, `{"id":"re_msg_42"}`)
 			})
 			cfg.BaseURL += prefix
-			client, err := resend.New(cfg)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer client.CloseIdleConnections()
+			client := newTestClient(t, cfg)
 			if _, err := client.Send(t.Context(), sample); err != nil {
 				t.Fatal(err)
 			}
@@ -269,7 +273,7 @@ func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 				Value string `json:"value"`
 			} `json:"tags"`
 		}
-		_, cfg, apiKey := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		cfg, apiKey := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 			if r.Method != http.MethodPost {
 				t.Error("expected POST")
 			}
@@ -284,11 +288,7 @@ func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 			_, _ = w.Write([]byte(`{"id":"re_msg_42"}`))
 		})
 		cfg.BaseURL += "/gateway"
-		client, err := resend.New(cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer client.CloseIdleConnections()
+		client := newTestClient(t, cfg)
 
 		receipt, err := client.Send(t.Context(), sample)
 		if err != nil {
@@ -314,22 +314,30 @@ func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 		override.DeliveryID = "019ff8c0-7248-795e-8260-53bec31e66a2"
 		override.From = "Sender <sender@other.example.test>"
 		override.ReplyTo = "Reply <reply@other.example.test>"
+		override.TemplateVersion = 0
 		if _, err := client.Send(t.Context(), override); err != nil {
 			t.Fatal(err)
 		}
 		if accepted.Load() != 2 || gotIdem != override.DeliveryID || gotBody.From != override.From || gotBody.ReplyTo != override.ReplyTo {
 			t.Fatalf("sender overrides changed: %q, %q", gotBody.From, gotBody.ReplyTo)
 		}
+		if len(gotBody.Tags) != 2 || gotBody.Tags[1].Name != "template" || gotBody.Tags[1].Value != "invitation" {
+			t.Fatalf("unexpected unversioned template tag: %+v", gotBody.Tags)
+		}
 	})
+}
 
-	captureLimits := func(t *testing.T) *bytes.Buffer {
-		t.Helper()
-		var logs bytes.Buffer
-		prev := slog.Default()
-		slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
-		t.Cleanup(func() { slog.SetDefault(prev) })
-		return &logs
-	}
+func captureLimits(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return &logs
+}
+
+func TestSendRetryAfter(t *testing.T) {
+	sample := sampleMessage()
 	for _, tc := range []struct {
 		header string
 		want   time.Duration
@@ -350,7 +358,7 @@ func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 			reader := oteltest.RecordMetrics(t)
 			logs := captureLimits(t)
 			var accepted atomic.Int32
-			_, cfg, _ := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+			cfg, _ := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 				checkPost(t, r, sample)
 				accepted.Add(1)
 				w.Header().Set("Content-Type", "application/json")
@@ -363,11 +371,7 @@ func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 				w.WriteHeader(http.StatusTooManyRequests)
 				_, _ = w.Write([]byte(`{"name":"rate_limit_exceeded","message":"re_rate_canary"}`))
 			})
-			client, err := resend.New(cfg)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer client.CloseIdleConnections()
+			client := newTestClient(t, cfg)
 
 			receipt, err := client.Send(t.Context(), sample)
 			rl, ok := errors.AsType[*mail.RateLimitError](err)
@@ -388,25 +392,24 @@ func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 
 	t.Run("retry_after_date", func(t *testing.T) {
 		when := time.Now().UTC().Truncate(time.Second).Add(2 * time.Hour)
-		_, cfg, _ := newTestServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		cfg, _ := newTestServer(t, func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Retry-After", when.Format(http.TimeFormat))
 			w.WriteHeader(http.StatusTooManyRequests)
 			_, _ = w.Write([]byte(`{"name":"rate_limit_exceeded","message":"slow down"}`))
 		})
-		client, err := resend.New(cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer client.CloseIdleConnections()
+		client := newTestClient(t, cfg)
 		before := time.Until(when)
-		_, err = client.Send(t.Context(), sample)
+		_, err := client.Send(t.Context(), sample)
 		limit, ok := errors.AsType[*mail.RateLimitError](err)
 		if !ok || limit.RetryAfter < time.Until(when) || limit.RetryAfter > before {
 			t.Fatalf("unexpected Retry-After date handling: %v", err)
 		}
 	})
+}
 
+func TestSendProviderLimits(t *testing.T) {
+	sample := sampleMessage()
 	for _, tc := range []struct {
 		name  string
 		label string
@@ -421,18 +424,14 @@ func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			reader := oteltest.RecordMetrics(t)
 			logs := captureLimits(t)
-			_, cfg, _ := newTestServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			cfg, _ := newTestServer(t, func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				w.Header().Set("Retry-After", "7200")
 				w.WriteHeader(http.StatusTooManyRequests)
 				_, _ = fmt.Fprintf(w, `{"name":%q,"message":"private provider message"}`, tc.name)
 			})
-			client, err := resend.New(cfg)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer client.CloseIdleConnections()
-			_, err = client.Send(t.Context(), sample)
+			client := newTestClient(t, cfg)
+			_, err := client.Send(t.Context(), sample)
 			limit, ok := errors.AsType[*mail.RateLimitError](err)
 			if !ok || !errors.Is(err, tc.want) || limit.Kind != tc.kind || limit.RetryAfter != 2*time.Hour ||
 				limit.JobReason() != tc.want.Error() || limit.Error() != tc.want.Error() {
@@ -458,67 +457,69 @@ func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 			}
 		})
 	}
+}
 
-	t.Run("status_and_hardening_mappings", func(t *testing.T) {
-		const valid = `{"id":"re_msg_42"}`
-		padding := strings.Repeat("a", 70<<10)
-		cases := []struct {
-			name      string
-			status    int
-			body      string
-			truncated bool
-			wantErr   error
-		}{
-			{"422_permanent", 422, `{"name":"validation_error","message":"re_provider_canary"}`, false, mail.ErrPermanent},
-			{"409_concurrent_idempotent_in_progress", 409, `{"name":"concurrent_idempotent_requests","message":"in flight"}`, false, mail.ErrInProgress},
-			{"timeout_remains_retryable", 408, `{"name":"concurrent_idempotent_requests","message":"timeout"}`, false, mail.ErrRetryable},
-			{"409_changed_payload_permanent", 409, `{"name":"invalid_idempotent_request","message":"payload changed"}`, false, mail.ErrPermanent},
-			{"409_truncated_after_name", 409, `{"name":"concurrent_idempotent_requests","message":"in fl`, true, mail.ErrRetryable},
-			{"409_unknown", 409, `{"name":"unknown"}`, false, mail.ErrRetryable},
-			{"502_retryable", 502, "", false, mail.ErrRetryable},
-			{"redirect_refused_retryable", 307, "", false, mail.ErrRetryable},
-			{"oversized_response_rejected", 200, `{"padding":"` + padding + `","id":"re_msg_42"}`, false, mail.ErrRetryable},
-			{"empty_message_id_rejected", 200, `{"id":""}`, false, mail.ErrRetryable},
-			{"invalid_message_id", 200, `{"id":"re msg"}`, false, mail.ErrRetryable},
-			{"truncated_before_end_of_object", 200, `{"id":"re_msg_42"`, true, mail.ErrRetryable},
-			{"sdk_accepts_id_before_malformed_tail", 200, valid + `{"bad":`, false, nil},
-			{"sdk_accepts_id_before_oversized_tail", 200, valid + padding, false, nil},
-		}
-		for _, tc := range cases {
-			t.Run(tc.name, func(t *testing.T) {
-				var accepted atomic.Int32
-				_, cfg, _ := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-					checkPost(t, r, sample)
-					accepted.Add(1)
-					w.Header().Set("Content-Type", "application/json")
-					if tc.status == http.StatusTemporaryRedirect {
-						w.Header().Set("Location", "/unexpected")
-					}
-					length := len(tc.body)
-					if tc.truncated {
-						length++
-					}
-					w.Header().Set("Content-Length", strconv.Itoa(length))
-					w.WriteHeader(tc.status)
-					_, _ = w.Write([]byte(tc.body))
-				})
-				client, err := resend.New(cfg)
-				if err != nil {
-					t.Fatal(err)
+func TestSendResponse(t *testing.T) {
+	sample := sampleMessage()
+	const valid = `{"id":"re_msg_42"}`
+	padding := strings.Repeat("a", 70<<10)
+	cases := []struct {
+		name      string
+		status    int
+		body      string
+		truncated bool
+		wantErr   error
+	}{
+		{"400_permanent", 400, `{"name":"validation_error","message":"invalid request"}`, false, mail.ErrPermanent},
+		{"422_permanent", 422, `{"name":"validation_error","message":"re_provider_canary"}`, false, mail.ErrPermanent},
+		{"409_concurrent_idempotent_in_progress", 409, `{"name":"concurrent_idempotent_requests","message":"in flight"}`, false, mail.ErrInProgress},
+		{"timeout_remains_retryable", 408, `{"name":"concurrent_idempotent_requests","message":"timeout"}`, false, mail.ErrRetryable},
+		{"409_changed_payload_permanent", 409, `{"name":"invalid_idempotent_request","message":"payload changed"}`, false, mail.ErrPermanent},
+		{"409_truncated_after_name", 409, `{"name":"concurrent_idempotent_requests","message":"in fl`, true, mail.ErrRetryable},
+		{"409_unknown", 409, `{"name":"unknown"}`, false, mail.ErrRetryable},
+		{"500_retryable", 500, `{"name":"internal_server_error","message":"try again"}`, false, mail.ErrRetryable},
+		{"502_retryable", 502, "", false, mail.ErrRetryable},
+		{"redirect_refused_retryable", 307, "", false, mail.ErrRetryable},
+		{"oversized_response_rejected", 200, `{"padding":"` + padding + `","id":"re_msg_42"}`, false, mail.ErrRetryable},
+		{"empty_message_id_rejected", 200, `{"id":""}`, false, mail.ErrRetryable},
+		{"invalid_message_id", 200, `{"id":"re msg"}`, false, mail.ErrRetryable},
+		{"truncated_before_end_of_object", 200, `{"id":"re_msg_42"`, true, mail.ErrRetryable},
+		{"sdk_accepts_id_before_malformed_tail", 200, valid + `{"bad":`, false, nil},
+		{"sdk_accepts_id_before_oversized_tail", 200, valid + padding, false, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var accepted atomic.Int32
+			cfg, _ := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+				checkPost(t, r, sample)
+				accepted.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				if tc.status == http.StatusTemporaryRedirect {
+					w.Header().Set("Location", "/unexpected")
 				}
-				defer client.CloseIdleConnections()
-				receipt, err := client.Send(t.Context(), sample)
-				var want mail.Receipt
-				if tc.wantErr == nil {
-					want = mail.Receipt{Provider: "resend", MessageID: "re_msg_42"}
+				length := len(tc.body)
+				if tc.truncated {
+					length++
 				}
-				if !errors.Is(err, tc.wantErr) || err != nil && err.Error() != tc.wantErr.Error() || receipt != want || accepted.Load() != 1 {
-					t.Fatalf("receipt=%+v err=%v accepted POSTs=%d, want %+v %v once", receipt, err, accepted.Load(), want, tc.wantErr)
-				}
+				w.Header().Set("Content-Length", strconv.Itoa(length))
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
 			})
-		}
-	})
+			client := newTestClient(t, cfg)
+			receipt, err := client.Send(t.Context(), sample)
+			var want mail.Receipt
+			if tc.wantErr == nil {
+				want = mail.Receipt{Provider: "resend", MessageID: "re_msg_42"}
+			}
+			if !errors.Is(err, tc.wantErr) || err != nil && err.Error() != tc.wantErr.Error() || receipt != want || accepted.Load() != 1 {
+				t.Fatalf("receipt=%+v err=%v accepted POSTs=%d, want %+v %v once", receipt, err, accepted.Load(), want, tc.wantErr)
+			}
+		})
+	}
+}
 
+func TestSendCancellation(t *testing.T) {
+	sample := sampleMessage()
 	for _, tc := range []struct {
 		name    string
 		wantErr error
@@ -530,7 +531,7 @@ func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			var accepted atomic.Int32
-			_, cfg, _ := newTestServer(t, func(_ http.ResponseWriter, r *http.Request) {
+			cfg, _ := newTestServer(t, func(_ http.ResponseWriter, r *http.Request) {
 				checkPost(t, r, sample)
 				accepted.Add(1)
 				if errors.Is(tc.wantErr, context.Canceled) {
@@ -541,18 +542,17 @@ func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 			if errors.Is(tc.wantErr, mail.ErrRetryable) {
 				cfg.RequestTimeoutMillis = 250
 			}
-			client, err := resend.New(cfg)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer client.CloseIdleConnections()
+			client := newTestClient(t, cfg)
 			receipt, err := client.Send(ctx, sample)
 			if !errors.Is(err, tc.wantErr) || receipt != (mail.Receipt{}) || accepted.Load() != 1 {
 				t.Fatalf("receipt=%+v err=%v accepted POSTs=%d", receipt, err, accepted.Load())
 			}
 		})
 	}
+}
 
+func TestSendLostResponse(t *testing.T) {
+	sample := sampleMessage()
 	for _, tc := range []struct {
 		name        string
 		proto       string
@@ -590,7 +590,7 @@ func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 				}
 			}))
 			srv.EnableHTTP2 = tc.proto == "HTTP/2.0"
-			_, cfg, apiKey := startTestServer(t, srv)
+			cfg, apiKey := startTestServer(t, srv)
 			if tc.unprotected {
 				sdk := resendapi.NewCustomClient(srv.Client(), apiKey)
 				base, err := url.Parse(srv.URL)
@@ -610,11 +610,7 @@ func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 				}
 				return
 			}
-			client, err := resend.New(cfg)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer client.CloseIdleConnections()
+			client := newTestClient(t, cfg)
 			if tc.warm {
 				if receipt, err := client.Send(t.Context(), warm); err != nil || receipt.MessageID != "warm" {
 					t.Fatalf("warmup: %+v, %v", receipt, err)

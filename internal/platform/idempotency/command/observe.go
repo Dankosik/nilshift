@@ -26,7 +26,7 @@ func Observe[T any](ctx context.Context, scope idempotency.Scope, obs Observatio
 		ctx = correlation.WithOperationRef(ctx, scope.Ref())
 	}
 	value, outcome, err := run(ctx)
-	observed := obs.observedOutcome(outcome, err)
+	observed := obs.classify(outcome, err)
 	idempotency.RecordOutcome(ctx, scope.Operation, observed)
 	attrs := []slog.Attr{slog.String("op_outcome", obs.logOutcome(observed, err))}
 	if idempotency.ValidOperation(scope.Operation) {
@@ -40,38 +40,13 @@ func Observe[T any](ctx context.Context, scope idempotency.Scope, obs Observatio
 	return value, observed, nil
 }
 
-func (obs Observation) observedOutcome(outcome idempotency.Outcome, err error) idempotency.Outcome {
-	if err != nil {
-		failure := obs.errorOutcome(err)
-		if failure == "" && outcome == idempotency.OutcomeAborted {
+func (obs Observation) classify(outcome idempotency.Outcome, err error) idempotency.Outcome {
+	if err == nil {
+		if outcome.IsSuccess() {
 			return outcome
 		}
-		return failure
+		return ""
 	}
-	if outcome.IsSuccess() {
-		return outcome
-	}
-	return ""
-}
-
-func (obs Observation) logOutcome(outcome idempotency.Outcome, err error) string {
-	switch {
-	case outcome != "":
-		return string(outcome)
-	case err == nil:
-		return "ok"
-	case errors.Is(err, obs.TimedOut), errors.Is(err, context.DeadlineExceeded):
-		return "timeout"
-	case errors.Is(err, context.Canceled):
-		return "canceled"
-	case errors.Is(err, obs.Unavailable):
-		return "unavailable"
-	default:
-		return "failed"
-	}
-}
-
-func (obs Observation) errorOutcome(err error) idempotency.Outcome {
 	switch {
 	case IsOutcomeUnknown(err), errors.Is(err, obs.Unknown):
 		return idempotency.OutcomeUnknown
@@ -88,7 +63,26 @@ func (obs Observation) errorOutcome(err error) idempotency.Outcome {
 		return idempotency.OutcomeMismatch
 	case errors.Is(err, idempotency.ErrInProgress):
 		return idempotency.OutcomeInProgress
+	case outcome == idempotency.OutcomeAborted:
+		return outcome
 	default:
 		return ""
+	}
+}
+
+func (obs Observation) logOutcome(outcome idempotency.Outcome, err error) string {
+	switch {
+	case outcome != "":
+		return string(outcome)
+	case err == nil:
+		return "ok"
+	case errors.Is(err, obs.TimedOut), errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, obs.Unavailable):
+		return "unavailable"
+	default:
+		return "failed"
 	}
 }

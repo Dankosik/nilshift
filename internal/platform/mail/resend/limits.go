@@ -4,6 +4,10 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
+	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	resendapi "github.com/resend/resend-go/v4"
@@ -54,6 +58,24 @@ func providerLimit(ctx context.Context, response *resendapi.RateLimitError, star
 		}
 	}
 	return limit
+}
+
+func parseRetryAfter(raw string) time.Duration {
+	raw = strings.Trim(raw, " \t")
+	if raw == "" {
+		return 0
+	}
+	if strings.Trim(raw, "0123456789") == "" {
+		secs, err := strconv.ParseUint(raw, 10, 64)
+		if err != nil || secs > math.MaxInt64/uint64(time.Second) {
+			return math.MaxInt64
+		}
+		return time.Duration(secs) * time.Second
+	}
+	if when, err := http.ParseTime(raw); err == nil {
+		return max(0, time.Until(when))
+	}
+	return 0
 }
 
 func nextQuotaReset(now time.Time, kind mail.LimitKind) time.Time {
