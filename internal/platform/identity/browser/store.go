@@ -157,9 +157,13 @@ func (s *Server) deleteSession(ctx context.Context, cookie string) error {
 	if cookie == "" {
 		return nil
 	}
-	if _, err := s.pool.Exec(ctx, `DELETE FROM identity_sessions WHERE cookie_hash=$1 AND issuer=$2 AND client_id=$3`,
-		cookieHash(cookie), s.trust.Issuer(), s.settings.ClientID); err != nil {
-		return dbErr(ctx)
+	err := postgres.TransactWithWriteTimeouts(ctx, s.pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `DELETE FROM identity_sessions WHERE cookie_hash=$1 AND issuer=$2 AND client_id=$3`,
+			cookieHash(cookie), s.trust.Issuer(), s.settings.ClientID)
+		return err
+	})
+	if err != nil {
+		return writeErr(ctx, err)
 	}
 	return nil
 }
@@ -203,7 +207,10 @@ func writeErr(ctx context.Context, err error) error {
 	if errors.Is(err, postgres.ErrCommitUnknown) {
 		return postgres.ErrCommitUnknown
 	}
-	return dbErr(ctx)
+	if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
+		return ctxErr
+	}
+	return identity.ErrUnavailable
 }
 
 func dbErr(ctx context.Context) error {

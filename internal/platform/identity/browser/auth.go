@@ -459,7 +459,7 @@ func accountError(ctx context.Context, err error) error {
 	if errors.Is(err, ErrForbidden) {
 		return ErrForbidden
 	}
-	return dbErr(ctx)
+	return writeErr(ctx, err)
 }
 
 func one(values []string) string {

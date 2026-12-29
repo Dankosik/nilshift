@@ -78,6 +78,7 @@ func TestAuthentication(t *testing.T) {
 	t.Run("LoginSucceedsAfterPriorSessionPrunedOrRevoked", s.testLoginSucceedsAfterPriorSessionPrunedOrRevoked)
 	t.Run("FailedReplacementPreservesSession", s.testFailedReplacementPreservesSession)
 	t.Run("BrowserReportsUnknownCommit", s.testBrowserReportsUnknownCommit)
+	t.Run("CallbackPreservesAccountFailureOnCancel", s.testCallbackPreservesAccountFailureOnCancel)
 	t.Run("SSOReturnAndGracefulDegradationWithoutEndSession", s.testSSOReturnAndGracefulDegradationWithoutEndSession)
 	t.Run("InvalidBackchannelLogoutCannotChangeASession", s.testInvalidBackchannelLogoutCannotChangeASession)
 	t.Run("BackchannelRevokesOnlyMatchingSessionsEvenOnRetry", s.testBackchannelRevokesOnlyMatchingSessionsEvenOnRetry)

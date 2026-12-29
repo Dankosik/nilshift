@@ -5,6 +5,7 @@ package authentication_test
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
@@ -15,13 +16,16 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 
+	"example.com/backend/internal/platform/identity/browser"
 	"example.com/backend/internal/platform/identity/identitytest"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 )
 
@@ -29,8 +33,8 @@ type commitTrace struct {
 	holdReply func()
 }
 
-func (tr commitTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
-	if q.SQL == "commit" {
+func (tr commitTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
+	if q.SQL == "commit" || (conn.PgConn().TxStatus() == 'I' && strings.HasPrefix(q.SQL, "DELETE FROM identity_sessions")) {
 		tr.holdReply()
 	}
 	return ctx
@@ -39,7 +43,7 @@ func (tr commitTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q pgx.Tr
 func (commitTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func (s authSuite) testBrowserReportsUnknownCommit(t *testing.T) {
-	for _, action := range []string{"callback", "backchannel", "login", "logout"} {
+	for _, action := range []string{"callback", "backchannel", "login", "logout", "cookie_only_logout"} {
 		t.Run(action, func(t *testing.T) {
 			spans := oteltest.RecordSpans(t)
 			logs := captureLogs(t)
@@ -53,6 +57,9 @@ func (s authSuite) testBrowserReportsUnknownCommit(t *testing.T) {
 			cfg := f.pool.Config()
 			cfg.ConnConfig.Port = addr.Port()
 			cfg.ConnConfig.Tracer = commitTrace{holdReply: gate.Hold}
+			if action == "cookie_only_logout" {
+				cfg.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
+			}
 			pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
 			if err != nil {
 				t.Fatal(err)
@@ -70,6 +77,8 @@ func (s authSuite) testBrowserReportsUnknownCommit(t *testing.T) {
 				r = get(callback, c, binding)
 			case "backchannel":
 				r = notice(f.idp.SignLogout(t, map[string]any{"sid": "device-a"}))
+			case "cookie_only_logout":
+				r = post(logout, c, "")
 			case "login", "logout":
 				location, binding := begin(t, api, c)
 				pending = get(f.idp.Authorize(t, location, "employee", "device-b"), c, binding)
@@ -99,6 +108,8 @@ func (s authSuite) testBrowserReportsUnknownCommit(t *testing.T) {
 			case "backchannel":
 				f.count(t, "SELECT count(*) FROM identity_session_revocations WHERE sid='device-a'", 1)
 				cancel()
+			case "cookie_only_logout":
+				f.count(t, "SELECT count(*) FROM identity_sessions", 0)
 			}
 			gate.Drop()
 			wg.Wait()
@@ -133,15 +144,70 @@ func (s authSuite) testBrowserReportsUnknownCommit(t *testing.T) {
 			if spanID == "" {
 				t.Fatal("no authentication span event for the unknown commit")
 			}
+			authAction := action
+			if action == "cookie_only_logout" {
+				authAction = "logout"
+			}
 			for line := range strings.Lines(logs.String()) {
 				if strings.Contains(line, `"span_id":"`+spanID+`"`) && strings.Contains(line, `"msg":"browser authentication"`) &&
-					strings.Contains(line, `"action":"`+action+`"`) && strings.Contains(line, `"outcome":"outcome_unknown"`) {
+					strings.Contains(line, `"action":"`+authAction+`"`) && strings.Contains(line, `"outcome":"outcome_unknown"`) {
 					return
 				}
 			}
 			t.Fatal("no request-correlated authentication log for the unknown commit")
 		})
 	}
+}
+
+func (s authSuite) testCallbackPreservesAccountFailureOnCancel(t *testing.T) {
+	f := s.setup(t)
+	for _, tc := range []struct {
+		name, outcome string
+		err           error
+		status        int
+	}{
+		{"unknown_commit", "outcome_unknown", errors.Join(postgres.ErrCommitUnknown, context.Canceled), 499},
+		{"independent_error", "unavailable", errors.New("account-storage-canary"), http.StatusServiceUnavailable},
+		{"cooperative_cancel", "", context.Canceled, 499},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := captureLogs(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			auth, err := browser.New(f.cfg, f.trust(t), f.pool, browser.Accounts{
+				OnLogin: func(context.Context, browser.Identity) error {
+					cancel()
+					return tc.err
+				},
+				Lookup: func(context.Context, browser.Identity) (uuid.UUID, error) {
+					t.Error("account lookup continued after failed login")
+					return uuid.Nil(), browser.ErrForbidden
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			api := auth.Handler(nil)
+			loc, binding := begin(t, api)
+			cb := f.idp.Authorize(t, loc, "employee", "device-a")
+			w := expect(t, api, get(cb, binding).WithContext(ctx), tc.status)
+			if len(w.Result().Cookies()) != 0 {
+				t.Fatal("failed account operation changed browser cookies")
+			}
+			output := logs.String()
+			if tc.outcome == "" {
+				if strings.Contains(output, `"action":"account"`) {
+					t.Fatal("cooperative cancellation logged an account failure")
+				}
+			} else if !strings.Contains(output, `"action":"account","outcome":"`+tc.outcome+`"`) {
+				t.Fatalf("expected the account failure outcome %q", tc.outcome)
+			}
+			if strings.Contains(output+w.Body.String(), "account-storage-canary") {
+				t.Fatal("raw account error exposed")
+			}
+		})
+	}
+	f.count(t, "SELECT count(*) FROM identity_sessions", 0)
 }
 
 func (s authSuite) testBrowserCountsJWKSFailures(t *testing.T) {
