@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry/oteltest"
@@ -60,6 +59,9 @@ func TestLocalDiagnostics(t *testing.T) {
 	}); !errors.Is(err, configerr.ErrAssembly) || errors.Is(err, configerr.ErrInvalid) {
 		t.Fatalf("nil config selector: %v", err)
 	}
+	if err := workerhttp.RunLocal(ctx, nil, nil); !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("nil run: %v", err)
+	}
 	if err := workerhttp.RunLocal(ctx, nil, func(_ context.Context, bindDiagnostics worker.BeforeIntake) error {
 		if bindDiagnostics != nil {
 			t.Fatal("omitted diagnostics installed a listener")
@@ -85,8 +87,8 @@ func TestLocalDiagnostics(t *testing.T) {
 	err = workerhttp.RunLocal(ctx, &cfg, func(ctx context.Context, bind worker.BeforeIntake) error {
 		return bind(ctx, func(context.Context) bool { return true })
 	})
-	if jobs.StartupReason(err) != "listen_failed" || strings.Contains(logs.String(), "listen_failed") {
-		t.Errorf("expected a single command diagnostic, got %q and logs %s", jobs.StartupReason(err), logs.String())
+	if !errors.Is(err, service.ErrListen) || strings.Contains(logs.String(), "listen_failed") {
+		t.Errorf("expected a single listen_failed error, got %v and logs %s", err, logs.String())
 	}
 	if err := listener.Close(); err != nil {
 		t.Fatal(err)
@@ -114,11 +116,20 @@ func TestLocalDiagnostics(t *testing.T) {
 		r := worker.NewReadiness(life)
 		defer r.Close()
 		startup, stop := context.WithCancel(life)
+		if err := bindDiagnostics(startup, nil); !errors.Is(err, configerr.ErrAssembly) {
+			stop()
+			return errors.New("nil readiness accepted")
+		}
 		err := bindDiagnostics(startup, r.Ready)
-		stop()
 		if err != nil {
+			stop()
 			return err
 		}
+		if err := bindDiagnostics(startup, r.Ready); !errors.Is(err, configerr.ErrAssembly) {
+			stop()
+			return errors.New("second bind accepted")
+		}
+		stop()
 		probe("/livez", 200)
 		probe("/readyz", 503)
 		r.Start(func(context.Context) bool { return true })
