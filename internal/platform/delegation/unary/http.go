@@ -88,6 +88,9 @@ func (rejections Rejections) problem(ctx context.Context, w http.ResponseWriter,
 		case code == codes.DeadlineExceeded:
 			web.Problem(w, http.StatusGatewayTimeout)
 			return
+		case code == codes.ResourceExhausted && f.Stage == beforeDispatch && f.Kind == writeOperation && !f.OwnerConfirmedUncommitted:
+			web.Problem(w, http.StatusRequestEntityTooLarge)
+			return
 		case code == codes.ResourceExhausted && !f.OwnerConfirmedUncommitted:
 			web.Problem(w, http.StatusBadGateway)
 			return

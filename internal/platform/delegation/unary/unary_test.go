@@ -20,6 +20,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/connectivity"
 	health "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -32,6 +33,7 @@ import (
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/peertest"
 	"example.com/backend/internal/platform/peer/rpcclient"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/telemetry/oteltest"
@@ -85,6 +87,26 @@ func TestOpen(t *testing.T) {
 	if _, _, err := unary.Open(ex, d, func(grpc.ClientConnInterface) health.HealthClient { return nil }); err == nil {
 		t.Fatal("accepted missing client")
 	}
+	t.Run("constructor_panic", func(t *testing.T) {
+		var opened *grpc.ClientConn
+		resources, err := proc.Assemble(func(*proc.Scope) error {
+			_, _, err := unary.Open(ex, d, func(cc grpc.ClientConnInterface) health.HealthClient {
+				opened = cc.(*grpc.ClientConn)
+				panic("client setup failed")
+			})
+			return err
+		})
+		if !errors.Is(err, proc.ErrAssembly) || opened == nil {
+			t.Fatalf("constructor failure: %v", err)
+		}
+		if err := resources.Close(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got := opened.GetState(); got != connectivity.Shutdown {
+			_ = opened.Close()
+			t.Fatalf("channel after failed assembly: %v", got)
+		}
+	})
 	target, conn, err := unary.Open(ex, d, health.NewHealthClient)
 	if err != nil {
 		t.Fatal(err)
@@ -247,6 +269,25 @@ func assertProblem(t *testing.T, w *httptest.ResponseRecorder, want int, code st
 
 func serving(reply *health.HealthCheckResponse) bool {
 	return reply.GetStatus() == health.HealthCheckResponse_SERVING
+}
+
+func TestWriteRequestLimit(t *testing.T) {
+	f := setup(t, func(context.Context, string) error { return nil })
+	f.dest.Caller.MaxBytes = 256
+	target := f.open(t, nil)
+	write := func(n int) (*health.HealthCheckResponse, error) {
+		return unary.Write(f.ctx, target, []string{"create"}, health.HealthClient.Check,
+			&health.HealthCheckRequest{Service: strings.Repeat("x", n)}, serving)
+	}
+	reply, err := write(254)
+	failure, ok := errors.AsType[*unary.CallError](err)
+	if !ok || failure.Stage != "before_invoke" || status.Code(err) != codes.ResourceExhausted || reply != nil || f.received.Load() != 0 {
+		t.Fatalf("oversized request: %v, received=%d", err, f.received.Load())
+	}
+	checkProblem(t, httptest.NewRequestWithContext(f.ctx, http.MethodPost, "/", nil), err, 413, "too_large")
+	if reply, err := write(253); err != nil || !serving(reply) || f.calls.Load() != 1 {
+		t.Fatalf("exact limit: %v, calls=%d", err, f.calls.Load())
+	}
 }
 
 func TestReplyValidation(t *testing.T) {

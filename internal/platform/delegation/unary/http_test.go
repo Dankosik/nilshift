@@ -115,7 +115,7 @@ func TestWriteRPCProblems(t *testing.T) {
 		{"formatter/zero_operation", "", codes.Unavailable, none, 500, "outcome_unknown"},
 		{"formatter/unknown_operation", "other", codes.FailedPrecondition, none, 500, "outcome_unknown"},
 		{"formatter/read_unknown_status", readOperation, codes.Unknown, none, 500, "internal"},
-		{"formatter/local_exhausted", writeOperation, codes.ResourceExhausted, local, 502, "invalid_reply"},
+		{"formatter/local_exhausted", writeOperation, codes.ResourceExhausted, local, 413, "too_large"},
 		{"formatter/local_exhausted_with_confirmation", writeOperation, codes.ResourceExhausted, CallError{Stage: beforeDispatch, OwnerConfirmedUncommitted: true}, 503, "dependency_unavailable"},
 		{"formatter/local_unavailable", writeOperation, codes.Unavailable, local, 503, "dependency_unavailable"},
 		{"formatter/local_internal", writeOperation, codes.Internal, local, 500, "internal"},

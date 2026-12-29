@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/peer"
@@ -148,6 +149,11 @@ func call[C, Q, R any](ctx context.Context, target *Target[C], scopes []string, 
 	}
 	if err := stage.Err(); err != nil {
 		return nil, target.reportFailure(ctx, &CallError{Kind: kind, Stage: beforeDispatch, cause: status.FromContextError(err).Err()})
+	}
+	if msg, ok := any(req).(proto.Message); kind == writeOperation && ok && proto.Size(msg) > target.maxBytes {
+		return nil, target.reportFailure(ctx, &CallError{
+			Kind: kind, Stage: beforeDispatch, cause: status.Error(codes.ResourceExhausted, "request too large"),
+		})
 	}
 	if err := checkWriteBudget(afterExchange); err != nil {
 		return nil, err
