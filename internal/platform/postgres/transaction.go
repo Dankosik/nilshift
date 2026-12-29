@@ -207,6 +207,9 @@ func TransactWithWriteTimeouts(ctx context.Context, pool *pgxpool.Pool, work fun
 }
 
 func transact(ctx context.Context, conn *pgxpool.Conn, opts pgx.TxOptions, work func(pgx.Tx) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	tx, err := conn.BeginTx(ctx, opts)
 	if err != nil {
 		return err

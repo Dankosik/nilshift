@@ -318,19 +318,8 @@ func (cancel cancelAfterBegin) TraceQueryEnd(_ context.Context, conn *pgx.Conn, 
 	}
 }
 
-func TestOperationSingleConnection(t *testing.T) {
-	c := pgtest.Start(t)
-	c.Prepare(t, "orders", "app")
-	admin := connect(t, c.AdminDSN("orders"))
-	sql(t, admin, "CREATE TABLE app.effects (id int PRIMARY KEY); GRANT SELECT, INSERT ON app.effects TO orders_app")
-	cfg := c.Config("orders_app")
-	cfg.MaxConns = 1
-	ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
-	defer stop()
-	pool, err := postgres.NewPool(ctx, "orders", cfg)
-	check(t, err)
-	defer pool.Close()
-	db := postgres.Operation{Pool: pool, AcquireTimeout: time.Second, CommitReserve: time.Second}
+func checkBeginCancellation(t *testing.T, ctx context.Context, db postgres.Operation) {
+	t.Helper()
 	write := func(call context.Context, single *pgxpool.Pool, work func(pgx.Tx) error) error {
 		writer := db
 		writer.Pool = single
@@ -347,16 +336,28 @@ func TestOperationSingleConnection(t *testing.T) {
 		{"Transact", postgres.Transact},
 		{"TransactWithWriteTimeouts", postgres.TransactWithWriteTimeouts},
 	} {
-		t.Run("canceled after begin/"+tc.name, func(t *testing.T) {
+		verify := func(t *testing.T, atCheckout bool) {
+			t.Helper()
 			call, cancel := context.WithCancel(ctx)
 			defer cancel()
-			config := pool.Config()
-			config.ConnConfig.Tracer = cancelAfterBegin(cancel)
+			config := db.Pool.Config()
+			armed := false
+			if atCheckout {
+				config.PrepareConn = func(context.Context, *pgx.Conn) (bool, error) {
+					if armed {
+						cancel()
+					}
+					return true, nil
+				}
+			} else {
+				config.ConnConfig.Tracer = cancelAfterBegin(cancel)
+			}
 			single, err := pgxpool.NewWithConfig(ctx, config)
 			check(t, err)
 			defer func() { check(t, postgres.ClosePool(ctx, single)) }()
 			var before, after int32
 			check(t, single.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&before))
+			armed = true
 			err = tc.run(call, single, func(pgx.Tx) error {
 				t.Error("started work after cancellation")
 				return nil
@@ -368,8 +369,26 @@ func TestOperationSingleConnection(t *testing.T) {
 			if before != after {
 				t.Fatalf("canceled begin replaced backend %d with %d", before, after)
 			}
-		})
+		}
+		t.Run("canceled at checkout/"+tc.name, func(t *testing.T) { verify(t, true) })
+		t.Run("canceled after begin/"+tc.name, func(t *testing.T) { verify(t, false) })
 	}
+}
+
+func TestOperationSingleConnection(t *testing.T) {
+	c := pgtest.Start(t)
+	c.Prepare(t, "orders", "app")
+	admin := connect(t, c.AdminDSN("orders"))
+	sql(t, admin, "CREATE TABLE app.effects (id int PRIMARY KEY); GRANT SELECT, INSERT ON app.effects TO orders_app")
+	cfg := c.Config("orders_app")
+	cfg.MaxConns = 1
+	ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
+	defer stop()
+	pool, err := postgres.NewPool(ctx, "orders", cfg)
+	check(t, err)
+	defer pool.Close()
+	db := postgres.Operation{Pool: pool, AcquireTimeout: time.Second, CommitReserve: time.Second}
+	checkBeginCancellation(t, ctx, db)
 	t.Run("late acquisition", func(t *testing.T) {
 		config := pool.Config()
 		delay := false
