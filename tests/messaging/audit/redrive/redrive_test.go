@@ -3,6 +3,7 @@
 package redrive_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -187,6 +188,19 @@ func TestRedriveTx(t *testing.T) {
 		verify(t, pool, `SELECT resolution_state='resolved_discarded' FROM app.inbox_quarantine WHERE quarantine_id=$1`, discardedID)
 	})
 
+	t.Run("missing_capture_preserves_original_after_decode", func(t *testing.T) {
+		d := newDelivery(t, 47, uuid.New().String())
+		original := bytes.Clone(d.Message.Data)
+		h := inbox.Handle(d.LogicalConsumer, func(m event.Message) (event.Identity, *v1.OrderDrafted, error) {
+			defer clear(m.Data)
+			return drafted.Contract.Decode(m)
+		}, consumer.Record)
+		caseID, err := h.CaptureMissing(ctx, pool, d)
+		check(t, err)
+		verify(t, pool, "SELECT original_payload=$2 FROM app.inbox_quarantine WHERE quarantine_id=$1", caseID, original)
+		check(t, inbox.Redrive(ctx, pool, caseID, h))
+	})
+
 	t.Run("live_decoder_cannot_substitute_identity", func(t *testing.T) {
 		d := newDelivery(t, 44, uuid.New().String())
 		changed := inbox.Handle(d.LogicalConsumer, func(m event.Message) (event.Identity, *v1.OrderDrafted, error) {
@@ -201,6 +215,25 @@ func TestRedriveTx(t *testing.T) {
 			FROM app.inbox_quarantine WHERE event_id=$1`, broker.ID(t, d.Message))
 		check(t, inbox.Process(ctx, pool, d, handler))
 		verify(t, pool, `SELECT count(*)=1 FROM app.audit_entry WHERE event_id=$1`, broker.ID(t, d.Message))
+	})
+
+	t.Run("failed_effect_cannot_change_quarantine_evidence", func(t *testing.T) {
+		d := newDelivery(t, 46, uuid.New().String())
+		original := bytes.Clone(d.Message.Data)
+		failed := inbox.Handle(d.LogicalConsumer, drafted.Contract.Decode, func(_ context.Context, _ pgx.Tx, got inbox.Delivery, _ event.Identity, _ *v1.OrderDrafted) error {
+			clear(got.Message.Data)
+			return inbox.ErrInvalid
+		})
+		if err := inbox.Process(ctx, pool, d, failed); !errors.Is(err, inbox.ErrQuarantined) {
+			t.Fatalf("failed delivery = %v, want committed quarantine", err)
+		}
+		var caseID uuid.UUID
+		var stored []byte
+		check(t, pool.QueryRow(ctx, "SELECT quarantine_id, original_payload FROM app.inbox_quarantine WHERE stream_sequence=$1", d.Sequence).Scan(&caseID, &stored))
+		if !bytes.Equal(stored, original) {
+			t.Fatal("quarantine lost the original delivery")
+		}
+		check(t, inbox.Redrive(ctx, pool, caseID, handler))
 	})
 
 	t.Run("wrong_consumer_cannot_claim_an_identical_contract", func(t *testing.T) {

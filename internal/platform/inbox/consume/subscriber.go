@@ -46,16 +46,13 @@ func NewSubscriber(ctx context.Context, pool *pgxpool.Pool) (*Subscriber, error)
 	return &Subscriber{pool: pool}, nil
 }
 
-func checkSubscription(consumer js.Consumer, logicalConsumer, generation string) (info *js.ConsumerInfo, maxDeliver uint64, err error) {
+func checkSubscription(consumer js.Consumer, generation string) (*js.ConsumerInfo, uint64, error) {
 	if consumer == nil {
 		return nil, 0, configerr.ErrAssembly
 	}
-	info, maxDeliver = jetstream.CheckedPullInfo(consumer, HandlerBudget)
+	info, maxDeliver := jetstream.CheckedPullInfo(consumer, HandlerBudget)
 	if info == nil {
 		return nil, 0, ErrConfig.Field("Consumer", configerr.Invalid)
-	}
-	if !ValidSubscriptionName(logicalConsumer) {
-		return nil, 0, ErrConfig.Field("LogicalConsumer", configerr.Invalid)
 	}
 	if !ValidSubscriptionName(generation) {
 		return nil, 0, ErrConfig.Field("Generation", configerr.Invalid)
@@ -67,7 +64,7 @@ func (s *Subscriber) Run(ctx context.Context, consumer js.Consumer, logicalConsu
 	if s == nil || s.pool == nil || !apply.Valid() || apply.consumer != logicalConsumer {
 		return configerr.ErrAssembly
 	}
-	info, maxDeliver, err := checkSubscription(consumer, logicalConsumer, generation)
+	info, maxDeliver, err := checkSubscription(consumer, generation)
 	if err != nil {
 		return err
 	}

@@ -1,10 +1,10 @@
 package inbox
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -27,10 +27,16 @@ type Delivery struct {
 	Final           bool          `json:"Final"`
 }
 
+func (d Delivery) clone() Delivery {
+	d.Message.Data = bytes.Clone(d.Message.Data)
+	return d
+}
+
 type Handler struct {
 	consumer string
 	validate func(event.Message, event.Identity) error
-	apply    func(context.Context, pgx.Tx, Delivery, *event.Identity) error
+	apply    func(context.Context, pgx.Tx, Delivery, event.Identity) error
+	redrive  func(context.Context, pgx.Tx, Delivery, event.Identity) error
 }
 
 func (h Handler) Consumer() string { return h.consumer }
@@ -38,7 +44,7 @@ func (h Handler) Consumer() string { return h.consumer }
 func (h Handler) Valid() bool { return h.apply != nil && h.consumer != "" }
 
 func (h Handler) accepts(d Delivery) bool {
-	return h.Valid() && h.consumer == d.LogicalConsumer && ValidSubscriptionName(d.LogicalConsumer)
+	return h.Valid() && h.consumer == d.LogicalConsumer
 }
 
 func (h Handler) ApplyTx(ctx context.Context, tx pgx.Tx, d Delivery) error {
@@ -48,75 +54,86 @@ func (h Handler) ApplyTx(ctx context.Context, tx pgx.Tx, d Delivery) error {
 	if tx == nil {
 		return ErrAccess
 	}
-	return h.apply(ctx, tx, d, nil)
+	id, err := event.Parse(d.Message)
+	if err != nil {
+		return err
+	}
+	return h.apply(ctx, tx, d.clone(), id)
 }
 
-func Handle[T any](consumer string, decode func(event.Message) (event.Identity, T, error), effect func(context.Context, pgx.Tx, Delivery, event.Identity, T) error) Handler {
+func Handle[T any](consumer string,
+	decode func(event.Message) (event.Identity, T, error),
+	effect func(context.Context, pgx.Tx, Delivery, event.Identity, T) error,
+) Handler {
 	return handle(consumer, decode, effect, nil)
 }
 
-func HandleVerified[T any](consumer string, decode func(event.Message) (event.Identity, T, error), effect func(context.Context, pgx.Tx, Delivery, event.Identity, T) error, verify func(context.Context, pgx.Tx, T) (bool, error)) Handler {
+func HandleVerified[T any](consumer string,
+	decode func(event.Message) (event.Identity, T, error),
+	effect func(context.Context, pgx.Tx, Delivery, event.Identity, T) error,
+	verify func(context.Context, pgx.Tx, T) (bool, error),
+) Handler {
 	if verify == nil {
 		return Handler{}
 	}
 	return handle(consumer, decode, effect, verify)
 }
 
-func handle[T any](consumer string, decode func(event.Message) (event.Identity, T, error), effect func(context.Context, pgx.Tx, Delivery, event.Identity, T) error, verify func(context.Context, pgx.Tx, T) (bool, error)) Handler {
-	if strings.TrimSpace(consumer) == "" || decode == nil || effect == nil {
+func handle[T any](consumer string,
+	decode func(event.Message) (event.Identity, T, error),
+	effect func(context.Context, pgx.Tx, Delivery, event.Identity, T) error,
+	verify func(context.Context, pgx.Tx, T) (bool, error),
+) Handler {
+	if !ValidSubscriptionName(consumer) || decode == nil || effect == nil {
 		return Handler{}
 	}
-	checked := func(m event.Message, id event.Identity) (T, error) {
+	decodeChecked := func(m event.Message, id event.Identity) (T, error) {
 		decoded, fact, err := decode(m)
 		if err == nil && decoded != id {
 			return fact, ErrConflict
 		}
 		return fact, err
 	}
-	return Handler{consumer: consumer, validate: func(m event.Message, id event.Identity) error {
-		_, err := checked(m, id)
-		return err
-	}, apply: func(ctx context.Context, tx pgx.Tx, d Delivery, expected *event.Identity) error {
-		var id event.Identity
-		if expected != nil {
-			id = *expected
-		} else {
-			var err error
-			id, err = event.Parse(d.Message)
-			if err != nil {
-				return err
-			}
-		}
-		fact, err := checked(d.Message, id)
+	applyOnce := func(ctx context.Context, tx pgx.Tx, d Delivery, id event.Identity) (T, error) {
+		fact, err := decodeChecked(d.Message, id)
 		if err != nil {
-			return err
+			return fact, err
 		}
 		inserted, err := recordReceiptTx(ctx, tx, d, id)
 		if err != nil {
-			return err
+			return fact, err
 		}
-		if inserted {
-			if err := effect(ctx, tx, d, id, fact); err != nil {
+		if !inserted {
+			deliveryLogger(d).InfoContext(ctx, "inbox_duplicate", slog.String("event_id", id.ID))
+			return fact, nil
+		}
+		return fact, effect(ctx, tx, d, id, fact)
+	}
+	return Handler{
+		consumer: consumer,
+		validate: func(m event.Message, id event.Identity) error {
+			_, err := decodeChecked(m, id)
+			return err
+		},
+		apply: func(ctx context.Context, tx pgx.Tx, d Delivery, id event.Identity) error {
+			_, err := applyOnce(ctx, tx, d, id)
+			return err
+		},
+		redrive: func(ctx context.Context, tx pgx.Tx, d Delivery, id event.Identity) error {
+			fact, err := applyOnce(ctx, tx, d, id)
+			if err != nil {
 				return err
 			}
-		} else {
-			deliveryLogger(d).InfoContext(ctx, "inbox_duplicate", slog.String("event_id", id.ID))
-		}
-		if expected == nil {
-			return nil
-		}
-		matched, err := d.Match(ctx, tx, id)
-		if err == nil && matched && verify != nil {
-			matched, err = verify(ctx, tx, fact)
-		}
-		if err != nil {
+			matched, err := d.Match(ctx, tx, id)
+			if err == nil && matched && verify != nil {
+				matched, err = verify(ctx, tx, fact)
+			}
+			if err == nil && !matched {
+				return ErrConflict
+			}
 			return err
-		}
-		if !matched {
-			return ErrConflict
-		}
-		return nil
-	}}
+		},
+	}
 }
 
 func deliveryLogger(d Delivery) *slog.Logger {
