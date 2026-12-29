@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"go.opentelemetry.io/otel/trace"
+
 	identity "example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/service"
@@ -579,6 +581,48 @@ func TestBearerReadinessDuringSlowRefresh(t *testing.T) {
 	}
 }
 
+func checkBearerLogs(t *testing.T, logs string, span trace.SpanContext, outcome string, status int) {
+	t.Helper()
+	route := "unmatched"
+	if outcome == "accepted" {
+		route = "/items"
+	}
+	var decisions, completions int
+	for line := range strings.Lines(logs) {
+		var event struct {
+			Message string `json:"msg"`
+			Trace   string `json:"trace_id"`
+			Span    string `json:"span_id"`
+			Outcome string `json:"outcome"`
+			Route   string `json:"route"`
+			Status  int    `json:"status"`
+		}
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			t.Fatal(err)
+		}
+		switch event.Message {
+		case "bearer authentication":
+			decisions++
+			if event.Outcome != outcome {
+				t.Errorf("logged authentication outcome %q, want %q", event.Outcome, outcome)
+			}
+		case "http request":
+			completions++
+			if event.Route != route || event.Status != status {
+				t.Errorf("%s: logged %s %d, want %s %d", outcome, event.Route, event.Status, route, status)
+			}
+		default:
+			continue
+		}
+		if event.Trace != span.TraceID().String() || event.Span != span.SpanID().String() {
+			t.Errorf("%s: %s did not reference the request span", outcome, event.Message)
+		}
+	}
+	if decisions != 1 || completions != 1 {
+		t.Errorf("%s: got %d authentication decisions and %d completions, want one each", outcome, decisions, completions)
+	}
+}
+
 func TestBearerTelemetry(t *testing.T) {
 	reader := oteltest.RecordMetrics(t)
 	issuer := newBearerIssuer(t)
@@ -631,19 +675,13 @@ func TestBearerTelemetry(t *testing.T) {
 		w := httptest.NewRecorder()
 		api.server.Config.Handler.ServeHTTP(w, r)
 		spans := recorder.Ended()
-		if len(spans) != 1 || len(spans[0].Events()) != 1 || !strings.Contains(logs.String(), `"outcome":"`+tc.outcome+`"`) {
+		if len(spans) != 1 || len(spans[0].Events()) != 1 {
 			t.Fatalf("missing authentication telemetry for %s", tc.outcome)
 		}
-		route := "unmatched"
-		if tc.outcome == "accepted" {
-			route = "/items"
-		}
-		if !strings.Contains(logs.String(), `"route":"`+route+`"`) {
-			t.Fatalf("expected route %q for %s", route, tc.outcome)
-		}
 		span := spans[0]
+		checkBearerLogs(t, logs.String(), span.SpanContext(), tc.outcome, w.Code)
 		event := span.Events()[0]
-		if event.Name != "bearer authentication" || len(event.Attributes) != 1 || event.Attributes[0].Value.AsString() != tc.outcome {
+		if event.Name != "bearer authentication" || len(event.Attributes) != 1 || event.Attributes[0].Key != "outcome" || event.Attributes[0].Value.AsString() != tc.outcome {
 			t.Fatalf("expected span event for %s", tc.outcome)
 		}
 		observed := fmt.Sprint(logs.String(), span.Name(), span.Attributes(), span.Events(), span.Status(), w.Header())

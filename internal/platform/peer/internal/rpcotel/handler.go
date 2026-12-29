@@ -15,14 +15,11 @@ import (
 )
 
 func options(mp metric.MeterProvider, tp trace.TracerProvider) []otelgrpc.Option {
-	opts := []otelgrpc.Option{otelgrpc.WithPropagators(correlation.TraceparentOnly{})}
-	if mp != nil {
-		opts = append(opts, otelgrpc.WithMeterProvider(mp))
+	return []otelgrpc.Option{
+		otelgrpc.WithPropagators(correlation.TraceparentOnly{}),
+		otelgrpc.WithMeterProvider(mp),
+		otelgrpc.WithTracerProvider(tp),
 	}
-	if tp != nil {
-		opts = append(opts, otelgrpc.WithTracerProvider(tp))
-	}
-	return opts
 }
 
 func Client(peerName string, mp metric.MeterProvider, tp trace.TracerProvider) stats.Handler {
@@ -40,27 +37,16 @@ type redacted struct {
 }
 
 func (h redacted) HandleRPC(ctx context.Context, st stats.RPCStats) {
-	switch s := st.(type) {
-	case *stats.InHeader:
-		if s.LocalAddr != nil || s.RemoteAddr != nil {
-			header := *s
-			header.LocalAddr, header.RemoteAddr = nil, nil
-			st = &header
-		}
-	case *stats.OutHeader:
-		if s.LocalAddr != nil || s.RemoteAddr != nil {
-			header := *s
-			header.LocalAddr, header.RemoteAddr = nil, nil
-			st = &header
-		}
-	case *stats.End:
-		if s.Error != nil {
-			end := *s
-			end.Error = rpcstatus.Public(s.Error)
-			st = &end
-		}
+	end, ok := st.(*stats.End)
+	if !ok {
+		return
 	}
-	h.Handler.HandleRPC(ctx, st)
+	h.Handler.HandleRPC(ctx, &stats.End{
+		Client:    end.Client,
+		BeginTime: end.BeginTime,
+		EndTime:   end.EndTime,
+		Error:     rpcstatus.Public(end.Error),
+	})
 }
 
 type clientStatsHandler struct{ redacted }

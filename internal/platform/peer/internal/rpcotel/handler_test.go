@@ -20,6 +20,7 @@ import (
 func TestRedactionPreservesRPCErrorAndSanitizesBothSpans(t *testing.T) {
 	const private = "private-upstream-detail"
 	recorder := oteltest.RecordSpans(t)
+	reader := oteltest.RecordMetrics(t)
 	var server *grpc.Server
 	addr := peertest.StartServer(t, func(g *grpc.Server) {
 		server = g
@@ -36,11 +37,24 @@ func TestRedactionPreservesRPCErrorAndSanitizesBothSpans(t *testing.T) {
 	defer conn.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
+	start := time.Now()
 	_, err = healthpb.NewHealthClient(conn).Check(ctx, &healthpb.HealthCheckRequest{})
 	if status.Code(err) != codes.Unavailable || status.Convert(err).Message() != private {
 		t.Fatalf("telemetry changed the RPC error: %v", err)
 	}
 	server.GracefulStop()
+	elapsed := time.Since(start).Seconds()
+	metrics := oteltest.CollectMetrics(t, reader)
+	for _, name := range []string{"rpc.client.call.duration", "rpc.server.call.duration"} {
+		points := oteltest.HistogramPoints(t, metrics, name)
+		if len(points) != 1 || points[0].Count != 1 || points[0].Sum <= 0 || points[0].Sum > elapsed {
+			t.Fatalf("%s: expected one timed call within %gs, got %v", name, elapsed, points)
+		}
+		code, _ := points[0].Attributes.Value("rpc.status_code")
+		if code.AsString() != "UNAVAILABLE" {
+			t.Errorf("%s: unexpected status %v", name, code)
+		}
+	}
 	kinds := map[trace.SpanKind]int{}
 	for _, span := range recorder.Ended() {
 		kinds[span.SpanKind()]++

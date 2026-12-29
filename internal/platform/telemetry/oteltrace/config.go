@@ -14,10 +14,6 @@ func Configure() {
 		otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.NeverSample())))
 	}
 	otel.SetTextMapPropagator(correlation.TraceparentOnly{})
-	redactTraceErrors()
-}
-
-func redactTraceErrors() {
 	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(error) {
 		slog.Warn("telemetry SDK reported an issue")
 	}))
