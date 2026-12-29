@@ -173,6 +173,9 @@ func NewWithAuth(
 		}
 		handler.ServeHTTP(w, r)
 	}))
+	if protected == nil {
+		return nil, configerr.ErrAssembly
+	}
 	return finishServer(cfg, protected, o), nil
 }
 
@@ -272,12 +275,15 @@ func (s *Server) handle(w http.ResponseWriter, obsReq *http.Request) {
 		unreadBody:     hasHTTP1Body(r),
 	}
 	defer func() {
-		panicked := recover() != nil
+		failure := recover()
+		orig.MultipartForm = r.MultipartForm
+		explicitAbort := failure == http.ErrAbortHandler //nolint:errorlint // net/http recognizes only the exact panic sentinel.
+		panicked := failure != nil && !explicitAbort
 		if obsReq.Pattern == "" {
 			obsReq.Pattern = r.Pattern
 		}
 		interrupted := ctx.Err()
-		abort := rw.finalize(interrupted, panicked)
+		abort := explicitAbort || rw.finalize(interrupted, panicked)
 		rw.recordObservation(obsReq, time.Since(start), interrupted, panicked, abort)
 		if abort {
 			panic(http.ErrAbortHandler)
@@ -292,14 +298,14 @@ func (s *Server) handle(w http.ResponseWriter, obsReq *http.Request) {
 	if ready {
 		r.Pattern = "/readyz"
 	}
-	if s.isDraining() {
-		Problem(rw, http.StatusServiceUnavailable)
-		return
-	}
 	select {
 	case s.slots <- struct{}{}:
 		defer func() { <-s.slots }()
 	default:
+		Problem(rw, http.StatusServiceUnavailable)
+		return
+	}
+	if s.isDraining() {
 		Problem(rw, http.StatusServiceUnavailable)
 		return
 	}
@@ -511,7 +517,7 @@ func (w *response) recordObservation(obsReq *http.Request, elapsed time.Duration
 	if w.code != "" {
 		span.SetAttributes(semconv.ErrorTypeKey.String(w.code))
 	}
-	if abort {
+	if abort && panicked {
 		span.SetStatus(codes.Error, "panic")
 	}
 

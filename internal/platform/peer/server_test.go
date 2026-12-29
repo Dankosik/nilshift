@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -529,13 +530,15 @@ func waitServerReady(t *testing.T, conn *grpc.ClientConn) {
 	}
 }
 
+var errAccept = errors.New("accept boom")
+
 type failingListener struct {
 	addr   net.Addr
 	closed atomic.Bool
 }
 
 func (*failingListener) Accept() (net.Conn, error) {
-	return nil, errors.New("accept boom")
+	return nil, errAccept
 }
 
 func (l *failingListener) Close() error {
@@ -685,7 +688,7 @@ func TestServerLifecycleAndErrors(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.Serve(t.Context()); !errors.Is(err, ErrListen) {
+		if err := s.Serve(t.Context()); !errors.Is(err, ErrListen) || !errors.Is(err, syscall.EADDRINUSE) || err.Error() != "listen_failed" {
 			t.Fatalf("Serve on occupied port = %v, want ErrListen", err)
 		}
 	})
@@ -703,7 +706,7 @@ func TestServerLifecycleAndErrors(t *testing.T) {
 		go func() { done <- s.ServeOn(t.Context(), fl) }()
 		select {
 		case err := <-done:
-			if !errors.Is(err, ErrServe) {
+			if !errors.Is(err, ErrServe) || !errors.Is(err, errAccept) || err.Error() != "serve_failed" {
 				t.Fatalf("ServeOn = %v, want ErrServe", err)
 			}
 		case <-time.After(2 * time.Second):

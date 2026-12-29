@@ -524,6 +524,22 @@ func TestImplicitOKAfterEarlyHints(t *testing.T) {
 	t.Fatalf("missing final 200 in span: %v", spans[0].Attributes())
 }
 
+func TestExplicitAbortBeforeResponse(t *testing.T) {
+	server := httptest.NewTestServer(t, mounted(t, nil, func(mux *http.ServeMux) {
+		mux.HandleFunc("GET /abort", func(http.ResponseWriter, *http.Request) {
+			panic(http.ErrAbortHandler)
+		})
+	}))
+	server.Start()
+	conn := connect(t, server)
+	defer conn.Close()
+	send(t, conn, "GET /abort HTTP/1.1\r\nHost: local\r\n\r\n")
+	if b, err := bufio.NewReader(conn).ReadByte(); !errors.Is(err, io.EOF) {
+		t.Fatalf("abort wrote a response or failed to close: byte=%q err=%v", b, err)
+	}
+	checkResponses(t, server, "GET /readyz HTTP/1.1\r\nHost: local\r\n\r\n", wantReply{200, ""})
+}
+
 func TestPanicAfterCommitAbortsWithoutAppendingProblem(t *testing.T) {
 	for _, prefix := range []string{"", "partial"} {
 		t.Run("committed"+prefix, func(t *testing.T) {
@@ -1105,6 +1121,7 @@ func TestHandlerPlainTextErrorNormalization(t *testing.T) {
 		mux.HandleFunc("GET /missing", func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("Content-Length", "14")
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, "private-marker")
 		})
@@ -1118,6 +1135,9 @@ func TestHandlerPlainTextErrorNormalization(t *testing.T) {
 	})
 
 	checkProblem(t, get(serve, "/missing"), http.StatusNotFound, "not_found")
+	server := httptest.NewTestServer(t, serve)
+	server.Start()
+	checkResponses(t, server, "GET /missing HTTP/1.1\r\nHost: local\r\n\r\n", wantReply{404, "not_found"})
 	restricted := get(serve, "/restricted")
 	checkProblem(t, restricted, http.StatusMethodNotAllowed, "method_not_allowed")
 	checkAllow(t, restricted.Result().Header, "POST")
@@ -1353,6 +1373,35 @@ func TestReadJSONBodyBeforeParsing(t *testing.T) {
 	}
 }
 
+func TestMultipartCleanupAfterHTTP1Response(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", dir)
+	c := config()
+	c.MaxBytes = 4096
+	server := httptest.NewTestServer(t, mountConfig(t, c, nil, func(mux *http.ServeMux) {
+		mux.HandleFunc("POST /upload", func(w http.ResponseWriter, r *http.Request) {
+			if err := r.ParseMultipartForm(1); err != nil {
+				t.Error(err)
+				return
+			}
+			files, err := os.ReadDir(dir)
+			if err != nil || len(files) != 1 {
+				t.Errorf("expected a file on disk during upload: %v, %v", files, err)
+			}
+			w.WriteHeader(http.StatusNoContent)
+		})
+	}))
+	web.ConfigureServerForTest(server.Config, c.Server())
+	server.Start()
+	const body = "--part\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\n\r\nabc\r\n--part--\r\n"
+	wire := fmt.Sprintf("POST /upload HTTP/1.1\r\nHost: local\r\nContent-Type: multipart/form-data; boundary=part\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+	checkResponses(t, server, wire, wantReply{204, ""})
+	server.Close()
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+		t.Fatalf("multipart files after request: %v, %v", files, err)
+	}
+}
+
 func TestReadJSONBodyOnHTTP1(t *testing.T) {
 	c := config()
 	const payload = " \n{\"z\": \"private-marker\", \"a\": 1}\r\n"
@@ -1415,6 +1464,17 @@ func TestReadJSONBodyOnHTTP1(t *testing.T) {
 			t.Errorf("expected server to close after %d, got %v", tc.status, err)
 		}
 	}
+	short := connect(t, server)
+	defer short.Close()
+	send(t, short, start+"Content-Length: 2\r\n\r\n{")
+	tcp, ok := short.(*net.TCPConn)
+	if !ok {
+		t.Fatalf("expected TCP connection, got %T", short)
+	}
+	if err := tcp.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	checkReply(t, bufio.NewReader(short), 400, "invalid_request")
 	if n := accepted.Load(); n != 2 {
 		t.Errorf("accepted %d uploads, want 2", n)
 	}
@@ -1654,6 +1714,14 @@ func writeProtectedCertPair(t *testing.T, dir, name string, notBefore, notAfter 
 	t.Helper()
 	files, _ := web.WriteTestCertPairForTest(t, dir, name, notBefore, notAfter, eku)
 	return files
+}
+
+func TestNewWithAuthRequiresMiddlewareResult(t *testing.T) {
+	server, err := web.NewWithAuth(t.Context(), config().Server(), http.NotFoundHandler(),
+		func(http.Handler) http.Handler { return nil }, func(context.Context) bool { return true })
+	if server != nil || !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("missing protected handler: server created=%t, err=%v", server != nil, err)
+	}
 }
 
 func TestNonLoopbackRequiresTLS(t *testing.T) {

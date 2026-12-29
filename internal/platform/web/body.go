@@ -59,6 +59,9 @@ func readBody(w http.ResponseWriter, r *http.Request, limit int64, supported boo
 			return reject(http.StatusRequestEntityTooLarge)
 		case errors.Is(err, os.ErrDeadlineExceeded):
 			return reject(http.StatusRequestTimeout)
+		case errors.Is(err, io.ErrUnexpectedEOF) && int64(len(body)) < r.ContentLength:
+			resetHeaders(w.Header())
+			return reject(http.StatusBadRequest)
 		case r.Context().Err() != nil:
 			return rejectInterrupted()
 		default:

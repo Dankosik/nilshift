@@ -34,7 +34,9 @@ func (p *ActorPolicy[A]) protect(next http.Handler) http.Handler {
 			return
 		}
 		ctx := context.WithValue(r.Context(), grantKey{}, grant[A]{policy: p, actor: actor})
-		next.ServeHTTP(w, r.WithContext(ctx))
+		req := r.WithContext(ctx)
+		defer func() { r.MultipartForm = req.MultipartForm }()
+		next.ServeHTTP(w, req)
 	})
 	if p.Authenticate != nil {
 		return p.Authenticate(h)

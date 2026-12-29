@@ -18,7 +18,9 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"example.com/backend/internal/platform/service"
@@ -163,6 +165,44 @@ func TestShutdownBudget(t *testing.T) {
 			}
 		})
 	}
+}
+
+type idleListener chan struct{}
+
+func (idleListener) Addr() net.Addr { return &net.TCPAddr{} }
+
+func (l idleListener) Accept() (net.Conn, error) {
+	<-l
+	return nil, net.ErrClosed
+}
+
+func (l idleListener) Close() error {
+	select {
+	case <-l:
+		return net.ErrClosed
+	default:
+		close(l)
+		return nil
+	}
+}
+
+func TestWithdrawalIncludesStoppingCallback(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		server := &http.Server{BaseContext: func(net.Listener) context.Context {
+			stop()
+			return t.Context()
+		}}
+		s := &Server{config: service.Server{ShutdownWaitMillis: 4000}, shutdownDelay: time.Second}
+		start := time.Now()
+		err := s.serveBound(ctx, server, make(idleListener), 2*time.Second, func(deadline time.Time) {
+			<-time.After(time.Until(deadline.Add(-200 * time.Millisecond)))
+		})
+		if err != nil || time.Since(start) != 3800*time.Millisecond {
+			t.Fatalf("idle shutdown finished after %v: %v", time.Since(start), err)
+		}
+	})
 }
 
 func TestShutdownServerBoundsStuckHandler(t *testing.T) {
@@ -391,6 +431,56 @@ func TestServePreCanceledDoesNotOpenPort(t *testing.T) {
 	}
 }
 
+type stopAfterSnapshot struct {
+	context.Context
+	stop func()
+}
+
+func (c stopAfterSnapshot) Err() error {
+	err := c.Context.Err()
+	c.stop()
+	return err
+}
+
+func TestNoAdmissionWhenLastSlotOpensDuringDrain(t *testing.T) {
+	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	s, err := New(service.LocalConfig{
+		Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 1000, MaxBytes: 256, MaxConcurrent: 1,
+	}.Server(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/first" {
+			close(entered)
+			<-release
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		defer close(done)
+		s.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/first", http.NoBody))
+	}()
+	select {
+	case <-entered:
+	case <-done:
+		t.Fatal("first request failed to enter handler")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	stop := sync.OnceFunc(func() {
+		cancel()
+		close(release)
+		<-done
+	})
+	defer stop()
+	var lifetime context.Context = stopAfterSnapshot{ctx, stop}
+	s.serveCtx.Store(&lifetime)
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/second", http.NoBody))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("admitted while full or draining: %d", w.Code)
+	}
+}
+
 func TestServeGracefulDrainAndIndependentInstances(t *testing.T) {
 	oteltest.SetLogOutput(t, io.Discard)
 
@@ -560,7 +650,7 @@ func TestListenerFailureStopsWorker(t *testing.T) {
 	}
 	select {
 	case err := <-done:
-		if !errors.Is(err, ErrServe) || !errors.Is(context.Cause(life), ErrServe) {
+		if !errors.Is(err, ErrServe) || !errors.Is(err, net.ErrClosed) || err.Error() != "serve_failed" || !errors.Is(context.Cause(life), ErrServe) {
 			t.Fatalf("listener failure: server=%v worker=%v", err, context.Cause(life))
 		}
 	case <-time.After(5 * time.Second):
@@ -648,7 +738,7 @@ func TestServeLogsProcessRuntimeOnlyAfterBind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := badSrv.Serve(t.Context()); !errors.Is(err, ErrListen) {
+	if err := badSrv.Serve(t.Context()); !errors.Is(err, ErrListen) || !errors.Is(err, syscall.EADDRINUSE) || err.Error() != "listen_failed" {
 		t.Fatalf("Serve(occupied) = %v, want ErrListen", err)
 	}
 	if strings.Contains(logs.String(), `"process_runtime"`) {

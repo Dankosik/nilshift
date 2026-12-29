@@ -80,6 +80,8 @@ func TestProductProblem(t *testing.T) {
 		{600, "invalid", "private-marker"},
 		{422, "", "private-marker"},
 		{422, "invalid", ""},
+		{422, "invalid", "truncated \xc3"},
+		{422, "bad\xff", "private-marker"},
 	} {
 		w := httptest.NewRecorder()
 		web.WriteProblem(w, tc.status, tc.code, tc.title)

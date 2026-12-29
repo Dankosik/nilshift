@@ -175,7 +175,7 @@ func (s *Server) Serve(ctx context.Context) error {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			return nil, ErrListen
+			return nil, service.ListenerFailure(ErrListen, err)
 		}
 		return lis, nil
 	})
@@ -266,7 +266,7 @@ func (s *Server) serve(ctx context.Context, open func() (net.Listener, error)) e
 		return errors.Join(ErrServe, ErrDrainTimeout)
 	}
 	if err != nil && !errors.Is(err, grpc.ErrServerStopped) {
-		return ErrServe
+		return service.ListenerFailure(ErrServe, err)
 	}
 	return nil
 }

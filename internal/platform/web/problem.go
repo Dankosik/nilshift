@@ -88,6 +88,16 @@ func WriteProblem(w http.ResponseWriter, status int, code, title string) {
 		status = http.StatusInternalServerError
 		code, title = problemCodes[status], http.StatusText(status)
 	}
+	body, err := json.Marshal(struct {
+		Status int    `json:"status"`
+		Code   string `json:"code"`
+		Title  string `json:"title"`
+	}{Status: status, Code: code, Title: title})
+	if err != nil {
+		resetHeaders(w.Header())
+		Problem(w, http.StatusInternalServerError)
+		return
+	}
 	if status == http.StatusRequestTimeout {
 		resetHeaders(w.Header())
 	}
@@ -95,11 +105,8 @@ func WriteProblem(w http.ResponseWriter, status int, code, title string) {
 		rw.setErrorCode(code)
 	}
 	w.Header().Del("Location")
+	w.Header().Del("Content-Length")
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(status)
-	_ = json.MarshalWrite(w, struct { //nolint:errchkjson // HTTP response write failure is tracked by response.Write
-		Status int    `json:"status"`
-		Code   string `json:"code"`
-		Title  string `json:"title"`
-	}{Status: status, Code: code, Title: title})
+	_, _ = w.Write(body)
 }
