@@ -329,12 +329,39 @@ func TestRunClosesPoolOnBindFailure(t *testing.T) {
 		pool, err := pgxpool.NewWithConfig(ctx, settings)
 		check(t, err)
 		defer pool.Close()
-		err = pool.Ping(ctx)
+		observer := postgres.Observer{Pool: pool}
+		conn, err := observer.Acquire(ctx, 3*time.Second, time.Second)
+		if conn != nil {
+			conn.Release()
+			t.Fatal("acquired a session without receiving its verification result")
+		}
 		gate.Wait(t)
 		_, httpCause := pgapi.Failure(err)
 		_, rpcCause := pgpeer.Failure(err)
 		if ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) || httpCause != "postgres_timeout" || rpcCause != "postgres_timeout" {
 			t.Fatalf("session deadline: HTTP=%s RPC=%s err=%T parent=%v", httpCause, rpcCause, err, ctx.Err())
+		}
+	})
+	t.Run("queryStartupDeadline", func(t *testing.T) {
+		gate := db.Cluster.Gate(t, "invitations_app")
+		defer gate.Drop()
+		startup, stop := context.WithTimeout(t.Context(), 5*time.Second)
+		defer stop()
+		pool, err := postgres.NewPool(startup, "invitations", gate.Config)
+		check(t, err)
+		defer pool.Close()
+		conn, err := pool.Acquire(startup)
+		check(t, err)
+		defer conn.Release()
+		gate.Hold()
+		ctx, cancel := context.WithTimeout(startup, 500*time.Millisecond)
+		defer cancel()
+		_, err = conn.Exec(ctx, "SELECT 1")
+		gate.Wait(t)
+		_, httpCause := pgapi.Failure(err)
+		_, rpcCause := pgpeer.Failure(err)
+		if !errors.Is(err, context.DeadlineExceeded) || httpCause != "startup_timeout" || rpcCause != "startup_timeout" {
+			t.Fatalf("query deadline: HTTP=%s RPC=%s err=%T", httpCause, rpcCause, err)
 		}
 	})
 	bin := buildBinary(t, dir, "api", "../cmd/api")
