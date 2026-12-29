@@ -6,12 +6,12 @@ import (
 	"net/http"
 
 	"example.com/backend/internal/platform/fileflow"
-	"example.com/backend/internal/platform/idempotency/pgproblem"
+	"example.com/backend/internal/platform/idempotency/pghttp"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/integration/attachments/internal/api"
 )
 
-var problem = pgproblem.WithFallback(func(w http.ResponseWriter, err error) {
+var problem = pghttp.Problems(func(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, errUploadExpired):
 		web.WriteProblem(w, http.StatusGone, string(api.KnownProblemCodeUploadExpired), "Upload expired")

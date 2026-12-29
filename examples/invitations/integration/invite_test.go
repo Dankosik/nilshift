@@ -3,6 +3,7 @@
 package integration_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"net/http"
@@ -10,6 +11,8 @@ import (
 	"testing"
 	"time"
 	"uuid"
+
+	"github.com/jackc/pgx/v5"
 
 	"example.com/backend/examples/invitations"
 	"example.com/backend/internal/platform/bearerapi"
@@ -52,12 +55,12 @@ func TestLostReply(t *testing.T) {
 		app, buildErr = invitations.Mount(pool, cfg, life)
 		return buildErr
 	})
-	check(err)
 	defer func() {
 		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		check(resources.Close(closeCtx))
 	}()
+	check(err)
 	check(resources.CheckAccess(ctx))
 	check(app.Startup(ctx))
 
@@ -69,7 +72,7 @@ func TestLostReply(t *testing.T) {
 	send := func(req bearertest.Write, status int) string {
 		t.Helper()
 		r := req.Send(ctx, handler, token)
-		if r.Code != status {
+		if r.Code != status || r.Header().Get("Idempotency-Replayed") != "" {
 			t.Fatalf("got %d %s, want %d", r.Code, r.Body, status)
 		}
 		return r.Body.String()
@@ -89,7 +92,9 @@ func TestLostReply(t *testing.T) {
  FROM app.invitations i JOIN app.request_receipt r ON r.response->>'id'=i.id::text
  JOIN app.mail_deliveries d ON d.source_id=i.id AND d.status='pending'
  JOIN app.river_job j ON j.args->>'delivery_id'=d.delivery_id::text
- WHERE j.kind='mail_send_v1' AND j.queue='mail' AND j.state='available'`, n).Scan(&ok, &saved.id, &saved.delivery, &saved.job))
+ WHERE j.kind='mail_send_v1' AND j.queue='mail' AND j.state='available'
+ AND r.tenant_id=i.team_id AND r.principal_id=i.created_by AND r.operation='invitations.create'
+ AND r.http_status=201 AND ($1<>1 OR r.idempotency_key=$2)`, n, invite.Key).Scan(&ok, &saved.id, &saved.delivery, &saved.job))
 		if !ok {
 			t.Fatalf("expected %d linked records", n)
 		}
@@ -110,8 +115,11 @@ func TestLostReply(t *testing.T) {
 	if lost.StatusCode != http.StatusCreated || original.ID != saved.id {
 		t.Fatal("first reply did not identify the committed invitation")
 	}
-	if send(invite, 201) != string(lost.Body) || state(1) != saved {
-		t.Fatal("retry changed the reply, delivery or queued job")
+	retry := invite.Send(ctx, handler, token)
+	if lost.Header.Get("Idempotency-Replayed") != "false" || retry.Code != http.StatusCreated ||
+		retry.Header().Get("Idempotency-Replayed") != "true" || !bytes.Equal(retry.Body.Bytes(), lost.Body) ||
+		lost.Header.Get("Cache-Control") != "no-store" || retry.Header().Get("Cache-Control") != "no-store" || state(1) != saved {
+		t.Fatal("retry changed the committed result, headers or queued job")
 	}
 	changed := invite
 	changed.JSON = `{"email":"bob@example.test"}`
@@ -123,16 +131,20 @@ func TestLostReply(t *testing.T) {
 		t.Fatal("revoked target disclosed")
 	}
 	exec("UPDATE app.request_receipt SET comparison_version=2")
-	if strings.Contains(send(invite, 403), saved.id) {
-		t.Fatal("unknown comparison version disclosed a revoked invitation")
+	for _, req := range []bearertest.Write{invite, changed} {
+		if strings.Contains(send(req, 403), saved.id) || state(1) != saved {
+			t.Fatal("unknown comparison version disclosed or changed a revoked invitation")
+		}
 	}
 	exec("UPDATE app.invitations SET access_revoked=false")
 	if !strings.Contains(send(invite, 500), `"outcome_unknown"`) {
 		t.Fatal("unknown comparison version was not reported to the authorized caller")
 	}
 	exec(`UPDATE app.request_receipt SET comparison_version=1, intent='"bob@example.test"'`)
-	if !strings.Contains(send(changed, 500), `"outcome_unknown"`) || state(1) != saved {
-		t.Fatal("a receipt inconsistent with the invitation was trusted")
+	for _, req := range []bearertest.Write{invite, changed} {
+		if !strings.Contains(send(req, 500), `"outcome_unknown"`) || state(1) != saved {
+			t.Fatal("a receipt inconsistent with the invitation was trusted")
+		}
 	}
 	exec(`UPDATE app.request_receipt SET intent='"alex@example.test"'`)
 	exec("UPDATE app.team_members SET active=false")
@@ -148,17 +160,42 @@ func TestLostReply(t *testing.T) {
 	}
 	t.Log("A failed enqueue left no new invitation, receipt or job")
 	exec("GRANT INSERT (args) ON app.river_job TO invitations_app")
-	send(changed, 201)
+	replies, err := postgrestest.ConcurrentHTTPWrites(ctx, pool, control, pgx.Identifier{"app", "request_receipt"}, handler,
+		changed.Request(ctx, token), changed.Request(ctx, token))
+	check(err)
+	first, second := replies[0], replies[1]
+	if first.Header().Get("Idempotency-Replayed") == "true" {
+		first, second = second, first
+	}
+	if first.Code != http.StatusCreated || second.Code != http.StatusCreated || first.Header().Get("Idempotency-Replayed") != "false" ||
+		second.Header().Get("Idempotency-Replayed") != "true" || !bytes.Equal(first.Body.Bytes(), second.Body.Bytes()) {
+		t.Fatal("competing writers did not return the same creation and one replay")
+	}
 	state(2)
 
+	metrics := oteltest.CollectMetrics(t, reader)
+	decisions := make(map[string]int64)
+	for _, point := range oteltest.IntSumPoints(t, metrics, "idempotency_outcomes_total") {
+		outcome, _ := point.Attributes.Value("op_outcome")
+		decisions[outcome.AsString()] += point.Value
+	}
+	for outcome, want := range map[string]int64{
+		"created": 2, "replayed": 1, "replayed_race": 1, "denied": 3,
+		"mismatch": 1, "unknown": 3, "aborted": 1,
+	} {
+		if decisions[outcome] != want {
+			t.Errorf("expected %d %s, got %v", want, outcome, decisions)
+		}
+	}
+
 	outcomes := make(map[string]int64)
-	for _, point := range oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, reader), "db_operations_total") {
+	for _, point := range oteltest.IntSumPoints(t, metrics, "db_operations_total") {
 		phase, _ := point.Attributes.Value("db.phase")
 		outcome, _ := point.Attributes.Value("db.outcome")
 		outcomes[phase.AsString()+"/"+outcome.AsString()] += point.Value
 	}
 	for phase, want := range map[string]int64{
-		"authorize/denied": 1, "replay/denied": 2, "replay/outcome_unknown": 2,
+		"authorize/denied": 1, "replay/denied": 3, "replay/outcome_unknown": 3,
 		"replay/mismatch": 1, "write/unavailable": 1,
 	} {
 		if outcomes[phase] != want {

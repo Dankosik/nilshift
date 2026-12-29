@@ -6,7 +6,7 @@ import (
 	"uuid"
 
 	"example.com/backend/internal/platform/idempotency/httpcommand"
-	"example.com/backend/internal/platform/idempotency/pgproblem"
+	"example.com/backend/internal/platform/idempotency/pghttp"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/messaging/orders/internal/logic"
@@ -60,8 +60,8 @@ func createDraftHandler(drafts *logic.Drafts, limit int64, authorize func(*http.
 		if !ok {
 			return
 		}
-		var body input
-		if !web.Decode(w, r, limit, &body) {
+		body, ok := web.Decode[input](w, r, limit)
+		if !ok {
 			return
 		}
 		if !strict.ValidUUID(body.ProductID) || body.Quantity < 1 || body.AmountMinor == nil ||
@@ -91,7 +91,7 @@ func createDraftHandler(drafts *logic.Drafts, limit int64, authorize func(*http.
 			web.OutcomeUnknown(w)
 			return
 		}
-		if pgproblem.Handle(r.Context(), w, err) {
+		if pghttp.Handle(r.Context(), w, err) {
 			return
 		}
 		switch {
@@ -123,8 +123,8 @@ func cancelDraftHandler(drafts *logic.Drafts, limit int64, authorize func(*http.
 			Key:         key,
 			CanOrder:    buyer.CanOrder,
 		}
-		var body cancelBody
-		if !web.Decode(w, r, limit, &body) {
+		body, ok := web.Decode[cancelBody](w, r, limit)
+		if !ok {
 			return
 		}
 		if body.ExpectedRevision == nil {
@@ -148,7 +148,7 @@ func cancelDraftHandler(drafts *logic.Drafts, limit int64, authorize func(*http.
 			web.OutcomeUnknown(w)
 			return
 		}
-		if pgproblem.Handle(r.Context(), w, err) {
+		if pghttp.Handle(r.Context(), w, err) {
 			return
 		}
 		switch {

@@ -12,11 +12,14 @@ import (
 )
 
 func WithReceipts(db postgres.Observer, product postgres.Checks) postgres.Checks {
+	if product.Schema == nil || product.Access == nil {
+		return postgres.Checks{}
+	}
 	return postgres.Checks{
 		Schema: func(ctx context.Context) error {
 			start := time.Now()
 			err := CheckSchema(ctx, db.Pool)
-			if err == nil && product.Schema != nil {
+			if err == nil {
 				err = product.Schema(ctx)
 			}
 			return postgres.RequiredAccessError(ctx, db.Observe(ctx, "schema", start, err))
@@ -24,7 +27,7 @@ func WithReceipts(db postgres.Observer, product postgres.Checks) postgres.Checks
 		Access: func(ctx context.Context) error {
 			start := time.Now()
 			err := CheckAccess(ctx, db.Pool)
-			if err == nil && product.Access != nil {
+			if err == nil {
 				err = product.Access(ctx)
 			}
 			return postgres.RequiredAccessError(ctx, db.Observe(ctx, "ready", start, err))

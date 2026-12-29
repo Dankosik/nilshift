@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"example.com/backend/internal/platform/idempotency/httpcommand"
-	"example.com/backend/internal/platform/idempotency/pgproblem"
+	"example.com/backend/internal/platform/idempotency/pghttp"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/web"
@@ -155,7 +155,7 @@ func writeCreated(w http.ResponseWriter, id string) {
 	web.JSON(w, http.StatusCreated, api.Created{ID: id})
 }
 
-var problem = pgproblem.WithFallback(func(w http.ResponseWriter, err error) {
+var problem = pghttp.Problems(func(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, identity.ErrInvalid):
 		web.Problem(w, http.StatusUnauthorized)

@@ -11,8 +11,7 @@ import (
 	"example.com/backend/examples/invitations/internal/api"
 	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/idempotency/command"
-	"example.com/backend/internal/platform/idempotency/httpcommand"
-	"example.com/backend/internal/platform/idempotency/pgproblem"
+	"example.com/backend/internal/platform/idempotency/pghttp"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/mail/enqueue"
@@ -45,13 +44,16 @@ type server struct {
 }
 
 func Mount(pool *pgxpool.Pool, c Config, life *proc.Scope) (bearerapi.API, error) {
+	if err := create.Validate(); err != nil {
+		return bearerapi.API{}, err
+	}
 	enqueue, err := mailjob.Attach(life, pool, delivery)
 	if err != nil {
 		return bearerapi.API{}, err
 	}
 	observer := postgres.Observer{Pool: pool, Message: "invitations", MapError: databaseError}
 	s := &server{team: c.TeamID, limit: c.MaxBytes, db: postgres.DefaultWriteBudget().Operation(observer), enqueue: enqueue}
-	s.policy = identity.ActorPolicy([]string{"invitations.get", "invitations.create"}, s.authorize, pgproblem.WithFallback(nil))
+	s.policy = identity.ActorPolicy([]string{"invitations.get", "invitations.create"}, s.authorize, pghttp.Problems(nil))
 	routes := web.Routes{Register: api.Register(s), Policies: map[string]web.RoutePolicy{api.OperationCreateInvitation: s.policy.Route()}}
 	return bearerapi.API{Routes: []web.Routes{routes}, Checks: command.WithReceipts(observer, s.checks())}, nil
 }
@@ -64,7 +66,5 @@ func delivery(id string, now time.Time) mailenqueue.Spec {
 }
 
 func (s *server) CreateInvitation(w http.ResponseWriter, r *http.Request, _ api.CreateInvitationParams) {
-	httpcommand.RunJSON(s.policy, w, r, s.limit, s.invite, func(w http.ResponseWriter, created api.Created) {
-		web.JSON(w, createReceipt.HTTPStatus, created)
-	})
+	pghttp.JSON(w, r, s.policy, s.limit, s.invite)
 }

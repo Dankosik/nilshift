@@ -3,18 +3,15 @@ package invitations
 import (
 	"context"
 	"errors"
-	"net/http"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service/budget"
-	"example.com/backend/internal/platform/web"
 )
-
-var forbidden = web.StatusError(http.StatusForbidden)
 
 const (
 	eligible = `m.team_id=$1 AND m.active AND m.can_invite AND m.can_read_invitations`
@@ -36,7 +33,7 @@ func (s *server) authorize(parent context.Context, access identity.Access) (stri
 		var account string
 		err := conn.QueryRow(ctx, actorSQL, s.team, access.Issuer, access.Subject).Scan(&account)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return "", forbidden
+			return "", command.ErrDenied
 		}
 		return account, err
 	})
@@ -46,7 +43,7 @@ func (s *server) lockMember(ctx context.Context, tx pgx.Tx, account string) erro
 	var one int
 	err := tx.QueryRow(ctx, lockSQL, s.team, account).Scan(&one)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return forbidden
+		return command.ErrDenied
 	}
 	return err
 }

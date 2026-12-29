@@ -17,17 +17,17 @@ import (
 	"example.com/backend/internal/platform/web"
 )
 
-var createReceipt = idempotency.JSON[string, api.Created]{
-	ComparisonVersion: 1,
-	ResponseVersion:   1,
-	HTTPStatus:        http.StatusCreated,
+var create = command.JSON[string, api.Created]{
+	Operation: "invitations.create",
+	Format:    idempotency.JSON[string, api.Created]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: http.StatusCreated},
+	Equal:     command.EqualValues[string],
 }
 
 func databaseError(ctx context.Context, err error) postgres.Result {
 	switch {
 	case errors.Is(err, idempotency.ErrUnresolved):
 		return postgres.Result{Outcome: "outcome_unknown", Cause: "unresolved", Err: err}
-	case errors.Is(err, forbidden):
+	case errors.Is(err, command.ErrDenied):
 		return postgres.Result{Outcome: "denied", Cause: "denied", Err: err}
 	case errors.Is(err, idempotency.ErrMismatch):
 		return postgres.Result{Outcome: "mismatch", Cause: "mismatch", Err: err}
@@ -36,31 +36,35 @@ func databaseError(ctx context.Context, err error) postgres.Result {
 	return postgres.Result{Outcome: outcome, Cause: cause, Err: err}
 }
 
-func (s *server) invite(ctx context.Context, account, key string, body api.CreateInvitationRequest) (api.Created, error) {
+func (s *server) invite(ctx context.Context, account, key string, body api.CreateInvitationRequest) (command.Result[api.Created], error) {
 	if body.Email == nil || !strict.ValidBareEmail(*body.Email) {
-		return api.Created{}, web.StatusError(http.StatusBadRequest)
+		return command.Result[api.Created]{}, web.StatusError(http.StatusBadRequest)
 	}
 	email := *body.Email
 	if _, domain, ok := strings.Cut(email, "@"); !ok || !strict.EqualFoldASCII(domain, "example.test") {
-		return api.Created{}, forbidden
+		return command.Result[api.Created]{}, command.ErrDenied
 	}
-	created, _, err := command.Run(ctx, s.db, command.Op[api.Created]{
-		Scope:             idempotency.Scope{TenantID: s.team, PrincipalID: account, Operation: "invitations.create", Key: key},
-		Observation:       command.Observation{Denied: []error{forbidden}},
-		CheckBeforeLookup: createReceipt.Validate,
-		PrepareCandidateTx: func(context.Context, pgx.Tx) (api.Created, idempotency.Receipt, error) {
-			inv := api.Created{ID: uuid.New().String()}
-			receipt, err := createReceipt.Encode(email, inv)
-			return inv, receipt, err
+	return create.Do(ctx, s.db, command.Attempt[string, api.Created]{
+		TenantID:    s.team,
+		PrincipalID: account,
+		Key:         key,
+		Intent:      email,
+		Candidate:   api.Created{ID: uuid.New().String()},
+		ApplyTx: func(ctx context.Context, tx pgx.Tx, address string, inv api.Created) error {
+			return s.insertInvitation(ctx, tx, account, address, inv.ID)
 		},
-		ApplyWinnerTx: func(ctx context.Context, tx pgx.Tx, inv api.Created) error {
-			return s.insertInvitation(ctx, tx, account, email, inv.ID)
-		},
-		Replay: func(ctx context.Context, q idempotency.RowQuerier, saved idempotency.Receipt) (api.Created, error) {
-			return s.replayInvitation(ctx, q, account, email, saved)
+		LoadAuthorizedIntent: func(ctx context.Context, q idempotency.RowQuerier, inv api.Created) (string, error) {
+			if !strict.ValidUUID(inv.ID) {
+				return "", idempotency.ErrUnresolved
+			}
+			var address string
+			err := q.QueryRow(ctx, replaySQL, s.team, account, inv.ID).Scan(&address)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return "", command.ErrDenied
+			}
+			return address, err
 		},
 	})
-	return created, err
 }
 
 func (s *server) insertInvitation(ctx context.Context, tx pgx.Tx, account, email, id string) error {
@@ -78,27 +82,4 @@ func (s *server) insertInvitation(ctx context.Context, tx pgx.Tx, account, email
 		return errors.Join(command.ErrEffectFailed, postgres.ErrTarget, err)
 	}
 	return nil
-}
-
-func (s *server) replayInvitation(ctx context.Context, q idempotency.RowQuerier, account, email string, saved idempotency.Receipt) (api.Created, error) {
-	inv, err := createReceipt.DecodeResponse(saved)
-	if err != nil || !strict.ValidUUID(inv.ID) {
-		return api.Created{}, idempotency.ErrUnresolved
-	}
-	var address string
-	err = q.QueryRow(ctx, replaySQL, s.team, account, inv.ID).Scan(&address)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return api.Created{}, forbidden
-	}
-	if err != nil {
-		return api.Created{}, err
-	}
-	original, err := createReceipt.DecodeIntent(saved)
-	if err != nil || original != address {
-		return api.Created{}, idempotency.ErrUnresolved
-	}
-	if original != email {
-		return api.Created{}, idempotency.ErrMismatch
-	}
-	return inv, nil
 }

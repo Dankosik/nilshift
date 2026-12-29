@@ -6,15 +6,12 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"example.org/museum/editor/internal/api"
 	"example.org/museum/internal/catalog"
 	"example.org/museum/internal/platform/bearerapi"
 	"example.org/museum/internal/platform/idempotency/command"
 	"example.org/museum/internal/platform/idempotency/httpcommand"
-	"example.org/museum/internal/platform/idempotency/pgproblem"
+	"example.org/museum/internal/platform/idempotency/pghttp"
 	"example.org/museum/internal/platform/identity/bearer"
 	"example.org/museum/internal/platform/mail"
 	"example.org/museum/internal/platform/mail/enqueue"
@@ -22,6 +19,8 @@ import (
 	"example.org/museum/internal/platform/postgres"
 	"example.org/museum/internal/platform/proc"
 	"example.org/museum/internal/platform/web"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const scope = "titles:edit"
@@ -49,7 +48,8 @@ func mount(pool *pgxpool.Pool, c bearerapi.Config, life *proc.Scope) (bearerapi.
 	h := &editor{limit: c.MaxBytes, db: writes.Operation(postgres.Observer{Pool: pool, Message: "museum rename"}), notify: notify}
 	h.policy = identity.AccessPolicy(problem, scope)
 	routes := web.Routes{Register: api.Register(h), Policies: map[string]web.RoutePolicy{api.OperationRename: h.policy.Route(), api.OperationCurrent: h.policy.Route()}}
-	return bearerapi.API{Routes: []web.Routes{routes},
+	return bearerapi.API{
+		Routes: []web.Routes{routes},
 		Schema: func(ctx context.Context) error { return command.CheckSchema(ctx, pool) },
 		Access: func(ctx context.Context) error {
 			if err := command.CheckAccess(ctx, pool); err != nil {
@@ -63,7 +63,7 @@ func mount(pool *pgxpool.Pool, c bearerapi.Config, life *proc.Scope) (bearerapi.
 	}, nil
 }
 
-var problem = pgproblem.WithFallback(func(w http.ResponseWriter, err error) {
+var problem = pghttp.Problems(func(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, denied), errors.Is(err, pgx.ErrNoRows):
 		web.Problem(w, http.StatusForbidden)

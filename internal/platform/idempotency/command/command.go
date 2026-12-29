@@ -14,6 +14,7 @@ import (
 
 var (
 	ErrInvalid      = errors.New("invalid idempotent command")
+	ErrDenied       = errors.New("access denied")
 	ErrEffectFailed = errors.New("mandatory command effect failed")
 )
 
@@ -68,30 +69,30 @@ func (op Op[T]) execute(ctx context.Context, db postgres.Operation) (T, idempote
 	}
 
 	var effectFailed bool
-	save := func(ctx context.Context, tx pgx.Tx) (res result, commit bool, err error) {
+	save := func(ctx context.Context, tx pgx.Tx) (res result, decision postgres.Decision, err error) {
 		candidate, receipt, err := op.PrepareCandidateTx(ctx, tx)
 		if err != nil {
-			return result{}, false, err
+			return result{}, 0, err
 		}
 		saved, inserted, err := idempotency.SaveTx(ctx, tx, op.Scope, receipt)
 		if err != nil {
-			return result{}, false, err
+			return result{}, 0, err
 		}
 		if inserted {
 			if err := op.ApplyWinnerTx(ctx, tx, candidate); err != nil {
 				effectFailed = errors.Is(err, ErrEffectFailed)
-				return result{}, false, err
+				return result{}, 0, err
 			}
-			return result{value: candidate, outcome: idempotency.OutcomeCreated}, true, nil
+			return result{value: candidate, outcome: idempotency.OutcomeCreated}, postgres.CommitChanges, nil
 		}
 
 		start := time.Now()
 		winner, err := op.Replay(ctx, tx, saved)
 		if err != nil {
-			return result{}, false, err
+			return result{}, 0, err
 		}
 		_ = db.Observe(ctx, "replay", start, nil)
-		return result{value: winner, outcome: idempotency.OutcomeReplayedRace}, false, nil
+		return result{value: winner, outcome: idempotency.OutcomeReplayedRace}, postgres.ReturnExisting, nil
 	}
 
 	got, err := db.Write(ctx, lookup, save)
