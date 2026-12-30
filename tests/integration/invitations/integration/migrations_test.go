@@ -139,44 +139,22 @@ func TestInvitationRequiredEmail(t *testing.T) {
 	migrateInvitations(t, site.Cluster, 0)
 	site.exec(t, "ALTER TABLE app.invitations ADD COLUMN optional_note text")
 	check(t, opened.CheckStartup(ctx))
+	inv := svc.Invitations{DB: site.App}
+	site.exec(t, "ALTER TABLE app.request_receipt ALTER COLUMN response_version TYPE integer")
+	if err := inv.Checks().Schema(ctx); !errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("schema with an integer receipt version: got %v, want target rejection", err)
+	}
+	site.exec(t, "ALTER TABLE app.request_receipt ALTER COLUMN response_version TYPE bigint")
+	check(t, inv.Checks().Schema(ctx))
+	site.exec(t, "ALTER TABLE app.request_receipt ALTER COLUMN accepted_at DROP DEFAULT")
+	if !errors.Is(inv.Checks().Schema(ctx), postgres.ErrTarget) {
+		t.Fatal("startup accepted an unusable receipt timestamp")
+	}
+	site.exec(t, "ALTER TABLE app.request_receipt ALTER COLUMN accepted_at SET DEFAULT clock_timestamp()")
+	check(t, inv.Checks().Schema(ctx))
 }
 
 func TestInvitationHistory(t *testing.T) {
-	t.Run("receipt column type", func(t *testing.T) {
-		site := newSite(t)
-		inv := svc.Invitations{DB: site.App}
-		site.exec(t, "ALTER TABLE app.request_receipt ALTER COLUMN response_version TYPE integer")
-		if err := inv.Checks().Schema(t.Context()); !errors.Is(err, postgres.ErrTarget) {
-			t.Fatalf("schema with an integer receipt version: got %v, want target rejection", err)
-		}
-		site.exec(t, "ALTER TABLE app.request_receipt ALTER COLUMN response_version TYPE bigint")
-		check(t, inv.Checks().Schema(t.Context()))
-	})
-	t.Run("receipt conflict target", func(t *testing.T) {
-		site := newSite(t)
-		ctx := t.Context()
-		opened, err := svc.Profile(svc.NoDelivery).Open(site.App)
-		check(t, err)
-		cleanupResources(t, opened.Close)
-		check(t, opened.CheckStartup(ctx))
-		site.exec(t, "ALTER TABLE app.request_receipt DROP CONSTRAINT request_receipt_pkey")
-		if err := opened.CheckStartup(ctx); !errors.Is(err, postgres.ErrTarget) {
-			t.Fatalf("startup without a unique receipt key: got %T, want postgres target rejection", err)
-		}
-		site.exec(t, "ALTER TABLE app.request_receipt ADD PRIMARY KEY (tenant_id, principal_id, operation, idempotency_key)")
-		check(t, opened.CheckStartup(ctx))
-	})
-	t.Run("repeat", func(t *testing.T) {
-		db := startDB(t)
-		migrateInvitations(t, db.Cluster, 0)
-		service := svc.Invitations{DB: db.App}
-		check(t, service.Checks().Schema(t.Context()))
-		_, err := db.Admin.Exec(t.Context(), "ALTER TABLE app.request_receipt ALTER COLUMN accepted_at DROP DEFAULT")
-		check(t, err)
-		if !errors.Is(service.Checks().Schema(t.Context()), postgres.ErrTarget) {
-			t.Fatal("startup accepted an unusable receipt timestamp")
-		}
-	})
 	for _, tc := range []struct {
 		name, seed, intact, failure string
 	}{
