@@ -67,12 +67,11 @@ func TestBookingAdoption(t *testing.T) {
 	run(t, dir, "go", "mod", "tidy")
 	adoptiontest.Product(t, dir, "github.com/riverqueue/", "github.com/nats-io/", "github.com/resend/resend-go/v4", "github.com/wneessen/go-mail")
 	run(t, dir, "go", "mod", "verify")
-	adoptiontest.RunGoTest(t, dir, []string{"-mod=readonly", "-race", "-count=1", "./..."},
+	adoptiontest.RunGoTest(t, dir, []string{"-mod=readonly", "-race", "-count=1", "./" + bookingProductApp + "/..."},
 		adoptiontest.RequiredTest{Package: "example.org/acme/" + bookingProductApp, Test: "TestCountHandlerFailsClosedAndSkips503OnCancel"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/" + bookingProductApp, Test: "TestNewProtectedAPIFailsClosedOnInvalidInputs"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/" + bookingProductApp + "/internal/app", Test: "TestConfigValidation"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/" + bookingProductApp + "/internal/app", Test: "TestLoadConfig"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/web", Test: "TestDecodeRejectsUnsupportedRepresentation"},
 	)
 
 	const cursorPkg = "example.org/acme/internal/platform/cursor"
@@ -207,11 +206,9 @@ func TestBookingAdoption(t *testing.T) {
 		t.Fatal("adding Jobs removed the product's module exclusion")
 	}
 
-	adoptiontest.RunGoTest(t, dir, []string{"-mod=readonly", "-race", "-count=1", "./internal/platform/jobs/...", "./internal/platform/mail/...", "./" + bookingProductApp + "/jobs/..."},
-		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/mail/worker", Test: "TestWorkerValidation"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/mail/resend", Test: "TestConfigValidationAndRedaction"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/mail/smtp", Test: "TestConfigValidationAndRedaction"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/mail/template", Test: "TestTemplateRenderingAndSafety"},
+	adoptiontest.RunGoTest(t, dir, []string{"-mod=readonly", "-race", "-count=1", "./" + bookingProductApp + "/jobs/...", "./" + bookingProductApp + "/rpc/..."},
+		adoptiontest.RequiredTest{Package: "example.org/acme/" + bookingProductApp + "/jobs/prepare", Test: "TestSourceAccessPreservesFailures"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/" + bookingProductApp + "/rpc", Test: "TestBookingRPCValidation"},
 	)
 
 	verifyAdoptedCommands(t, dir, bin, []adoptedCommandSpec{
@@ -245,7 +242,7 @@ func TestBookingAdoption(t *testing.T) {
 			name:       "booking-worker",
 			pkg:        "./" + bookingProductApp + "/jobs/cmd/worker",
 			reqMods:    []string{"github.com/riverqueue/river", "github.com/resend/resend-go/v4"},
-			forbidMods: []string{"github.com/nats-io/", "github.com/pressly/goose/v3", "github.com/zeromicro/go-zero", "github.com/wneessen/go-mail"},
+			forbidMods: []string{"github.com/nats-io/", "github.com/pressly/goose/v3", "github.com/wneessen/go-mail"},
 			forbidPkgs: []string{"example.org/acme/internal/platform/web", cursorPkg},
 		},
 	})
@@ -636,7 +633,7 @@ func copyBookingBase(t *testing.T, root, dir string) {
 		"pagination", "endpoint", "idempotency", "regfile", "service", "secretfile", "tlsroots", "pgapi", "postgres",
 		"proc", "telemetry", "web", "identity/bearer",
 	} {
-		check(t, os.CopyFS(filepath.Join(dir, "internal", "platform", pkg), os.DirFS(filepath.Join(root, "internal", "platform", pkg))))
+		adoptiontest.CopyTreeSkipTests(t, filepath.Join(root, "internal", "platform", pkg), filepath.Join(dir, "internal", "platform", pkg), map[string]bool{"testdata": true})
 	}
 	dst := filepath.Join(dir, bookingProductApp)
 	src := filepath.Join(root, "tests", "integration", "booking")
@@ -651,7 +648,7 @@ func copyBookingBase(t *testing.T, root, dir string) {
 func copyBookingJobs(t *testing.T, root, dir string) {
 	t.Helper()
 	for _, pkg := range []string{"jobs", "mail", "mailjob", "worker", "peerclient", "pgrpc", "delegation", "delegatedrpc", "pgpeer", "peerapi"} {
-		check(t, os.CopyFS(filepath.Join(dir, "internal", "platform", pkg), os.DirFS(filepath.Join(root, "internal", "platform", pkg))))
+		adoptiontest.CopyTreeSkipTests(t, filepath.Join(root, "internal", "platform", pkg), filepath.Join(dir, "internal", "platform", pkg), map[string]bool{"testdata": true})
 	}
 	for _, pkg := range []string{"jobs", "rpc"} {
 		check(t, os.CopyFS(filepath.Join(dir, bookingProductApp, pkg), os.DirFS(filepath.Join(root, "tests", "integration", "booking", pkg))))

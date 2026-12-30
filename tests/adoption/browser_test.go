@@ -23,6 +23,7 @@ import (
 	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
+	"example.com/backend/tests/fixtures/adoptiontest"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 )
@@ -32,7 +33,7 @@ func TestStaffSiteAdoption(t *testing.T) {
 	for _, file := range []string{"go.mod", "go.sum", "deploy/postgres.sql"} {
 		write(t, dir+"/"+file, read(t, "../../"+file))
 	}
-	check(t, os.CopyFS(dir+"/internal/platform", os.DirFS("../../internal/platform")))
+	adoptiontest.CopyTreeSkipTests(t, "../../internal/platform", dir+"/internal/platform", map[string]bool{"testdata": true})
 	check(t, os.CopyFS(dir, os.DirFS("testdata/staff")))
 	write(t, dir+"/dev/migrations.sh", read(t, "../../dev/migrations.sh"))
 	run(t, dir, "bash", "dev/migrations.sh", "add", "cmd/migrate/migrations", "sessions")

@@ -32,7 +32,6 @@ func TestIndependentDeliveryAdoption(t *testing.T) {
 	}
 	rewriteProduct(t, dir)
 	assertNoTemplateReferences(t, dir)
-	run(t, dir, "go", "mod", "tidy")
 	verifyAdoptedCommands(t, dir, bin, []adoptedCommandSpec{
 		{name: "journal", pkg: "./delivery/journal/cmd/consume", forbidMods: []string{"github.com/riverqueue/", "github.com/pressly/goose/v3"}},
 		{name: "mileage", pkg: "./delivery/mileage/cmd/consume", forbidMods: []string{"github.com/riverqueue/", "github.com/pressly/goose/v3"}},

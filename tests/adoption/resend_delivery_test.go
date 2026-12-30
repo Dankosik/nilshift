@@ -36,7 +36,6 @@ func TestResendDeliveryAdoption(t *testing.T) {
 		write(t, filepath.Join(dir, "rentals", snapshot), read(t, filepath.Join(platform, source)))
 	}
 	rewriteProduct(t, dir)
-	run(t, dir, "go", "mod", "tidy")
 	deps := strings.Fields(run(t, dir, "go", "list", "-mod=readonly", "-deps", "./rentals"))
 	adoptiontest.Paths(deps).Reject(t, "github.com/nats-io/", "github.com/stripe/", "github.com/pressly/goose/")
 	cluster := pgtest.Start(t)

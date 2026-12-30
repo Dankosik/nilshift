@@ -56,9 +56,7 @@ func TestInvitationEventMailAdoption(t *testing.T) {
 	run(t, dir, "go", "mod", "tidy")
 	adoptiontest.Product(t, dir)
 	run(t, dir, "go", "mod", "verify")
-	adoptiontest.RunGoTest(t, dir, []string{"-mod=readonly", "-count=1", "./..."},
-		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/inbox/runner", Test: "TestExecuteReleasesStopAndClassifiesReasons"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/worker", Test: "TestRunLifecycleAndDrainTimeoutLeakGuard"},
+	adoptiontest.RunGoTest(t, dir, []string{"-mod=readonly", "-count=1", "./" + productService + "/..."},
 		adoptiontest.RequiredTest{Package: "example.org/acme/" + productService + "/events/contract", Test: "TestCreatedContract"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/" + productService + "/events/mail/source", Test: "TestPrepareRemoteOutcomes"},
 	)

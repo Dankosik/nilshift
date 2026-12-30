@@ -28,7 +28,6 @@ func TestOutboxAdoption(t *testing.T) {
 	}
 	adoptiontest.CopyTreeSkip(t, "testdata/shipment", filepath.Join(dir, "shipment"), nil)
 	rewriteProduct(t, dir)
-	run(t, dir, "go", "mod", "tidy")
 	deps := strings.Fields(run(t, dir, "go", "list", "-mod=readonly", "-deps", "./shipment"))
 	adoptiontest.Paths(deps).Reject(t, "github.com/nats-io/", "github.com/pressly/goose/", "example.com/backend/")
 

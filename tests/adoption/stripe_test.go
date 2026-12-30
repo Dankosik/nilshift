@@ -22,7 +22,6 @@ func TestStripeRentalAdoption(t *testing.T) {
 	}
 	adoptiontest.CopyTreeSkip(t, "testdata/striperental", filepath.Join(dir, "rental"), nil)
 	rewriteProduct(t, dir)
-	run(t, dir, "go", "mod", "tidy")
 	deps := strings.Fields(run(t, dir, "go", "list", "-mod=readonly", "-deps", "./internal/platform/stripepay/receiver"))
 	adoptiontest.Paths(deps).Reject(t, "github.com/nats-io/", "example.org/acme/internal/platform/stripeclient", "example.org/acme/internal/platform/paymentworker", "example.org/acme/internal/platform/paymentschema")
 	adoptiontest.RunGoTest(t, dir, []string{"-mod=readonly", "-race", "-count=1", "-tags=integration", "./rental"},

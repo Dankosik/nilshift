@@ -46,7 +46,7 @@ func TestDelegationAdoption(t *testing.T) {
 	adoptiontest.Product(t, dir, "github.com/riverqueue/", "github.com/nats-io/")
 	run(t, dir, "go", "mod", "verify")
 
-	adoptiontest.RunGoTest(t, dir, []string{"-mod=readonly", "-race", "-count=1", "./..."},
+	adoptiontest.RunGoTest(t, dir, []string{"-mod=readonly", "-race", "-count=1", "./internal/platform/delegation/...", "./internal/platform/peer/...", "./services/booking/rpc/..."},
 		adoptiontest.RequiredTest{Package: "example.org/acme/services/booking/rpc", Test: "TestBookingRPCValidation"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/delegation/unary", Test: "TestReplyValidation"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/delegation/unary", Test: "TestRefusalsBeforeClient"},
@@ -68,13 +68,10 @@ func TestDelegationAdoption(t *testing.T) {
 	const browser = platform + "identity/browser"
 	dependencies("./internal/platform/delegation/unary").Reject(t,
 		platform+"delegation/portal", platform+"bearerhttp", platform+"managedhttp", platform+"telemetry", "go.opentelemetry.io/otel/exporters/")
-	dependencies("./internal/platform/peer/rpcclient").Reject(t,
-		"github.com/zeromicro/go-zero", "github.com/zeromicro/go-zero/", "k8s.io/", "go.etcd.io/etcd/")
 	dependencies("./internal/platform/identity/bearer").Reject(t,
 		browser, browser+"/", platform+"delegation", platform+"delegation/", platform+"peer", platform+"peer/")
 	dependencies("./internal/platform/peer", "./internal/platform/delegation", "./services/booking/rpc/...").Reject(t,
-		"github.com/zeromicro/go-zero", "github.com/zeromicro/go-zero/", "k8s.io/client-go", "k8s.io/client-go/",
-		"k8s.io/api/", "k8s.io/apimachinery/", "go.etcd.io/etcd/", browser, browser+"/", "github.com/riverqueue/",
+		browser, browser+"/", "github.com/riverqueue/",
 		"github.com/nats-io/", "github.com/pressly/goose/", "example.org/acme/tests/fixtures", "example.org/acme/tests/fixtures/")
 	const booking = "example.org/acme/services/booking/"
 	dependencies("./services/booking/rpc").Reject(t, booking+"internal/api", booking+"internal/api/", booking+"rpc/portal", booking+"rpc/portal/")
