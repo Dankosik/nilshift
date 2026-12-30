@@ -264,6 +264,7 @@ type protectedDrainEnv struct {
 	writeTok      string
 	enteredCancel chan struct{}
 	canceled      chan struct{}
+	clientDone    chan struct{}
 	enteredHold   chan struct{}
 	releaseHold   chan struct{}
 	stopServer    context.CancelFunc
@@ -301,6 +302,7 @@ func startProtectedDrainEnv(t *testing.T) *protectedDrainEnv {
 
 	enteredCancel := make(chan struct{})
 	canceled := make(chan struct{})
+	clientDone := make(chan struct{})
 	enteredHold := make(chan struct{})
 	releaseHold := make(chan struct{})
 	var writes atomic.Int32
@@ -336,6 +338,7 @@ func startProtectedDrainEnv(t *testing.T) *protectedDrainEnv {
 			<-r.Context().Done()
 			if errors.Is(r.Context().Err(), context.Canceled) {
 				close(canceled)
+				<-clientDone
 			}
 			return
 		case "hold":
@@ -390,6 +393,7 @@ func startProtectedDrainEnv(t *testing.T) *protectedDrainEnv {
 		writeTok:      provider.SignAccess(t, map[string]any{"sub": "writer", "scope": "items.read items.write"}),
 		enteredCancel: enteredCancel,
 		canceled:      canceled,
+		clientDone:    clientDone,
 		enteredHold:   enteredHold,
 		releaseHold:   releaseHold,
 		stopServer:    stopServer,
@@ -514,6 +518,7 @@ func (e *protectedDrainEnv) verifyClientCancelReleasesSlot(t *testing.T) {
 	cancelDone := make(chan cancelReply, 1)
 	var wg sync.WaitGroup
 	wg.Go(func() {
+		defer close(e.clientDone)
 		code, _, raw, reqErr := e.sendReq(cancelCtx, http.MethodPost, "/v1/items", e.writeTok, "application/json", `{"name":"cancel"}`)
 		cancelDone <- cancelReply{code: code, raw: raw, err: reqErr}
 	})

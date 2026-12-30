@@ -124,7 +124,11 @@ func (f *webhookFlow) changedAmountDuringInquiry(t *testing.T) {
 	ctx := t.Context()
 	id := f.payment(t, "pi_order")
 	transport, started, resume := heldInquiry(t)
-	f.serve(t, outcome.Settlement(), transport)
+	notice := *f
+	cfg := f.cluster.Config("paystripe_worker")
+	cfg.LockTimeoutMillis, cfg.StatementTimeoutMillis = 5000, 6000
+	notice.worker = openWorkerPool(t, "paystripe", cfg)
+	notice.serve(t, outcome.Settlement(), transport)
 	f.post(t, stripeBody("evt_price", "succeeded", "pi_order"))
 	started()
 
@@ -142,11 +146,13 @@ func (f *webhookFlow) changedAmountDuringInquiry(t *testing.T) {
 		"SELECT state<>'pending' FROM app.webhook_events WHERE provider_event_id='evt_price'")
 	var reason, status string
 	var settled bool
-	check(t, f.db.QueryRow(ctx, `SELECT COALESCE(e.blocked_reason,''), p.status, EXISTS(TABLE app.payment_facts)
-		FROM app.webhook_events e CROSS JOIN app.payments p WHERE e.provider_event_id='evt_price' AND p.payment_id=$1`,
-		id).Scan(&reason, &status, &settled))
-	if reason != "binding_changed" || status != "uncertain" || settled {
-		t.Fatalf("payment changed from 1200 to 1500 during inquiry: blocked_reason=%q status=%s settled=%t", reason, status, settled)
+	var attempt int
+	check(t, f.db.QueryRow(ctx, `SELECT COALESCE(e.blocked_reason,''), p.status, EXISTS(TABLE app.payment_facts), j.attempt
+		FROM app.webhook_events e JOIN app.river_job j ON j.id=e.river_job_id
+		CROSS JOIN app.payments p WHERE e.provider_event_id='evt_price' AND p.payment_id=$1`,
+		id).Scan(&reason, &status, &settled, &attempt))
+	if reason != "binding_changed" || status != "uncertain" || settled || attempt != 1 {
+		t.Fatalf("payment changed from 1200 to 1500 during inquiry: blocked_reason=%q status=%s settled=%t attempt=%d", reason, status, settled, attempt)
 	}
 }
 

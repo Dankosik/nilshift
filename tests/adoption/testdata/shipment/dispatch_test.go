@@ -22,7 +22,6 @@ import (
 	"example.com/backend/internal/platform/outbox/relay"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/tests/fixtures/pgtest"
 )
 
 func TestVerifiedDispatch(t *testing.T) {
@@ -98,11 +97,25 @@ func TestVerifiedDispatch(t *testing.T) {
 		stop()
 		check(<-done)
 	}()
-	pgtest.AwaitSQL(t, monitor.Conn(), 15*time.Second, 25*time.Millisecond, `SELECT count(*)=2
+	const verified = `SELECT count(*)=2
 		AND count(*) FILTER (WHERE state='completed' AND attempt=2 AND errors[1]->>'error'='publication_unconfirmed'
 			AND metadata->'publication'->>'sequence'='71' AND metadata->'publication'->>'duplicate'='true')=1
 		AND count(*) FILTER (WHERE state='cancelled' AND attempt=1 AND errors[1]->>'error'='JobCancelError: publication_mismatch')=1
-		FROM app.river_job`)
+		FROM app.river_job`
+	wait, cancelWait := context.WithTimeout(ctx, 15*time.Second)
+	defer cancelWait()
+	for {
+		var ready bool
+		check(monitor.QueryRow(wait, verified).Scan(&ready))
+		if ready {
+			break
+		}
+		select {
+		case <-wait.Done():
+			t.Fatalf("waiting for confirmed dispatch and cancelled duplicate: %v", wait.Err())
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
 	if sent.Load() != 2 {
 		t.Fatalf("got %d sends, want two attempts of the original job", sent.Load())
 	}
