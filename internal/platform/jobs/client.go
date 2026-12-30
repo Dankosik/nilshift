@@ -14,6 +14,7 @@ import (
 	"github.com/riverqueue/river/rivertype"
 
 	"example.com/backend/internal/platform/jobs/enqueue"
+	"example.com/backend/internal/platform/jobs/privileges"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/worker"
 )
@@ -60,15 +61,14 @@ func CheckAccessFor(ctx context.Context, pool *pgxpool.Pool, phase, query string
 
 const workerAccessSQL = `has_table_privilege('app.river_job', 'SELECT')
 		AND (SELECT bool_and(has_column_privilege('app.river_job', col, 'UPDATE'))
-			FROM unnest(ARRAY['state','attempt','attempted_at','attempted_by',
-				'errors','finalized_at','metadata','scheduled_at']) AS col)
+			FROM unnest(ARRAY[` + privileges.JobWorkerUpdateColumns + `]) AS col)
 		AND has_table_privilege('app.river_queue', 'SELECT')
 		AND has_table_privilege('app.river_queue', 'INSERT')
 		AND has_table_privilege('app.river_queue', 'DELETE')
 		AND has_column_privilege('app.river_queue', 'updated_at', 'UPDATE')
 		AND has_table_privilege('app.river_leader', 'SELECT')
 		AND (SELECT bool_and(has_column_privilege('app.river_leader', col, 'INSERT'))
-			FROM unnest(ARRAY['leader_id','elected_at','expires_at']) AS col)
+			FROM unnest(ARRAY[` + privileges.LeaderInsertColumns + `]) AS col)
 		AND has_column_privilege('app.river_leader', 'expires_at', 'UPDATE')
 		AND has_table_privilege('app.river_leader', 'DELETE')
 		AND has_function_privilege('app.river_job_state_in_bitmask(bit, app.river_job_state)', 'EXECUTE')`

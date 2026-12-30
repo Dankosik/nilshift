@@ -48,25 +48,30 @@ func adoptInvitations(t *testing.T, profile string) *invitations {
 
 	commands := "./" + filepath.Join(productService, profile, "cmd")
 	deps := adoptiontest.Paths(strings.Fields(run(t, dir, "go", "list", "-mod=readonly", "-deps", commands+"/api")))
-	const jobs = "example.org/acme/internal/platform/jobs"
-	const mailPkg = "example.org/acme/internal/platform/mail"
-	const mailJob = "example.org/acme/internal/platform/mailjob"
+	const platform = "example.org/acme/internal/platform/"
+	var producers, want []string
 	for _, name := range deps {
-		if (name == jobs || strings.HasPrefix(name, jobs+"/")) && name != jobs+"/enqueue" && name != jobs+"/producer" {
-			t.Fatalf("producer API pulled in %s", name)
-		} else if (name == mailPkg || strings.HasPrefix(name, mailPkg+"/")) &&
-			(profile != "jobs" || (name != mailPkg && name != mailPkg+"/internal/reason" && name != mailPkg+"/enqueue")) {
-			t.Fatalf("producer API pulled in %s", name)
+		pkg, ok := strings.CutPrefix(name, platform)
+		if !ok {
+			continue
+		}
+		group, _, _ := strings.Cut(pkg, "/")
+		switch group {
+		case "jobs", "mail", "mailjob":
+			producers = append(producers, pkg)
 		}
 	}
-	const platform = "example.org/acme/internal/platform/"
+	if profile != "" {
+		want = append(want, "jobs/enqueue", "jobs/privileges", "jobs/producer")
+	}
+	if profile == "jobs" {
+		want = append(want, "mail", "mail/enqueue", "mail/internal/privileges", "mail/internal/reason", "mailjob")
+	}
+	slices.Sort(producers)
+	if !slices.Equal(producers, want) {
+		t.Fatalf("producer dependencies = %v, want %v", producers, want)
+	}
 	deps.Reject(t, platform+"delegation", platform+"delegation/", platform+"peer", platform+"peer/")
-	if deps.Has(jobs+"/enqueue") != (profile != "") || deps.Has(jobs+"/producer") != (profile != "") {
-		t.Fatal("unexpected enqueue dependency")
-	}
-	if deps.Has(mailPkg+"/enqueue") != (profile == "jobs") || deps.Has(mailJob) != (profile == "jobs") {
-		t.Fatal("unexpected mail enqueue dependencies")
-	}
 	for _, binary := range []string{"api", "migrate"} {
 		path := l.scratch + "/" + binary
 		l.compile(t, dir, path, "build", commands+"/"+binary)

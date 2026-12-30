@@ -11,6 +11,7 @@ import (
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/outbox/record"
+	payenqueue "example.com/backend/internal/platform/paymentjob"
 	"example.com/backend/internal/platform/paymentstate"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service/strict"
@@ -131,7 +132,7 @@ func CheckRelayAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	return jobs.CheckAccessFor(ctx, pool, "payments_relay", "SELECT "+publicationReadSQL+`
  AND has_table_privilege('app.payment_facts','SELECT')
  AND NOT EXISTS (SELECT FROM app.river_job j
- WHERE `+publicationJobSQL+` AND `+paymentstate.UnfinishedJobSQL+`
+ WHERE `+publicationJobSQL+` AND `+payenqueue.UnfinishedJobSQL+`
  AND NOT EXISTS (SELECT FROM app.payment_publications b JOIN app.payment_facts f USING(event_id)
  WHERE `+publicationBindingSQL+`))`)
 }

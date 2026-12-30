@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/migrate"
 	"example.com/backend/internal/platform/mail/migrate"
 	"example.com/backend/internal/platform/postgres/migrate"
@@ -461,6 +462,12 @@ func testWorkerOnlyRiver(t *testing.T, c *pgtest.Cluster) {
 		t.Fatalf("extra worker update: applied=%d err=%v", n, err)
 	}
 	sql(t, admin, "REVOKE UPDATE(args) ON app.river_job FROM workeronly_worker")
+	sql(t, admin, "REVOKE UPDATE(max_attempts) ON app.river_job FROM workeronly_worker")
+	check(t, jobs.CheckBaseWorkerAccess(t.Context(), openPool(t, c, "workeronly_worker")))
+	if n, err := migrate.Run(t.Context(), o); n != 0 || !errors.Is(err, migrate.ErrPostconditions) || !strings.Contains(err.Error(), "river.worker") {
+		t.Fatalf("missing max_attempts grant: applied=%d err=%v", n, err)
+	}
+	sql(t, admin, "GRANT UPDATE(max_attempts) ON app.river_job TO workeronly_worker")
 	if n, err := migrate.Run(t.Context(), o); n != 0 || err != nil {
 		t.Fatalf("restored worker grants: applied=%d err=%v", n, err)
 	}

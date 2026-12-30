@@ -18,6 +18,7 @@ import (
 	otelcodes "go.opentelemetry.io/otel/codes"
 
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/telemetry/correlation"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 )
 
@@ -42,6 +43,23 @@ func TestAttemptMiddlewareOutcomesAndRedaction(t *testing.T) {
 		MaxAttempts: 3,
 		ScheduledAt: time.Now(),
 	}
+
+	t.Run("invalid_operation_ref_preserves_caller", func(t *testing.T) {
+		const ref = "0123456789abcdef"
+		ctx := correlation.WithOperationRef(t.Context(), ref)
+		logs := oteltest.CaptureLogs(t)
+		row := *job
+		row.Metadata = []byte(`{"op_ref":"private-marker-1"}`)
+		err := mw.Work(ctx, &row, func(work context.Context) error {
+			if correlation.OperationRef(work) != ref {
+				t.Fatal("invalid job metadata replaced caller reference")
+			}
+			return nil
+		})
+		if err != nil || strings.Contains(logs.String(), "private-marker-1") || !strings.Contains(logs.String(), ref) {
+			t.Fatalf("unexpected operation reference in attempt log: %v", err)
+		}
+	})
 
 	t.Run("success", func(t *testing.T) {
 		logs := oteltest.CaptureLogs(t)

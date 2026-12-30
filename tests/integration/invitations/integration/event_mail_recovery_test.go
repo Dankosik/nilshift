@@ -61,16 +61,18 @@ func TestMailMatchReadCommittedAndConflictAdmission(t *testing.T) {
 			LogicalConsumer: mailsub.LogicalConsumer, Stream: contract.Stream, Generation: "g1", Sequence: 4, Message: msg,
 		}
 		check(t, inbox.Process(ctx, pool, d, deliveries.Handler()))
-		_, err = admin.Exec(ctx, `UPDATE app.river_job SET state='discarded', finalized_at=now()
-			WHERE args->>'delivery_id'=(SELECT delivery_id::text FROM app.mail_deliveries WHERE source_id=$1)`, id)
-		check(t, err)
-		check(t, inbox.Transact(ctx, pool, func(tx pgx.Tx) error {
-			matched, err := deliveries.Match(ctx, tx, d)
-			if matched || !errors.Is(err, inbox.ErrUncertain) || !errors.Is(err, inboxmail.ErrTerminalJob) {
-				t.Fatalf("discarded job for pending delivery matched %t, %v", matched, err)
-			}
-			return nil
-		}))
+		for _, terminal := range []string{"completed", "cancelled", "discarded"} {
+			_, err = admin.Exec(ctx, `UPDATE app.river_job SET state=$2, finalized_at=now()
+				WHERE args->>'delivery_id'=(SELECT delivery_id::text FROM app.mail_deliveries WHERE source_id=$1)`, id, terminal)
+			check(t, err)
+			check(t, inbox.Transact(ctx, pool, func(tx pgx.Tx) error {
+				matched, err := deliveries.Match(ctx, tx, d)
+				if matched || !errors.Is(err, inbox.ErrUncertain) || !errors.Is(err, inboxmail.ErrTerminalJob) {
+					t.Fatalf("%s job for pending delivery matched %t, %v", terminal, matched, err)
+				}
+				return nil
+			}))
+		}
 		check(t, inbox.Process(ctx, pool, d, deliveries.Handler()))
 		for i, state := range []string{"discarded", "pending", "missing"} {
 			switch state {

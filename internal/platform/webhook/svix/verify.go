@@ -31,7 +31,7 @@ func (Verifier) GoString() string      { return "svix.Verifier{[redacted]}" }
 func (*Verifier) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 func New(sourceID string, secrets ...string) (*Verifier, error) {
-	if sourceID == "" || strings.TrimSpace(sourceID) != sourceID || !strict.CleanText(sourceID) || len(secrets) == 0 {
+	if !strict.CleanTrimmed(sourceID) || len(secrets) == 0 {
 		return nil, ErrConfig
 	}
 	v := &Verifier{sourceID: sourceID}

@@ -149,7 +149,7 @@ func verifyDeliveryJob(ctx context.Context, tx pgx.Tx, spec mailenqueue.Spec) er
 		d.status <> 'pending' OR (
 			SELECT CASE
 				WHEN bool_or(j.state IN (` + enqueue.RunnableStatesSQL + `)) THEN true
-				WHEN bool_and(j.state IN ('completed','cancelled','discarded')) THEN false
+				WHEN bool_and(j.state IN (` + enqueue.TerminalStatesSQL + `)) THEN false
 			END
 			FROM app.river_job j
 			WHERE j.kind=@kind AND j.queue=@queue AND j.args @> jsonb_build_object('delivery_id', d.delivery_id::text)

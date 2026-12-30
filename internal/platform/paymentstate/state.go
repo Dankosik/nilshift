@@ -23,6 +23,14 @@ const (
 
 const ReservationUniqueIndex = "payments_reservation_unique_idx"
 
+const (
+	PaymentInsertColumns = `'payment_id','tenant_id','principal_id','reservation_id','order_id',
+		'amount_minor','currency','payment_token','pay_by'`
+	PaymentUpdateColumns = `'payment_token','status','dispatch_count','inquiry_count','uncertain_since',
+		'poll_until','provider_name','provider_charge_id','decline_code','evidence_source',
+		'outcome_event_id','last_error_code','river_job_id','finalized_at'`
+)
+
 const AcceptanceChecksSQL = initialPaymentDefaultsSQL + " AND " + reservationUniquenessSQL
 
 const reservationUniquenessSQL = `EXISTS (
@@ -50,8 +58,4 @@ const (
 	LockForReconciliationSQL = "SELECT FROM app.payments p WHERE payment_id=$1 AND " + ReconcilableStatusSQL + " FOR UPDATE"
 	HasDisputeSQL            = `EXISTS (SELECT FROM app.payment_disputes d WHERE d.payment_id = p.payment_id)`
 	NoDisputeSQL             = `NOT ` + HasDisputeSQL
-	UnfinishedJobSQL         = `j.state NOT IN ('discarded','cancelled','completed')`
 )
-
-const OverdueWithoutActiveJobSQL = `COALESCE(p.poll_until,p.pay_by) <= now()
-	AND NOT EXISTS (SELECT FROM app.river_job j WHERE j.id=p.river_job_id AND ` + UnfinishedJobSQL + `)`

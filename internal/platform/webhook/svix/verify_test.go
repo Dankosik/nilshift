@@ -111,8 +111,13 @@ func TestRotation(t *testing.T) {
 			t.Fatalf("invalid keyring: %v", err)
 		}
 	}
-	if _, err := svix.New("", current); !errors.Is(err, svix.ErrConfig) {
-		t.Fatalf("missing source: %v", err)
+	for _, invalid := range []string{"", " source", "source\u00a0", "a\tb"} {
+		if _, err := svix.New(invalid, current); !errors.Is(err, svix.ErrConfig) {
+			t.Fatalf("invalid source %q: %v", invalid, err)
+		}
+	}
+	if _, err := svix.New("team mail", current); err != nil {
+		t.Fatal(err)
 	}
 	reject(t, &svix.Verifier{}, second, body)
 }

@@ -17,6 +17,15 @@ var migrationFiles embed.FS
 //go:embed verify.sql
 var verifySQL string
 
+const expectedColumnsSQL = `, expected AS (
+    SELECT ARRAY['payment_id','tenant_id','principal_id','reservation_id','order_id',
+        'amount_minor','currency','pay_by','status','last_error_code','decline_code','created_at','finalized_at'] AS readable,
+        ARRAY[` + paymentstate.PaymentInsertColumns + `] ||
+            CASE WHEN current_database()='` + paymentstate.StripeOwner + `' THEN ARRAY['stripe_account'] ELSE '{}'::text[] END AS writable,
+        ARRAY[` + paymentstate.PaymentUpdateColumns + `] AS mutable
+)
+`
+
 //go:embed publications.sql
 var verifyPublications string
 
@@ -46,7 +55,7 @@ func migrationOptions(expectedMode string) migrate.Options {
 	}
 	opts := jobsmigrate.AppProducer(paymentstate.Owner, migrate.Input{
 		FS: migrationFiles,
-		VerifySQL: migrate.RuntimeRolesSQL + verifySQL + " AND " + paymentstate.AcceptanceChecksSQL +
+		VerifySQL: migrate.RuntimeRolesSQL + expectedColumnsSQL + verifySQL + " AND " + paymentstate.AcceptanceChecksSQL +
 			` AND EXISTS (SELECT FROM pg_class c WHERE c.oid='app.payments'::regclass AND ` + tablecheck.RestrictedSQL + ")",
 	})
 	opts.Extra = []migrate.Input{profile(expectedMode, verifyMode)}

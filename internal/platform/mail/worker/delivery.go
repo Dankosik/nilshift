@@ -13,6 +13,7 @@ import (
 	"example.com/backend/internal/platform/jobs/attempt"
 	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/mail/enqueue"
+	"example.com/backend/internal/platform/mail/internal/privileges"
 	"example.com/backend/internal/platform/mail/internal/reason"
 	"example.com/backend/internal/platform/service/strict"
 )
@@ -25,8 +26,7 @@ func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	return jobs.CheckAccessFor(ctx, pool, "mail_delivery", `SELECT has_table_privilege('app.mail_deliveries', 'SELECT')
 		AND NOT EXISTS (`+readDelivery+` LIMIT 0)
 		AND (SELECT bool_and(has_column_privilege('app.mail_deliveries', col, 'UPDATE'))
-			FROM unnest(ARRAY['status','provider_name','provider_message_id',
-				'attempt_count','last_error_code','river_job_id','finalized_at']) AS col)`, nil)
+			FROM unnest(ARRAY[`+privileges.DeliveryUpdateColumns+`]) AS col)`, nil)
 }
 
 type deliveryRow struct {

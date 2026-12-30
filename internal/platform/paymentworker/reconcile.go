@@ -89,10 +89,10 @@ func (s settlement) beginReviewInquiry(ctx context.Context, args payenqueue.Reco
 		SET last_error_code = $3, inquiry_count = inquiry_count + 1
 		WHERE `+paymentstate.ReconcilableStatusSQL+`
 		AND `+paymentstate.NoDisputeSQL+`
-		AND (NOT $2::boolean OR (`+paymentstate.OverdueWithoutActiveJobSQL+`))
+		AND (NOT $2::boolean OR (`+payenqueue.OverdueWithoutActiveJobSQL+`))
 		AND payment_id = COALESCE($1::uuid, (
 			SELECT p.payment_id FROM app.payments p
-			WHERE `+paymentstate.ReconcilableStatusSQL+` AND `+paymentstate.OverdueWithoutActiveJobSQL+`
+			WHERE `+paymentstate.ReconcilableStatusSQL+` AND `+payenqueue.OverdueWithoutActiveJobSQL+`
 				AND p.last_error_code IS DISTINCT FROM $3
 			ORDER BY p.created_at, p.payment_id LIMIT 1 FOR UPDATE SKIP LOCKED
 		))
