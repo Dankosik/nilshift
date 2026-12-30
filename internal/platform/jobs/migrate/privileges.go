@@ -2,9 +2,9 @@ package jobsmigrate
 
 import "example.com/backend/internal/platform/jobs/privileges"
 
-const VerifyWorkerOnlySQL = "WITH profile(app_enqueue) AS (VALUES (false))" + verifyPrivileges
+const verifyWorkerOnlySQL = "WITH profile(app_enqueue) AS (VALUES (false))" + verifyPrivileges
 
-const VerifyWorkerWithAppEnqueueSQL = "WITH profile(app_enqueue) AS (VALUES (true))" + verifyPrivileges
+const verifyWorkerWithAppEnqueueSQL = "WITH profile(app_enqueue) AS (VALUES (true))" + verifyPrivileges
 
 const verifyPrivileges = `,
 roles AS (

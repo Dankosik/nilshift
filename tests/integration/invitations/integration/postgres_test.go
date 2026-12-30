@@ -25,7 +25,7 @@ import (
 	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/telemetry/correlation"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -212,13 +212,11 @@ func (s *invitationsDBSuite) expectTimeout(t *testing.T, budget time.Duration) {
 	ctx := t.Context()
 	initial := s.site.countNow(t)
 	s.trace.reset()
-	create := http.NewServeMux()
-	if err := web.Protect(create, nil, handler.Routes(&svc.ServiceContext{
+	create, err := web.Protect(nil, handler.Routes(&svc.ServiceContext{
 		MaxBytes: 4096, Create: s.inv.Create,
 		Authorize: func(context.Context, svc.Action) (svc.Actor, error) { return s.actor, nil },
-	})); err != nil {
-		t.Fatal(err)
-	}
+	}))
+	check(t, err)
 	parent, stop := context.WithTimeout(ctx, budget)
 	defer stop()
 	req := httptest.NewRequestWithContext(parent, "POST", "/v1/invitations", strings.NewReader(`{"email":"guest@example.test"}`))
@@ -360,8 +358,8 @@ func TestMailSourceReader(t *testing.T) {
 	denied := errors.New("extra access denied")
 	var blocked atomic.Bool
 	blocked.Store(true)
-	mount := func(_ *http.ServeMux, p *pgxpool.Pool, _ pgapi.LocalConfig, _ *proc.Scope) (pgapi.Checks, error) {
-		return pgapi.Checks{
+	mount := func(_ *http.ServeMux, p *pgxpool.Pool, _ pgapi.LocalConfig, _ *proc.Scope) (postgres.Checks, error) {
+		return postgres.Checks{
 			Schema: (svc.Invitations{DB: p}).CheckMailSource,
 			Access: func(context.Context) error {
 				if blocked.Load() {
@@ -641,8 +639,8 @@ func (s *invitationsDBSuite) testRollbackPanicReleasesSlot(t *testing.T) {
 	}{
 		{"write", func(ctx context.Context, pool *pgxpool.Pool) {
 			db := postgres.Operation{Pool: pool, AcquireTimeout: time.Second}
-			_, _ = db.Write(ctx, nil, func(context.Context, pgx.Tx) (int, bool, error) {
-				return 0, false, nil
+			_, _ = db.Write(ctx, nil, func(context.Context, pgx.Tx) (int, postgres.Decision, error) {
+				return 0, postgres.ReturnExisting, nil
 			})
 		}},
 		{"transact", func(ctx context.Context, pool *pgxpool.Pool) {
@@ -767,7 +765,7 @@ func (s *invitationsDBSuite) testAcquireDiagnosticPanicReleasesSlot(t *testing.T
 	func() {
 		prev := slog.Default()
 		defer slog.SetDefault(prev)
-		slog.SetDefault(service.NewLogger(panickingLogWriter{}))
+		slog.SetDefault(correlation.NewLogger(panickingLogWriter{}))
 		defer func() { caught = recover() }()
 		conn, err := observer.Acquire(ctx, time.Second, 0)
 		check(t, err)

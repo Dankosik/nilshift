@@ -27,6 +27,7 @@ import (
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/tlsroots"
+	"example.com/backend/internal/platform/web"
 )
 
 type settings struct {
@@ -215,17 +216,17 @@ func TestHTTPSRequiresLocalMaterialBeforeMount(t *testing.T) {
 		ServiceName: "schedule",
 		ListenOn:    "127.0.0.1:1234", TimeoutMillis: 500, MaxBytes: 4096, MaxConcurrent: 2, ShutdownWaitMillis: 5000,
 	}
-	err := managedhttp.RunProtectedHTTPS(t.Context(), opts, func(context.Context, *http.ServeMux, *proc.Scope) (func(http.Handler) http.Handler, func(context.Context) bool, error) {
+	err := managedhttp.RunProtectedHTTPS(t.Context(), opts, func(context.Context, *proc.Scope) (managedhttp.Protected, error) {
 		t.Error("mounted with zero startup timeout")
-		return nil, nil, nil
+		return managedhttp.Protected{}, nil
 	})
 	if diagnostic, ok := configerr.Diagnostic(err); !ok || diagnostic != "configuration_invalid component=http field=StartupTimeout reason=out_of_range" {
 		t.Fatalf("zero startup timeout: %v (%q)", err, diagnostic)
 	}
 	opts.StartupTimeout = time.Second
-	err = managedhttp.RunProtectedHTTPS(t.Context(), opts, func(context.Context, *http.ServeMux, *proc.Scope) (func(http.Handler) http.Handler, func(context.Context) bool, error) {
+	err = managedhttp.RunProtectedHTTPS(t.Context(), opts, func(context.Context, *proc.Scope) (managedhttp.Protected, error) {
 		t.Error("mounted before TLS")
-		return nil, nil, nil
+		return managedhttp.Protected{}, nil
 	})
 	if !errors.Is(err, configerr.ErrInvalid) {
 		t.Fatalf("missing TLS: %v", err)
@@ -234,10 +235,26 @@ func TestHTTPSRequiresLocalMaterialBeforeMount(t *testing.T) {
 	opts.TLS.CertFile, opts.TLS.KeyFile = dir+"/server.pem", dir+"/server.key"
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	err = managedhttp.RunProtectedHTTPS(ctx, opts, func(context.Context, *http.ServeMux, *proc.Scope) (func(http.Handler) http.Handler, func(context.Context) bool, error) {
-		return nil, nil, nil
-	})
-	if !errors.Is(err, configerr.ErrAssembly) {
-		t.Fatalf("missing protection: %v", err)
+	mux := http.NewServeMux()
+	auth := func(h http.Handler) http.Handler { return h }
+	unavailable := func(context.Context) bool { return false }
+	refused := errors.New("mount refused")
+	for _, tc := range []struct {
+		name      string
+		api       managedhttp.Protected
+		err, want error
+	}{
+		{"mount refused", managedhttp.Protected{}, refused, refused},
+		{"missing mux", managedhttp.Protected{Middleware: auth, TrustReady: unavailable}, nil, configerr.ErrAssembly},
+		{"missing middleware", managedhttp.Protected{Mux: mux, TrustReady: unavailable}, nil, configerr.ErrAssembly},
+		{"missing trust", managedhttp.Protected{Mux: mux, Middleware: auth}, nil, configerr.ErrAssembly},
+		{"unavailable trust", managedhttp.Protected{Mux: mux, Middleware: auth, TrustReady: unavailable}, nil, web.ErrTrust},
+	} {
+		err = managedhttp.RunProtectedHTTPS(ctx, opts, func(context.Context, *proc.Scope) (managedhttp.Protected, error) {
+			return tc.api, tc.err
+		})
+		if !errors.Is(err, tc.want) {
+			t.Errorf("%s: got %v, want %v", tc.name, err, tc.want)
+		}
 	}
 }

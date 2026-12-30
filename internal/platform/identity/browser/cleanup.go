@@ -49,12 +49,12 @@ func RunSessionCleanup(ctx context.Context, pool *pgxpool.Pool, mode string, bud
 	defer cancel()
 	var count int64
 	if mode == "preview" {
-		count, result.OldestEligibleSeconds, err = PreviewExpiredSessions(ctx, pool)
+		count, result.OldestEligibleSeconds, err = previewExpiredSessions(ctx, pool)
 		if err == nil {
 			result.EligibleCount = &count
 		}
 	} else {
-		count, err = PruneExpiredSessions(ctx, pool)
+		count, err = pruneExpiredSessions(ctx, pool)
 		result.ConfirmedDeletedCount = &count
 		if err == nil {
 			result.LastSuccessAt = time.Now().UTC()
@@ -71,7 +71,7 @@ func RunSessionCleanup(ctx context.Context, pool *pgxpool.Pool, mode string, bud
 	return result, err
 }
 
-func PreviewExpiredSessions(ctx context.Context, pool *pgxpool.Pool) (eligible int64, oldestSeconds *float64, err error) {
+func previewExpiredSessions(ctx context.Context, pool *pgxpool.Pool) (eligible int64, oldestSeconds *float64, err error) {
 	if pool == nil {
 		return 0, nil, identity.ErrUnavailable
 	}
@@ -85,7 +85,7 @@ func PreviewExpiredSessions(ctx context.Context, pool *pgxpool.Pool) (eligible i
 	return eligible, oldestSeconds, nil
 }
 
-func PruneExpiredSessions(ctx context.Context, pool *pgxpool.Pool) (confirmed int64, err error) {
+func pruneExpiredSessions(ctx context.Context, pool *pgxpool.Pool) (confirmed int64, err error) {
 	const sessions = `WITH batch AS (
 			SELECT cookie_hash FROM identity_sessions
 			WHERE ` + expiredSession + `

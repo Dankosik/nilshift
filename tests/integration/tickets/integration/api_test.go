@@ -208,13 +208,14 @@ func testInterruptedDownload(t *testing.T, site *apiFixture, token, id string) {
 	defer trust.Close()
 	auth, err := identity.Bearer(trust, cfg.Identity.Profile, app.ReadScope)
 	tickettest.Check(t, err)
-	mux := http.NewServeMux()
+	var mux *http.ServeMux
 	resources, err := proc.Assemble(func(life *proc.Scope) error {
 		api, err := app.Mount(pool, cfg, life)
 		if err != nil {
 			return err
 		}
-		return identity.Protect(mux, api.Routes...)
+		mux, err = identity.Protect(api.Routes...)
+		return err
 	})
 	tickettest.Check(t, err)
 	defer func() { tickettest.Check(t, resources.Close(ctx)) }()

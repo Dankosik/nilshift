@@ -169,7 +169,7 @@ func (s *Server) checkCSRF(w http.ResponseWriter, r *http.Request, action string
 }
 
 func (s *Server) resolveAccount(ctx context.Context, user Identity) (uuid.UUID, error) {
-	id, err := s.accounts.Lookup(ctx, user)
+	id, err := s.accounts.Lookup(ctx, s.pool, user)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && id == uuid.Nil()) {
 		return uuid.Nil(), ErrForbidden
 	}

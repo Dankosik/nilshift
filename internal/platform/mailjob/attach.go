@@ -2,6 +2,7 @@ package mailjob
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -26,13 +27,10 @@ func Attach[T any](extra *proc.Scope, pool *pgxpool.Pool, spec func(T, time.Time
 		return nil, err
 	}
 	return func(ctx context.Context, tx pgx.Tx, input T) error {
-		created, err := mailenqueue.RecordTx(ctx, tx, client, spec(input, time.Now().UTC()))
-		if err != nil {
-			return err
-		}
-		if !created {
+		err := mailenqueue.RecordTx(ctx, tx, client, spec(input, time.Now().UTC()))
+		if errors.Is(err, mailenqueue.ErrNotCreated) {
 			return ErrDeliveryConflict
 		}
-		return nil
+		return err
 	}, nil
 }

@@ -21,11 +21,11 @@ type Config struct {
 	Source              resendhook.Source `yaml:"Source"`
 }
 
-func (l Local) Main(owner, configFile string) {
-	jobs.Command[Config]{
+func (l Local) Command(owner, configFile string) jobs.Command[Config] {
+	return jobs.Command[Config]{
 		Owner: owner, ConfigFile: configFile,
 		Prepare: l.prepare,
-	}.Main()
+	}
 }
 
 func (l Local) Run(ctx context.Context, pool *pgxpool.Pool, c Config) error {
@@ -84,12 +84,12 @@ func eventNotice(receipt ingest.Receipt) resendhook.Notice {
 }
 
 func (s *subscriber) Work(ctx context.Context, job *river.Job[ingest.Args]) error {
-	receipt, err := ingest.LoadForAttempt(ctx, s.pool, job)
+	attempt, err := ingest.LoadForAttempt(ctx, s.pool, job)
 	if err != nil {
 		return err
 	}
-	notice := eventNotice(receipt)
-	return ingest.RunAttempt(ctx, s.pool, job, func(tx pgx.Tx) (ingest.Decision, error) {
+	notice := eventNotice(attempt.Receipt)
+	return attempt.Run(func(tx pgx.Tx) (ingest.Decision, error) {
 		d, err := s.tracker.ApplyTx(ctx, tx, notice)
 		if err != nil {
 			return ingest.Decision{}, err

@@ -58,8 +58,6 @@ type Profile struct {
 	Writes         []postgres.WriteBudget
 }
 
-type Checks = postgres.Checks
-
 var ErrConfig = configerr.New("api")
 
 func (p Profile) validate(timeoutMillis int64) error {
@@ -88,11 +86,11 @@ func ValidateWrites(timeoutMillis int64, writes []postgres.WriteBudget) error {
 	return nil
 }
 
-func (p Profile) checks(pool *pgxpool.Pool, product Checks) Checks {
+func (p Profile) checks(pool *pgxpool.Pool, product postgres.Checks) postgres.Checks {
 	if p.Role != Reader {
 		return product
 	}
-	return Checks{
+	return postgres.Checks{
 		Schema: product.Schema,
 		Access: func(ctx context.Context) error {
 			if err := postgres.CheckReaderAccess(ctx, pool, p.ReaderView); err != nil || product.Access == nil {
@@ -103,15 +101,21 @@ func (p Profile) checks(pool *pgxpool.Pool, product Checks) Checks {
 	}
 }
 
-type Mount[C any] func(*http.ServeMux, *pgxpool.Pool, C, *proc.Scope) (Checks, error)
+type Mount[C any] func(*http.ServeMux, *pgxpool.Pool, C, *proc.Scope) (postgres.Checks, error)
 
-type Prepare[C any] func(config C, life *proc.Scope) (Mount[C], error)
+type BuildAPI func(mux *http.ServeMux, pool *pgxpool.Pool) (postgres.Checks, error)
+
+type Prepare[C any] func(config C, life *proc.Scope) (BuildAPI, error)
 
 func (mount Mount[C]) prepare() Prepare[C] {
 	if mount == nil {
 		return nil
 	}
-	return func(C, *proc.Scope) (Mount[C], error) { return mount, nil }
+	return func(c C, life *proc.Scope) (BuildAPI, error) {
+		return func(mux *http.ServeMux, pool *pgxpool.Pool) (postgres.Checks, error) {
+			return mount(mux, pool, c, life)
+		}, nil
+	}
 }
 
 func MainPublicHTTPS[C interface{ base() Config }](profile Profile, mount Mount[C]) {
@@ -171,16 +175,16 @@ func serve[C any](ctx context.Context, p Profile, cfg Config, c C, prepare Prepa
 		Telemetry:      cfg.Telemetry,
 	}
 	return runPrepared(ctx, opts, func(life *proc.Scope) (BuildServer, error) {
-		mount, err := prepare(c, life)
+		build, err := prepare(c, life)
 		if err != nil {
 			return nil, err
 		}
-		if mount == nil {
+		if build == nil {
 			return nil, configerr.ErrAssembly
 		}
-		return func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (*web.Server, error) {
+		return func(startup context.Context, pool *pgxpool.Pool, _ *proc.Scope) (*web.Server, error) {
 			mux := http.NewServeMux()
-			product, err := mount(mux, pool, c, life)
+			product, err := build(mux, pool)
 			if err != nil {
 				return nil, err
 			}

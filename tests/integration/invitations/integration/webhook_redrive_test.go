@@ -69,10 +69,11 @@ func TestResendRedrive(t *testing.T) {
 			}
 			got, err := ingest.Redrive(t.Context(), op, recipients.SourceID(), command)
 			check(t, err)
-			if got != want {
-				t.Fatalf("got %s, expected %s", got, want)
+			if got.Decision != want {
+				t.Fatalf("got %v, expected %s", got, want)
 			}
-			f.assertSQL(t, `SELECT state='pending' AND outcome IS NULL FROM app.webhook_events WHERE id=$1`, command.ReceiptID)
+			f.assertSQL(t, `SELECT state='pending' AND outcome IS NULL AND river_job_id=$2
+                FROM app.webhook_events WHERE id=$1`, command.ReceiptID, got.RiverJobID)
 			f.awaitDispatch(t, func(ctx context.Context) error {
 				return trackedMail.Run(ctx, f.pool, cfg)
 			}, `SELECT e.state <> 'pending' AND j.state='completed' AND coalesce(e.outcome,e.blocked_reason)=$2

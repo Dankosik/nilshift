@@ -11,7 +11,7 @@ import (
 	"example.com/backend/internal/platform/outbox/record"
 )
 
-func Validate[P proto.Message](route outbox.Route[P]) Verify {
+func ContractOnly[P proto.Message](route outbox.Route[P]) Verify {
 	if !route.Valid() {
 		return nil
 	}
@@ -27,7 +27,7 @@ func Validate[P proto.Message](route outbox.Route[P]) Verify {
 }
 
 func Bound[P proto.Message](route outbox.Route[P], lookup func(context.Context, *pgxpool.Pool, event.Identity) pgx.Row) Verify {
-	validate := Validate(route)
+	validate := ContractOnly(route)
 	if validate == nil || lookup == nil {
 		return nil
 	}

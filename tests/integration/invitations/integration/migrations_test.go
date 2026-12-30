@@ -29,10 +29,12 @@ func TestRetainExistingTrackingHistory(t *testing.T) {
 		check(t, err)
 		history[file] = &fstest.MapFile{Data: data}
 	}
-	previous := opts
-	previous.Extra = append([]migrate.Input(nil), opts.Extra...)
+	previous := opts.WithChecks()
 	previous.Extra[0].FS = history
-	previous.Checks = append([]migrate.Check{{Name: "legacy.cleanup", SQL: "SELECT has_table_privilege('invitations_worker','app.river_job','DELETE')"}}, opts.Checks[1:]...)
+	previous.River.Privileges = migrate.Check{
+		Name: "legacy.cleanup", Requires: "worker",
+		SQL: "SELECT has_table_privilege('invitations_worker','app.river_job','DELETE')",
+	}
 	if n, err := migrate.Run(t.Context(), previous); err != nil || n != 9 {
 		t.Fatalf("previous tracking release: applied=%d err=%v", n, err)
 	}
@@ -91,11 +93,19 @@ func TestPreviousMailSource(t *testing.T) {
 	const river = "00003_river.sql"
 	data, err := os.ReadFile("../events/migrations/" + river)
 	check(t, err)
-	n, err := migrate.Run(t.Context(), migrate.WithReceiptVerification(migrate.Options{
+	n, err := migrate.Run(t.Context(), migrate.Options{
 		Owner: "invitations", Roles: []string{"app", "worker"}, Base: invitations.Migrations(),
-		Config: c.Config("invitations_migrator"), River: jobsmigrate.Apply,
-		Extra: []migrate.Input{{FS: fstest.MapFS{river: &fstest.MapFile{Data: data}}}},
-	}))
+		Config: c.Config("invitations_migrator"),
+		River: migrate.River{
+			Apply: jobsmigrate.Apply,
+			Privileges: migrate.Check{
+				Name: "legacy.cleanup", Requires: "worker",
+				SQL: "SELECT has_table_privilege('invitations_worker','app.river_job','DELETE')",
+			},
+		},
+		Extra:  []migrate.Input{{FS: fstest.MapFS{river: &fstest.MapFile{Data: data}}}},
+		Checks: []migrate.Check{migrate.Receipts()},
+	})
 	if n != 3 || err != nil {
 		t.Fatalf("previous events: applied=%d err=%v", n, err)
 	}
@@ -124,10 +134,11 @@ func TestInvitationRequiredEmail(t *testing.T) {
 		INSERT INTO app.invitations (team_id,id,created_by,email)
 			VALUES (gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),NULL);
 		ALTER TABLE app.invitations ADD CONSTRAINT required_email NOT NULL email NOT VALID`)
-	applied, err := migrate.Run(ctx, migrate.WithReceiptVerification(migrate.Options{
+	applied, err := migrate.Run(ctx, migrate.Options{
 		Owner: "invitations", Roles: []string{"app"}, Base: invitations.Migrations(),
 		Config: site.Cluster.Config("invitations_migrator"),
-	}))
+		Checks: []migrate.Check{migrate.Receipts()},
+	})
 	if applied != 0 || !errors.Is(err, migrate.ErrPostconditions) {
 		t.Errorf("unvalidated email constraint: applied=%d err=%v", applied, err)
 	}

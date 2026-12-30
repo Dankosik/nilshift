@@ -8,6 +8,7 @@ import (
 	"example.com/backend/internal/platform/cursor"
 	"example.com/backend/internal/platform/pagination"
 	"example.com/backend/tests/integration/booking/internal/api"
+	"example.com/backend/tests/integration/booking/internal/handler"
 	"example.com/backend/tests/integration/booking/internal/ownerapi"
 	"example.com/backend/tests/integration/booking/internal/svc"
 )
@@ -30,26 +31,24 @@ func For(member svc.Staff) Binding {
 	}
 }
 
-type Reservations struct {
-	Store   svc.Reservations
-	Cursors *cursor.Codec[uuid.UUID, Binding]
-}
-
-func (p Reservations) List(ctx context.Context, member svc.Staff, params ownerapi.ListReservationsParams) (ownerapi.ReservationPage, error) {
+func NewReservations(store svc.Reservations, codec *cursor.Codec[uuid.UUID, Binding]) (handler.List, error) {
 	list := pagination.List[svc.Reservation, uuid.UUID, Binding]{
-		Codec: p.Cursors, DefaultSize: 20, MaxSize: 100, Lifetime: 15 * time.Minute,
+		Codec: codec, DefaultSize: 20, MaxSize: 100, Lifetime: 15 * time.Minute,
 		Position: func(row svc.Reservation) uuid.UUID { return row.ID },
 	}
-	request := pagination.Request{Size: params.PageSize, Token: params.PageToken}
-	result, err := list.Read(ctx, For(member), request, func(ctx context.Context, after *uuid.UUID, limit int) ([]svc.Reservation, error) {
-		return p.Store.ListReservations(ctx, member, after, limit)
-	})
+	read, err := list.Reader(For, store.ListReservations)
 	if err != nil {
-		return ownerapi.ReservationPage{}, err
+		return nil, err
 	}
-	page := ownerapi.ReservationPage{Items: make([]api.Reservation, len(result.Items)), NextPageToken: result.NextToken}
-	for i, row := range result.Items {
-		page.Items[i] = api.Reservation{ID: row.ID.String(), Room: row.Room}
-	}
-	return page, nil
+	return func(ctx context.Context, member svc.Staff, params ownerapi.ListReservationsParams) (ownerapi.ReservationPage, error) {
+		result, err := read(ctx, member, pagination.Request{Size: params.PageSize, Token: params.PageToken})
+		if err != nil {
+			return ownerapi.ReservationPage{}, err
+		}
+		page := ownerapi.ReservationPage{Items: make([]api.Reservation, len(result.Items)), NextPageToken: result.NextToken}
+		for i, row := range result.Items {
+			page.Items[i] = api.Reservation{ID: row.ID.String(), Room: row.Room}
+		}
+		return page, nil
+	}, nil
 }

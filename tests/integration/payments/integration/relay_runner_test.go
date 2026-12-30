@@ -77,44 +77,56 @@ func TestPaymentsRelayLifecycleAndRecovery(t *testing.T) {
 	tenant := uuid.NewV7()
 	buyerPrincipal := uuid.NewV7()
 
-	recordSettledOutcome := func(t *testing.T, resID, orderID uuid.UUID, status payworker.ChargeStatus, declineCode string) (paymentID, eventID string, pubJobID int64) {
+	startPayment := func(t *testing.T, paymentID string, resID, orderID uuid.UUID) int64 {
 		t.Helper()
 		subCtx := t.Context()
-		paymentID = uuid.NewV7().String()
-		eventID = uuid.NewV7().String()
-		o := payworker.Outcome{
-			EventID:       eventID,
-			TenantID:      tenant.String(),
-			PaymentID:     paymentID,
-			ReservationID: resID.String(),
-			OrderID:       orderID.String(),
-			Status:        status,
-			DecidedAt:     time.Unix(time.Now().Unix(), 123456789).UTC(),
-		}
-		var provName, provCharge, declCode *string
-		if status == payworker.StatusSucceeded {
-			o.ProviderName = "simpay"
-			o.ProviderChargeID = "chg_" + paymentID[:8]
-			o.EvidenceSource = payworker.EvidenceProviderDirect
-			provName = new(o.ProviderName)
-			provCharge = new(o.ProviderChargeID)
-		} else {
-			o.DeclineCode = declineCode
-			o.EvidenceSource = payworker.EvidencePreSendRejected
-			declCode = new(o.DeclineCode)
-		}
-		_, err := payAdmin.Exec(subCtx, `INSERT INTO app.payments
-			(payment_id, tenant_id, principal_id, reservation_id, order_id, amount_minor, currency,
-			 status, provider_name, provider_charge_id, decline_code, evidence_source, outcome_event_id, pay_by, finalized_at)
-			VALUES ($1,$2,$3,$4,$5,1500,'USD',$6,$7,$8,$9,$10,$11,now()+interval '5 minutes',now())`,
-			paymentID, tenant, buyerPrincipal, resID, orderID,
-			string(status), provName, provCharge, declCode, o.EvidenceSource, eventID)
-		check(t, err)
-		check(t, pgx.BeginFunc(subCtx, payWorkerPool, func(tx pgx.Tx) error {
-			return onSettled.RecordTx(subCtx, tx, o)
+		check(t, pgx.BeginFunc(subCtx, payAppPool, func(tx pgx.Tx) error {
+			_, err := payenqueue.StartTx(subCtx, tx, inserter, payenqueue.Spec{
+				PaymentID: paymentID, TenantID: tenant.String(), PrincipalID: buyerPrincipal.String(),
+				ReservationID: resID.String(), OrderID: orderID.String(),
+				AmountMinor: 1500, Currency: "USD", PaymentToken: "tok_never_run",
+				PayBy: time.Now().UTC().Add(5 * time.Minute),
+			})
+			return err
 		}))
-		check(t, payAdmin.QueryRow(subCtx, `SELECT id FROM app.river_job WHERE queue='publish' AND args->>'event_id'=$1`, eventID).Scan(&pubJobID))
-		return paymentID, eventID, pubJobID
+		var jobID int64
+		check(t, payAdmin.QueryRow(subCtx, `SELECT id FROM app.river_job WHERE queue='payments' AND args->>'payment_id'=$1`, paymentID).Scan(&jobID))
+		return jobID
+	}
+
+	recordSettledOutcome := func(t *testing.T, resID, orderID uuid.UUID, status payworker.ChargeStatus, declineCode string) (string, int64) {
+		t.Helper()
+		subCtx := t.Context()
+		paymentID := uuid.NewV7().String()
+		jobID := startPayment(t, paymentID, resID, orderID)
+		if status == payworker.StatusSucceeded {
+			_, err := payAdmin.Exec(subCtx, `UPDATE app.payments SET status='uncertain', dispatch_count=1,
+				uncertain_since=now(), river_job_id=$2 WHERE payment_id=$1`, paymentID, jobID)
+			check(t, err)
+		}
+		check(t, pgx.BeginFunc(subCtx, payWorkerPool, func(tx pgx.Tx) error {
+			if status == payworker.StatusDeclined {
+				return payworker.RejectBeforeDispatchTx(subCtx, tx, paymentID, jobID, declineCode, onSettled)
+			}
+			result := payworker.ChargeResult{Status: status, ProviderName: "simpay", ProviderChargeID: "chg_" + paymentID}
+			_, err := payworker.ApplyProviderResultForJobTx(subCtx, tx, paymentID, result, onSettled, jobID, payworker.DirectAttempt)
+			return err
+		}))
+		var eventID string
+		var decidedAt time.Time
+		var pubJobID int64
+		var pub outbox.PublishEvent
+		check(t, payAdmin.QueryRow(subCtx, `SELECT f.event_id::text, f.decided_at, j.id, j.args
+			FROM app.payment_facts f JOIN app.payments p USING(payment_id)
+			JOIN app.river_job j ON j.queue='publish' AND j.args->>'event_id'=f.event_id::text
+			WHERE f.payment_id=$1 AND f.event_id=p.outcome_event_id AND f.decided_at=p.finalized_at`,
+			paymentID).Scan(&eventID, &decidedAt, &pubJobID, &pub))
+		message, err := pub.Open(pubJobID)
+		check(t, err)
+		if message.ID != eventID || !message.OccurredAt.Equal(decidedAt) || decidedAt.Nanosecond()%1000 != 0 {
+			t.Fatal("publication differs from the recorded payment decision")
+		}
+		return eventID, pubJobID
 	}
 
 	invSub := runner.Subscriber{
@@ -154,32 +166,15 @@ func TestPaymentsRelayLifecycleAndRecovery(t *testing.T) {
 		subCtx := t.Context()
 		stuckPayID := uuid.NewV7().String()
 		pendingPayID := uuid.NewV7().String()
-		for _, pid := range []string{stuckPayID, pendingPayID} {
-			check(t, pgx.BeginFunc(subCtx, payAppPool, func(tx pgx.Tx) error {
-				_, err := payenqueue.StartTx(subCtx, tx, inserter, payenqueue.Spec{
-					PaymentID:     pid,
-					TenantID:      tenant.String(),
-					PrincipalID:   buyerPrincipal.String(),
-					ReservationID: uuid.NewV7().String(),
-					OrderID:       uuid.NewV7().String(),
-					AmountMinor:   1000,
-					Currency:      "USD",
-					PaymentToken:  "tok_never_run",
-					PayBy:         time.Now().UTC().Add(5 * time.Minute),
-				})
-				return err
-			}))
-		}
-		var stuckJobID, pendingJobID int64
-		check(t, payAdmin.QueryRow(subCtx, `SELECT id FROM app.river_job WHERE queue='payments' AND args->>'payment_id'=$1`, stuckPayID).Scan(&stuckJobID))
-		check(t, payAdmin.QueryRow(subCtx, `SELECT id FROM app.river_job WHERE queue='payments' AND args->>'payment_id'=$1`, pendingPayID).Scan(&pendingJobID))
+		stuckJobID := startPayment(t, stuckPayID, uuid.NewV7(), uuid.NewV7())
+		pendingJobID := startPayment(t, pendingPayID, uuid.NewV7(), uuid.NewV7())
 		_, err := payAdmin.Exec(subCtx, `UPDATE app.river_job
 			SET state='running', attempt=1, attempted_at=now()-interval '2 minutes', attempted_by=ARRAY['dead-payment-worker']
 			WHERE id=$1`, stuckJobID)
 		check(t, err)
 
 		r0, o0 := seedReservation(t)
-		_, _, pubJobID := recordSettledOutcome(t, r0, o0, payworker.StatusSucceeded, "")
+		_, pubJobID := recordSettledOutcome(t, r0, o0, payworker.StatusSucceeded, "")
 
 		runCfg := relay.Config{
 			Postgres:  cluster.Config("payments_worker"),
@@ -226,7 +221,7 @@ func TestPaymentsRelayLifecycleAndRecovery(t *testing.T) {
 					brk.Restart(t)
 				}
 			}()
-			_, eventID, jobID := recordSettledOutcome(t, r1, o1, payworker.StatusSucceeded, "")
+			eventID, jobID := recordSettledOutcome(t, r1, o1, payworker.StatusSucceeded, "")
 			downCfg := relay.Config{
 				Postgres:  cluster.Config("payments_worker"),
 				JetStream: brk.Config(broker.Publisher),
@@ -265,7 +260,7 @@ func TestPaymentsRelayLifecycleAndRecovery(t *testing.T) {
 
 		t.Run("lost_publish_confirmation_retried_with_same_event_and_one_effect", func(t *testing.T) {
 			subCtx := t.Context()
-			_, eventID, jobID := recordSettledOutcome(t, r2, o2, payworker.StatusSucceeded, "")
+			eventID, jobID := recordSettledOutcome(t, r2, o2, payworker.StatusSucceeded, "")
 			var original outbox.PublishEvent
 			check(t, payAdmin.QueryRow(subCtx, `SELECT args FROM app.river_job WHERE id=$1`, jobID).Scan(&original))
 			wantMsg, err := broker.Message(original)
@@ -348,7 +343,7 @@ func TestPaymentsRelayLifecycleAndRecovery(t *testing.T) {
 				_, _ = provClient.JS.UpdateStream(restoreCtx, streamCfg)
 			})
 
-			_, eventID, jobID := recordSettledOutcome(t, r3, o3, payworker.StatusDeclined, "card_declined")
+			eventID, jobID := recordSettledOutcome(t, r3, o3, payworker.StatusDeclined, "expired_before_dispatch")
 			var original outbox.PublishEvent
 			check(t, payAdmin.QueryRow(subCtx, `SELECT args FROM app.river_job WHERE id=$1`, jobID).Scan(&original))
 			wantMsg, err := broker.Message(original)
@@ -557,6 +552,29 @@ func TestPublishOnlyBoundPaymentFacts(t *testing.T) {
 				}
 			}
 			attempt(jobID, pub, relay.ErrUnavailable)
+			bound, err := pub.Open(jobID)
+			check(t, err)
+			productChecks := 0
+			publication := outcome.Publication()
+			publication.Verify = func(payworker.Outcome, outbox.Publication) error {
+				productChecks++
+				return nil
+			}
+			verify := publication.Verifier()
+			check(t, verify(ctx, pool, bound))
+			_, err = admin.Exec(ctx, `UPDATE app.payment_facts SET evidence_source='operator_asserted'`)
+			check(t, err)
+			fact, err := payworker.PublicationFact(ctx, pool, bound)
+			check(t, err)
+			if fact.EvidenceSource != payworker.EvidenceOperatorAsserted {
+				t.Fatal("inconsistent evidence lost from diagnostics")
+			}
+			if err := verify(ctx, pool, bound); !errors.Is(err, outbox.ErrInvalid) || productChecks != 1 {
+				t.Fatalf("invalid evidence reached product verification: checks=%d err=%v", productChecks, err)
+			}
+			attempt(jobID, pub, relay.ErrMismatch)
+			_, err = admin.Exec(ctx, `UPDATE app.payment_facts SET evidence_source='provider_inquiry'`)
+			check(t, err)
 			attempt(jobID+1, pub, relay.ErrMismatch)
 			changed := pub
 			changed.Stream = "ELSEWHERE"
@@ -567,10 +585,10 @@ func TestPublishOnlyBoundPaymentFacts(t *testing.T) {
 			digest := sha256.Sum256(pub.Data)
 			_, err = admin.Exec(ctx, `UPDATE app.payment_publications SET binding_digest=$1`, digest[:])
 			check(t, err)
-			_, err = admin.Exec(ctx, `UPDATE app.payment_facts SET decided_at=decided_at + interval '1 second'`)
+			_, err = admin.Exec(ctx, `UPDATE app.payment_facts SET decided_at=decided_at + interval '1 microsecond'`)
 			check(t, err)
 			attempt(jobID, pub, relay.ErrMismatch)
-			_, err = admin.Exec(ctx, `UPDATE app.payment_facts SET decided_at=decided_at - interval '1 second', provider_charge_id='another'`)
+			_, err = admin.Exec(ctx, `UPDATE app.payment_facts SET decided_at=decided_at - interval '1 microsecond', provider_charge_id='another'`)
 			check(t, err)
 			attempt(jobID, pub, relay.ErrMismatch)
 			_, err = admin.Exec(ctx, `DELETE FROM app.payment_publications`)

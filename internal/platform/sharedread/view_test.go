@@ -15,6 +15,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/sharedread"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 )
@@ -36,7 +37,7 @@ func source(t *testing.T, limit int) (*sharedread.Source, *proc.Resources) {
 func projection() sharedread.Projection[int, int] {
 	return sharedread.Projection[int, int]{
 		Name: "postcard", Participants: 8, LoadTimeout: 450 * time.Millisecond,
-		SharedKey:         strconv.Itoa,
+		KeyParts:          func(id int) []string { return []string{strconv.Itoa(id)} },
 		AuthorizeDelivery: func(context.Context, int) error { return nil },
 		Validate: func(key, value int) error {
 			if value != key {
@@ -84,7 +85,6 @@ func TestConfiguration(t *testing.T) {
 		func(p *sharedread.Projection[int, int]) { p.Name = "" },
 		func(p *sharedread.Projection[int, int]) { p.Participants = 0 },
 		func(p *sharedread.Projection[int, int]) { p.LoadTimeout = -1 },
-		func(p *sharedread.Projection[int, int]) { p.SharedKey = nil },
 		func(p *sharedread.Projection[int, int]) { p.AuthorizeDelivery = nil },
 		func(p *sharedread.Projection[int, int]) { p.Load = nil },
 		func(p *sharedread.Projection[int, int]) { p.Validate = nil },
@@ -95,9 +95,16 @@ func TestConfiguration(t *testing.T) {
 			t.Fatal("incomplete projection")
 		}
 	}
+	p := projection()
+	p.KeyParts = nil
+	if v, err := sharedread.New(s, p, nil); v != nil || !errors.Is(err, sharedread.ErrConfig) {
+		t.Fatal("missing key parts function accepted")
+	} else if detail, ok := configerr.Details(err); !ok || detail != (configerr.Detail{Component: "sharedread", Field: "KeyParts", Reason: "required"}) {
+		t.Fatalf("missing key parts diagnostic: %v", err)
+	}
 	type mutable struct{ Buffer [1][]byte }
 	if _, err := sharedread.New(s, sharedread.Projection[int, mutable]{
-		Name: "mutable", Participants: 1, LoadTimeout: time.Second, SharedKey: strconv.Itoa, AuthorizeDelivery: projection().AuthorizeDelivery,
+		Name: "mutable", Participants: 1, LoadTimeout: time.Second, KeyParts: projection().KeyParts, AuthorizeDelivery: projection().AuthorizeDelivery,
 		Load:     func(context.Context, int) (mutable, error) { return mutable{}, nil },
 		Validate: func(int, mutable) error { return nil },
 	}, nil); !errors.Is(err, sharedread.ErrConfig) {
@@ -208,12 +215,50 @@ func TestKeyComponents(t *testing.T) {
 	}
 }
 
+func TestIndependentKeyParts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, _ := source(t, 2)
+		p := projection()
+		p.Participants = 2
+		p.KeyParts = func(id int) []string {
+			switch id {
+			case 1:
+				return []string{"a:b", "c"}
+			case 2:
+				return []string{"a", "b:c"}
+			default:
+				return nil
+			}
+		}
+		release := make(chan struct{})
+		var calls atomic.Int32
+		p.Load = func(_ context.Context, id int) (int, error) {
+			calls.Add(1)
+			<-release
+			return id, nil
+		}
+		v := view(t, s, p)
+		a := read(t.Context(), v, 1)
+		synctest.Wait()
+		b := read(t.Context(), v, 2)
+		synctest.Wait()
+		started := calls.Load()
+		close(release)
+		if x, y := <-a, <-b; x != (result{1, nil}) || y != (result{2, nil}) || started != 2 {
+			t.Fatalf("readers %+v %+v, concurrent loads %d", x, y, started)
+		}
+		if got, err := v.Get(t.Context(), 3); !errors.Is(err, sharedread.ErrConfig) || got != 0 || calls.Load() != 2 {
+			t.Fatalf("empty key: %d, %v, loads %d", got, err, calls.Load())
+		}
+	})
+}
+
 func TestCollidingKeys(t *testing.T) {
 	for _, missing := range []bool{false, true} {
 		synctest.Test(t, func(t *testing.T) {
 			s, _ := source(t, 1)
 			p := projection()
-			p.SharedKey = func(int) string { return "42" }
+			p.KeyParts = func(int) []string { return []string{"42"} }
 			denied := errors.New("access denied")
 			p.AuthorizeDelivery = func(_ context.Context, id int) error {
 				if id == 3 {

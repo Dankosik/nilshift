@@ -19,8 +19,10 @@ import (
 	"example.com/backend/tests/integration/attachments/internal/api"
 )
 
-func testAttachmentRestore(t *testing.T, bucket *seaweed.Server) {
-	s := newSite(t, newDatabase(t))
+func testAttachmentRestore(t *testing.T, original database, bucket *seaweed.Server) {
+	db := newDatabase(t)
+	t.Run("cleanup_bindings", func(t *testing.T) { testCleanupBindings(t, original, db) })
+	s := newSite(t, db)
 	proxy := s.storage(t, bucket, nil)
 	operator := database{s.cluster, connect(t, s.cluster.AdminDSN("postgres"))}
 	r := s.start(t)
@@ -92,15 +94,15 @@ func testAttachmentRestore(t *testing.T, bucket *seaweed.Server) {
 	operator.exec(t, "ALTER ROLE attachments_worker LOGIN")
 	cfg := cleanupConfig(t, s.database, bucket)
 	cfg.S3.Endpoint, cfg.S3.CAFile = proxy.Endpoint, proxy.CAFile
-	report, err := openCleanup(t, cfg).Run(t.Context(), 16)
+	report, err := openCleanup(t, cfg)(t.Context(), 16)
 	check(t, err)
 	if report.Expired != 0 || report.Deleted != 0 || report.Candidates != 1 || strings.Contains(proxy.Logs.String(), "DELETE") {
 		t.Fatal("expected only the abandoned object in the report and no deletion")
 	}
 	abandoned.expect(t, bucket, true)
 	cfg.DeleteObjects = true
-	worker := openCleanup(t, cfg)
-	report, err = worker.Run(t.Context(), 16)
+	runBatch := openCleanup(t, cfg)
+	report, err = runBatch(t.Context(), 16)
 	check(t, err)
 	if report.Deleted != 1 || !strings.Contains(proxy.Logs.String(), "DELETE") {
 		t.Fatal("missing positive control for deletion")
@@ -124,7 +126,7 @@ func testAttachmentRestore(t *testing.T, bucket *seaweed.Server) {
 	if !strings.Contains(r.Output(), "missing_object") || !strings.Contains(r.Output(), "integrity_failure") {
 		t.Fatal("reader failed to report missing or corrupt object")
 	}
-	report, err = worker.Run(t.Context(), 16)
+	report, err = runBatch(t.Context(), 16)
 	check(t, err)
 	if report.Deleted != 0 || report.Candidates != 0 {
 		t.Fatal("unknown and confirmed keys must both be retained for review")

@@ -9,6 +9,7 @@ import (
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/paymentstate"
 	payworker "example.com/backend/internal/platform/paymentworker"
+	"example.com/backend/internal/platform/stripepay/maintenance"
 )
 
 const StartupTimeout = 10 * time.Second
@@ -56,7 +57,7 @@ func Settlement(ctx context.Context, pool *pgxpool.Pool, accountID string, plan 
 		return nil, nil, err
 	}
 	plan.DeclareJobs(r)
-	return r, settle, nil
+	return maintenance.DeclareJobsAndScheduleReconciliation(r), settle, nil
 }
 
 func checkExecution(ctx context.Context, pool *pgxpool.Pool) error {

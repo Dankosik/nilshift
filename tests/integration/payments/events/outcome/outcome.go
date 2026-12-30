@@ -10,7 +10,6 @@ import (
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/outbox/record"
 	payworker "example.com/backend/internal/platform/paymentworker"
-	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/tests/integration/payments/events/contract"
 	v1 "example.com/backend/tests/integration/payments/events/gen/events/payments/v1"
 )
@@ -22,34 +21,15 @@ func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
 }
 
 func payload(o payworker.Outcome) (*v1.PaymentOutcome, error) {
-	if !strict.ValidUUID(o.EventID) || !strict.ValidUUID(o.TenantID) || !strict.ValidUUID(o.PaymentID) ||
-		!strict.ValidUUID(o.ReservationID) || !strict.ValidUUID(o.OrderID) || o.DecidedAt.IsZero() {
+	if !o.Valid() {
 		return nil, ErrInvalid
 	}
 	var status v1.PaymentOutcomeStatus
 	switch o.Status {
 	case payworker.StatusSucceeded:
-		if o.DeclineCode != "" {
-			return nil, ErrInvalid
-		}
 		status = v1.PaymentOutcomeStatus_PAYMENT_OUTCOME_STATUS_SUCCEEDED
 	case payworker.StatusDeclined:
-		if !strict.CleanBounded(o.DeclineCode, payworker.MaxDeclineCodeBytes) {
-			return nil, ErrInvalid
-		}
 		status = v1.PaymentOutcomeStatus_PAYMENT_OUTCOME_STATUS_DECLINED
-	default:
-		return nil, ErrInvalid
-	}
-	switch o.EvidenceSource {
-	case payworker.EvidenceProviderDirect, payworker.EvidenceProviderInquiry, payworker.EvidenceOperatorVerified:
-		if !payworker.ValidProviderProof(o.ProviderName, o.ProviderChargeID) {
-			return nil, ErrInvalid
-		}
-	case payworker.EvidencePreSendRejected, payworker.EvidenceOperatorAsserted:
-		if o.Status != payworker.StatusDeclined || o.ProviderName != "" || o.ProviderChargeID != "" {
-			return nil, ErrInvalid
-		}
 	default:
 		return nil, ErrInvalid
 	}

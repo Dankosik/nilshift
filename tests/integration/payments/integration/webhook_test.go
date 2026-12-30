@@ -146,6 +146,16 @@ func TestStripeWebhookIngress(t *testing.T) {
 			t.Fatalf("mounted mismatched source %v", src)
 		}
 	}
+	v, err := receiver.Prepare(f.cfg.Stripe)
+	check(t, err)
+	endpoint, err := receiver.Endpoint(ctx, f.intake, v, f.cfg.MaxBytes, postgres.DefaultWriteBudget().CommitReserve)
+	check(t, err)
+	tls, err := web.PrepareTLS(f.cfg.TLS)
+	check(t, err)
+	root, err := web.New(f.cfg.Server, endpoint, tls, web.WithoutProbes())
+	check(t, err)
+	direct := httptest.NewTLSServer(root)
+	t.Cleanup(direct.Close)
 	body := stripeBody("evt_initial", "succeeded", "pi_order")
 	for _, tc := range []struct {
 		method, path, key string
@@ -159,15 +169,18 @@ func TestStripeWebhookIngress(t *testing.T) {
 		{"POST", "/webhooks/%73tripe", webhookSecret, 404},
 		{"POST", "/webhooks//stripe", webhookSecret, 404},
 		{"POST", "/webhooks/stripe?test", webhookSecret, 404},
+		{"POST", "/webhooks/stripe?", webhookSecret, 404},
 		{"POST", "/webhooks/stripe", "", 400},
 		{"POST", "/webhooks/stripe", "whsec_other", 400},
 	} {
-		req := stripeRequest(t, f.server, tc.method, tc.path, body, tc.key, time.Now())
-		resp, err := f.server.Client().Do(req)
-		check(t, err)
-		check(t, resp.Body.Close())
-		if resp.StatusCode != tc.want || resp.Header.Get("Content-Type") != "application/problem+json" || (tc.want == 405 && resp.Header.Get("Allow") != "POST") {
-			t.Fatalf("%s %s got %d %v, want %d", tc.method, tc.path, resp.StatusCode, resp.Header, tc.want)
+		for name, server := range map[string]*httptest.Server{"Mount": f.server, "Endpoint": direct} {
+			req := stripeRequest(t, server, tc.method, tc.path, body, tc.key, time.Now())
+			resp, err := server.Client().Transport.RoundTrip(req)
+			check(t, err)
+			check(t, resp.Body.Close())
+			if resp.StatusCode != tc.want || resp.Header.Get("Content-Type") != "application/problem+json" || (tc.want == 405 && resp.Header.Get("Allow") != "POST") {
+				t.Fatalf("%s %s %s got %d %v, want %d", name, tc.method, tc.path, resp.StatusCode, resp.Header, tc.want)
+			}
 		}
 	}
 	var empty bool
@@ -201,7 +214,7 @@ func TestStripeWebhookIngress(t *testing.T) {
 	if _, err := f.intake.Exec(ctx, "UPDATE app.webhook_events SET river_job_id=river_job_id+1 WHERE provider_event_id='evt_initial'"); err == nil || !strings.Contains(err.Error(), "webhook transition denied") {
 		t.Fatalf("webhook login reassigned bound river_job_id: %v", err)
 	}
-	_, err := f.intake.Exec(ctx, "UPDATE app.webhook_events SET state='blocked', blocked_reason='conflict' WHERE provider_event_id='evt_initial'")
+	_, err = f.intake.Exec(ctx, "UPDATE app.webhook_events SET state='blocked', blocked_reason='conflict' WHERE provider_event_id='evt_initial'")
 	check(t, err)
 	if _, err := f.intake.Exec(ctx, "UPDATE app.webhook_events SET state='pending', blocked_reason=NULL WHERE provider_event_id='evt_initial'"); err == nil || !strings.Contains(err.Error(), "webhook transition denied") {
 		t.Fatalf("webhook login cleared blocked receipt: %v", err)
@@ -214,8 +227,6 @@ func TestStripeWebhookIngress(t *testing.T) {
 	if hidden != 0 || visible != 1 {
 		t.Fatalf("RLS job visibility intake=%d worker=%d, want 0 and 1", hidden, visible)
 	}
-	v, err := receiver.Prepare(f.cfg.Stripe)
-	check(t, err)
 	opts := payments.StripeLocalMigrations()
 	opts.Config = f.cluster.Config("paystripe_migrator")
 	for _, drift := range []struct {
@@ -266,7 +277,7 @@ func TestStripeWebhookIngress(t *testing.T) {
 				t.Fatalf("VerifyDedicatedRecoverySQL accepted %s", drift.change)
 			}
 		}
-		if _, err := receiver.New(ctx, f.intake, v, f.cfg.MaxBytes, postgres.DefaultWriteBudget().CommitReserve); err == nil {
+		if _, err := receiver.Endpoint(ctx, f.intake, v, f.cfg.MaxBytes, postgres.DefaultWriteBudget().CommitReserve); err == nil {
 			t.Fatalf("receiver accepted %s", drift.change)
 		}
 		if _, err := migrate.Run(ctx, opts); !errors.Is(err, migrate.ErrPostconditions) {

@@ -53,17 +53,17 @@ func (s *Subscription) verify(h http.Header, body []byte) ingest.Notice[resendho
 	n, err := s.endpoint.Verify(h, body)
 	event := ingest.Notice[resendhook.Delivery]{SourceID: n.SourceID, EventID: n.EventID, Type: n.Type}
 	switch {
-	case errors.Is(err, resendhook.ErrIncompatible):
-		event.Status = ingest.Incompatible
-	case err != nil:
-		return ingest.Notice[resendhook.Delivery]{}
-	case !resendhook.SupportsEventType(n.Type):
-		event.Status = ingest.Unsubscribed
-	default:
+	case err == nil:
 		event.Status = ingest.Supported
 		event.Version = resendhook.ProjectionVersion
 		event.OccurredAt = n.Delivery.OccurredAt
 		event.Projection = n.Delivery
+	case errors.Is(err, resendhook.ErrUnsubscribed):
+		event.Status = ingest.Unsubscribed
+	case errors.Is(err, resendhook.ErrIncompatible):
+		event.Status = ingest.Incompatible
+	default:
+		return ingest.Notice[resendhook.Delivery]{}
 	}
 	return event
 }

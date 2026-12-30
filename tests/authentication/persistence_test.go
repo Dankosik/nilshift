@@ -168,8 +168,9 @@ func (s authSuite) testLoginSucceedsAfterPriorSessionPrunedOrRevoked(t *testing.
 			callback := f.idp.Authorize(t, location, "employee", "device-b")
 			switch cause {
 			case "expired-pruned":
-				if _, err := browser.PruneExpiredSessions(t.Context(), f.pool); err != nil {
-					t.Fatal(err)
+				result, err := browser.RunSessionCleanup(t.Context(), f.pool, "execute", 5*time.Second)
+				if err != nil || result.ConfirmedDeletedCount == nil || *result.ConfirmedDeletedCount != 1 {
+					t.Fatalf("cleanup of previous session = %+v, %v", result, err)
 				}
 			case "backchannel-revoked":
 				expect(t, f.api, notice(f.idp.SignLogout(t, map[string]any{"sid": "device-a"})), 200)

@@ -11,34 +11,39 @@ import (
 
 var checkName = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$`)
 
-func WithReceiptVerification(o Options) Options {
-	return o.withCheck(Check{Name: "receipts", Requires: "app", SQL: VerifyReceiptSQL})
+func Receipts() Check {
+	return Check{Name: "receipts", Requires: "app", SQL: verifyReceiptSQL}
 }
 
-func WithSessionVerification(o Options) Options {
-	return o.withCheck(Check{Name: "sessions", Requires: "app", SQL: VerifySessionsSQL})
+func Sessions() Check {
+	return Check{Name: "sessions", Requires: "app", SQL: verifySessionsSQL}
 }
 
-func WithInboxVerification(o Options) Options {
-	return o.withCheck(Check{Name: "inbox", Requires: "worker", SQL: VerifyInboxSQL})
+func Inbox() Check {
+	return Check{Name: "inbox", Requires: "worker", SQL: verifyInboxSQL}
 }
 
-func (o Options) withCheck(check Check) Options {
+func (o Options) WithChecks(checks ...Check) Options {
 	o.Roles = slices.Clone(o.Roles)
 	o.Extra = slices.Clone(o.Extra)
 	o.Checks = slices.Clone(o.Checks)
-	for _, existing := range o.Checks {
-		if existing.Name == check.Name && existing.Requires == check.Requires && existing.SQL == check.SQL {
-			return o
+	for _, check := range checks {
+		if len(check.args) == 0 && slices.ContainsFunc(o.Checks, func(existing Check) bool {
+			return len(existing.args) == 0 && existing.Name == check.Name && existing.Requires == check.Requires && existing.SQL == check.SQL
+		}) {
+			continue
 		}
+		o.Checks = append(o.Checks, check)
 	}
-	o.Checks = append(o.Checks, check)
 	return o
 }
 
 func (o Options) validateProfile() error {
 	if !postgres.ValidOwner(o.Owner) {
 		return fmt.Errorf("invalid owner: %w", ErrSources)
+	}
+	if err := validRoles(o.Roles, o.River.Apply != nil); err != nil {
+		return err
 	}
 	seen := map[string]bool{indexCheckName: true, roleCheckName: true}
 	for i, check := range o.Checks {
@@ -50,7 +55,7 @@ func (o Options) validateProfile() error {
 		}
 		seen[check.Name] = true
 	}
-	return validRoles(o.Roles, o.River != nil)
+	return nil
 }
 
 func validRoles(roles []string, hasRiver bool) error {

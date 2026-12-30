@@ -40,7 +40,7 @@ func (c Config) cursors() (*cursor.Codec[uuid.UUID, pages.Binding], error) {
 	}
 	keys := make([][]byte, len(c.CursorKeyFiles))
 	for i, file := range c.CursorKeyFiles {
-		key, err := regfile.Read(file, 32)
+		key, err := regfile.Read(file, cursor.KeySize)
 		if err != nil {
 			return nil, errConfig.File("CursorKeyFiles", err, regfile.ErrTooLarge)
 		}
@@ -54,17 +54,20 @@ func (c Config) cursors() (*cursor.Codec[uuid.UUID, pages.Binding], error) {
 }
 
 func Prepare(delivery *Delivery) bearerapi.Prepare[Config] {
-	return func(c Config, _ *proc.Scope) (bearerapi.Mount[Config], error) {
+	return func(c Config, extra *proc.Scope) (bearerapi.BuildAPI, error) {
 		codec, err := c.cursors()
 		if err != nil {
 			return nil, err
 		}
-		return func(pool *pgxpool.Pool, c Config, extra *proc.Scope) (bearerapi.API, error) {
+		return func(pool *pgxpool.Pool) (bearerapi.API, error) {
 			reservations, err := svc.NewReservations(extra, pool, delivery)
 			if err != nil {
 				return bearerapi.API{}, err
 			}
-			list := pages.Reservations{Store: reservations, Cursors: codec}
+			list, err := pages.NewReservations(reservations, codec)
+			if err != nil {
+				return bearerapi.API{}, err
+			}
 			routes := handler.Routes(&svc.ServiceContext{
 				Reservations: reservations,
 				MaxBytes:     c.MaxBytes,
@@ -75,7 +78,7 @@ func Prepare(delivery *Delivery) bearerapi.Prepare[Config] {
 					}
 					return svc.CustomerID(ctx, pool, caller.Issuer, caller.Subject)
 				},
-			}, list.List)
+			}, list)
 			return bearerapi.API{Routes: routes, Schema: reservations.CheckSchema, Access: reservations.CheckAccess}, nil
 		}, nil
 	}

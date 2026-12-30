@@ -20,7 +20,7 @@ import (
 
 func list(t *testing.T, maxLength int) pagination.List[int, int, string] {
 	t.Helper()
-	codec, err := cursor.New[int, string](maxLength, bytes.Repeat([]byte{1}, 32))
+	codec, err := cursor.New[int, string](maxLength, bytes.Repeat([]byte{1}, cursor.KeySize))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,9 +34,16 @@ func TestContinuation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		pages := list(t, 512)
 		rows := []int{1, 2, 3, 4, 5}
-		load := func(ctx context.Context, after *int, limit int) ([]int, error) {
-			if ctx != t.Context() {
-				t.Fatal("lost caller context")
+		type query struct{ Prefix string }
+		var bindings, loads int
+		bind := func(q query) string {
+			bindings++
+			return q.Prefix
+		}
+		load := func(ctx context.Context, q query, after *int, limit int) ([]int, error) {
+			loads++
+			if ctx != t.Context() || q.Prefix != "A" {
+				t.Fatal("lost caller context or filter")
 			}
 			if after == nil {
 				if limit != 3 {
@@ -49,47 +56,59 @@ func TestContinuation(t *testing.T) {
 			}
 			return rows[2:], nil
 		}
-		first, err := pages.Read(t.Context(), "mine", pagination.Request{}, load)
+		read, err := pages.Reader(bind, load)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pages.DefaultSize, pages.MaxSize = 1, 1
+		first, err := read(t.Context(), query{"A"}, pagination.Request{})
 		if err != nil || !slices.Equal(first.Items, []int{1, 2}) || cap(first.Items) != 2 || first.NextToken == nil {
 			t.Fatalf("first page %v (cap %d), %v", first.Items, cap(first.Items), err)
 		}
 		req := pagination.Request{Size: new(3), Token: first.NextToken}
-		last, err := pages.Read(t.Context(), "mine", req, load)
-		if err != nil || !slices.Equal(last.Items, []int{3, 4, 5}) || last.NextToken != nil {
-			t.Fatalf("last page %v, %v", last.Items, err)
-		}
-		single := pages
-		single.DefaultSize, single.MaxSize = 1, 1
-		one, err := single.Read(t.Context(), "mine", pagination.Request{Size: new(1)}, func(_ context.Context, after *int, limit int) ([]int, error) {
-			if after != nil || limit != 2 {
-				t.Fatalf("single page after %v limit %d", after, limit)
-			}
-			return []int{9}, nil
-		})
-		if err != nil || !slices.Equal(one.Items, []int{9}) || one.NextToken != nil {
-			t.Fatalf("single page %v, %v", one.Items, err)
-		}
-		refuse := func(scope string) {
+		refuse := func(q query) {
 			t.Helper()
-			_, err := pages.Read(t.Context(), scope, req, func(context.Context, *int, int) ([]int, error) {
-				t.Fatal("read after invalid continuation")
-				return nil, nil
-			})
+			before := loads
+			page, err := read(t.Context(), q, req)
+			if !errors.Is(err, web.ErrInvalidCursor) || loads != before || page.Items != nil || page.NextToken != nil {
+				t.Fatalf("invalid cursor returned %+v, %v, loads %d", page, err, loads-before)
+			}
 			w := httptest.NewRecorder()
 			web.Error(w, err)
 			if w.Code != 400 || !strings.Contains(w.Body.String(), `"code":"invalid_cursor"`) {
 				t.Fatalf("unexpected cursor response %d %s", w.Code, w.Body)
 			}
 		}
-		refuse("other")
+		refuse(query{"B"})
+		last, err := read(t.Context(), query{"A"}, req)
+		if err != nil || !slices.Equal(last.Items, []int{3, 4, 5}) || last.NextToken != nil {
+			t.Fatalf("last page %v, %v", last.Items, err)
+		}
 		time.Sleep(time.Minute)
-		refuse("mine")
+		refuse(query{"A"})
+		if bindings != 4 || loads != 2 {
+			t.Fatalf("bindings %d, loads %d", bindings, loads)
+		}
+		single, err := pages.Reader(bind, func(_ context.Context, _ query, after *int, limit int) ([]int, error) {
+			if after != nil || limit != 2 {
+				t.Fatalf("single page after %v limit %d", after, limit)
+			}
+			return []int{9}, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		one, err := single(t.Context(), query{"A"}, pagination.Request{Size: new(1)})
+		if err != nil || !slices.Equal(one.Items, []int{9}) || one.NextToken != nil {
+			t.Fatalf("single page %v, %v", one.Items, err)
+		}
 	})
 }
 
 func TestInvalidPolicy(t *testing.T) {
 	base := list(t, 512)
-	noLoad := func(context.Context, *int, int) ([]int, error) {
+	bind := func(scope string) string { return scope }
+	noLoad := func(context.Context, string, *int, int) ([]int, error) {
 		t.Fatal("queried with an invalid policy")
 		return nil, nil
 	}
@@ -104,8 +123,7 @@ func TestInvalidPolicy(t *testing.T) {
 	} {
 		pages := base
 		pages.DefaultSize, pages.MaxSize, pages.Lifetime = policy.size, policy.max, policy.lifetime
-		_, err := pages.Read(t.Context(), "mine", pagination.Request{}, noLoad)
-		if !errors.Is(err, cursor.ErrConfig) {
+		if read, err := pages.Reader(bind, noLoad); read != nil || !errors.Is(err, cursor.ErrConfig) {
 			t.Fatalf("policy %+v: %v", policy, err)
 		}
 	}
@@ -116,32 +134,40 @@ func TestInvalidPolicy(t *testing.T) {
 	noPos := base
 	noPos.Position = nil
 	for _, pages := range []pagination.List[int, int, string]{noCodec, uninit, noPos} {
-		for _, req := range []pagination.Request{{}, {Token: new("tok")}} {
-			if _, err := pages.Read(t.Context(), "mine", req, noLoad); !errors.Is(err, cursor.ErrConfig) {
-				t.Fatalf("expected config error, got %v", err)
-			}
+		if read, err := pages.Reader(bind, noLoad); read != nil || !errors.Is(err, cursor.ErrConfig) {
+			t.Fatalf("expected config error, got %v", err)
 		}
 	}
-	if _, err := base.Read(t.Context(), "mine", pagination.Request{}, nil); !errors.Is(err, cursor.ErrConfig) {
+	if read, err := base.Reader(nil, noLoad); read != nil || !errors.Is(err, cursor.ErrConfig) {
+		t.Fatalf("nil binding: %v", err)
+	}
+	if read, err := base.Reader(bind, nil); read != nil || !errors.Is(err, cursor.ErrConfig) {
 		t.Fatalf("nil loader: %v", err)
 	}
 }
 
 func TestPageFailures(t *testing.T) {
 	pages := list(t, 512)
+	read, err := pages.Reader(func(string) string {
+		t.Fatal("bound a malformed request")
+		return ""
+	}, func(context.Context, string, *int, int) ([]int, error) {
+		t.Fatal("read after malformed request")
+		return nil, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, req := range []pagination.Request{
 		{Size: new(0)}, {Size: new(-1)}, {Size: new(4)}, {Token: new("")}, {Token: new("  ")}, {Token: new("a,b")},
 	} {
-		_, err := pages.Read(t.Context(), "mine", req, func(context.Context, *int, int) ([]int, error) {
-			t.Fatal("read after malformed request")
-			return nil, nil
-		})
+		_, err := read(t.Context(), "mine", req)
 		if !errors.Is(err, web.StatusError(http.StatusBadRequest)) {
 			t.Fatalf("unexpected request error %v", err)
 		}
 	}
 	for _, failure := range []error{context.Canceled, cursor.ErrIssue, nil} {
-		page, err := list(t, 1).Read(t.Context(), "mine", pagination.Request{}, func(context.Context, *int, int) ([]int, error) {
+		read, err := list(t, 1).Reader(func(scope string) string { return scope }, func(context.Context, string, *int, int) ([]int, error) {
 			if failure == nil {
 				return nil, nil
 			}
@@ -150,6 +176,10 @@ func TestPageFailures(t *testing.T) {
 			}
 			return []int{1}, failure
 		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		page, err := read(t.Context(), "mine", pagination.Request{})
 		if !errors.Is(err, failure) || len(page.Items) != 0 || page.NextToken != nil {
 			t.Fatalf("unexpected partial page %v, %v", page, err)
 		}

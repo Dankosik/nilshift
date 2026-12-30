@@ -171,6 +171,7 @@ func (s *dispatchSuite) awaitDispatch(t *testing.T, run func(context.Context) er
 func TestInvitationDispatch(t *testing.T) {
 	s := newDispatchSuite(t)
 	t.Run("schemaAndAccessGuards", s.testSchemaAndAccessGuards)
+	t.Run("commandBeforeIntake", s.testCommandBeforeIntake)
 	t.Run("supersededSnooze", s.testSupersededSnooze)
 	t.Run("supersededAcceptance", s.testSupersededAcceptance)
 	t.Run("smtpDispatch", s.testSMTPDispatch)
@@ -878,8 +879,8 @@ func (s *dispatchSuite) testSchemaAndAccessGuards(t *testing.T) {
 	_, err = tx.Exec(ctx, `INSERT INTO app.invitations (id, team_id, created_by, email)
 		VALUES ($1, gen_random_uuid(), gen_random_uuid(), 'rollback@example.test')`, rollbackID)
 	check(t, err)
-	if err := s.enqueue(ctx, tx, notice.Initial(rollbackID)); err == nil {
-		t.Fatal("expected enqueue failure without send_by INSERT privilege")
+	if err := s.enqueue(ctx, tx, notice.Initial(rollbackID)); !postgres.IsInsufficientPrivilege(err) {
+		t.Fatalf("enqueue without send_by INSERT privilege returned %v", err)
 	}
 	check(t, tx.Rollback(ctx))
 	s.assertSQL(t, "SELECT NOT EXISTS(SELECT FROM app.invitations WHERE id=$1) AND NOT EXISTS(SELECT FROM app.mail_deliveries WHERE source_id=$1) AND NOT EXISTS(TABLE app.river_job)", rollbackID)
@@ -900,6 +901,30 @@ func (s *dispatchSuite) testSchemaAndAccessGuards(t *testing.T) {
 	s.exec(t, "GRANT SELECT ON app.invitation_mail_source TO invitations_worker")
 }
 
+func (s *dispatchSuite) testCommandBeforeIntake(t *testing.T) {
+	id := s.createInvitation(t, uuid.New().String(), "ready@example.test")
+	cfg := resendworker.Config{
+		Postgres: s.cluster.Config("invitations_worker"),
+		Mail:     s.mailSrv.config("Invitations <no-reply@example.test>"),
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	unavailable := errors.New("diagnostics unavailable")
+	local := s.mailWorker
+	local.BeforeIntake = func(context.Context, func(context.Context) bool) error { return unavailable }
+	if err := local.Command("invitations", "").Run(ctx, cfg); !errors.Is(err, unavailable) {
+		t.Fatalf("diagnostic startup failure returned %v", err)
+	}
+	s.assertSQL(t, "SELECT state='available' AND attempt=0 FROM app.river_job WHERE args->>'delivery_id'=$1", id)
+	cmd := s.mailWorker.Command("invitations", "")
+	s.awaitDispatch(t, func(runCtx context.Context) error { return cmd.Run(runCtx, cfg) },
+		`SELECT EXISTS (SELECT FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id
+		WHERE d.delivery_id=$1 AND d.status='sent' AND j.state='completed')`, id)
+	if s.mailSrv.callsFor(id) != 1 {
+		t.Fatal("expected a single provider call after successful startup")
+	}
+}
+
 func (s *dispatchSuite) testCoreDispatchOutcomesAndRetries(t *testing.T) {
 	ctx := t.Context()
 	const (
@@ -915,6 +940,8 @@ func (s *dispatchSuite) testCoreDispatchOutcomesAndRetries(t *testing.T) {
 	const parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa01234567-01"
 	traced := trace.ContextWithSpanContext(ctx, correlation.ParseTraceparent(parent))
 	activeDelivery := createInvitationWithMail(t, correlation.WithOperationRef(traced, opRef), s.app, s.admin, s.enqueue, active, "active@example.test")
+	var sendBy time.Time
+	check(t, s.admin.QueryRow(ctx, "SELECT send_by FROM app.mail_deliveries WHERE delivery_id=$1", activeDelivery).Scan(&sendBy))
 	s.assertSQL(t, `SELECT metadata->>'op_ref'=$1 AND metadata->>'traceparent'=$2 FROM app.river_job WHERE args->>'delivery_id'=$3`, opRef, parent, activeDelivery)
 	inserter, err := jobenqueue.NewInserter()
 	check(t, err)
@@ -925,15 +952,16 @@ func (s *dispatchSuite) testCoreDispatchOutcomesAndRetries(t *testing.T) {
 		defer cancel()
 		_ = postgres.Rollback(cleanCtx, txDup)
 	}()
-	created, err := mailenqueue.RecordTx(ctx, txDup, inserter, intent.DeliverySpec(notice.Initial(active), time.Now().UTC()))
-	check(t, err)
-	if created {
-		t.Fatal("duplicate delivery key created another invitation email")
+	spec := intent.DeliverySpec(notice.Initial(active), time.Now().UTC().Add(time.Hour))
+	if err := mailenqueue.RecordTx(ctx, txDup, inserter, spec); !errors.Is(err, mailenqueue.ErrNotCreated) {
+		t.Fatalf("duplicate delivery returned %v, want ErrNotCreated", err)
 	}
 	check(t, txDup.Commit(ctx))
 	s.assertSQL(t, `SELECT count(*)=1 AND bool_and(delivery_key='invitation:'||source_id::text
-		AND source_kind='invitation' AND template_name='invitation' AND template_version=1)
-		FROM app.mail_deliveries WHERE source_id=$1`, active)
+		AND source_kind='invitation' AND template_name='invitation' AND template_version=1
+		AND delivery_id=$2 AND send_by=$3)
+		AND (SELECT count(*)=1 FROM app.river_job WHERE args->>'delivery_id'=$2::text)
+		FROM app.mail_deliveries WHERE source_id=$1`, active, activeDelivery, sendBy)
 
 	revokedDelivery := s.createInvitation(t, revoked, "revoked@example.test")
 	expiredDelivery := s.createInvitation(t, expired, "expired@example.test")

@@ -335,11 +335,6 @@ func (i *Issuer) SignWithKID(t testing.TB, kid string, claims map[string]any) st
 	return raw
 }
 
-func (i *Issuer) SignWithType(t testing.TB, typ string, claims map[string]any) string {
-	t.Helper()
-	return i.Key.Sign(t, typ, claims)
-}
-
 func (i *Issuer) Trust(t testing.TB, overrides ...func(*identity.Config)) *identity.Trust {
 	t.Helper()
 	cfg := identity.Config{

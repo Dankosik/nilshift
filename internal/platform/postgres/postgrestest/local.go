@@ -26,17 +26,22 @@ func Start(t *testing.T, migrator string) *Database {
 	mod.Dir = migrator
 	root := filepath.Dir(run(t, mod))
 	c := StartCluster(t, root, nil)
-	path := c.build(t, migrator)
-	cmd := exec.CommandContext(t.Context(), path, "--plan") //nolint:gosec // G204: the product migrator just built in a private test directory.
+	return c.provision(t, c.build(t, migrator))
+}
+
+func (c *Cluster) provision(t *testing.T, path string) *Database {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), path, "--plan")
+	cmd.Dir = c.dir
 	cmd.Env = []string{}
-	out, err := cmd.Output()
-	check(t, err)
+	out := runMigration(t, cmd, "--plan")
 	var plan struct {
 		Owner string   `json:"owner"`
 		Roles []string `json:"roles"`
 	}
-	check(t, json.Unmarshal(out, &plan))
-	c.provision(t, path, plan.Owner, strings.Join(plan.Roles, ","))
+	if json.Unmarshal([]byte(out), &plan) != nil || !postgres.ValidOwner(plan.Owner) || len(plan.Roles) == 0 {
+		t.Fatal("invalid migration plan")
+	}
 	db := &Database{cluster: c, path: path, owner: plan.Owner}
 	for _, role := range plan.Roles {
 		cfg := c.Config(plan.Owner + "_" + role)
@@ -47,8 +52,14 @@ func Start(t *testing.T, migrator string) *Database {
 			db.Worker = cfg
 		case "webhook":
 			db.Webhook = cfg
+		default:
+			t.Fatal("invalid migration role")
 		}
 	}
+	roles := strings.Join(plan.Roles, ",")
+	c.initialize(t, plan.Owner, roles)
+	db.Migrate(t)
+	c.login(t, plan.Owner, roles)
 	return db
 }
 

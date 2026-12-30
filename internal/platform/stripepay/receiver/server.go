@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"net/http"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -99,17 +98,9 @@ func prepare(c Config) (*stripe.Verifier, web.Option, error) {
 }
 
 func mount(ctx context.Context, pool *pgxpool.Pool, c Config, v *stripe.Verifier, tls web.Option) (*web.Server, error) {
-	receive, err := New(ctx, pool, v, c.MaxBytes, postgres.DefaultWriteBudget().CommitReserve)
+	endpoint, err := Endpoint(ctx, pool, v, c.MaxBytes, postgres.DefaultWriteBudget().CommitReserve)
 	if err != nil {
 		return nil, err
 	}
-	mux := http.NewServeMux()
-	mux.Handle("POST "+Path, receive)
-	return web.New(c.Server, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.RequestURI() != Path {
-			web.Problem(w, http.StatusNotFound)
-			return
-		}
-		mux.ServeHTTP(w, r)
-	}), tls, web.WithoutProbes())
+	return web.New(c.Server, endpoint, tls, web.WithoutProbes())
 }

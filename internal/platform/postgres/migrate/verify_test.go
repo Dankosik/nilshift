@@ -64,9 +64,9 @@ func TestPlanChecks(t *testing.T) {
 
 	worker := migrate.Options{Owner: "lab", Roles: []string{"worker"}, Base: opts.Base}
 	for _, invalid := range []migrate.Options{
-		migrate.WithReceiptVerification(worker),
-		migrate.WithSessionVerification(worker),
-		migrate.WithInboxVerification(opts),
+		worker.WithChecks(migrate.Receipts()),
+		worker.WithChecks(migrate.Sessions()),
+		opts.WithChecks(migrate.Inbox()),
 	} {
 		if _, err := invalid.Plan(); !errors.Is(err, migrate.ErrSources) {
 			t.Errorf("invalid profile plan: %v", err)
@@ -75,11 +75,78 @@ func TestPlanChecks(t *testing.T) {
 			t.Errorf("invalid profile startup: %v", err)
 		}
 	}
-	combined := migrate.WithSessionVerification(migrate.WithReceiptVerification(opts))
+	combined := opts.WithChecks()
 	combined.Roles[0] = "worker"
 	combined.Extra[0].VerifySQL = "SELECT false"
 	combined.Checks[0].SQL = "SELECT false"
 	if opts.Roles[0] != "app" || opts.Extra[0].VerifySQL != " " || opts.Checks[0].SQL == "SELECT false" {
 		t.Fatal("editing one profile changed another")
+	}
+}
+
+func TestRiverPrivileges(t *testing.T) {
+	opts := migrate.Options{
+		Owner: "lab", Roles: []string{"worker"},
+		Base: migrate.Input{FS: fstest.MapFS{
+			"00001_river.sql": {Data: []byte("-- +goose Up\nSELECT 1;")},
+		}, VerifySQL: "SELECT true"},
+		Checks: []migrate.Check{{Name: "catalog.keys", SQL: "SELECT true"}},
+	}
+	privileges := migrate.Check{Name: "river.worker", Requires: "worker", SQL: "SELECT true"}
+	opts.River = migrate.River{Apply: noopRiver, Privileges: privileges}
+	plan, err := opts.Plan()
+	if err != nil || !plan.River || !slices.Equal(plan.Checks, []string{"app_indexes", "runtime_roles", "Base.VerifySQL", "river.worker", "catalog.keys"}) {
+		t.Fatalf("plan: %+v, %v", plan, err)
+	}
+	for _, invalid := range []migrate.River{
+		{Apply: noopRiver},
+		{Privileges: privileges},
+		{Apply: noopRiver, Privileges: migrate.Check{Name: "river.worker", SQL: "SELECT true"}},
+		{Apply: noopRiver, Privileges: migrate.Check{Name: "river.app", Requires: "app", SQL: "SELECT true"}},
+		{Apply: noopRiver, Privileges: migrate.Check{Name: "river.worker", Requires: "worker", SQL: " "}},
+		{Apply: noopRiver, Privileges: migrate.Check{Requires: "worker", SQL: "SELECT true"}},
+		{Apply: noopRiver, Privileges: migrate.Check{Name: "runtime_roles", Requires: "worker", SQL: "SELECT true"}},
+		{Apply: noopRiver, Privileges: migrate.Check{Name: "catalog.keys", Requires: "worker", SQL: "SELECT true"}},
+	} {
+		opts.River = invalid
+		if _, err := opts.Plan(); !errors.Is(err, migrate.ErrSources) {
+			t.Errorf("plan with invalid River %+v: %v", invalid, err)
+		}
+		if n, err := migrate.Run(t.Context(), opts); n != 0 || !errors.Is(err, migrate.ErrSources) {
+			t.Errorf("run with invalid River %+v: applied=%d err=%v", invalid, n, err)
+		}
+	}
+}
+
+func TestWithChecks(t *testing.T) {
+	base := migrate.Options{
+		Owner: "lab", Roles: []string{"app", "worker"},
+		Base: migrate.Input{FS: fstest.MapFS{
+			"00001_base.sql": {Data: []byte("-- +goose Up\nSELECT 1;")},
+		}},
+		Checks: []migrate.Check{migrate.Receipts()},
+	}
+	opts := base.WithChecks(migrate.Inbox(), migrate.Receipts(), migrate.Sessions(), migrate.Inbox())
+	plan, err := opts.Plan()
+	if err != nil || !slices.Equal(plan.Checks, []string{"app_indexes", "runtime_roles", "receipts", "inbox", "sessions"}) {
+		t.Fatalf("plan: %+v, %v", plan, err)
+	}
+	conflict := migrate.Receipts()
+	conflict.Requires = "worker"
+	direct := base
+	direct.Checks = []migrate.Check{migrate.Receipts(), migrate.Receipts()}
+	key := migrate.PrimaryKey("app.trips", "id")
+	unbound := migrate.Check{Name: key.Name, SQL: key.SQL}
+	for _, invalid := range []migrate.Options{
+		direct,
+		base.WithChecks(conflict),
+		base.WithChecks(migrate.Check{Name: "receipts", Requires: "app", SQL: "SELECT true"}),
+		base.WithChecks(key, migrate.PrimaryKey("app.trips", "tenant_id", "id")),
+		base.WithChecks(key, unbound),
+		base.WithChecks(unbound, key),
+	} {
+		if _, err := invalid.Plan(); !errors.Is(err, migrate.ErrSources) {
+			t.Errorf("conflicting checks: %v", err)
+		}
 	}
 }

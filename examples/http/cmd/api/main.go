@@ -20,8 +20,8 @@ func mount(mux *http.ServeMux, cfg service.LocalConfig) {
 }
 
 func (s shipping) Quote(w http.ResponseWriter, r *http.Request) {
-	var parcel api.Parcel
-	if !web.Decode(w, r, s.limit, &parcel) {
+	parcel, ok := web.Decode[api.Parcel](w, r, s.limit)
+	if !ok {
 		return
 	}
 	if parcel.Grams < 1 || parcel.Grams > 30000 {

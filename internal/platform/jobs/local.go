@@ -19,6 +19,14 @@ var ErrAttempt = attempt.ErrInactive
 
 const LocalConfirmationTimeout = 250 * time.Millisecond
 
+func (r *Registry) RequireLocalCompletion() {
+	if r == nil {
+		return
+	}
+	r.RequireAttemptGuard()
+	r.RequireDrainReserve(LocalConfirmationTimeout)
+}
+
 func RegisterLocal[T RoutedArgs](r *Registry, pool *pgxpool.Pool, maxWorkers int,
 	apply func(context.Context, pgx.Tx, T) error,
 	confirm func(context.Context, pgx.Tx, T) (bool, error),
@@ -30,8 +38,7 @@ func RegisterLocal[T RoutedArgs](r *Registry, pool *pgxpool.Pool, maxWorkers int
 		r.fail("invalid_local_worker")
 		return
 	}
-	r.RequireAttemptGuard()
-	r.RequireDrainReserve(LocalConfirmationTimeout)
+	r.RequireLocalCompletion()
 	RegisterWorker(r, maxWorkers, river.WorkFunc(func(ctx context.Context, job *river.Job[T]) error {
 		return CompleteLocal(ctx, pool, job, apply, confirm)
 	}))

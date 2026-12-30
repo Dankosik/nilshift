@@ -169,7 +169,7 @@ func newCodec[P any](t *testing.T, keys ...[]byte) *cursor.Codec[P, binding] {
 }
 
 func TestInvalidConfiguration(t *testing.T) {
-	key := bytes.Repeat([]byte{1}, 32)
+	key := bytes.Repeat([]byte{1}, cursor.KeySize)
 	valid := newCodec[string](t, key)
 	scope := binding{Operation: "list"}
 	expires := time.Now().Add(time.Hour)

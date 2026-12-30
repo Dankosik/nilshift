@@ -48,7 +48,7 @@ func errRow(err error) pgx.Row {
 	return stubRow{scan: func(...any) error { return err }}
 }
 
-func TestValidateAndBoundRoute(t *testing.T) {
+func TestContractOnlyAndBoundRoute(t *testing.T) {
 	const subject event.Subject = "meters.reading.v1"
 	route := outbox.Route[*wrapperspb.Int64Value]{
 		Stream: "METERS",
@@ -57,14 +57,14 @@ func TestValidateAndBoundRoute(t *testing.T) {
 		}),
 	}
 	noopLookup := func(context.Context, *pgxpool.Pool, event.Identity) pgx.Row { return errRow(pgx.ErrNoRows) }
-	if relay.Validate(outbox.Route[*wrapperspb.Int64Value]{Stream: "bad.stream", Contract: route.Contract}) != nil ||
-		relay.Validate(outbox.Route[*wrapperspb.Int64Value]{Stream: "METERS"}) != nil ||
+	if relay.ContractOnly(outbox.Route[*wrapperspb.Int64Value]{Stream: "bad.stream", Contract: route.Contract}) != nil ||
+		relay.ContractOnly(outbox.Route[*wrapperspb.Int64Value]{Stream: "METERS"}) != nil ||
 		relay.Bound(route, nil) != nil ||
 		relay.Bound(outbox.Route[*wrapperspb.Int64Value]{Stream: "METERS"}, noopLookup) != nil {
 		t.Fatal("accepted invalid route or nil lookup")
 	}
 
-	verify := relay.Validate(route)
+	verify := relay.ContractOnly(route)
 	if verify == nil {
 		t.Fatal("rejected valid route")
 	}
@@ -99,7 +99,14 @@ func TestValidateAndBoundRoute(t *testing.T) {
 
 	validPub := openPub("METERS", validMsg)
 	if err := verify(t.Context(), pool, validPub); err != nil {
-		t.Fatalf("Validate rejected valid publication: %v", err)
+		t.Fatalf("ContractOnly rejected valid publication: %v", err)
+	}
+	copyJob, err := (outbox.PublishEvent{Stream: "METERS", EventID: id, Data: validMsg.Data}).Open(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := verify(t.Context(), pool, copyJob); err != nil {
+		t.Fatalf("ContractOnly rejected the same event in another job: %v", err)
 	}
 	for _, tc := range []struct {
 		name string
@@ -111,7 +118,7 @@ func TestValidateAndBoundRoute(t *testing.T) {
 		{"wrong_subject", openPub("METERS", wrongSubjectMsg)},
 	} {
 		if err := verify(t.Context(), pool, tc.pub); !errors.Is(err, outbox.ErrInvalid) {
-			t.Errorf("Validate(%s) = %v, want outbox.ErrInvalid", tc.name, err)
+			t.Errorf("ContractOnly(%s) = %v, want outbox.ErrInvalid", tc.name, err)
 		}
 	}
 
@@ -141,7 +148,7 @@ func TestValidateAndBoundRoute(t *testing.T) {
 		{"missing_proof", validPub, errRow(pgx.ErrNoRows), pgx.ErrNoRows, 1},
 		{"transient_lookup_failure", validPub, errRow(transientErr), transientErr, 1},
 		{"different_event_id", validPub, refRow(outbox.PublicationRef{EventID: uuid.NewV7().String(), JobID: 9, Digest: validPub.Ref.Digest}), outbox.ErrInvalid, 1},
-		{"different_job_id", validPub, refRow(outbox.PublicationRef{EventID: id, JobID: 10, Digest: validPub.Ref.Digest}), outbox.ErrInvalid, 1},
+		{"different_job_id", copyJob, refRow(validPub.Ref), outbox.ErrInvalid, 1},
 		{"different_digest", validPub, refRow(outbox.PublicationRef{EventID: id, JobID: 9, Digest: otherDigest}), outbox.ErrInvalid, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

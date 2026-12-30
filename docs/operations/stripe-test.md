@@ -21,6 +21,8 @@ Configure a [thin event destination](https://docs.stripe.com/webhooks/migrate-sn
 
 ## Separate public intake from payment commands
 
+Install the signed receiver at the root before routing or path normalization. Reject query strings and escaped or noncanonical paths without redirects.
+
 Provision application, worker and webhook logins per plan. The application creates payments without access to signed receipts. The webhook login reads the fixed account, records receipts and conflicts and accesses only webhook jobs.
 
 For existing databases give `paystripe_webhook` application-equivalent connection, schema usage and search path without memberships or payment grants. Drain public intake before moving receipt rights and narrowing queue access. Preserve work. Verify signed delivery and duplicate under the dedicated intake login. Confirm workers finish the original job. Suspend on failure. Roll back only compatibly. Preserve grants and reconcile gaps before resuming.
@@ -28,6 +30,8 @@ For existing databases give `paystripe_webhook` application-equivalent connectio
 Match settlement mode everywhere. Event mode needs an outcome encoder. Deploy readers first. Every leader maintains reconciliation but each process executes only its queue. Verify binding reads without replacement or deletion. Provision provider permissions separately. Account verification cannot prove key scope.
 
 ## Respond to interruption
+
+Bind only the verified ID of a new, unconfirmed test intent with the requested terms. Treat incomplete evidence as uncertain and record contradictory evidence as a dispute.
 
 Use distinct stable identities for creation and confirmation. Claim dispatch in the database before the original payment deadline. An authorized call may start or finish later. Retry a lost creation reply only for the same unconfirmed creation and bound the request by the remaining provider deduplication window. Once confirmation is authorized, only read intent even after pre-send crashes. Hold reservations for review on missing results or required customer action.
 

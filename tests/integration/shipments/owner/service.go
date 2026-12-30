@@ -18,6 +18,7 @@ import (
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/pgrpc"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/tests/integration/shipments/gen/shipmentsv1"
 )
@@ -57,11 +58,12 @@ type Server struct {
 	Pool *pgxpool.Pool
 }
 
-func Register(g *grpc.Server, pool *pgxpool.Pool) {
-	shipmentsv1.RegisterShipmentServiceServer(g, &Server{Pool: pool})
+func Mount(pool *pgxpool.Pool, _ *proc.Scope) (func(*grpc.Server), error) {
+	handler := &Server{Pool: pool}
+	return func(g *grpc.Server) {
+		shipmentsv1.RegisterShipmentServiceServer(g, handler)
+	}, nil
 }
-
-var errDenied = errors.New("inactive dispatcher")
 
 const (
 	activeDispatcher = `FROM app.dispatchers WHERE issuer=$1 AND subject=$2 AND active`
@@ -70,13 +72,13 @@ const (
 
 func dispatcher(ctx context.Context, pool *pgxpool.Pool, access identity.Access) (string, error) {
 	if !access.HasScope("shipments.read") {
-		return "", errDenied
+		return "", command.ErrDenied
 	}
 	var id string
 	err := pool.QueryRow(ctx, "SELECT id "+activeDispatcher,
 		access.Issuer, access.Subject).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", errDenied
+		return "", command.ErrDenied
 	}
 	return id, err
 }
@@ -98,15 +100,14 @@ func List(ctx context.Context, pool *pgxpool.Pool, access identity.Access) ([]Sh
 }
 
 var create = command.JSON[string, string]{
-	Operation:   "shipments.create",
-	Equal:       command.EqualValues[string],
-	Format:      idempotency.JSON[string, string]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: 201},
-	Observation: command.Observation{Denied: []error{errDenied}},
+	Operation: "shipments.create",
+	Equal:     command.EqualValues[string],
+	Format:    idempotency.JSON[string, string]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: 201},
 }
 
 func Create(ctx context.Context, pool *pgxpool.Pool, access identity.Access, key, description string) (string, error) {
 	if !access.HasScope("shipments.write") {
-		return "", errDenied
+		return "", command.ErrDenied
 	}
 	user, err := dispatcher(ctx, pool, access)
 	if err != nil {
@@ -115,49 +116,58 @@ func Create(ctx context.Context, pool *pgxpool.Pool, access identity.Access, key
 	if description == "" || !strict.ValidUUID(key) {
 		return "", command.ErrInvalid
 	}
-	scope := idempotency.Scope{TenantID: "019a0000-0000-7000-8000-000000000101", PrincipalID: user, Key: key}
 	db := postgres.DefaultWriteBudget().Operation(postgres.Observer{Pool: pool})
-	apply := func(ctx context.Context, tx pgx.Tx, id string) error {
+	apply := func(ctx context.Context, tx pgx.Tx, intent, id string) error {
 		tag, err := tx.Exec(ctx, `INSERT INTO app.shipments(id,dispatcher,description)
-			SELECT $4,id,$5 `+sameDispatcher+` FOR SHARE`, access.Issuer, access.Subject, user, id, description)
+			SELECT $4,id,$5 `+sameDispatcher+` FOR SHARE`, access.Issuer, access.Subject, user, id, intent)
 		if err == nil && tag.RowsAffected() != 1 {
-			return errDenied
+			return command.ErrDenied
 		}
 		return err
 	}
-	replay := func(ctx context.Context, q idempotency.RowQuerier, original, id string) error {
-		if !strict.ValidUUID(id) || original == "" {
-			return idempotency.ErrUnresolved
+	load := func(ctx context.Context, q idempotency.RowQuerier, id string) (string, error) {
+		if !strict.ValidUUID(id) {
+			return "", idempotency.ErrUnresolved
 		}
-		var matches bool
-		err := q.QueryRow(ctx, `SELECT EXISTS(SELECT FROM app.shipments WHERE id=$4 AND dispatcher=$3 AND description=$5) `+
-			sameDispatcher, access.Issuer, access.Subject, user, id, original).Scan(&matches)
+		var original *string
+		err := q.QueryRow(ctx, `SELECT (SELECT description FROM app.shipments WHERE id=$4 AND dispatcher=$3) `+
+			sameDispatcher, access.Issuer, access.Subject, user, id).Scan(&original)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return errDenied
+			return "", command.ErrDenied
 		}
-		if err == nil && !matches {
-			return idempotency.ErrUnresolved
+		if err != nil {
+			return "", err
 		}
-		return err
+		if original == nil || *original == "" {
+			return "", idempotency.ErrUnresolved
+		}
+		return *original, nil
 	}
-	id, _, err := create.Run(ctx, db, scope, description, uuid.New().String(), apply, replay)
-	return id, err
+	result, err := create.Do(ctx, db, command.Attempt[string, string]{
+		TenantID: "019a0000-0000-7000-8000-000000000101", PrincipalID: user, Key: key,
+		Intent: description, Candidate: uuid.New().String(), ApplyTx: apply, LoadAuthorizedIntent: load,
+	})
+	if err != nil {
+		return "", err
+	}
+	return result.Body(), nil
 }
 
 func (s *Server) CreateShipment(ctx context.Context, req *shipmentsv1.CreateShipmentRequest) (*shipmentsv1.CreateShipmentResponse, error) {
 	caller, _ := delegation.Caller(ctx)
 	id, err := Create(ctx, s.Pool, caller.Access, req.GetRequestKey(), req.GetDescription())
-	switch {
-	case command.IsOutcomeUnknown(err):
-		return nil, pgrpc.OutcomeUnknown()
-	case errors.Is(err, errDenied):
-		return nil, status.Error(codes.PermissionDenied, "forbidden")
-	case errors.Is(err, command.ErrInvalid):
-		return nil, status.Error(codes.InvalidArgument, "invalid_request")
-	case errors.Is(err, idempotency.ErrMismatch):
-		return nil, status.Error(codes.FailedPrecondition, "mismatch")
-	case err != nil:
-		return nil, pgrpc.Errors{}.TransactionError(ctx, err)
+	if err != nil {
+		return nil, pgrpc.Errors{}.TransactionError(ctx, err, func(cause error) error {
+			switch {
+			case errors.Is(cause, command.ErrDenied):
+				return status.Error(codes.PermissionDenied, "forbidden")
+			case errors.Is(cause, command.ErrInvalid):
+				return status.Error(codes.InvalidArgument, "invalid_request")
+			case errors.Is(cause, idempotency.ErrMismatch):
+				return status.Error(codes.FailedPrecondition, "mismatch")
+			}
+			return nil
+		})
 	}
 	return &shipmentsv1.CreateShipmentResponse{Id: id}, nil
 }
@@ -165,7 +175,7 @@ func (s *Server) CreateShipment(ctx context.Context, req *shipmentsv1.CreateShip
 func (s *Server) GetShipment(ctx context.Context, req *shipmentsv1.GetShipmentRequest) (*shipmentsv1.GetShipmentResponse, error) {
 	caller, _ := delegation.Caller(ctx)
 	user, err := dispatcher(ctx, s.Pool, caller.Access)
-	if errors.Is(err, errDenied) {
+	if errors.Is(err, command.ErrDenied) {
 		return nil, status.Error(codes.PermissionDenied, "forbidden")
 	}
 	if err != nil {

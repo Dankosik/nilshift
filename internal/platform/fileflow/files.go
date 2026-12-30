@@ -141,12 +141,11 @@ func Upload[A any](files *Files,
 	load func(context.Context, A, string) (Target, error),
 	finalizeObservation func(context.Context, A, string, Observation) error,
 	problem func(context.Context, http.ResponseWriter, error),
-) Handler[A] {
+) (Handler[A], error) {
+	if files == nil || files.store == nil || load == nil || finalizeObservation == nil || problem == nil {
+		return nil, configerr.ErrAssembly
+	}
 	return func(w http.ResponseWriter, r *http.Request, actor A, id string) {
-		if files == nil || files.store == nil || load == nil || finalizeObservation == nil || problem == nil {
-			web.Problem(w, http.StatusInternalServerError)
-			return
-		}
 		ctx := r.Context()
 		target, err := load(ctx, actor, id)
 		if err != nil {
@@ -177,7 +176,7 @@ func Upload[A any](files *Files,
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
-	}
+	}, nil
 }
 
 func (f *Files) putBeforeBinding(ctx context.Context, key string, body []byte) error {

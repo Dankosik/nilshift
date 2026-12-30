@@ -25,7 +25,7 @@ Booking lists and counts require ownership, same-office membership and current r
 
 Deny missing membership at admission. Recheck office and grants with page rows. Intervening revocation yields no rows. Later revocation can race replies. Resume only on replicas with equally current authorization.
 
-Use one total order for results and full-key comparison. Booking sorts by unique ascending reservation IDs without implying creation order. Add unique tie breakers for repeated values.
+Bind the cursor policy and loader to the same query type at startup. Pass one authorized query per page so its caller and filters select both the continuation and the visible rows. Validate the page bounds before serving. Use one total order for results and full-key comparison. Booking sorts by unique ascending reservation IDs without implying creation order. Add unique tie breakers for repeated values.
 
 Filter before limiting. For two results fetch A, B and C. Return A and B and resume after B's saved key without looking it up. Even if B disappears and D loses access, the next page can return C and E.
 

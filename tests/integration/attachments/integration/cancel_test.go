@@ -42,7 +42,7 @@ func testCleanupScheduleCancellation(t *testing.T, db database) {
 	cfg := cleanupHTTPConfig(t, db, srv)
 	cfg.Postgres.LockTimeoutMillis = 5000
 	cfg.Postgres.StatementTimeoutMillis = 8000
-	worker := openCleanup(t, cfg)
+	runBatch := openCleanup(t, cfg)
 	observer := connect(t, db.cluster.AdminDSN("attachments"))
 	for _, tc := range []struct {
 		stage   string
@@ -72,7 +72,7 @@ func testCleanupScheduleCancellation(t *testing.T, db database) {
 			var report filecleanup.Report
 			go func() {
 				var runErr error
-				report, runErr = worker.Run(ctx, 2)
+				report, runErr = runBatch(ctx, 2)
 				done <- runErr
 			}()
 			pgtest.AwaitSQL(t, observer, 3*time.Second, 5*time.Millisecond, `SELECT EXISTS(SELECT FROM pg_stat_activity
@@ -98,13 +98,13 @@ func testCleanupCancellation(t *testing.T, db database, bucket *seaweed.Server) 
 		return res.Request.Context().Err()
 	})
 	cfg.S3.Endpoint, cfg.S3.CAFile = proxy.Endpoint, proxy.CAFile
-	w := openCleanup(t, cfg)
+	runBatch := openCleanup(t, cfg)
 	short, stop := context.WithTimeout(t.Context(), time.Second)
 	defer stop()
-	if _, err := w.Run(short, 1); !errors.Is(err, context.DeadlineExceeded) || proxy.Requests.Load() != 0 {
+	if _, err := runBatch(short, 1); !errors.Is(err, context.DeadlineExceeded) || proxy.Requests.Load() != 0 {
 		t.Fatalf("short budget: %v", err)
 	}
-	report, err := w.Run(ctx, 2)
+	report, err := runBatch(ctx, 2)
 	if report.Deleted != 0 || !errors.Is(err, filecleanup.ErrDeleteUnknown) {
 		t.Fatalf("cancelled DELETE: %+v %v", report, err)
 	}

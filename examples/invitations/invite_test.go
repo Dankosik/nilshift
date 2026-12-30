@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"example.com/backend/internal/platform/idempotency"
+	"example.com/backend/internal/platform/idempotency/command"
 )
 
 func TestReplayDecisionAfterWorkDeadline(t *testing.T) {
@@ -14,7 +15,7 @@ func TestReplayDecisionAfterWorkDeadline(t *testing.T) {
 	for err, want := range map[error]string{
 		idempotency.ErrMismatch:   "mismatch",
 		idempotency.ErrUnresolved: "outcome_unknown",
-		forbidden:                 "denied",
+		command.ErrDenied:         "denied",
 		context.DeadlineExceeded:  "timeout",
 	} {
 		if got := databaseError(ctx, err); !errors.Is(got.Err, err) || got.Outcome != want {

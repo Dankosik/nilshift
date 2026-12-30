@@ -16,16 +16,21 @@ type Errors struct {
 	TimedOut, Unavailable error
 }
 
-func OutcomeUnknown() error {
+func outcomeUnknown() error {
 	return status.Error(codes.Internal, "outcome_unknown")
 }
 
-func (e Errors) TransactionError(ctx context.Context, err error) error {
+func (e Errors) TransactionError(ctx context.Context, err error, reject func(error) error) error {
 	if err == nil {
 		return nil
 	}
 	if command.IsOutcomeUnknown(err) {
-		return OutcomeUnknown()
+		return outcomeUnknown()
+	}
+	if reject != nil {
+		if rejection := reject(err); rejection != nil {
+			return rejection
+		}
 	}
 	if cause := ctx.Err(); cause != nil {
 		if errors.Is(cause, context.DeadlineExceeded) {

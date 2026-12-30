@@ -40,7 +40,10 @@ func TestIndependentDeliveryAdoption(t *testing.T) {
 	cluster := pgtest.StartFrom(t, dir)
 	for _, name := range []string{"journal", "mileage"} {
 		base := dir + "/delivery/" + name
-		cluster.Provision(t, base, name, "worker")
+		database := cluster.Provision(t, base)
+		if database.Worker.User != name+"_worker" || database.App.User != "" || database.Webhook.User != "" {
+			t.Fatalf("%s: unexpected subscriber roles", name)
+		}
 		output, err := cluster.Migration(t, base, name).CombinedOutput()
 		if err != nil || string(output) != "applied=0\n" {
 			t.Fatalf("%s migration repeat: %s %v", name, output, err)

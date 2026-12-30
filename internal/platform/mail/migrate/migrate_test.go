@@ -6,6 +6,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"example.com/backend/internal/platform/jobs/migrate"
 	"example.com/backend/internal/platform/mail/migrate"
 	"example.com/backend/internal/platform/postgres/migrate"
 )
@@ -33,7 +34,7 @@ func TestProfileComposition(t *testing.T) {
 		"00001_river.sql": &fstest.MapFile{Data: []byte("-- +goose Up\nSELECT 1;")},
 	}}
 	dispatch := mailmigrate.WorkerProducer("dispatch", input)
-	split := migrate.WithInboxVerification(migrate.WithInboxVerification(dispatch))
+	split := dispatch.WithChecks(migrate.Inbox()).WithChecks(migrate.Inbox())
 	plan, err := split.Plan()
 	if err != nil || !plan.River || !slices.Equal(plan.Roles, []string{"worker"}) ||
 		!slices.Equal(plan.Checks, []string{"app_indexes", "runtime_roles", "river.worker", "mail.worker_producer", "mail.schema", "inbox"}) {
@@ -45,7 +46,12 @@ func TestProfileComposition(t *testing.T) {
 	}
 	droppedApp := mailmigrate.AppProducer("lab", input)
 	droppedApp.Roles = []string{"worker"}
-	droppedApp.Checks = droppedApp.Checks[1:]
+	riverOnly := droppedApp
+	riverOnly.Checks = nil
+	if _, err := riverOnly.Plan(); !errors.Is(err, migrate.ErrSources) {
+		t.Fatalf("river.app_producer accepted worker-only roles: %v", err)
+	}
+	droppedApp.River = jobsmigrate.WorkerOnly()
 	if _, err := droppedApp.Plan(); !errors.Is(err, migrate.ErrSources) {
 		t.Fatalf("mail.app_producer accepted worker-only roles: %v", err)
 	}

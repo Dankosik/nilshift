@@ -84,15 +84,18 @@ func (w *Worker) checkAccess(ctx context.Context, pool *pgxpool.Pool) error {
  FROM pg_catalog.pg_class c WHERE c.oid = to_regclass('app.file_cleanup')), false)`)
 }
 
-func (w *Worker) Bind(ctx context.Context, pool *pgxpool.Pool) error {
+type Batch func(ctx context.Context, limit int) (Report, error)
+
+func (w *Worker) Bind(ctx context.Context, pool *pgxpool.Pool) (Batch, error) {
 	if w == nil || w.policy.CheckAccess == nil || pool == nil {
-		return jobs.ErrRegistry
+		return nil, jobs.ErrRegistry
 	}
 	if err := w.checkAccess(ctx, pool); err != nil {
-		return err
+		return nil, err
 	}
-	w.pool = pool
-	return nil
+	bound := *w
+	bound.pool = pool
+	return bound.runBatch, nil
 }
 
 type failure string
@@ -136,8 +139,8 @@ func (w *Worker) runJob[T river.JobArgs](ctx context.Context, job *river.Job[T])
 	return err
 }
 
-func (w *Worker) Run(ctx context.Context, limit int) (Report, error) {
-	if w == nil || w.pool == nil || limit < 1 {
+func (w *Worker) runBatch(ctx context.Context, limit int) (Report, error) {
+	if limit < 1 {
 		return Report{}, jobs.ErrConfig
 	}
 	budget := jobs.DefaultJobTimeout

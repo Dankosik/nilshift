@@ -43,11 +43,11 @@ func New[T any](consumer string, decode func(event.Message) (event.Identity, T, 
 		return id, spec(fact), nil
 	}
 	record := func(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, want mailenqueue.Spec) error {
-		created, err := mailenqueue.RecordTx(ctx, tx, inserter, want)
-		if err != nil || created {
-			return err
+		err := mailenqueue.RecordTx(ctx, tx, inserter, want)
+		if errors.Is(err, mailenqueue.ErrNotCreated) {
+			return checkDuplicate(ctx, tx, d, id, want)
 		}
-		return checkDuplicate(ctx, tx, d, id, want)
+		return err
 	}
 	verify := func(ctx context.Context, tx pgx.Tx, want mailenqueue.Spec) (bool, error) {
 		return recordedDelivery(verifyDeliveryJob(ctx, tx, want))

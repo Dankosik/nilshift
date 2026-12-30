@@ -40,10 +40,10 @@ func TestPaymentEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if h, err := receiver.New(t.Context(), pool, nil, 4096, time.Second); h != nil || !errors.Is(err, ingest.ErrConfig) {
+	if h, err := receiver.Endpoint(t.Context(), pool, nil, 4096, time.Second); h != nil || !errors.Is(err, ingest.ErrConfig) {
 		t.Fatalf("nil verifier returned h=%v err=%v, want ingest.ErrConfig", h, err)
 	}
-	if h, err := receiver.New(t.Context(), nil, valid, 4096, time.Second); h != nil || !errors.Is(err, ingest.ErrConfig) {
+	if h, err := receiver.Endpoint(t.Context(), nil, valid, 4096, time.Second); h != nil || !errors.Is(err, ingest.ErrConfig) {
 		t.Fatalf("nil pool returned h=%v err=%v, want ingest.ErrConfig", h, err)
 	}
 	for _, bad := range []stripe.Source{
@@ -54,13 +54,13 @@ func TestPaymentEndpoint(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if h, err := receiver.New(t.Context(), pool, v, 4096, time.Second); h != nil || !errors.Is(err, ingest.ErrConfig) {
-			t.Fatalf("New accepted invalid verifier source %v: h=%v err=%v", bad, h, err)
+		if h, err := receiver.Endpoint(t.Context(), pool, v, 4096, time.Second); h != nil || !errors.Is(err, ingest.ErrConfig) {
+			t.Fatalf("Endpoint accepted invalid verifier source %v: h=%v err=%v", bad, h, err)
 		}
 	}
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
-	if h, err := receiver.New(canceled, pool, valid, 4096, time.Second); h != nil || !errors.Is(err, context.Canceled) {
-		t.Fatalf("canceled New returned h=%v err=%v, want context.Canceled", h, err)
+	if h, err := receiver.Endpoint(canceled, pool, valid, 4096, time.Second); h != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled Endpoint returned h=%v err=%v, want context.Canceled", h, err)
 	}
 }

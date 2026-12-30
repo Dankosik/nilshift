@@ -36,7 +36,9 @@ import (
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/rpcclient"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/telemetry/correlation"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/fixtures/mtls"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -430,19 +432,25 @@ func runDelegation(t *testing.T, k *realm, dsn string) {
 
 	var logs probe.SyncBuffer
 	prevLog := slog.Default()
-	slog.SetDefault(service.NewLogger(&logs))
+	slog.SetDefault(correlation.NewLogger(&logs))
 	t.Cleanup(func() { slog.SetDefault(prevLog) })
 
 	rpcPoolCfg := pool.Config().Copy()
 	rpcPoolCfg.ConnConfig.RuntimeParams["default_transaction_isolation"] = "repeatable read"
 	rpcPool, err := pgxpool.NewWithConfig(ctx, rpcPoolCfg)
 	check(t, err)
-	t.Cleanup(rpcPool.Close)
-	rpcTrust := loadKCTrust(t, dr.issuer, oidcCA)
-	t.Cleanup(rpcTrust.Close)
+	var rpcErr error
+	var rpcTrust *identity.Trust
+	t.Cleanup(func() {
+		if proc.CanReleaseDependencies(rpcErr, peer.ErrDrainTimeout) {
+			rpcTrust.Close()
+			rpcPool.Close()
+		}
+	})
+	rpcTrust = loadKCTrust(t, dr.issuer, oidcCA)
 
 	rpcAddr := kcFreeAddr(t)
-	runRPC, err := bookingrpc.NewServer(ctx, bookingrpc.ServerConfig{
+	runRPC, err := bookingrpc.NewIntegrationServer(ctx, bookingrpc.ServerConfig{
 		Server: service.Server{
 			ListenOn: rpcAddr, TimeoutMillis: 3000,
 			MaxBytes: 4096, MaxConcurrent: 8, ShutdownWaitMillis: 6000,
@@ -476,7 +484,6 @@ func runDelegation(t *testing.T, k *realm, dsn string) {
 	rpcCtx, stopRPC := context.WithCancel(ctx)
 	rpcDone := make(chan error, 1)
 	go func() { rpcDone <- runRPC(rpcCtx) }()
-	var rpcErr error
 	var waitRPCOnce sync.Once
 	waitRPC := func() error {
 		waitRPCOnce.Do(func() {

@@ -39,6 +39,7 @@ func Save(ctx context.Context, pool *pgxpool.Pool, key string) error {
 }
 
 func RegisterExpiry(registry *jobs.Registry, pool *pgxpool.Pool) {
+	registry.RequireLocalCompletion()
 	jobs.RegisterWorker(registry, 2, &expiryworker.Worker{Pool: pool})
 }
 

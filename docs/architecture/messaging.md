@@ -39,7 +39,7 @@ Share one plan per database profile. Register it before or after local handlers.
 * **Startup.** Validate settings and prepare credentials before PostgreSQL. Under one deadline check grants, assemble and start River. Relays check worker role before connecting to brokers. Keep startup context out of handlers.
 * **Ownership.** Register access checks and cleanup at assembly. Borrowers close their clients but leave pools to callers. The default drain allows a full attempt for workers that need confirmation, then the longest required confirmation or delivery update. Reject overrides that leave too little time after soft stop. Budget cleanup separately. On drain expiry keep dependencies until exit.
 * **Local writes.** Lock current attempt and commit short changes with job completion. After lost replies release the connection before checking both records. Inconclusive reads preserve uncertainty. Define separate ownership and reconciliation for long or external work.
-* **Recovered work.** River can report a result after a replacement claims the same job. Local job registration, exports, mail and outbox relays require a database guard that matches each worker report to the running attempt. Require the same guard when assembling custom local workers. Install it before upgrading workers and drain older workers before relying on recovery. Rolling back workers loses this protection.
+* **Recovered work.** River can report a result after a replacement claims the same job. Local job registration, exports, mail and outbox relays require a database guard that matches each worker report to the running attempt. When custom workers commit a local change with job completion, register the attempt guard and confirmation reserve together. Install the guard before upgrading workers and drain older workers before relying on recovery. Rolling back workers loses this protection.
 
 ## Scheduling and downtime
 
@@ -66,7 +66,7 @@ Commit one Protobuf envelope per occurrence. Its versioned subject identifies th
 
 A separate River relay publishes under its own subject permissions and credentials. Deduplicate by event ID. Verify destination, contract and product evidence before sending.
 
-* **Informational.** Invitations checks route and invitation ID. This detects mismatch but cannot prove post-restore continuity. Pause until original commands and downstream effects reconcile.
+* **Informational.** Invitations checks route and invitation ID. Another job with the same valid content also passes. This check cannot prove post-restore continuity. Pause until original commands and downstream effects reconcile.
 * **Authoritative.** Orders and Payments bind event ID, job ID, full envelope digest and any variable destination to the decision. Verify permitted stream and reject replacement jobs even with identical bytes. Payments also compares decoded outcomes with recorded facts.
 
 Stop invalid or unsupported contracts. Retain missing or contradictory evidence cases for investigation. Distinguish temporary read errors and bound retries. Cancellation prevents sending only before dispatch. Retry lost replies under original identity and bytes. Require intended stream ACK with positive sequence.
@@ -88,6 +88,7 @@ Set storage, retention, discard, replication and retry limits from recovery requ
 * **Tracing.** Transport headers belong to attempts. Carry initiating trace in job metadata, ignore malformed traces and derive outgoing context from the active attempt.
 * **Isolation.** Keep APIs free of broker clients and credentials, local workers free of broker access and DDL in release commands. Disable automatic finalized-job deletion on all leaders.
 * **Inbox.** Atomically commit `(logical consumer, event ID)`, effect and required jobs before ACK. Re-acknowledge identical copies without repeating work. Quarantine conflicts and preserve winners.
+* **Reconciliation.** Reuse the subscriber's verification in a read-only transaction to compare a retained delivery with its receipt and durable effect. The verifier must have no side effects. A successful comparison neither applies work nor closes quarantine.
 * **Providers.** To avoid effects surviving rollback, commit intent, stable key and job first. Call externally and save the reference. Commit verified outcome and follow-ups together. On reply loss hold dependent state and inquire by original reference.
 
 ## Ordering and mixed-release evolution

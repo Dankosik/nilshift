@@ -15,8 +15,8 @@ Give each stateful service a database. Isolate roles by process.
 
 * **Sessions.** Exercise one native TLS-verified SCRAM pool per process, role and purpose at startup. Verify database, login, role, schema and search path on connection. Idle sessions can outlive grants. Default to writable primary. Current revocation reads may explicitly accept write-disabled primaries. Reject standbys because lag can hide revocation.
 * **Transactions.** Bound connection, lock, statement and idle-in-transaction waits. Use one transaction without extra connections or network calls. A confirmed constraint rejection at commit establishes rollback. A lost commit reply leaves the outcome uncertain. Reconcile by scoped key. Preserve completed business decisions when a local deadline expires afterward.
-* **Receipts.** Uniqueness elects one writer. Under Read Committed, losers read winners in a subsequent statement and compare intent before replay or refusal.
-* **Migrations.** Embed SQL and postconditions in a separate one-shot binary. Exclude migration engines and startup DDL from serving processes and workers. Lint in CI. Hold one verified session's advisory lock through checksum checks, queue updates, append-only SQL, invalid-index and postcondition checks even on no-op runs.
+* **Receipts.** Uniqueness elects one writer. Under Read Committed, losers read winners in a subsequent statement, verify current access and compare intent before replay or refusal. A successful replay can return an existing result only if it survives rollback of the current attempt. An absent or unknown transaction decision aborts the write.
+* **Migrations.** Embed SQL and postconditions in a separate one-shot binary. Bind queue installation to the selected role checks so customizing other checks cannot drop them. Exclude migration engines and startup DDL from serving processes and workers. Lint in CI. Hold one verified session's advisory lock through checksum checks, queue updates, append-only SQL, invalid-index and postcondition checks even on no-op runs.
 
 ## Runtime storage checks
 

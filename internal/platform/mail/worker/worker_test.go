@@ -257,7 +257,7 @@ func TestResolveWorkerCountAndReasonErrors(t *testing.T) {
 }
 
 func TestDeliveryRender(t *testing.T) {
-	set := mailtemplate.New()
+	set := new(mailtemplate.Set)
 	ref := mail.TemplateRef{Name: "order_confirmation", Version: 2}
 	if err := set.Add(ref, mailtemplate.Parts{
 		Subject: "Order {{.ID}}",

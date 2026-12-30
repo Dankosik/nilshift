@@ -3,8 +3,6 @@ package bookingrpc
 import (
 	"context"
 	"errors"
-	"sync/atomic"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -12,12 +10,13 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"example.com/backend/internal/platform/delegatedrpc"
 	"example.com/backend/internal/platform/delegation"
 	"example.com/backend/internal/platform/idempotency"
-	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/pgrpc"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/strict"
@@ -52,68 +51,31 @@ func (cfg ServerConfig) Delegation() delegation.ServerConfig {
 	}
 }
 
-func NewServer(ctx context.Context, cfg ServerConfig, trust *identity.Trust, pool *pgxpool.Pool) (func(context.Context) error, error) {
-	if err := cfg.Server.Validate(); err != nil {
-		return nil, err
+func (cfg ServerConfig) Run(ctx context.Context, db postgres.Config, trust identity.TrustSource) error {
+	guard := cfg.Delegation()
+	server := delegatedrpc.Config{
+		Server: cfg.Server, TLS: cfg.TLS, Postgres: db,
+		Trust: trust, Audience: guard.Audience,
 	}
-	if err := svc.Writes().ValidateTimeout(cfg.Server.TimeoutMillis); err != nil {
-		return nil, err
+	opts := delegatedrpc.Options{
+		Name: "booking", Writes: svc.Writes(), Peers: guard.Peers, Scopes: guard.Scopes,
+		Preflight: func(ctx context.Context, pool *pgxpool.Pool) error {
+			return (svc.Reservations{Pool: pool}).CheckSchema(ctx)
+		},
 	}
-	guard, err := delegation.NewServer(trust, cfg.Delegation())
-	if err != nil {
-		return nil, err
+	ready := func(ctx context.Context, pool *pgxpool.Pool) error {
+		return (svc.Reservations{Pool: pool}).CheckAccess(ctx)
 	}
-	if err := guard.Ready(ctx); err != nil {
-		return nil, err
-	}
-	handler := new(Handler)
-	var resources *proc.Resources
-	var deadline time.Time
-	server, err := guard.NewTLSServer(cfg.Server, cfg.TLS, func(g *grpc.Server) {
-		bookingv1.RegisterBookingServiceServer(g, handler)
-	}, peer.WithReadiness(func(ctx context.Context) bool {
-		return resources.CheckAccess(ctx) == nil
-	}), peer.WithDrainSignal(func(end time.Time) { deadline = end; resources.Stop() }))
-	if err != nil {
-		return nil, err
-	}
-	resources, err = proc.Assemble(func(extra *proc.Scope) error {
-		reservations, err := svc.NewReservations(extra, pool, cfg.Delivery)
+	return delegatedrpc.Run(ctx, server, opts, ready, func(pool *pgxpool.Pool, life *proc.Scope) (func(*grpc.Server), error) {
+		reservations, err := svc.NewReservations(life, pool, cfg.Delivery)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		handler.reservations = reservations
-		if err := reservations.CheckSchema(ctx); err != nil {
-			return err
-		}
-		return extra.Require(reservations.CheckAccess)
+		handler := &Handler{reservations: reservations}
+		return func(g *grpc.Server) {
+			bookingv1.RegisterBookingServiceServer(g, handler)
+		}, nil
 	})
-	if err == nil {
-		err = resources.CheckAccess(ctx)
-	}
-	cleanup := func(ctx context.Context, err error) error {
-		end := time.Now().Add(time.Second)
-		if !deadline.IsZero() && deadline.Before(end) {
-			end = deadline
-		}
-		closeCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), end)
-		defer cancel()
-		return errors.Join(err, resources.Close(closeCtx))
-	}
-	if err != nil {
-		return nil, cleanup(ctx, err)
-	}
-	var started atomic.Bool
-	return func(ctx context.Context) error {
-		if !started.CompareAndSwap(false, true) {
-			return proc.ErrRegistration
-		}
-		err := server.Serve(ctx)
-		if errors.Is(err, peer.ErrDrainTimeout) {
-			return err
-		}
-		return cleanup(ctx, err)
-	}, nil
 }
 
 func (h *Handler) authorizeStaff(ctx context.Context, write bool) (svc.Staff, error) {
@@ -192,15 +154,15 @@ func (h *Handler) GetReservation(ctx context.Context, req *bookingv1.GetReservat
 }
 
 func rpcError(ctx context.Context, err error) error {
-	switch {
-	case command.IsOutcomeUnknown(err):
-		return pgrpc.OutcomeUnknown()
-	case errors.Is(err, svc.ErrRoomDenied):
-		return status.Error(codes.PermissionDenied, "forbidden")
-	case errors.Is(err, svc.ErrOccupied):
-		return status.Error(codes.AlreadyExists, "conflict")
-	case errors.Is(err, idempotency.ErrMismatch):
-		return status.Error(codes.FailedPrecondition, "idempotency_payload_mismatch")
-	}
-	return pgrpc.Errors{}.TransactionError(ctx, err)
+	return pgrpc.Errors{}.TransactionError(ctx, err, func(cause error) error {
+		switch {
+		case errors.Is(cause, svc.ErrRoomDenied):
+			return status.Error(codes.PermissionDenied, "forbidden")
+		case errors.Is(cause, svc.ErrOccupied):
+			return status.Error(codes.AlreadyExists, "conflict")
+		case errors.Is(cause, idempotency.ErrMismatch):
+			return status.Error(codes.FailedPrecondition, "idempotency_payload_mismatch")
+		}
+		return nil
+	})
 }

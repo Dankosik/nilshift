@@ -10,6 +10,7 @@ import (
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/inbox/consume"
@@ -21,7 +22,7 @@ import (
 
 func TestRedriveVerifiesExistingEffect(t *testing.T) {
 	cluster := pgtest.Start(t)
-	cluster.Provision(t, "../events", "inventory", "app,worker")
+	cluster.Provision(t, "../events")
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	check := func(err error) {
@@ -59,7 +60,7 @@ func TestRedriveVerifiesExistingEffect(t *testing.T) {
 	check(err)
 	q, err := handler.CaptureMissing(ctx, pool, d)
 	check(err)
-	_, fact, err := subscriber.Decode(msg)
+	id, fact, err := subscriber.Decode(msg)
 	check(err)
 	var visible bool
 	check(reader.QueryRow(ctx, `SELECT failure_code='missing' AND resolution_state='investigating'
@@ -72,30 +73,56 @@ func TestRedriveVerifiesExistingEffect(t *testing.T) {
 	if subscriber.CheckStockAccess(ctx, pool) == nil || inbox.Redrive(ctx, pool, q, handler) == nil {
 		t.Fatal("accepted a delivery without access")
 	}
-	state := func(want int) {
+	state := func(want int, quarantine string) {
 		t.Helper()
 		var ok bool
 		check(admin.QueryRow(ctx, `SELECT available=$1 AND (SELECT count(*) FROM app.inbox)=$1 AND
   (SELECT count(*) FROM app.stock_reservation_decision)=$1 AND
-  (SELECT count(*) FROM app.inbox_quarantine WHERE resolution_state='resolved_redriven')=$1 FROM app.stock_item`, want).Scan(&ok))
+  (SELECT count(*)=1 AND bool_and(resolution_state=$2) FROM app.inbox_quarantine) FROM app.stock_item`, want, quarantine).Scan(&ok))
 		if !ok {
-			t.Fatalf("expected %d committed effects, receipts and resolutions", want)
+			t.Fatalf("expected %d committed effects and receipts, quarantine %s", want, quarantine)
 		}
 	}
-	state(0)
+	state(0, "investigating")
 	exec("GRANT UPDATE (available) ON app.stock_item TO inventory_worker")
 	check(subscriber.CheckStockAccess(ctx, pool))
+	verify := func() error {
+		return pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+			return handler.VerifyTx(ctx, tx, d)
+		})
+	}
+	exec("REVOKE SELECT (evidence_ref) ON app.stock_reservation_decision FROM inventory_worker")
+	if err := verify(); !errors.Is(err, inbox.ErrConflict) {
+		t.Fatalf("verification without a receipt: %v", err)
+	}
+	state(0, "investigating")
 	check(inbox.Process(ctx, pool, d, handler))
+	check(inbox.Process(ctx, pool, d, handler))
+	exec("UPDATE app.inbox SET payload_sha256=repeat('0',64)")
+	if err := verify(); !errors.Is(err, inbox.ErrConflict) {
+		t.Fatalf("verification with a different receipt: %v", err)
+	}
+	exec("UPDATE app.inbox SET payload_sha256=$1", id.DigestHex())
+	err = verify()
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); !ok || pgErr.Code != "42501" {
+		t.Fatalf("verification without decision access: %v", err)
+	}
+	exec("GRANT SELECT (evidence_ref) ON app.stock_reservation_decision TO inventory_worker")
 	exec("UPDATE app.stock_reservation_decision SET evidence_ref='conflicting'")
+	if err := verify(); !errors.Is(err, inbox.ErrConflict) {
+		t.Fatalf("verification with contradictory evidence: %v", err)
+	}
 	if err := inbox.Redrive(ctx, pool, q, handler); !errors.Is(err, inbox.ErrConflict) {
 		t.Fatalf("wrong surviving effect: %v", err)
 	}
 	exec("UPDATE app.stock_reservation_decision SET evidence_ref=$1", fact.EvidenceRef)
+	check(verify())
+	state(1, "investigating")
 	check(inbox.Redrive(ctx, pool, q, handler))
-	state(1)
+	state(1, "resolved_redriven")
 	d.Generation = "two"
 	check(inbox.Process(ctx, pool, d, handler))
-	state(1)
+	state(1, "resolved_redriven")
 	check(reader.QueryRow(ctx, `SELECT r.decision_outcome='released' AND r.sku_available=1 AND r.held_for IS NULL
 		AND NOT (to_jsonb(r) ?| ARRAY['principal_id','request_key','evidence_ref'])
 		AND i.stream='PAYMENTS' AND i.stream_generation='one' AND i.stream_sequence=1

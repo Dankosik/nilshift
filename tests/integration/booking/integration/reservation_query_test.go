@@ -19,7 +19,7 @@ import (
 
 func TestReservationQuery(t *testing.T) {
 	cluster := pgtest.Start(t)
-	cluster.Provision(t, "..", "booking", "app")
+	db := cluster.Provision(t, "..")
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	admin, err := pgx.Connect(ctx, cluster.AdminDSN("booking"))
@@ -29,7 +29,7 @@ func TestReservationQuery(t *testing.T) {
 		defer stop()
 		check(t, admin.Close(cleanup))
 	})
-	cfg := cluster.Config("booking_app")
+	cfg := db.App
 	cfg.MaxConns = 1
 	pool, err := postgres.NewPool(ctx, "booking", cfg)
 	check(t, err)

@@ -14,7 +14,7 @@ const traceparentV0Len = 55
 
 type operationRefKey struct{}
 
-func ValidOperationRef(ref string) bool {
+func validOperationRef(ref string) bool {
 	return len(ref) == 16 && isLowerHex(ref)
 }
 
@@ -29,7 +29,7 @@ func isLowerHex(s string) bool {
 }
 
 func WithOperationRef(ctx context.Context, ref string) context.Context {
-	if !ValidOperationRef(ref) {
+	if !validOperationRef(ref) {
 		return ctx
 	}
 	return context.WithValue(ctx, operationRefKey{}, ref)
@@ -100,10 +100,10 @@ func ParseTraceparent(s string) trace.SpanContext {
 }
 
 type Attempt struct {
-	Scope  string
-	Name   string
-	Parent string
-	Retry  bool
+	Scope      string
+	Name       string
+	Parent     string
+	LinkParent bool
 }
 
 func StartAttempt(ctx context.Context, a Attempt, opts ...trace.SpanStartOption) (context.Context, trace.Span) {
@@ -112,7 +112,7 @@ func StartAttempt(ctx context.Context, a Attempt, opts ...trace.SpanStartOption)
 	switch {
 	case !remote.IsValid():
 		extra = []trace.SpanStartOption{trace.WithNewRoot()}
-	case a.Retry:
+	case a.LinkParent:
 		extra = []trace.SpanStartOption{trace.WithNewRoot(), trace.WithLinks(trace.Link{SpanContext: remote})}
 	default:
 		ctx = trace.ContextWithRemoteSpanContext(ctx, remote)

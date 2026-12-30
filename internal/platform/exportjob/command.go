@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 	"sync/atomic"
+	"time"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
@@ -37,16 +38,14 @@ type acceptance struct {
 }
 
 func AttachCommand[T any](life *proc.Scope, db postgres.Operation, c Command[T]) (Start[T], error) {
-	op := command.JSON[T, acceptance]{
-		Operation:   c.Operation,
-		Equal:       c.Equal,
-		Observation: c.Observation,
-		Format:      idempotency.JSON[T, acceptance]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: AcceptedStatus},
+	format := idempotency.JSON[T, acceptance]{
+		ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: AcceptedStatus,
 	}
-	op.Observation.Denied = slices.Clone(c.Observation.Denied)
-	if c.LockAccess == nil || c.AuthorizeReplay == nil || op.Validate() != nil || db.Validate() != nil {
+	if !idempotency.ValidOperation(c.Operation) || c.Equal == nil || c.LockAccess == nil || c.AuthorizeReplay == nil ||
+		format.Validate() != nil || db.Validate() != nil {
 		return nil, proc.ErrRegistration
 	}
+	c.Observation.Denied = slices.Clone(c.Observation.Denied)
 	insert, err := attach(life, db.Pool, c.Profile)
 	if err != nil {
 		return nil, err
@@ -63,9 +62,36 @@ func AttachCommand[T any](life *proc.Scope, db postgres.Operation, c Command[T])
 			command: &c, insert: insert, actor: actor, filter: filter,
 			binding: request{Operation: c.Operation, Key: key},
 		}
-		scope := idempotency.Scope{TenantID: actor.TenantID, PrincipalID: actor.UserID, Key: key}
-		candidate := acceptance{ID: uuid.NewV7().String()}
-		result, outcome, err := op.Run(ctx, db, scope, filter, candidate, s.applyWinner, s.verifyReplay)
+		result, outcome, err := command.Run(ctx, db, command.Op[acceptance]{
+			Scope: idempotency.Scope{
+				TenantID: actor.TenantID, PrincipalID: actor.UserID, Operation: c.Operation, Key: key,
+			},
+			Observation:       c.Observation,
+			CheckBeforeLookup: format.Validate,
+			PrepareCandidateTx: func(context.Context, pgx.Tx) (acceptance, idempotency.Receipt, error) {
+				candidate := acceptance{ID: uuid.NewV7().String()}
+				receipt, err := format.Encode(filter, candidate)
+				return candidate, receipt, err
+			},
+			ApplyWinnerTx: s.applyWinner,
+			Replay: func(ctx context.Context, q idempotency.RowQuerier, saved idempotency.Receipt) (acceptance, error) {
+				reply, err := format.DecodeResponse(saved)
+				if err != nil {
+					return acceptance{}, err
+				}
+				original, err := format.DecodeIntent(saved)
+				if err != nil {
+					return acceptance{}, err
+				}
+				if err := s.verifyReplay(ctx, q, original, reply); err != nil {
+					return acceptance{}, err
+				}
+				if !c.Equal(original, filter) {
+					return acceptance{}, idempotency.ErrMismatch
+				}
+				return reply, nil
+			},
+		})
 		return result.ID, outcome, err
 	}, nil
 }
@@ -111,7 +137,19 @@ func (s *submission[T]) verifyReplay(ctx context.Context, q idempotency.RowQueri
 }
 
 func requireReceipts(life *proc.Scope, pool *pgxpool.Pool) error {
-	checks := command.WithReceipts(postgres.Observer{Pool: pool}, postgres.Checks{})
+	db := postgres.Observer{Pool: pool}
+	checks := postgres.Checks{
+		Schema: func(ctx context.Context) error {
+			start := time.Now()
+			err := command.CheckSchema(ctx, pool)
+			return postgres.RequiredAccessError(ctx, db.Observe(ctx, "schema", start, err))
+		},
+		Access: func(ctx context.Context) error {
+			start := time.Now()
+			err := command.CheckAccess(ctx, pool)
+			return postgres.RequiredAccessError(ctx, db.Observe(ctx, "ready", start, err))
+		},
+	}
 	var started atomic.Bool
 	return life.Require(func(ctx context.Context) error {
 		if started.Load() {

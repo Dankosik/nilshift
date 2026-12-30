@@ -14,8 +14,8 @@ import (
 
 func (i *Issuer) Handler(t testing.TB, profile identity.Profile, routes ...web.Routes) http.Handler {
 	t.Helper()
-	mux := http.NewServeMux()
-	if err := identity.Protect(mux, routes...); err != nil {
+	mux, err := identity.Protect(routes...)
+	if err != nil {
 		t.Fatal(err)
 	}
 	auth, err := identity.BearerForRoutes(i.Trust(t), profile)

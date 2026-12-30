@@ -22,10 +22,11 @@ func Mount(life *proc.Scope, mux *http.ServeMux, maxBytes int64, cache *valkeyvi
 	}
 	read := func(load func(context.Context, int64) (Note, error)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			var req struct {
+			type request struct {
 				ID int64 `json:"id"`
 			}
-			if !web.Decode(w, r, maxBytes, &req) {
+			req, ok := web.Decode[request](w, r, maxBytes)
+			if !ok {
 				return
 			}
 			if req.ID <= 0 {

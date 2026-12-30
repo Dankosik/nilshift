@@ -13,13 +13,13 @@ import (
 	"example.com/backend/internal/platform/mail/resend"
 	payenqueue "example.com/backend/internal/platform/paymentjob"
 	payworker "example.com/backend/internal/platform/paymentworker"
-	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/telemetry/correlation"
 )
 
 func TestCredentialValuesInStructuredLogs(t *testing.T) {
 	const canary = "private-value-74283"
 	var buf bytes.Buffer
-	logger := service.NewLogger(&buf).With(slog.Any("config", browser.Config{ClientSecret: canary}))
+	logger := correlation.NewLogger(&buf).With(slog.Any("config", browser.Config{ClientSecret: canary}))
 	logger.InfoContext(t.Context(), "processing",
 		slog.Any("mailer", resend.Config{ReplyTo: canary}),
 		slog.Any("login", identity.IDBinding{Nonce: canary, AccessToken: canary}),

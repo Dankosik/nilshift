@@ -18,6 +18,7 @@ import (
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 
@@ -155,11 +156,11 @@ func (s authSuite) testCallbackPreservesAccountFailureOnCancel(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			auth, err := browser.New(f.cfg, f.trust(t), f.pool, browser.Accounts{
-				OnLogin: func(context.Context, browser.Identity) error {
+				OnLogin: func(context.Context, *pgxpool.Pool, browser.Identity) error {
 					cancel()
 					return tc.err
 				},
-				Lookup: func(context.Context, browser.Identity) (uuid.UUID, error) {
+				Lookup: func(context.Context, *pgxpool.Pool, browser.Identity) (uuid.UUID, error) {
 					t.Error("account lookup continued after failed login")
 					return uuid.Nil(), browser.ErrForbidden
 				},

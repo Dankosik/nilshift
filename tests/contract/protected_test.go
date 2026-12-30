@@ -319,10 +319,11 @@ func startProtectedDrainEnv(t *testing.T) *protectedDrainEnv {
 			web.Problem(w, http.StatusForbidden)
 			return
 		}
-		var body struct {
+		type item struct {
 			Name string `json:"name"`
 		}
-		if !web.Decode(w, r, srvCfg.MaxBytes, &body) {
+		body, ok := web.Decode[item](w, r, srvCfg.MaxBytes)
+		if !ok {
 			return
 		}
 		if body.Name == "" {

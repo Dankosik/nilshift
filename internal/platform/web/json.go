@@ -21,22 +21,22 @@ func JSON(w http.ResponseWriter, status int, value any) {
 	_, _ = w.Write(body)
 }
 
-func Decode[T any](w http.ResponseWriter, r *http.Request, limit int64, dst *T) bool {
-	if dst == nil || reflect.TypeFor[T]().Kind() != reflect.Struct {
+func Decode[T any](w http.ResponseWriter, r *http.Request, limit int64) (T, bool) {
+	var zero T
+	if reflect.TypeFor[T]().Kind() != reflect.Struct {
 		Problem(w, http.StatusInternalServerError)
-		return false
+		return zero, false
 	}
 	body, ok := ReadJSONBody(w, r, limit)
 	if !ok {
-		return false
+		return zero, false
 	}
 	var fresh T
 	if jsontext.Value(body).Kind() != jsontext.KindBeginObject || json.Unmarshal(body, &fresh, json.RejectUnknownMembers(true)) != nil {
 		Problem(w, http.StatusBadRequest)
-		return false
+		return zero, false
 	}
-	*dst = fresh
-	return true
+	return fresh, true
 }
 
 func ReadJSONBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {

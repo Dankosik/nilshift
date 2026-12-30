@@ -31,6 +31,8 @@ Stop old runners, deploy compatible workers and reapply grants to revoke legacy 
 
 ## Decide and verify
 
+The returned decision and job ID come from the original audit entry. The same review returns that ID even after replacement or job deletion. Zero means the audit has no job reference. Closure and unresolved conflicts can still refer to the prior job.
+
 Supply the trusted source and UUIDs for the receipt, protected evidence and any conflict. Use a fresh operation UUID per review. After a lost or uncertain reply, replay the exact request and UUID under the same authorized database login. If it changed, reconcile first. Exclude provider payloads, recipient data, secrets and free text from requests and telemetry.
 
 * **Retry.** Await active work. Repair failure first. Revive exhausted or cancelled pending work or link one replacement for missing jobs. Repeating POST cannot restart them.

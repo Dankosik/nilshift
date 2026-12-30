@@ -78,9 +78,7 @@ func observeAttempt(ctx context.Context, job *rivertype.JobRow, next func(contex
 	if len(job.Metadata) > 0 {
 		_ = json.Unmarshal(job.Metadata, &meta)
 	}
-	if correlation.ValidOperationRef(meta.OperationRef) {
-		ctx = correlation.WithOperationRef(ctx, meta.OperationRef)
-	}
+	ctx = correlation.WithOperationRef(ctx, meta.OperationRef)
 	spanCtx, span := startJobSpan(ctx, job, meta.Traceparent, correlation.OperationRef(ctx))
 	defer func() {
 		result := attemptResult{outcome: outcomeSuccess}
@@ -145,10 +143,10 @@ func startJobSpan(ctx context.Context, job *rivertype.JobRow, parent, opRef stri
 	}
 	delayed := !job.CreatedAt.IsZero() && job.ScheduledAt.After(job.CreatedAt.Add(time.Second))
 	return correlation.StartAttempt(ctx, correlation.Attempt{
-		Scope:  jobtelemetry.ScopeName,
-		Name:   "river.attempt",
-		Parent: parent,
-		Retry:  job.Attempt > 1 || delayed,
+		Scope:      jobtelemetry.ScopeName,
+		Name:       "river.attempt",
+		Parent:     parent,
+		LinkParent: job.Attempt > 1 || delayed,
 	}, trace.WithSpanKind(trace.SpanKindConsumer), trace.WithAttributes(attrs...))
 }
 

@@ -119,7 +119,8 @@ func (f *webhookFlow) sent(t *testing.T, event, id, emailID string) {
 func TestResendSentAfterLostReply(t *testing.T) {
 	f := newWebhookFlow(t)
 	cfg := f.trackedConfig(t)
-	run := func(ctx context.Context) error { return trackedMail.Run(ctx, f.pool, cfg) }
+	cmd := trackedMail.Command("invitations", "")
+	run := func(ctx context.Context) error { return cmd.Run(ctx, cfg) }
 	id := f.createInvitation(t, uuid.New().String(), trackedRecipient)
 	f.exec(t, `UPDATE app.river_job SET max_attempts=1 WHERE args->>'delivery_id'=$1`, id)
 	f.mailSrv.queue(id, stubMailAction{dropAfterAccept: true})
@@ -313,9 +314,15 @@ func (f *webhookFlow) testHTTP(t *testing.T) {
 		f.send(t, f.request(t, "POST", path, ""), 401, "unauthorized")
 		f.send(t, auth(f.request(t, "POST", path, "")), 404, "not_found")
 	}
-	f.send(t, f.signedEvent(t, "msg_other", `{"type":"email.opened"}`), 200, "")
+	const other = `{"type":"email.opened"}`
+	tampered := f.signedEvent(t, "msg_other", other)
+	tampered.Header = f.signedEvent(t, "msg_other", other+" ").Header
+	f.send(t, tampered, 400, "invalid_request")
+	f.exec(t, "REVOKE SELECT ON app.webhook_events FROM invitations_app")
+	f.send(t, f.signedEvent(t, "msg_other", other), 200, "")
+	f.exec(t, "GRANT SELECT ON app.webhook_events TO invitations_app")
 	f.send(t, f.signedEvent(t, "msg_bad_sent", `{"type":"email.sent"}`), 503, "unavailable")
-	f.send(t, f.signedEvent(t, "msg_bad", `{"type":"email.delivered"}`), 503, "unavailable")
+	f.send(t, f.signedEvent(t, "msg_bad", `{"type":"email.delivered","data":{"email_id":"re_missing","to":["test@example.test"]}}`), 503, "unavailable")
 	f.assertSQL(t, "SELECT NOT EXISTS (SELECT FROM app.webhook_events)")
 	id := uuid.New().String()
 	f.exec(t, "INSERT INTO app.invitations (id,team_id,created_by,email) VALUES ($1,$2,$3,$4)", id, f.site.team, f.site.account, email)

@@ -33,16 +33,8 @@ func (e recipientKeyFileError) Error() string { return e.cause.Error() }
 func (e recipientKeyFileError) Unwrap() error { return e.cause }
 
 func SourceConfigError(err error, component configerr.ComponentError) error {
-	if issue := RecipientKeyFileConfigError(err, component); issue != nil {
-		return issue
+	if file, ok := errors.AsType[recipientKeyFileError](err); ok {
+		return component.File("Source.RecipientKeyFiles", file.cause, secretfile.ErrInvalid)
 	}
 	return component.Field("Source", configerr.Invalid)
-}
-
-func RecipientKeyFileConfigError(err error, component configerr.ComponentError) error {
-	file, ok := errors.AsType[recipientKeyFileError](err)
-	if !ok {
-		return nil
-	}
-	return component.File("Source.RecipientKeyFiles", file.cause, secretfile.ErrInvalid)
 }

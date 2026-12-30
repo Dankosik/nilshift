@@ -15,7 +15,7 @@ import (
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/idempotency/httpcommand"
-	"example.com/backend/internal/platform/idempotency/pgproblem"
+	"example.com/backend/internal/platform/idempotency/pghttp"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 )
@@ -111,7 +111,7 @@ func routes(life *proc.Scope, pool *pgxpool.Pool, a exportjob.Actor) (http.Handl
 	return mux, nil
 }
 
-var commandProblem = pgproblem.WithFallback(respond)
+var commandProblem = pghttp.Problems(respond)
 
 func respond(w http.ResponseWriter, err error) {
 	switch {

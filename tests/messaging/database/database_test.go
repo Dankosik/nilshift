@@ -132,7 +132,7 @@ func TestWorkerRoles(t *testing.T) {
 	sql(t, owner, "REVOKE TEMP ON DATABASE orders FROM orders_migrator")
 	migration(t, c.Migration(t, fixture+"/orders", "orders"), "migration_failed stage=goose version=1 sqlstate=42704")
 	assert(t, owner, "SELECT to_regclass('app.order_draft') IS NULL")
-	c.Provision(t, "../../../examples/audit", "audit", "worker")
+	c.Provision(t, "../../../examples/audit")
 	auditAdmin := connect(t, c.AdminDSN("audit"))
 	sql(t, auditAdmin, "GRANT pg_monitor TO audit_worker")
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -189,7 +189,7 @@ func TestWorkerRoles(t *testing.T) {
 	if !started {
 		t.Fatal("worker did not launch after restoring access")
 	}
-	c.Provision(t, fixture+"/projection", "snapshots", "worker")
+	c.Provision(t, fixture+"/projection")
 	projection := connect(t, c.DSN("snapshots_worker"))
 	assert(t, projection, "SELECT to_regrole('snapshots_app') IS NULL AND to_regclass('app.river_job') IS NULL AND has_column_privilege('app.projection','revision','UPDATE')")
 }
@@ -332,8 +332,8 @@ func checkBeginCancellation(t *testing.T, ctx context.Context, db postgres.Opera
 	write := func(call context.Context, single *pgxpool.Pool, work func(pgx.Tx) error) error {
 		writer := db
 		writer.Pool = single
-		_, err := writer.Write(call, nil, func(_ context.Context, tx pgx.Tx) (int, bool, error) {
-			return 0, false, work(tx)
+		_, err := writer.Write(call, nil, func(_ context.Context, tx pgx.Tx) (int, postgres.Decision, error) {
+			return 0, postgres.ReturnExisting, work(tx)
 		})
 		return err
 	}
@@ -446,9 +446,9 @@ func testOperationSingleConnection(t *testing.T, c *pgtest.Cluster) {
 		_, err := writer.Write(call, func(context.Context, *pgx.Conn) (int, bool, error) {
 			t.Fatal("canceled write reached the lookup")
 			return 0, false, nil
-		}, func(context.Context, pgx.Tx) (int, bool, error) {
+		}, func(context.Context, pgx.Tx) (int, postgres.Decision, error) {
 			t.Fatal("canceled write reached the transaction")
-			return 0, false, nil
+			return 0, 0, nil
 		})
 		if !errors.Is(err, context.Canceled) || pool.Stat().AcquiredConns() != 0 {
 			t.Fatalf("canceled write: %v, held: %d", err, pool.Stat().AcquiredConns())
@@ -460,14 +460,14 @@ func testOperationSingleConnection(t *testing.T, c *pgtest.Cluster) {
 		err := conn.QueryRow(work, "SELECT id FROM app.effects WHERE id = 1").Scan(&id)
 		return id, err == nil, err
 	}
-	insert := func(id int, changed bool, failure error, cancel context.CancelFunc) func(context.Context, pgx.Tx) (int, bool, error) {
-		return func(work context.Context, tx pgx.Tx) (int, bool, error) {
+	insert := func(id int, decision postgres.Decision, failure error, cancel context.CancelFunc) func(context.Context, pgx.Tx) (int, postgres.Decision, error) {
+		return func(work context.Context, tx pgx.Tx) (int, postgres.Decision, error) {
 			_, err := tx.Exec(work, "INSERT INTO app.effects VALUES ($1)", id)
 			check(t, err)
 			if cancel != nil {
 				cancel()
 			}
-			return id, changed, failure
+			return id, decision, failure
 		}
 	}
 	rejected := errors.New("effect rejected")
@@ -477,16 +477,18 @@ func testOperationSingleConnection(t *testing.T, c *pgtest.Cluster) {
 		name   string
 		ctx    context.Context
 		lookup func(context.Context, *pgx.Conn) (int, bool, error)
-		save   func(context.Context, pgx.Tx) (int, bool, error)
+		save   func(context.Context, pgx.Tx) (int, postgres.Decision, error)
 		want   int
 		fail   error
 	}{
-		{"create", ctx, nil, insert(1, true, nil, nil), 1, nil},
+		{"create", ctx, nil, insert(1, postgres.CommitChanges, nil, nil), 1, nil},
 		{"replay", ctx, lookup, nil, 1, nil},
-		{"unchanged", ctx, nil, insert(2, false, nil, nil), 2, nil},
-		{"error", ctx, nil, insert(2, true, rejected, nil), 0, rejected},
-		{"cancel", attempt, nil, insert(2, true, nil, cancel), 0, context.Canceled},
-		{"recover", ctx, nil, insert(2, true, nil, nil), 2, nil},
+		{"unchanged", ctx, nil, insert(2, postgres.ReturnExisting, nil, nil), 2, nil},
+		{"error", ctx, nil, insert(2, postgres.CommitChanges, rejected, nil), 0, rejected},
+		{"missing decision", ctx, nil, insert(2, 0, nil, nil), 0, postgres.ErrDecision},
+		{"unknown decision", ctx, nil, insert(2, 255, nil, nil), 0, postgres.ErrDecision},
+		{"cancel", attempt, nil, insert(2, postgres.CommitChanges, nil, cancel), 0, context.Canceled},
+		{"recover", ctx, nil, insert(2, postgres.CommitChanges, nil, nil), 2, nil},
 	} {
 		before := pool.Stat().AcquireCount()
 		got, err := db.Write(step.ctx, step.lookup, step.save)
@@ -495,6 +497,9 @@ func testOperationSingleConnection(t *testing.T, c *pgtest.Cluster) {
 		}
 		if stat := pool.Stat(); stat.AcquireCount() != before+1 || stat.AcquiredConns() != 0 {
 			t.Fatalf("%s acquired %d connections and left %d checked out", step.name, stat.AcquireCount()-before, stat.AcquiredConns())
+		}
+		if step.fail != nil {
+			assert(t, admin, "SELECT NOT EXISTS (SELECT FROM app.effects WHERE id = 2)")
 		}
 	}
 	assert(t, admin, "SELECT array_agg(id ORDER BY id) = ARRAY[1,2] FROM app.effects")
@@ -518,9 +523,9 @@ func testOperationSingleConnection(t *testing.T, c *pgtest.Cluster) {
 			check(t, conn.QueryRow(work, "SELECT pg_backend_pid()").Scan(&before))
 			cancel()
 			return 0, false, nil
-		}, func(context.Context, pgx.Tx) (int, bool, error) {
+		}, func(context.Context, pgx.Tx) (int, postgres.Decision, error) {
 			t.Fatal("save called after cancellation")
-			return 0, false, nil
+			return 0, 0, nil
 		})
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("write after canceled lookup = %v, want context.Canceled", err)
@@ -626,10 +631,10 @@ func testPoolCheckTargetPerConnectionAndTimeouts(t *testing.T, c *pgtest.Cluster
 		budget.AcquireTimeout = time.Second
 		db := budget.Operation(postgres.Observer{Pool: p})
 		_, err := db.Write(ctx, nil,
-			func(wctx context.Context, tx pgx.Tx) (struct{}, bool, error) {
+			func(wctx context.Context, tx pgx.Tx) (struct{}, postgres.Decision, error) {
 				err := tx.QueryRow(wctx, `SELECT current_setting('lock_timeout'), current_setting('statement_timeout'),
 					current_setting('transaction_isolation')`).Scan(&lock, &stmt, &isolation)
-				return struct{}{}, true, err
+				return struct{}{}, postgres.CommitChanges, err
 			})
 		check(t, err)
 		if isolation != "read committed" {
@@ -733,7 +738,7 @@ func (task) Kind() string { return "test_task" }
 
 func TestRiverPrivileges(t *testing.T) {
 	c := pgtest.Start(t)
-	c.Provision(t, fixture+"/orders", "orders", "app,worker")
+	c.Provision(t, fixture+"/orders")
 	api := openPool(t, c, "orders_app")
 	workers := openPool(t, c, "orders_worker")
 	client, err := river.NewClient(riverpgxv5.New(api), &river.Config{Schema: "app"})

@@ -94,6 +94,8 @@ func TestStatements(t *testing.T) {
 	defer app.Close()
 	t.Run("related_job", func(t *testing.T) {
 		rejected := errors.New("notice rejected")
+		paused := errors.New("statement intake paused")
+		accepting := true
 		noticeErr := rejected
 		notices := 0
 		var start exportjob.Start[filter]
@@ -103,6 +105,12 @@ func TestStatements(t *testing.T) {
 				return err
 			}
 			cmd := statementCommand()
+			cmd.Admit = func(context.Context, pgx.Tx, exportjob.Actor, filter) error {
+				if !accepting {
+					return paused
+				}
+				return nil
+			}
 			cmd.EnqueueRelated = func(ctx context.Context, tx pgx.Tx, id string) error {
 				notices++
 				var notice statementNotice
@@ -152,11 +160,16 @@ func TestStatements(t *testing.T) {
 		if err != nil || outcome != idempotency.OutcomeCreated {
 			t.Fatalf("retry: %q %q %v", id, outcome, err)
 		}
+		accepting = false
+		if got, outcome, err := start(ctx, actor, uuid.NewV7().String(), f); !errors.Is(err, paused) || got != "" || outcome != "" {
+			t.Fatalf("paused intake: %q %q %v", got, outcome, err)
+		}
 		if got, outcome, err := start(ctx, actor, key, f); err != nil || outcome != idempotency.OutcomeReplayed || got != id || notices != 2 {
 			t.Fatalf("replay: %q %q %v notice attempts=%d", got, outcome, err, notices)
 		}
 		var linked bool
-		if err := admin.QueryRow(ctx, `SELECT count(*)=2 AND count(*) FILTER (WHERE kind='generate_export')=1
+		if err := admin.QueryRow(ctx, `SELECT (SELECT count(*) FROM app.request_receipt)=1 AND (SELECT count(*) FROM app.export_runs)=1
+ AND count(*)=2 AND count(*) FILTER (WHERE kind='generate_export')=1
  AND count(*) FILTER (WHERE kind='statement_notice')=1 AND count(*) FILTER (WHERE args->>'export_id'=$1)=2
  FROM app.river_job`, id).Scan(&linked); err != nil || !linked {
 			t.Fatalf("linked jobs: %t %v", linked, err)
@@ -173,6 +186,17 @@ func TestStatements(t *testing.T) {
 	life, err := proc.Assemble(func(s *proc.Scope) error { var err error; handler, err = routes(s, app, actor); return err })
 	check(err)
 	defer life.Close(ctx)
+	exec("ALTER TABLE app.request_receipt ALTER COLUMN response DROP NOT NULL")
+	if err := life.CheckAccess(ctx); !errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("startup with nullable receipt response: %v", err)
+	}
+	exec("ALTER TABLE app.request_receipt ALTER COLUMN response SET NOT NULL")
+	check(life.CheckAccess(ctx))
+	exec("REVOKE INSERT ON app.request_receipt FROM shipping_app")
+	if err := life.CheckAccess(ctx); !errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("readiness without receipt insert: %v", err)
+	}
+	exec("GRANT INSERT ON app.request_receipt TO shipping_app")
 	check(life.CheckAccess(ctx))
 	server := httptest.NewServer(handler)
 	defer server.Close()
@@ -351,24 +375,26 @@ func TestStatements(t *testing.T) {
 	}))
 	await(`SELECT count(*)=1 AND bool_and(NOT (input ? 'request') AND input->'filter'='{"warehouse":"north","day":"2026-03-01"}'::jsonb)
  FROM app.export_runs WHERE export_id='` + rawID + `'`)
-	if err := runs.VerifyReceipt(ctx, app, actor, rawID, func(saved filter) bool { return saved == rawFilter }); err != nil {
-		t.Fatalf("layer 1 VerifyReceipt failed: %v", err)
+	match := func(saved filter) bool { return saved == rawFilter }
+	if err := statements.CheckSubmittedFilter(ctx, app, actor, rawID, match); err != nil {
+		t.Fatalf("submitted filter: %v", err)
 	}
-	if err := runs.VerifyReceipt(ctx, app, actor, rawID, func(saved filter) bool { return saved.Day == "2026-03-02" }); !errors.Is(err, idempotency.ErrUnresolved) {
-		t.Fatalf("mismatched filter VerifyReceipt = %v, want %v", err, idempotency.ErrUnresolved)
+	if err := statements.CheckSubmittedFilter(ctx, app, actor, id, match); !errors.Is(err, idempotency.ErrUnresolved) {
+		t.Fatalf("command-bound filter = %v, want %v", err, idempotency.ErrUnresolved)
 	}
-	if err := runs.VerifyReceipt(ctx, app, exportjob.Actor{TenantID: actor.TenantID, UserID: uuid.NewV7().String()}, rawID, func(saved filter) bool { return saved == rawFilter }); !errors.Is(err, idempotency.ErrUnresolved) {
-		t.Fatalf("foreign owner VerifyReceipt = %v, want %v", err, idempotency.ErrUnresolved)
+	if err := statements.CheckSubmittedFilter(ctx, app, actor, rawID, func(saved filter) bool { return saved.Day == "2026-03-02" }); !errors.Is(err, idempotency.ErrUnresolved) {
+		t.Fatalf("mismatched filter = %v, want %v", err, idempotency.ErrUnresolved)
 	}
-	if err := runs.VerifyReceipt(ctx, app, actor, uuid.NewV7().String(), func(saved filter) bool { return saved == rawFilter }); !errors.Is(err, idempotency.ErrUnresolved) {
-		t.Fatalf("missing run VerifyReceipt = %v, want %v", err, idempotency.ErrUnresolved)
+	if err := statements.CheckSubmittedFilter(ctx, app, exportjob.Actor{TenantID: actor.TenantID, UserID: uuid.NewV7().String()}, rawID, match); !errors.Is(err, idempotency.ErrUnresolved) {
+		t.Fatalf("foreign owner = %v, want %v", err, idempotency.ErrUnresolved)
+	}
+	if err := statements.CheckSubmittedFilter(ctx, app, actor, uuid.NewV7().String(), match); !errors.Is(err, idempotency.ErrUnresolved) {
+		t.Fatalf("missing run = %v, want %v", err, idempotency.ErrUnresolved)
 	}
 
 	nextProfile := statements
 	nextProfile.IntentVersion++
-	nextRuns, err := exportjob.Open(app, nextProfile, access)
-	check(err)
-	if err := nextRuns.VerifyReceipt(ctx, app, actor, rawID, func(saved filter) bool { return saved == rawFilter }); !errors.Is(err, idempotency.ErrUnresolved) {
-		t.Fatalf("unsupported stored version VerifyReceipt = %v, want %v", err, idempotency.ErrUnresolved)
+	if err := nextProfile.CheckSubmittedFilter(ctx, app, actor, rawID, match); !errors.Is(err, idempotency.ErrUnresolved) {
+		t.Fatalf("unsupported stored version = %v, want %v", err, idempotency.ErrUnresolved)
 	}
 }

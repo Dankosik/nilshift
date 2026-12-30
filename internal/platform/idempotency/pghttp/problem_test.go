@@ -1,4 +1,4 @@
-package pgproblem_test
+package pghttp_test
 
 import (
 	"context"
@@ -9,7 +9,8 @@ import (
 	"testing"
 
 	"example.com/backend/internal/platform/idempotency"
-	"example.com/backend/internal/platform/idempotency/pgproblem"
+	"example.com/backend/internal/platform/idempotency/command"
+	"example.com/backend/internal/platform/idempotency/pghttp"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/web"
 )
@@ -17,7 +18,7 @@ import (
 func TestCommandProblems(t *testing.T) {
 	called := false
 	custom := errors.New("custom domain error")
-	problem := pgproblem.WithFallback(func(w http.ResponseWriter, err error) {
+	problem := pghttp.Problems(func(w http.ResponseWriter, err error) {
 		called = true
 		if errors.Is(err, custom) {
 			web.Problem(w, http.StatusConflict)
@@ -45,6 +46,9 @@ func TestCommandProblems(t *testing.T) {
 	}{
 		{errors.Join(postgres.ErrCommitUnknown, context.DeadlineExceeded), 500, "outcome_unknown", false},
 		{errors.Join(idempotency.ErrUnresolved, web.StatusError(403)), 500, "outcome_unknown", false},
+		{errors.Join(idempotency.ErrUnresolved, command.ErrDenied), 500, "outcome_unknown", false},
+		{errors.Join(command.ErrDenied, idempotency.ErrMismatch), 403, "forbidden", false},
+		{errors.Join(command.ErrDenied, context.DeadlineExceeded), 403, "forbidden", false},
 		{idempotency.ErrMismatch, 422, "idempotency_payload_mismatch", false},
 		{idempotency.ErrInProgress, 409, "idempotency_in_progress", false},
 		{context.DeadlineExceeded, 504, "timeout", false},
@@ -62,7 +66,7 @@ func TestCommandProblems(t *testing.T) {
 			t.Errorf("%v: fallback=%v HTTP %d %s", tc.err, called, w.Code, w.Body)
 		}
 	}
-	fallbackDefault := pgproblem.WithFallback(nil)
+	fallbackDefault := pghttp.Problems(nil)
 	for _, tc := range []struct {
 		err    error
 		status int
@@ -86,15 +90,15 @@ func TestCanceledCaller(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	w := httptest.NewRecorder()
-	if pgproblem.Handle(ctx, w, nil) {
+	if pghttp.Handle(ctx, w, nil) {
 		t.Fatal("cancellation consumed a successful result")
 	}
-	if !pgproblem.Handle(ctx, w, context.Canceled) || w.Body.Len() != 0 {
+	if !pghttp.Handle(ctx, w, context.Canceled) || w.Body.Len() != 0 {
 		t.Fatal("canceled caller should stop the handler without another write")
 	}
 	for _, cause := range []error{postgres.ErrCommitUnknown, idempotency.ErrUnresolved} {
 		w := httptest.NewRecorder()
-		if !pgproblem.Handle(ctx, w, errors.Join(cause, context.Canceled)) {
+		if !pghttp.Handle(ctx, w, errors.Join(cause, context.Canceled)) {
 			t.Fatalf("caller cancellation hid %v", cause)
 		}
 		var problem struct {

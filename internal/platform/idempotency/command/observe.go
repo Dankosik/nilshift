@@ -52,6 +52,8 @@ func (obs Observation) classify(outcome idempotency.Outcome, err error) idempote
 		return idempotency.OutcomeUnknown
 	case errors.Is(err, postgres.ErrCommitAborted):
 		return idempotency.OutcomeAborted
+	case errors.Is(err, ErrDenied):
+		return idempotency.OutcomeDenied
 	}
 	for _, denied := range obs.Denied {
 		if errors.Is(err, denied) {

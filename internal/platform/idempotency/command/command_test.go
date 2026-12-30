@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"log/slog"
+	"net/http"
 	"testing"
 	"time"
 
@@ -14,7 +15,7 @@ import (
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry/correlation"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 )
@@ -22,7 +23,7 @@ import (
 func TestRunLogsOnlyValidOperationNames(t *testing.T) {
 	var logs bytes.Buffer
 	defer slog.SetDefault(slog.Default())
-	slog.SetDefault(service.NewLogger(&logs))
+	slog.SetDefault(correlation.NewLogger(&logs))
 	denied := errors.New("access denied")
 	for operation, want := range map[string]any{"payment.start": "payment.start", "private@example.test": nil} {
 		logs.Reset()
@@ -62,6 +63,8 @@ func TestObserveErrorOutcome(t *testing.T) {
 		{"denied_before_mismatch", errors.Join(denied, idempotency.ErrMismatch), "denied"},
 		{"aborted_before_cancellation", errors.Join(postgres.ErrCommitAborted, context.Canceled), "aborted"},
 		{"denied_replay", errors.Join(errors.New("replay refused"), denied), "denied"},
+		{"command_denied", errors.Join(command.ErrDenied, idempotency.ErrMismatch), "denied"},
+		{"unknown_before_denied", errors.Join(command.ErrDenied, idempotency.ErrUnresolved), "unknown"},
 		{"unresolved", idempotency.ErrUnresolved, "unknown"},
 		{"mismatch", idempotency.ErrMismatch, "mismatch"},
 		{"in_progress", idempotency.ErrInProgress, "in_progress"},
@@ -146,28 +149,47 @@ func TestJSONRequiresExplicitComparisonAndCompleteCallbacks(t *testing.T) {
 	if err := op.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	scope := idempotency.Scope{
-		TenantID:    "10000000-0000-4000-8000-000000000001",
-		PrincipalID: "20000000-0000-4000-8000-000000000001",
-		Key:         "30000000-0000-4000-8000-000000000001",
+	attempt := command.Attempt[int, int]{
+		TenantID:             "10000000-0000-4000-8000-000000000001",
+		PrincipalID:          "20000000-0000-4000-8000-000000000001",
+		Key:                  "30000000-0000-4000-8000-000000000001",
+		Intent:               3,
+		Candidate:            7,
+		ApplyTx:              func(context.Context, pgx.Tx, int, int) error { return nil },
+		LoadAuthorizedIntent: func(context.Context, idempotency.RowQuerier, int) (int, error) { return 3, nil },
 	}
-	for _, missing := range []string{"apply", "verify"} {
-		apply := func(context.Context, pgx.Tx, int) error { return nil }
-		verify := func(context.Context, idempotency.RowQuerier, int, int) error { return nil }
+	for _, missing := range []string{"apply", "load", "pool"} {
+		a, want := attempt, command.ErrInvalid
 		switch missing {
 		case "apply":
-			apply = nil
-		case "verify":
-			verify = nil
+			a.ApplyTx = nil
+		case "load":
+			a.LoadAuthorizedIntent = nil
+		case "pool":
+			want = postgres.ErrTarget
 		}
-		got, outcome, err := op.Run(t.Context(), postgres.Operation{}, scope, 3, 7, apply, verify)
-		if !errors.Is(err, command.ErrInvalid) || got != 0 || outcome != "" {
-			t.Errorf("missing %s returned %d %q %v", missing, got, outcome, err)
+		got, err := op.Do(t.Context(), postgres.Operation{}, a)
+		if !errors.Is(err, want) || got.Status() != 0 || got.Body() != 0 || got.Replayed() {
+			t.Errorf("missing %s returned %+v %v", missing, got, err)
 		}
+	}
+	for _, status := range []int{http.StatusNoContent, http.StatusResetContent} {
+		op.Format.HTTPStatus = status
+		if err := op.Format.Validate(); err != nil {
+			t.Fatalf("historical status %d: %v", status, err)
+		}
+		got, err := op.Do(t.Context(), postgres.Operation{}, attempt)
+		if !errors.Is(err, command.ErrInvalid) || got != (command.Result[int]{}) {
+			t.Errorf("bodyless status %d returned %+v %v", status, got, err)
+		}
+	}
+	op.Format.HTTPStatus = http.StatusBadRequest
+	if err := op.Validate(); !errors.Is(err, op.Format.Validate()) {
+		t.Errorf("format validation error changed: %v", err)
 	}
 }
 
-func TestJSONClassifiesErrorsUsingObservation(t *testing.T) {
+func TestRunClassifiesErrorsUsingObservation(t *testing.T) {
 	denied := []error{errors.New("access denied"), command.ErrInvalid}
 	for _, tc := range []struct {
 		want        string
@@ -178,8 +200,8 @@ func TestJSONClassifiesErrorsUsingObservation(t *testing.T) {
 	} {
 		t.Run(tc.want, func(t *testing.T) {
 			reader := oteltest.RecordMetrics(t)
-			op := command.JSON[int, int]{Operation: "museum.rename", Observation: tc.observation}
-			got, outcome, err := op.Run(t.Context(), postgres.Operation{}, idempotency.Scope{}, 3, 7, nil, nil)
+			op := command.Op[int]{Scope: idempotency.Scope{Operation: "museum.rename"}, Observation: tc.observation}
+			got, outcome, err := command.Run(t.Context(), postgres.Operation{}, op)
 			if !errors.Is(err, command.ErrInvalid) || got != 0 || outcome != "" {
 				t.Fatalf("invalid command returned %d %q %v", got, outcome, err)
 			}
@@ -217,6 +239,16 @@ func TestObservePreservesDeadlineAndOuterReference(t *testing.T) {
 	}
 	if out, _ := points[0].Attributes.Value("op_outcome"); out.AsString() != "unknown" {
 		t.Fatalf("outcome = %v", out)
+	}
+}
+
+func TestWithReceiptsRequiresProductChecks(t *testing.T) {
+	product := func(context.Context) error { return nil }
+	for _, incomplete := range []postgres.Checks{{}, {Schema: product}, {Access: product}} {
+		checks := command.WithReceipts(postgres.Observer{}, incomplete)
+		if err := checks.Startup(t.Context()); !errors.Is(err, configerr.ErrAssembly) || checks.Ready(t.Context()) {
+			t.Errorf("incomplete product checks reached the pool or reported ready: %v", err)
+		}
 	}
 }
 

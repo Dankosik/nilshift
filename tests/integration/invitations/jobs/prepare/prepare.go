@@ -24,7 +24,7 @@ type invitationTemplateData struct {
 var templates = mustTemplates()
 
 func mustTemplates() *mailtemplate.Set {
-	set := mailtemplate.New()
+	set := new(mailtemplate.Set)
 	if err := set.AddFS(templateFiles, intent.InvitationV1(), mailtemplate.Files{
 		Subject: "templates/invitation.v1.subject.txt",
 		Text:    "templates/invitation.v1.txt",

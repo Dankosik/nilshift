@@ -185,7 +185,7 @@ func preserveInventory(t *testing.T, f *webhookFlow, actor svc.Actor, payment pa
 		check(t, err)
 		d.Message = msg
 		check(t, inbox.Transact(ctx, pool, func(tx pgx.Tx) error {
-			return subscriber.Verify(ctx, tx, d)
+			return apply.VerifyTx(ctx, tx, d)
 		}))
 	}
 }

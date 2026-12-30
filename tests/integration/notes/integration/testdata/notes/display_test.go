@@ -26,6 +26,7 @@ import (
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/redis"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/sharedread"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/valkeyview"
 	"example.com/backend/tests/integration/notes/internal/display"
@@ -299,7 +300,7 @@ func setupPreviewEnv(t *testing.T, ctx context.Context) *previewEnv {
 	adminOpts.Password = string(adminPassword)
 	admin := goredis.NewClient(&adminOpts)
 	t.Cleanup(func() { _ = admin.Close() })
-	if err := cache.Get(ctx, display.DatabaseKey(140)).Err(); !errors.Is(err, goredis.Nil) {
+	if err := cache.Get(ctx, sharedread.Key(display.DatabaseKey(140)...)).Err(); !errors.Is(err, goredis.Nil) {
 		t.Fatal("expected an authenticated miss before tracing the first load")
 	}
 	trace.setReader(reader)

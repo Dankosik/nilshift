@@ -70,8 +70,7 @@ func runChild(t *testing.T, cfg postgres.Config) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	pool := workerPool(t, cfg)
-	r := jobs.NewRegistry()
-	jobs.RegisterWorker(r, 2, &claimant{Worker: &expiryworker.Worker{Pool: pool}})
+	r := jobregistry.Local(&claimant{Worker: &expiryworker.Worker{Pool: pool}})
 	err := jobs.Run(ctx, pool, r)
 	if errors.Is(err, jobs.ErrDrainTimeout) {
 		os.Exit(42) //nolint:gocritic // exitAfterDefer: child exits immediately on drain timeout without closing stuck pool
@@ -166,7 +165,7 @@ func TestBrokerlessExpiryRecovery(t *testing.T) {
 		return
 	}
 	c := pgtest.Start(t)
-	c.Provision(t, "../..", "orders", "app,worker")
+	roles := c.Provision(t, "../..")
 	db, err := pgx.Connect(t.Context(), c.AdminDSN("orders"))
 	check(t, err)
 	t.Cleanup(func() {
@@ -176,7 +175,7 @@ func TestBrokerlessExpiryRecovery(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	app, err := postgres.NewPool(ctx, "orders", c.Config("orders_app"))
+	app, err := postgres.NewPool(ctx, "orders", roles.App)
 	check(t, err)
 	t.Cleanup(app.Close)
 	client, err := enqueue.NewInserter()
@@ -355,6 +354,8 @@ func (l *lab) start(t *testing.T, worker river.Worker[expiry.DraftExpiryCheck]) 
 		worker = &expiryworker.Worker{Pool: pool}
 	}
 	r := jobs.NewRegistry()
+	r.SetStopBudget(time.Second, 3*time.Second)
+	r.RequireLocalCompletion()
 	jobs.RegisterWorker(r, 1, worker)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)

@@ -121,11 +121,24 @@ func TestRejectInvalidReferenceBeforeNetwork(t *testing.T) {
 		key         string
 		size, limit int64
 	}{
-		{"", 1, 1}, {"a/../b", 1, 1}, {"k", -1, 1}, {"k", 2, 1}, {"k", math.MaxInt64, math.MaxInt64},
+		{"", 1, 1}, {"a/../b", 1, 1}, {"k", -1, 1}, {"k", 2, 1}, {"k", 0, 0}, {"k", math.MaxInt64, math.MaxInt64},
 	} {
 		obj := s3store.Object{Key: tc.key, Size: tc.size}
 		if body, err := store.ReadVerified(t.Context(), obj, tc.limit); body != nil || !errors.Is(err, s3store.ErrInvalid) {
 			t.Errorf("invalid reference not rejected: %v", err)
+		}
+		if body, err := store.ReadVersionVerified(t.Context(), obj, "v1", tc.limit); body != nil || !errors.Is(err, s3store.ErrInvalid) {
+			t.Errorf("invalid versioned reference not rejected: %v", err)
+		}
+	}
+	for _, version := range []string{"", "null"} {
+		if body, err := store.ReadVersionVerified(t.Context(), reference(), version, 3); body != nil || !errors.Is(err, s3store.ErrInvalid) {
+			t.Errorf("invalid version %q not rejected: %v", version, err)
+		}
+	}
+	for _, unopened := range []*s3store.Store{nil, {}} {
+		if body, err := unopened.ReadVersionVerified(t.Context(), reference(), "v1", 3); body != nil || !errors.Is(err, s3store.ErrConfig) {
+			t.Errorf("unopened store: %v", err)
 		}
 	}
 	if obj, err := store.PutVerified(t.Context(), "", nil); obj != (s3store.Object{}) || !errors.Is(err, s3store.ErrInvalid) {
@@ -136,6 +149,42 @@ func TestRejectInvalidReferenceBeforeNetwork(t *testing.T) {
 	}
 	if calls.Load() != 0 {
 		t.Fatal("invalid input reached storage")
+	}
+}
+
+func TestReadVersionVerified(t *testing.T) {
+	const version = "accepted+1/2="
+	obj := reference()
+	for _, tc := range []struct {
+		name, version, body string
+		wantErr             error
+	}{
+		{"accepted", version, "abc", nil},
+		{"missing ID", "", "abc", s3store.ErrIntegrity},
+		{"different ID", "later", "abc", s3store.ErrIntegrity},
+		{"wrong length", version, "abcd", s3store.ErrIntegrity},
+		{"wrong hash", version, "xyz", s3store.ErrIntegrity},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			store := openStore(t, config(t, func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.Method != http.MethodGet || r.URL.Path != "/private-bucket/"+obj.Key || r.URL.Query().Get("versionId") != version {
+					t.Error("expected GET of exact version")
+				}
+				if tc.version != "" {
+					w.Header().Set("X-Amz-Version-Id", tc.version)
+				}
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			body, err := store.ReadVersionVerified(t.Context(), obj, version, 3)
+			if !errors.Is(err, tc.wantErr) || calls.Load() != 1 {
+				t.Fatalf("read: calls=%d err=%v, want one call and %v", calls.Load(), err, tc.wantErr)
+			}
+			if err != nil && body != nil || err == nil && string(body) != "abc" {
+				t.Fatalf("unexpected result body %q", body)
+			}
+		})
 	}
 }
 

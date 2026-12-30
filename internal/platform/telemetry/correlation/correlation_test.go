@@ -99,7 +99,7 @@ func TestStartAttemptChildLinkAndNewRoot(t *testing.T) {
 
 	_, s1 := correlation.StartAttempt(activeCtx, correlation.Attempt{Scope: "test", Name: "first", Parent: parent}, trace.WithSpanKind(trace.SpanKindConsumer))
 	s1.End()
-	_, s2 := correlation.StartAttempt(activeCtx, correlation.Attempt{Scope: "test", Name: "retry", Parent: parent, Retry: true}, trace.WithSpanKind(trace.SpanKindConsumer))
+	_, s2 := correlation.StartAttempt(activeCtx, correlation.Attempt{Scope: "test", Name: "retry", Parent: parent, LinkParent: true}, trace.WithSpanKind(trace.SpanKindConsumer))
 	s2.End()
 	_, s3 := correlation.StartAttempt(activeCtx, correlation.Attempt{Scope: "test", Name: "invalid", Parent: "bad"}, trace.WithSpanKind(trace.SpanKindConsumer))
 	s3.End()
@@ -148,6 +148,13 @@ func TestWithOperationRefValidationAndLogging(t *testing.T) {
 	if strings.Contains(logs.String(), "op_ref") || strings.Contains(logs.String(), marker) {
 		t.Fatalf("invalid op_ref leaked into logs: %s", logs.String())
 	}
+	logs.Reset()
+	ctx = correlation.WithOperationRef(ctx, marker)
+	logger.WithGroup("mail").InfoContext(ctx, "delivery", "attempt", 1)
+	entries := parseJSONLines(t, logs.Bytes())
+	if len(entries) != 1 || entries[0]["op_ref"] != valid || strings.Contains(logs.String(), marker) {
+		t.Fatal("invalid operation reference replaced or leaked through the outer log field")
+	}
 }
 
 func parseJSONLines(t *testing.T, raw []byte) []map[string]any {
@@ -167,9 +174,68 @@ func parseJSONLines(t *testing.T, raw []byte) []map[string]any {
 	return entries
 }
 
+type redactedSecret struct {
+	Raw string
+}
+
+func (redactedSecret) LogValue() slog.Value {
+	return slog.StringValue("[redacted]")
+}
+
+type redactedPointerSecret struct {
+	Raw string
+}
+
+func (*redactedPointerSecret) LogValue() slog.Value {
+	return slog.StringValue("[redacted]")
+}
+
+func TestLoggerRedactsSecretsAndCorrelatesContext(t *testing.T) {
+	correlation.NewLogger(nil).InfoContext(t.Context(), "discarded")
+
+	const (
+		wantTrace = "0123456789abcdef0123456789abcdef"
+		wantSpan  = "0123456789abcdef"
+		wantRef   = "fedcba9876543210"
+		canary    = "struct-secret-canary"
+	)
+	sc := correlation.ParseTraceparent("00-" + wantTrace + "-" + wantSpan + "-01")
+	ctx := correlation.WithOperationRef(trace.ContextWithSpanContext(t.Context(), sc), wantRef)
+
+	var nilPtr *redactedPointerSecret
+	var buf bytes.Buffer
+	logger := correlation.NewLogger(&buf).WithGroup("http")
+	logger.DebugContext(ctx, "ignored_debug", slog.String("invoice_id", "inv-debug"))
+	logger.InfoContext(ctx, "invoice_created",
+		slog.String("invoice_id", "inv-123"),
+		slog.Any("val", redactedSecret{Raw: canary + "-val"}),
+		slog.Any("ptr", &redactedPointerSecret{Raw: canary + "-ptr"}),
+		slog.Any("nil_ptr", nilPtr),
+	)
+
+	out := buf.String()
+	if strings.Contains(out, canary) || strings.Contains(out, "PANIC") {
+		t.Fatalf("LogValuer leaked canary or panicked: %s", out)
+	}
+	entries := parseJSONLines(t, buf.Bytes())
+	if len(entries) != 1 {
+		t.Fatalf("got %d entries, want 1: %s", len(entries), out)
+	}
+	entry := entries[0]
+	if entry["level"] != "INFO" || entry["msg"] != "invoice_created" ||
+		entry["trace_id"] != wantTrace || entry["span_id"] != wantSpan || entry["op_ref"] != wantRef {
+		t.Fatalf("unexpected correlated entry: %v", entry)
+	}
+	group, ok := entry["http"].(map[string]any)
+	if !ok || group["invoice_id"] != "inv-123" ||
+		group["val"] != "[redacted]" || group["ptr"] != "[redacted]" || group["nil_ptr"] != "[redacted]" {
+		t.Fatalf("unexpected http group: %v", entry)
+	}
+}
+
 func TestHandlerPassesSlogtest(t *testing.T) {
 	var buf bytes.Buffer
-	if err := slogtest.TestHandler(correlation.NewHandler(&buf), func() []map[string]any {
+	if err := slogtest.TestHandler(correlation.NewLogger(&buf).Handler(), func() []map[string]any {
 		return parseJSONLines(t, buf.Bytes())
 	}); err != nil {
 		t.Fatalf("slogtest.TestHandler failed: %v", err)

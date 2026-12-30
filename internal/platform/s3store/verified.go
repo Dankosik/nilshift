@@ -80,36 +80,47 @@ func (s *Store) PutVerified(ctx context.Context, key string, body []byte) (Objec
 	if !ok || api.ErrorCode() != "PreconditionFailed" {
 		return Object{}, fmt.Errorf("s3 put: %w", Classify(ctx, err))
 	}
-	if _, err := s.readAndVerify(ctx, obj); err != nil {
+	if _, err := s.readAndVerify(ctx, obj, nil); err != nil {
 		return Object{}, fmt.Errorf("s3 put verification: %w", err)
 	}
 	return obj, nil
 }
 
 func (s *Store) ReadVerified(ctx context.Context, obj Object, maxBytes int64) ([]byte, error) {
+	body, err := s.read(ctx, obj, nil, maxBytes)
+	if err != nil && !errors.Is(err, ErrConfig) {
+		return nil, fmt.Errorf("s3 read: %w", err)
+	}
+	return body, err
+}
+
+func (s *Store) ReadVersionVerified(ctx context.Context, obj Object, versionID string, maxBytes int64) ([]byte, error) {
+	return s.read(ctx, obj, &versionID, maxBytes)
+}
+
+func (s *Store) read(ctx context.Context, obj Object, versionID *string, maxBytes int64) ([]byte, error) {
 	if s == nil || s.sdk == nil {
 		return nil, ErrConfig
 	}
 	if !ValidKey(obj.Key) || maxBytes <= 0 || obj.Size < 0 || obj.Size > maxBytes || obj.Size >= math.MaxInt {
-		return nil, fmt.Errorf("s3 read: %w", ErrInvalid)
+		return nil, ErrInvalid
+	}
+	if versionID != nil && (*versionID == "" || *versionID == "null") {
+		return nil, ErrInvalid
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
-	body, err := s.readAndVerify(ctx, obj)
-	if err != nil {
-		return nil, fmt.Errorf("s3 read: %w", err)
-	}
-	return body, nil
+	return s.readAndVerify(ctx, obj, versionID)
 }
 
-func (s *Store) readAndVerify(ctx context.Context, obj Object) ([]byte, error) {
-	out, err := s.sdk.GetObject(ctx, &s3.GetObjectInput{Bucket: &s.bucket, Key: &obj.Key})
+func (s *Store) readAndVerify(ctx context.Context, obj Object, versionID *string) ([]byte, error) {
+	out, err := s.sdk.GetObject(ctx, &s3.GetObjectInput{Bucket: &s.bucket, Key: &obj.Key, VersionId: versionID})
 	if err != nil {
 		return nil, Classify(ctx, err)
 	}
 	defer func() { _ = out.Body.Close() }()
 	wrongLength := out.ContentLength != nil && *out.ContentLength != obj.Size
-	if aws.ToString(out.VersionId) != "" || wrongLength {
+	if aws.ToString(out.VersionId) != aws.ToString(versionID) || wrongLength {
 		return nil, ErrIntegrity
 	}
 	body, err := io.ReadAll(io.LimitReader(out.Body, obj.Size+1))

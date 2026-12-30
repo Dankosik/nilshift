@@ -21,7 +21,7 @@ import (
 
 	"example.com/backend/internal/platform/cursor"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/telemetry/correlation"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
@@ -177,7 +177,7 @@ func observeReservationReads(t *testing.T) func(string, []string) {
 	t.Helper()
 	var logs probe.SyncBuffer
 	previousLog := slog.Default()
-	slog.SetDefault(service.NewLogger(&logs))
+	slog.SetDefault(correlation.NewLogger(&logs))
 	t.Cleanup(func() { slog.SetDefault(previousLog) })
 	recorder := oteltest.RecordSpans(t)
 	return func(errors string, private []string) {
@@ -203,7 +203,7 @@ func observeReservationReads(t *testing.T) func(string, []string) {
 func newReservationSet(t *testing.T) reservationSet {
 	t.Helper()
 	cluster := pgtest.Start(t)
-	cluster.Provision(t, "..", "booking", "app")
+	cluster.Provision(t, "..")
 	owner, err := pgx.Connect(t.Context(), cluster.DSN("booking_migrator"))
 	check(t, err)
 	t.Cleanup(func() {

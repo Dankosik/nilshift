@@ -238,9 +238,9 @@ func TestLocalProfileValidationBeforePool(t *testing.T) {
 		Profile: "local", ListenOn: "127.0.0.1:1234", TimeoutMillis: 600, MaxBytes: 4096, MaxConcurrent: 2,
 	}
 	run := func() error {
-		return pgapi.RunLocal(t.Context(), profile, cfg, func(*http.ServeMux, *pgxpool.Pool, ordersConfig, *proc.Scope) (pgapi.Checks, error) {
+		return pgapi.RunLocal(t.Context(), profile, cfg, func(*http.ServeMux, *pgxpool.Pool, ordersConfig, *proc.Scope) (postgres.Checks, error) {
 			t.Fatal("invalid configuration reached mount")
-			return pgapi.Checks{}, nil
+			return postgres.Checks{}, nil
 		})
 	}
 	cfg.validation = errors.New("bad product configuration")
@@ -295,25 +295,25 @@ func TestLocalProfileRequiresAccessBeforeServing(t *testing.T) {
 	if err := badTelemetry.LocalConfig.Validate(); !errors.Is(err, telemetry.ErrConfig) || !errors.Is(err, configerr.ErrInvalid) {
 		t.Fatalf("invalid local telemetry: %v", err)
 	}
-	if err := pgapi.RunLocal(t.Context(), profile, badTelemetry, func(*http.ServeMux, *pgxpool.Pool, localSettings, *proc.Scope) (pgapi.Checks, error) {
+	if err := pgapi.RunLocal(t.Context(), profile, badTelemetry, func(*http.ServeMux, *pgxpool.Pool, localSettings, *proc.Scope) (postgres.Checks, error) {
 		t.Fatal("mounted with invalid telemetry")
-		return pgapi.Checks{}, nil
+		return postgres.Checks{}, nil
 	}); !errors.Is(err, telemetry.ErrConfig) {
 		t.Fatalf("invalid telemetry RunLocal: %v", err)
 	}
 	allow := func(context.Context) error { return nil }
 	refuse := func(context.Context) error { return denied }
 	for _, tc := range []struct {
-		checks pgapi.Checks
+		checks postgres.Checks
 		want   error
 	}{
-		{pgapi.Checks{Schema: allow}, configerr.ErrAssembly},
-		{pgapi.Checks{Access: allow}, configerr.ErrAssembly},
-		{pgapi.Checks{Schema: refuse, Access: allow}, denied},
-		{pgapi.Checks{Schema: allow, Access: refuse}, denied},
+		{postgres.Checks{Schema: allow}, configerr.ErrAssembly},
+		{postgres.Checks{Access: allow}, configerr.ErrAssembly},
+		{postgres.Checks{Schema: refuse, Access: allow}, denied},
+		{postgres.Checks{Schema: allow, Access: refuse}, denied},
 	} {
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-		err := pgapi.RunLocal(ctx, profile, cfg, func(_ *http.ServeMux, _ *pgxpool.Pool, got localSettings, _ *proc.Scope) (pgapi.Checks, error) {
+		err := pgapi.RunLocal(ctx, profile, cfg, func(_ *http.ServeMux, _ *pgxpool.Pool, got localSettings, _ *proc.Scope) (postgres.Checks, error) {
 			if got.Limit != cfg.Limit {
 				t.Fatalf("mount received limit %d", got.Limit)
 			}

@@ -12,13 +12,16 @@ import (
 )
 
 func Main(register func(river.Worker[expiry.DraftExpiryCheck]) *jobs.Registry) {
-	var assemble func(context.Context, *pgxpool.Pool, jobs.Config, *proc.Scope) (*jobs.Registry, error)
+	cmd := jobs.Command[jobs.Config]{
+		Owner:      "orders",
+		ConfigFile: "tests/messaging/orders/etc/orders-jobs.yaml",
+	}
 	if register != nil {
-		assemble = func(_ context.Context, pool *pgxpool.Pool, _ jobs.Config, life *proc.Scope) (*jobs.Registry, error) {
+		cmd.Assemble = func(_ context.Context, pool *pgxpool.Pool, _ jobs.Config, life *proc.Scope) (*jobs.Registry, error) {
 			return Assemble(pool, register, life)
 		}
 	}
-	jobs.StandardCommand("orders", "tests/messaging/orders/etc/orders-jobs.yaml", assemble).Main()
+	cmd.Main()
 }
 
 func Assemble(pool *pgxpool.Pool, register func(river.Worker[expiry.DraftExpiryCheck]) *jobs.Registry, life *proc.Scope) (*jobs.Registry, error) {

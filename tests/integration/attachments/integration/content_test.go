@@ -165,7 +165,7 @@ func testLatePut(t *testing.T, db database, bucket *seaweed.Server) {
 	site := newSite(t, db)
 	cfg := cleanupConfig(t, site.database, bucket)
 	cfg.DeleteObjects = true
-	worker := openCleanup(t, cfg)
+	runBatch := openCleanup(t, cfg)
 	again := openCleanup(t, cfg)
 	arrived, release := make(chan struct{}), make(chan struct{})
 	proxy := bucket.ProxyBefore(t, func(req *http.Request) {
@@ -194,7 +194,7 @@ func testLatePut(t *testing.T, db database, bucket *seaweed.Server) {
 		if i > 0 {
 			site.exec(t, "UPDATE app.attachment_upload SET next_cleanup_at=now() WHERE upload_id=$1", id)
 		}
-		report, err := worker.Run(t.Context(), 1)
+		report, err := runBatch(t.Context(), 1)
 		check(t, err)
 		if report.Deleted != 1 {
 			t.Fatal("cleanup failed to delete before PUT")
@@ -206,7 +206,7 @@ func testLatePut(t *testing.T, db database, bucket *seaweed.Server) {
 	file.expect(t, bucket, true)
 	r.send(t, r.confirm(t, id), 410, "upload_expired")
 	site.exec(t, "UPDATE app.attachment_upload SET next_cleanup_at=now() WHERE upload_id=$1", id)
-	result, err := again.Run(t.Context(), 1)
+	result, err := again(t.Context(), 1)
 	check(t, err)
 	if result.Deleted != 1 {
 		t.Fatal("lost late write after restart")

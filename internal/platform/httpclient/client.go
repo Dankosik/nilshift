@@ -5,37 +5,29 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
-	"example.com/backend/internal/platform/endpoint"
+	"example.com/backend/internal/platform/internal/httpscheck"
 	"example.com/backend/internal/platform/service/strict"
 )
 
-var errBaseURL = errors.New("invalid HTTPS base URL")
-
 func ParseBaseURL(raw string) (*url.URL, error) {
 	if strings.ContainsAny(raw, "?#") || !strict.CleanText(raw) {
-		return nil, errBaseURL
+		return nil, httpscheck.ErrURL
 	}
 	u, err := url.Parse(raw)
 	if err != nil || !validBaseURL(u) {
-		return nil, errBaseURL
+		return nil, httpscheck.ErrURL
 	}
 	return u, nil
 }
 
 func validBaseURL(u *url.URL) bool {
-	return validURL(u) && endpoint.ValidURLHost(u) && u.RawQuery == "" && !u.ForceQuery
-}
-
-func validURL(u *url.URL) bool {
-	return u != nil && u.Scheme == "https" && u.User == nil && u.Opaque == "" &&
-		!u.OmitHost && u.Fragment == "" && u.RawFragment == ""
+	return httpscheck.ValidURL(u) && u.RawQuery == "" && !u.ForceQuery
 }
 
 type Limits struct {
@@ -80,7 +72,7 @@ func StreamingTransport(baseURL url.URL, base http.RoundTripper) (http.RoundTrip
 
 func pinOrigin(baseURL url.URL, base http.RoundTripper, maxBytes int64) (http.RoundTripper, error) {
 	if !validBaseURL(&baseURL) {
-		return nil, errBaseURL
+		return nil, httpscheck.ErrURL
 	}
 	if base == nil {
 		return nil, errors.New("missing HTTP transport")
@@ -90,14 +82,8 @@ func pinOrigin(baseURL url.URL, base http.RoundTripper, maxBytes int64) (http.Ro
 }
 
 func NoRedirect(next *http.Request, _ []*http.Request) error {
-	closeBody(next.Body)
+	httpscheck.CloseBody(next.Body)
 	return http.ErrUseLastResponse
-}
-
-func closeBody(body io.Closer) {
-	if body != nil {
-		_ = body.Close()
-	}
 }
 
 type transport struct {
@@ -112,37 +98,15 @@ func (t *transport) matchesHost(host string) bool {
 
 func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.URL == nil || !t.matchesHost(req.URL.Host) || (req.Host != "" && !t.matchesHost(req.Host)) {
-		closeBody(req.Body)
+		httpscheck.CloseBody(req.Body)
 		return nil, errors.New("HTTP destination not allowed")
 	}
-	resp, err := RoundTripHTTPS(t.base, req)
+	resp, err := httpscheck.RoundTrip(t.base, req)
 	if err != nil {
 		return nil, err
 	}
 	if resp.Body != nil && t.maxBytes > 0 {
 		resp.Body = http.MaxBytesReader(nil, resp.Body, t.maxBytes)
-	}
-	return resp, nil
-}
-
-func RoundTripHTTPS(base http.RoundTripper, req *http.Request) (*http.Response, error) {
-	if !validURL(req.URL) || !endpoint.ValidURLHost(req.URL) {
-		closeBody(req.Body)
-		return nil, errBaseURL
-	}
-	if req.GetBody != nil {
-		out := *req
-		out.GetBody = nil
-		req = &out
-	}
-	resp, err := base.RoundTrip(req)
-	if err != nil {
-		return nil, err
-	}
-
-	if resp.StatusCode == http.StatusSwitchingProtocols {
-		closeBody(resp.Body)
-		return nil, errors.New("unexpected HTTP protocol switch")
 	}
 	return resp, nil
 }

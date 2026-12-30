@@ -10,7 +10,7 @@ import (
 
 	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/idempotency/httpcommand"
-	"example.com/backend/internal/platform/idempotency/pgproblem"
+	"example.com/backend/internal/platform/idempotency/pghttp"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service/strict"
@@ -127,7 +127,7 @@ func (s *server) DownloadTicketExport(w http.ResponseWriter, r *http.Request, id
 	_, _ = w.Write(data)
 }
 
-var problem = pgproblem.WithFallback(func(w http.ResponseWriter, err error) {
+var problem = pghttp.Problems(func(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, svc.ErrInvalid):
 		web.Problem(w, http.StatusBadRequest)

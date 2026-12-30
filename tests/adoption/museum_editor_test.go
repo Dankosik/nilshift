@@ -47,7 +47,10 @@ type museumLab struct {
 func prepareMuseum(t *testing.T, dir, bin string) *museumLab {
 	t.Helper()
 	db := pgtest.StartFrom(t, dir)
-	db.Provision(t, dir, "museum", "app,worker")
+	database := db.Provision(t, dir)
+	if database.App.User != "museum_app" || database.Worker.User != "museum_worker" || database.Webhook.User != "" {
+		t.Fatal("unexpected museum roles")
+	}
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(probe.IssueTLS(t, bin, "api")) {
 		t.Fatal("missing API roots")

@@ -48,11 +48,11 @@ func TestRunJSON(t *testing.T) {
 	next := func(w http.ResponseWriter, r *http.Request) {
 		httpcommand.RunJSON(&write, w, r, 64, op, success)
 	}
-	mux := http.NewServeMux()
-	if err := web.Protect(mux, nil, web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+	mux, err := web.Protect(nil, web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
 		register("POST /write", "write", write.Scopes, next)
 		register("POST /other", "other", write.Scopes, next)
-	}, Policies: map[string]web.RoutePolicy{"write": write.Route(), "other": other.Route()}}); err != nil {
+	}, Policies: map[string]web.RoutePolicy{"write": write.Route(), "other": other.Route()}})
+	if err != nil {
 		t.Fatal(err)
 	}
 	mux.HandleFunc("POST /missing", next)
@@ -88,8 +88,7 @@ func TestBodylessCommand(t *testing.T) {
 		Problem:   func(_ context.Context, w http.ResponseWriter, err error) { web.Error(w, err) },
 	}
 	const key = "30000000-0000-4000-8000-0000000000ab"
-	mux := http.NewServeMux()
-	if err := web.Protect(mux, nil, web.Routes{Register: func(handle web.RegisterRoute, _ web.BindingErrorHandler) {
+	mux, err := web.Protect(nil, web.Routes{Register: func(handle web.RegisterRoute, _ web.BindingErrorHandler) {
 		handle("POST /action", "action", policy.Scopes, func(w http.ResponseWriter, r *http.Request) {
 			httpcommand.RunNoBody(&policy, w, r, func(_ context.Context, actor int, id string) (string, error) {
 				calls++
@@ -107,7 +106,8 @@ func TestBodylessCommand(t *testing.T) {
 				w.WriteHeader(http.StatusAccepted)
 			})
 		})
-	}, Policies: map[string]web.RoutePolicy{"action": policy.Route()}}); err != nil {
+	}, Policies: map[string]web.RoutePolicy{"action": policy.Route()}})
+	if err != nil {
 		t.Fatal(err)
 	}
 	quoted := `"` + strings.ToUpper(key) + `"`

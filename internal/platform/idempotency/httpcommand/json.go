@@ -29,8 +29,8 @@ func RunJSON[A, Body, Result any](p *web.ActorPolicy[A], w http.ResponseWriter, 
 	if !ok {
 		return
 	}
-	var body Body
-	if !web.Decode(w, r, maxBytes, &body) {
+	body, ok := web.Decode[Body](w, r, maxBytes)
+	if !ok {
 		return
 	}
 	result, err := run(r.Context(), actor, key, body)

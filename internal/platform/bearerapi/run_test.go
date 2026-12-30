@@ -20,6 +20,7 @@ import (
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/web"
 )
@@ -110,6 +111,15 @@ func TestFailedAssemblyReleasesResources(t *testing.T) {
 		})
 	}
 	opts.Scope = ""
+	t.Run("missing builder", func(t *testing.T) {
+		closed := 0
+		err := bearerapi.RunPrepared(t.Context(), opts, cfg, func(_ bearerapi.Config, life *proc.Scope) (bearerapi.BuildAPI, error) {
+			return nil, life.OwnClose(func() { closed++ })
+		})
+		if !errors.Is(err, configerr.ErrAssembly) || closed != 1 {
+			t.Fatalf("startup returned %v, released %d times", err, closed)
+		}
+	})
 	for _, failure := range []string{"missing_routes", "mismatch", "mount", "missing_schema", "missing_access", "extra", "panic"} {
 		t.Run(failure, func(t *testing.T) {
 			var closes, probes int

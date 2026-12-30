@@ -1,4 +1,4 @@
-package pgproblem
+package pghttp
 
 import (
 	"context"
@@ -11,7 +11,7 @@ import (
 	"example.com/backend/internal/platform/web"
 )
 
-func WithFallback(fallback func(http.ResponseWriter, error)) func(context.Context, http.ResponseWriter, error) {
+func Problems(fallback func(http.ResponseWriter, error)) func(context.Context, http.ResponseWriter, error) {
 	if fallback == nil {
 		fallback = web.Error
 	}
@@ -30,6 +30,8 @@ func Handle(ctx context.Context, w http.ResponseWriter, err error) bool {
 	switch {
 	case command.IsOutcomeUnknown(err):
 		web.OutcomeUnknown(w)
+	case errors.Is(err, command.ErrDenied):
+		web.Problem(w, http.StatusForbidden)
 	case errors.Is(err, idempotency.ErrMismatch):
 		web.IdempotencyPayloadMismatch(w)
 	case errors.Is(err, idempotency.ErrInProgress):

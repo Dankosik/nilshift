@@ -71,15 +71,15 @@ func Run(ctx context.Context, c Config) error {
 	return pgapi.RunLocal(ctx, profile(paymentstate.Owner), c, mount)
 }
 
-func mount(mux *http.ServeMux, pool *pgxpool.Pool, c Config, _ *proc.Scope) (pgapi.Checks, error) {
+func mount(mux *http.ServeMux, pool *pgxpool.Pool, c Config, _ *proc.Scope) (postgres.Checks, error) {
 	s, err := svc.New(pool)
 	if err != nil {
-		return pgapi.Checks{}, err
+		return postgres.Checks{}, err
 	}
 	return c.routes(mux, s), nil
 }
 
-func (c Config) routes(mux *http.ServeMux, s *svc.Service) pgapi.Checks {
+func (c Config) routes(mux *http.ServeMux, s *svc.Service) postgres.Checks {
 	register(mux, c.MaxBytes, s, svc.Actor{TenantID: c.TenantID, PrincipalID: c.PrincipalID})
-	return pgapi.Checks{Schema: s.CheckSchema, Access: s.CheckAccess}
+	return postgres.Checks{Schema: s.CheckSchema, Access: s.CheckAccess}
 }

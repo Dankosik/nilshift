@@ -10,7 +10,7 @@ import (
 )
 
 func TestTemplateRenderingAndSafety(t *testing.T) {
-	set := New()
+	var set Set
 	first := mail.TemplateRef{Name: "invite", Version: 1}
 	second := mail.TemplateRef{Name: "invite", Version: 2}
 	if err := set.Add(mail.TemplateRef{Name: "Bad Name", Version: 1}, Parts{}); !errors.Is(err, ErrInvalid) {
@@ -107,7 +107,7 @@ func TestRenderErrorsIdentifyOnlyTheFailedPart(t *testing.T) {
 		{"subject", Parts{Subject: "{{.Private}}", Text: "Hello", HTML: "<p>Hello</p>"}},
 		{"html", Parts{Subject: "Hello", Text: "Hello", HTML: "{{.Private}}"}},
 	} {
-		set := New()
+		var set Set
 		ref := mail.TemplateRef{Name: "private-name", Version: 1}
 		if err := set.Add(ref, tc.src); err != nil {
 			t.Fatal(err)

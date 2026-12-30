@@ -26,6 +26,7 @@ import (
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/telemetry/correlation"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -43,7 +44,7 @@ func captureLogs(t testing.TB) *probe.SyncBuffer {
 	t.Helper()
 	buf := &probe.SyncBuffer{}
 	prev := slog.Default()
-	slog.SetDefault(service.NewLogger(buf))
+	slog.SetDefault(correlation.NewLogger(buf))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 	return buf
 }
@@ -240,7 +241,7 @@ func (e *cancelEnv) awaitCommitPID(t *testing.T, usename string) int32 {
 
 func TestDraftCancelTransition(t *testing.T) {
 	cluster := pgtest.Start(t)
-	cluster.Provision(t, "../..", "orders", "app,worker")
+	cluster.Provision(t, "../..")
 	env := &cancelEnv{cluster: cluster}
 	env.observer = env.connectAdmin(t)
 	installTransitionCounter(t, env.observer)

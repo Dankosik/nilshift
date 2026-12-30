@@ -78,7 +78,7 @@ func TestAttachments(t *testing.T) {
 			tc.run(t)
 		})
 	}
-	t.Run("attachment_restore", func(t *testing.T) { testAttachmentRestore(t, bucket) })
+	t.Run("attachment_restore", func(t *testing.T) { testAttachmentRestore(t, db, bucket) })
 	t.Run("upgrade_objects", func(t *testing.T) { testUpgradeObjects(t, bucket) })
 }
 
@@ -109,7 +109,7 @@ func connect(t *testing.T, dsn string) *pgx.Conn {
 func newDatabase(t *testing.T) database {
 	t.Helper()
 	cluster := pgtest.Start(t)
-	cluster.Provision(t, "..", "attachments", "app,worker")
+	cluster.Provision(t, "..")
 	return database{cluster, connect(t, cluster.AdminDSN("attachments"))}
 }
 

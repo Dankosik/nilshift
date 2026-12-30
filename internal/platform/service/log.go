@@ -2,17 +2,12 @@ package service
 
 import (
 	"context"
-	"io"
 	"log/slog"
 	goruntime "runtime"
 	"runtime/metrics"
 
-	"example.com/backend/internal/platform/telemetry/correlation"
+	"example.com/backend/internal/platform/internal/runtimemetrics"
 )
-
-func NewLogger(w io.Writer) *slog.Logger {
-	return correlation.NewLogger(w)
-}
 
 func LogRuntime(ctx context.Context, role string) {
 	const (
@@ -21,15 +16,15 @@ func LogRuntime(ctx context.Context, role string) {
 		memory
 	)
 	samples := [...]metrics.Sample{
-		procs:  {Name: MetricGOMAXPROCS},
-		gc:     {Name: MetricGOGC},
-		memory: {Name: MetricGOMEMLIMIT},
+		procs:  {Name: runtimemetrics.MetricGOMAXPROCS},
+		gc:     {Name: runtimemetrics.MetricGOGC},
+		memory: {Name: runtimemetrics.MetricGOMEMLIMIT},
 	}
 	metrics.Read(samples[:])
 
-	gomaxprocs := ProcessorLimit(samples[procs].Value)
-	gogc, _ := GOGCPercent(samples[gc].Value)
-	memLimit, configured := ConfiguredMemoryLimit(samples[memory].Value)
+	gomaxprocs := runtimemetrics.ProcessorLimit(samples[procs].Value)
+	gogc, _ := runtimemetrics.GOGCPercent(samples[gc].Value)
+	memLimit, configured := runtimemetrics.ConfiguredMemoryLimit(samples[memory].Value)
 
 	attrs := make([]slog.Attr, 0, 6)
 	if role != "" {

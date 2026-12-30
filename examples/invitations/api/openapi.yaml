@@ -35,6 +35,11 @@ paths:
           headers:
             Cache-Control:
               $ref: '#/components/headers/NoStore'
+            Idempotency-Replayed:
+              description: True when the server returned a previously committed invitation.
+              required: true
+              schema:
+                type: boolean
           content:
             application/json:
               schema:

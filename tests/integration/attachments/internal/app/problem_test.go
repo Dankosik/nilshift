@@ -16,6 +16,7 @@ import (
 	"example.com/backend/internal/platform/fileflow"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/telemetry/correlation"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/integration/attachments/internal/api"
@@ -33,7 +34,7 @@ func TestUploadProblemsReachClientAndTelemetry(t *testing.T) {
 		t.Run(tc.want.Code, func(t *testing.T) {
 			var logs bytes.Buffer
 			prev := slog.Default()
-			slog.SetDefault(service.NewLogger(&logs))
+			slog.SetDefault(correlation.NewLogger(&logs))
 			t.Cleanup(func() { slog.SetDefault(prev) })
 			spans := oteltest.RecordSpans(t)
 			reader := oteltest.RecordMetrics(t)

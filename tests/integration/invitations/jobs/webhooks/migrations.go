@@ -32,9 +32,9 @@ func trackingMigrations(first int) migrate.Options {
 		current := fmt.Sprintf("%05d_%s.sql", first+i, name)
 		tracking[current] = &fstest.MapFile{Data: data}
 	}
-	return migrate.WithReceiptVerification(schema.AppProducer("invitations", invitations.Migrations(), jobs.Migrations(), tracking))
+	return schema.AppProducer("invitations", invitations.Migrations(), jobs.Migrations(), tracking).WithChecks(migrate.Receipts())
 }
 
 func ExistingTrackingMigrations() migrate.Options {
-	return migrate.WithReceiptVerification(schema.AppProducer("invitations", invitations.Migrations(), jobs.Migrations(), files))
+	return schema.AppProducer("invitations", invitations.Migrations(), jobs.Migrations(), files).WithChecks(migrate.Receipts())
 }

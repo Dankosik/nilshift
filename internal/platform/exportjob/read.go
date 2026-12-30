@@ -64,11 +64,13 @@ func (p Profile[T]) load(ctx context.Context, q idempotency.RowQuerier, actor Ac
 	return p.decode(version, raw)
 }
 
-func (r *Runs[T]) VerifyReceipt(ctx context.Context, q idempotency.RowQuerier, actor Actor, id string, matches func(T) bool) error {
-	if r == nil || r.policy == nil || q == nil || matches == nil {
+func (p Profile[T]) CheckSubmittedFilter(ctx context.Context, q idempotency.RowQuerier, actor Actor, id string, matches func(T) bool) error {
+	if !p.Valid() || q == nil || matches == nil {
 		return idempotency.ErrUnresolved
 	}
-	return r.profile.verify(ctx, q, actor, id, func(in input[T]) bool { return matches(in.Filter) })
+	return p.verify(ctx, q, actor, id, func(in input[T]) bool {
+		return in.Request == nil && matches(in.Filter)
+	})
 }
 
 func (p Profile[T]) verify(ctx context.Context, q idempotency.RowQuerier, actor Actor, id string, matches func(input[T]) bool) error {

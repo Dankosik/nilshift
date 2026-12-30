@@ -87,7 +87,7 @@ func TestRPCErrorCommitClassification(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			stream := new(commitStream)
 			ctx := grpc.NewContextWithServerTransportStream(t.Context(), stream)
-			err := pgrpc.Errors{}.TransactionError(ctx, tc.err)
+			err := pgrpc.Errors{}.TransactionError(ctx, tc.err, nil)
 			st := status.Convert(err)
 			if st.Code() != tc.code || st.Message() != tc.msg || peer.Uncommitted(stream.trailer) != tc.uncommitted {
 				t.Fatalf("got (%s, %q) trailer=%v, want (%s, %q) uncommitted=%t", st.Code(), st.Message(), stream.trailer, tc.code, tc.msg, tc.uncommitted)
@@ -107,11 +107,27 @@ func TestOwnerDeadlinePreservesTransactionEvidence(t *testing.T) {
 	server, err := peer.NewServer(cfg, func(*grpc.Server) {}, peer.WithUnaryInterceptors(
 		func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, _ grpc.UnaryHandler) (any, error) {
 			<-ctx.Done()
-			cause := postgres.ErrCommitAborted
-			if check, ok := req.(*health.HealthCheckRequest); ok && check.GetService() == "unknown" {
-				cause = postgres.ErrCommitUnknown
+			check, _ := req.(*health.HealthCheckRequest)
+			cause, wantCalls := postgres.ErrCommitAborted, 1
+			switch check.GetService() {
+			case "unknown":
+				cause = errors.Join(postgres.ErrCommitUnknown, idempotency.ErrMismatch)
+				wantCalls = 0
+			case "mismatch":
+				cause = idempotency.ErrMismatch
 			}
-			return nil, pgrpc.Errors{}.TransactionError(ctx, cause)
+			calls := 0
+			err := pgrpc.Errors{}.TransactionError(ctx, cause, func(err error) error {
+				calls++
+				if errors.Is(err, idempotency.ErrMismatch) {
+					return status.Error(codes.FailedPrecondition, "mismatch")
+				}
+				return nil
+			})
+			if calls != wantCalls {
+				t.Errorf("%s: rejection translator called %d times", check.GetService(), calls)
+			}
+			return nil, err
 		}))
 	if err != nil {
 		t.Fatal(err)
@@ -137,11 +153,12 @@ func TestOwnerDeadlinePreservesTransactionEvidence(t *testing.T) {
 	}{
 		{"aborted", codes.DeadlineExceeded, true},
 		{"unknown", codes.Internal, false},
+		{"mismatch", codes.FailedPrecondition, false},
 	} {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		var trailer metadata.MD
 		_, err := health.NewHealthClient(conn).Check(ctx, &health.HealthCheckRequest{Service: tc.name}, grpc.Trailer(&trailer))
-		if ctx.Err() != nil || status.Code(err) != tc.code || peer.Uncommitted(trailer) != tc.aborted {
+		if ctx.Err() != nil || status.Code(err) != tc.code || peer.Uncommitted(trailer) != tc.aborted || !tc.aborted && len(trailer.Get("write-outcome")) != 0 {
 			t.Errorf("%s: %v, trailer=%v, caller=%v", tc.name, err, trailer, ctx.Err())
 		}
 		cancel()
@@ -152,11 +169,11 @@ func TestRPCErrorCanceledCallerBeforeCommit(t *testing.T) {
 	stream := new(commitStream)
 	ctx, cancel := context.WithCancel(grpc.NewContextWithServerTransportStream(t.Context(), stream))
 	cancel()
-	err := pgrpc.Errors{}.TransactionError(ctx, errors.Join(postgres.ErrCommitAborted, context.Canceled))
+	err := pgrpc.Errors{}.TransactionError(ctx, errors.Join(postgres.ErrCommitAborted, context.Canceled), nil)
 	if status.Code(err) != codes.Canceled || peer.Uncommitted(stream.trailer) {
 		t.Fatalf("caller cancellation got %v trailer=%v, want Canceled without uncommitted trailer", err, stream.trailer)
 	}
-	err = pgrpc.Errors{}.TransactionError(ctx, errors.Join(postgres.ErrCommitUnknown, context.Canceled))
+	err = pgrpc.Errors{}.TransactionError(ctx, errors.Join(postgres.ErrCommitUnknown, context.Canceled), nil)
 	if status.Code(err) != codes.Internal || peer.Uncommitted(stream.trailer) {
 		t.Fatalf("lost confirmation got %v trailer=%v", err, stream.trailer)
 	}

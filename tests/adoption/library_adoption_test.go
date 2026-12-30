@@ -78,7 +78,7 @@ func prepareAdoptedStandalone(t *testing.T, root, name, module string, wholeLibr
 		check(t, os.CopyFS(filepath.Join(dir, "internal", "platform"), os.DirFS(filepath.Join(root, "internal", "platform"))))
 	} else {
 		copyInstrumentation(t, root, dir)
-		for _, pkg := range []string{"endpoint", "httpapi", "internal/httpassembly", "proc", "regfile", "service", "tlsroots", "web"} {
+		for _, pkg := range []string{"endpoint", "httpapi", "internal/httpassembly", "internal/runtimemetrics", "proc", "regfile", "service", "tlsroots", "web"} {
 			check(t, os.CopyFS(filepath.Join(dir, "internal", "platform", pkg), os.DirFS(filepath.Join(root, "internal", "platform", pkg))))
 		}
 	}
@@ -117,7 +117,7 @@ func prepareAdoptedStandalone(t *testing.T, root, name, module string, wholeLibr
 		{Package: module + "/internal/platform/endpoint", Test: "TestTarget"},
 		{Package: module + "/internal/platform/regfile", Test: "TestReadAcceptsRegularFilesAndSymlinks"},
 		{Package: module + "/internal/platform/service", Test: "TestServerConfig"},
-		{Package: module + "/internal/platform/service", Test: "TestLoggerRedactsSecretsAndCorrelatesContext"},
+		{Package: module + "/internal/platform/telemetry/correlation", Test: "TestLoggerRedactsSecretsAndCorrelatesContext"},
 		{Package: module + "/internal/platform/service", Test: "TestLoadStrictnessPointersMapsAndSideEffectFree"},
 		{Package: module + "/internal/platform/telemetry/correlation", Test: "TestParseTraceparentMatchesOTelExtractor"},
 		{Package: module + "/internal/platform/tlsroots", Test: "TestLoadFileRejectsPartiallyDamagedBundle"},
@@ -218,6 +218,7 @@ func assertStandaloneExecutedTests(t *testing.T, full, selected *adoptedStandalo
 		return rel == "internal/platform/endpoint" ||
 			rel == "internal/platform/httpapi" ||
 			rel == "internal/platform/internal/httpassembly" ||
+			rel == "internal/platform/internal/runtimemetrics" ||
 			rel == "internal/platform/proc" ||
 			rel == "internal/platform/regfile" ||
 			rel == "internal/platform/service" ||

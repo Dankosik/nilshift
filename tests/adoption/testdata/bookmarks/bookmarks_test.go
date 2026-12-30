@@ -17,7 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/idempotency/httpcommand"
-	"example.com/backend/internal/platform/idempotency/pgproblem"
+	"example.com/backend/internal/platform/idempotency/pghttp"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/postgres"
@@ -152,7 +152,7 @@ func bookmarks(pool *pgxpool.Pool) web.Routes {
 			err = web.StatusError(http.StatusForbidden)
 		}
 		return user, err
-	}, pgproblem.WithFallback(nil))
+	}, pghttp.Problems(nil))
 	type book struct {
 		Title string `json:"title"`
 	}

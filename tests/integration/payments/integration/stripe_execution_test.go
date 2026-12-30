@@ -84,6 +84,7 @@ func stripeWriteFailures(t *testing.T, c *pgtest.Cluster, app, worker *pgxpool.P
 		return spec.PaymentID
 	}
 	invalid, denied, changed := start(49), start(1200), start(1500)
+	conflict, incomplete := start(1700), start(1800)
 	editor := connectAdmin(t, ctx, c.AdminDSN("paystripe"))
 	_, err = admin.Exec(ctx, "UPDATE app.river_job SET max_attempts=2")
 	check(t, err)
@@ -106,6 +107,12 @@ func stripeWriteFailures(t *testing.T, c *pgtest.Cluster, app, worker *pgxpool.P
 					return
 				}
 				_, _ = w.Write([]byte(`{"object":"payment_intent","id":"pi_changed","amount":1500,"currency":"usd","amount_received":0,"livemode":false,"confirmation_method":"manual","capture_method":"automatic","status":"requires_payment_method"}`))
+				return
+			case "1700":
+				_, _ = w.Write([]byte(`{"object":"payment_intent","id":"pi_conflict","amount":1701,"currency":"usd","amount_received":0,"livemode":false,"confirmation_method":"manual","capture_method":"automatic","status":"requires_payment_method"}`))
+				return
+			case "1800":
+				_, _ = w.Write([]byte(`{"object":"payment_intent","id":"pi_incomplete","amount":1800,"currency":"usd","amount_received":0,"confirmation_method":"manual","capture_method":"automatic","status":"requires_payment_method"}`))
 				return
 			}
 			_, _ = w.Write([]byte(`{"object":"payment_intent","id":"pi_order","amount":1200,"currency":"usd","amount_received":0,"livemode":false,"confirmation_method":"manual","capture_method":"automatic","status":"requires_payment_method"}`))
@@ -137,11 +144,11 @@ func stripeWriteFailures(t *testing.T, c *pgtest.Cluster, app, worker *pgxpool.P
 	check(t, err)
 	cutoff = time.Now().Add(4 * time.Second)
 	done, wait, stop := startBackground(t, ctx, func(ctx context.Context) error { return jobs.Run(ctx, worker, registry) })
-	awaitSQLOrDone(t, ctx, admin, done, wait, 15*time.Second, 25*time.Millisecond, `SELECT count(*)=3 AND bool_and(finalized_at IS NOT NULL)
+	awaitSQLOrDone(t, ctx, admin, done, wait, 15*time.Second, 25*time.Millisecond, `SELECT count(*)=5 AND bool_and(finalized_at IS NOT NULL)
 		FROM app.river_job WHERE queue='stripe_payments'`)
 	check(t, stop())
 	var correct bool
-	check(t, admin.QueryRow(ctx, `SELECT count(*)=3 AND bool_and(CASE p.payment_id
+	check(t, admin.QueryRow(ctx, `SELECT count(*)=5 AND bool_and(CASE p.payment_id
 		WHEN $1 THEN j.state='cancelled' AND j.errors[1]->>'error' IS NOT DISTINCT FROM 'JobCancelError: payment_rejected' AND p.status='uncertain'
 			AND p.dispatch_count=0 AND p.outcome_event_id IS NULL
 		WHEN $2 THEN j.state='discarded' AND j.errors[1]->>'error' IS NOT DISTINCT FROM 'payment_provider_access'
@@ -149,8 +156,16 @@ func stripeWriteFailures(t *testing.T, c *pgtest.Cluster, app, worker *pgxpool.P
 		WHEN $3 THEN j.state='completed' AND p.status='uncertain' AND p.dispatch_count=0 AND p.outcome_event_id IS NULL
 			AND p.last_error_code IS NOT DISTINCT FROM 'payment_review'
 			AND EXISTS (SELECT FROM app.stripe_dispatch WHERE payment_id=$3 AND confirm_authorized_at IS NULL AND stop_reason='changed_terms')
+		WHEN $4 THEN j.state='cancelled' AND j.attempt=1 AND p.status='uncertain' AND p.dispatch_count=0 AND p.outcome_event_id IS NULL
+			AND p.last_error_code IS NOT DISTINCT FROM 'payment_review'
+			AND NOT EXISTS (SELECT FROM app.stripe_intents WHERE payment_id=$4)
+			AND EXISTS (SELECT FROM app.payment_disputes WHERE payment_id=$4 AND observed_status='conflict' AND provider_name='stripe')
+		WHEN $5 THEN j.state='discarded' AND j.attempt=2 AND j.errors[1]->>'error' IS NOT DISTINCT FROM 'payment_unconfirmed'
+			AND p.status='uncertain' AND p.dispatch_count=0 AND p.outcome_event_id IS NULL
+			AND NOT EXISTS (SELECT FROM app.stripe_intents WHERE payment_id=$5)
+			AND NOT EXISTS (SELECT FROM app.payment_disputes WHERE payment_id=$5)
 		ELSE false END)
-		FROM app.payments p JOIN app.river_job j ON j.id=p.river_job_id`, invalid, denied, changed).Scan(&correct))
+		FROM app.payments p JOIN app.river_job j ON j.id=p.river_job_id`, invalid, denied, changed, conflict, incomplete).Scan(&correct))
 	if !correct || invalidCreates.Load() != 1 || confirms.Load() != 1 {
 		t.Fatalf("unexpected Stripe outcomes: correct=%t invalid creates=%d confirms=%d", correct, invalidCreates.Load(), confirms.Load())
 	}

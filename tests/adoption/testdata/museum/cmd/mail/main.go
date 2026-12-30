@@ -21,7 +21,7 @@ func main() {
 			return jobs.CheckAccess(ctx, pool, "SELECT has_table_privilege('app.contacts','SELECT')")
 		},
 		PrepareTx: prepare,
-	}.Main("museum", "etc/mail.yaml")
+	}.Command("museum", "etc/mail.yaml").Main()
 }
 
 func prepare(ctx context.Context, tx pgx.Tx, d mailworker.Delivery) (mailworker.Prepared, error) {

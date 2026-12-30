@@ -22,12 +22,12 @@ type Config struct {
 	SigningSecretFiles []string          `yaml:"SigningSecretFiles"`
 }
 
-func Prepare(c Config, _ *proc.Scope) (bearerapi.Mount[Config], error) {
+func Prepare(c Config, scope *proc.Scope) (bearerapi.BuildAPI, error) {
 	subscription, err := resendpost.Prepare(c.Source, c.SigningSecretFiles)
 	if err != nil {
 		return nil, err
 	}
-	return func(pool *pgxpool.Pool, c Config, scope *proc.Scope) (bearerapi.API, error) {
+	return func(pool *pgxpool.Pool) (bearerapi.API, error) {
 		checks, err := mailapi.Mount()(pool, c.Config, scope)
 		if err != nil {
 			return bearerapi.API{}, err

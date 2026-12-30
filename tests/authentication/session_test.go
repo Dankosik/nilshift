@@ -173,22 +173,24 @@ func (s authSuite) testPruneSkipsLockedRowsAndDeletesInBatches(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if n, _, err := browser.PreviewExpiredSessions(ctx, repPool); err != nil || n != 1005 {
-		t.Fatalf("preview with a locked row = %d, %v", n, err)
+	preview, err := browser.RunSessionCleanup(ctx, repPool, "preview", 5*time.Second)
+	if err != nil || preview.EligibleCount == nil || *preview.EligibleCount != 1005 {
+		t.Fatalf("preview with a locked row = %+v, %v", preview, err)
 	}
-	if n, err := browser.PruneExpiredSessions(ctx, repPool); err != nil || n != 1004 {
-		t.Fatalf("PruneExpiredSessions with locked expired row = %d, %v", n, err)
+	cleanup := func(t *testing.T, want int64) {
+		t.Helper()
+		result, err := browser.RunSessionCleanup(t.Context(), repPool, "execute", 5*time.Second)
+		if err != nil || result.ConfirmedDeletedCount == nil || *result.ConfirmedDeletedCount != want {
+			t.Fatalf("cleanup = %+v, %v, want %d confirmed deletions", result, err, want)
+		}
 	}
+	cleanup(t, 1004)
 	f.count(t, "SELECT count(*) FROM identity_sessions", 2)
 	if err := hold.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := browser.PruneExpiredSessions(ctx, repPool); err != nil || n != 1 {
-		t.Fatalf("PruneExpiredSessions after unlock = %d, %v", n, err)
-	}
-	if n, err := browser.PruneExpiredSessions(ctx, repPool); err != nil || n != 0 {
-		t.Fatalf("repeated PruneExpiredSessions = %d, %v", n, err)
-	}
+	cleanup(t, 1)
+	cleanup(t, 0)
 	f.count(t, "SELECT count(*) FROM identity_sessions", 1)
 	checkSession(t, rep, live)
 
@@ -221,9 +223,7 @@ func (s authSuite) testPruneSkipsLockedRowsAndDeletesInBatches(t *testing.T) {
 			t.Fatal("protected request never reached session storage")
 		}
 		f.exec(t, "UPDATE identity_sessions SET idle_until=statement_timestamp()")
-		if n, err := browser.PruneExpiredSessions(ctx, repPool); err != nil || n != 1 {
-			t.Fatalf("cleanup during pending touch = %d, %v", n, err)
-		}
+		cleanup(t, 1)
 		release()
 		wg.Wait()
 		if status != http.StatusUnauthorized {

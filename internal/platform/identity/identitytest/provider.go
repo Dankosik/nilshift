@@ -87,7 +87,7 @@ func newProvider(t testing.TB, basePath, endpointPrefix, clientID, audience, sco
 		endpointPrefix:   endpointPrefix,
 		client:           clientID,
 		audience:         audience,
-		scope:            scope,
+		scope:            "openid " + scope,
 		codes:            make(map[string]grant),
 		exchangeClients:  make(map[string]exchangeClient),
 		revokedSIDs:      make(map[string]bool),
@@ -224,7 +224,8 @@ func (p *Provider) Authorize(t testing.TB, location, subject, sid string) string
 	code := rand.Text()
 	p.mu.Lock()
 	p.codes[code] = grant{
-		subject: subject, accessSubject: subject, sid: sid, accessSID: sid, nonce: q.Get("nonce"),
+		subject: subject, sid: sid, nonce: q.Get("nonce"),
+		accessSubject: subject, accessSID: sid, accessScope: p.scope,
 		redirect: q.Get("redirect_uri"), challenge: q.Get("code_challenge"),
 	}
 	p.mu.Unlock()
@@ -233,27 +234,29 @@ func (p *Provider) Authorize(t testing.TB, location, subject, sid string) string
 	}.Encode()
 }
 
-func (p *Provider) ChangeAccessSubject(code, subject string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	g := p.codes[code]
-	g.accessSubject = subject
-	p.codes[code] = g
+type AccessChanges struct {
+	Subject *string
+	SID     *string
+	Scope   *string
 }
 
-func (p *Provider) ChangeAccessSID(code, sid string) {
+func (p *Provider) ChangeAccess(t testing.TB, code string, changes AccessChanges) {
+	t.Helper()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	g := p.codes[code]
-	g.accessSID = sid
-	p.codes[code] = g
-}
-
-func (p *Provider) ChangeAccessScope(code, scope string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	g := p.codes[code]
-	g.accessScope = scope
+	g, ok := p.codes[code]
+	if !ok {
+		t.Fatal("expected a pending authorization code")
+	}
+	if changes.Subject != nil {
+		g.accessSubject = *changes.Subject
+	}
+	if changes.SID != nil {
+		g.accessSID = *changes.SID
+	}
+	if changes.Scope != nil {
+		g.accessScope = *changes.Scope
+	}
 	p.codes[code] = g
 }
 
@@ -328,10 +331,7 @@ func (p *Provider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
 		return
 	}
-	accessClaims := map[string]any{"sub": g.accessSubject, "sid": g.accessSID}
-	if g.accessScope != "" {
-		accessClaims["scope"] = g.accessScope
-	}
+	accessClaims := map[string]any{"sub": g.accessSubject, "sid": g.accessSID, "scope": g.accessScope}
 	accessToken, err := p.sign("at+jwt", accessClaims)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
@@ -394,7 +394,7 @@ func (p *Provider) sign(typ string, overrides map[string]any) (string, error) {
 	}
 	switch typ {
 	case "at+jwt":
-		claims["aud"], claims["client_id"], claims["scope"] = p.audience, p.client, "openid "+p.scope
+		claims["aud"], claims["client_id"], claims["scope"] = p.audience, p.client, p.scope
 	case "JWT":
 		claims["email"] = "employee@example.invalid"
 	case "logout+jwt":

@@ -419,13 +419,14 @@ func testLostSessionBetweenRiverAndGoose(t *testing.T, c *pgtest.Cluster) {
 		Base: migrate.Input{FS: fstest.MapFS{
 			"00001_river.sql": &fstest.MapFile{Data: []byte(platformSchema(t, "jobs/migrate/schema.sql"))},
 		}},
-		River: func(ctx context.Context, pool *pgxpool.Pool) error {
-			if err := jobsmigrate.Apply(ctx, pool); err != nil {
-				return err
-			}
-			pool.Reset()
-			return nil
-		},
+		River: jobsmigrate.WorkerOnly(),
+	}
+	o.River.Apply = func(ctx context.Context, pool *pgxpool.Pool) error {
+		if err := jobsmigrate.Apply(ctx, pool); err != nil {
+			return err
+		}
+		pool.Reset()
+		return nil
 	}
 	const want = "migration_session stage=goose cleanup=migration_session"
 	if n, err := migrate.Run(t.Context(), o); n != 0 || err == nil || err.Error() != want {
@@ -433,7 +434,7 @@ func testLostSessionBetweenRiverAndGoose(t *testing.T, c *pgtest.Cluster) {
 	}
 	admin := connect(t, c.AdminDSN("lostsession"))
 	assert(t, admin, "SELECT to_regclass('app.river_migration') IS NOT NULL AND NOT EXISTS (SELECT FROM migrations.applied_checksums)")
-	o.River = jobsmigrate.Apply
+	o.River = jobsmigrate.WorkerOnly()
 	if n, err := migrate.Run(t.Context(), o); n != 1 || err != nil {
 		t.Fatalf("resume: applied=%d err=%v", n, err)
 	}
@@ -446,8 +447,7 @@ func testWorkerOnlyRiver(t *testing.T, c *pgtest.Cluster) {
 		Base: migrate.Input{FS: fstest.MapFS{
 			"00001_river.sql": &fstest.MapFile{Data: []byte(platformSchema(t, "jobs/migrate/schema.sql"))},
 		}},
-		River:  jobsmigrate.Apply,
-		Checks: []migrate.Check{{Name: "river.worker", SQL: jobsmigrate.VerifyWorkerOnlySQL}},
+		River: jobsmigrate.WorkerOnly(),
 	}
 	if n, err := migrate.Run(t.Context(), o); n != 1 || err != nil {
 		t.Fatalf("install River: applied=%d err=%v", n, err)
@@ -455,15 +455,22 @@ func testWorkerOnlyRiver(t *testing.T, c *pgtest.Cluster) {
 	app := connect(t, c.DSN("workeronly_app"))
 	deny(t, app, "SELECT * FROM app.river_job")
 	admin := connect(t, c.AdminDSN("workeronly"))
+	o.Checks = []migrate.Check{migrate.PrimaryKey("app.river_job", "id")}
 	sql(t, admin, "GRANT UPDATE(args) ON app.river_job TO workeronly_worker")
-	if n, err := migrate.Run(t.Context(), o); n != 0 || !errors.Is(err, migrate.ErrPostconditions) {
+	if n, err := migrate.Run(t.Context(), o); n != 0 || !errors.Is(err, migrate.ErrPostconditions) || !strings.Contains(err.Error(), "river.worker") {
 		t.Fatalf("extra worker update: applied=%d err=%v", n, err)
 	}
 	sql(t, admin, "REVOKE UPDATE(args) ON app.river_job FROM workeronly_worker")
+	if n, err := migrate.Run(t.Context(), o); n != 0 || err != nil {
+		t.Fatalf("restored worker grants: applied=%d err=%v", n, err)
+	}
+	o.River = jobsmigrate.AppEnqueue()
+	if n, err := migrate.Run(t.Context(), o); n != 0 || !errors.Is(err, migrate.ErrPostconditions) || !strings.Contains(err.Error(), "river.app_producer") {
+		t.Fatalf("missing producer grants: applied=%d err=%v", n, err)
+	}
 	o.Extra = []migrate.Input{{FS: fstest.MapFS{
 		"00002_enqueue_app.sql": &fstest.MapFile{Data: []byte(platformSchema(t, "jobs/migrate/enqueue_app.sql"))},
 	}}}
-	o.Checks = []migrate.Check{{Name: "river.app_producer", SQL: jobsmigrate.VerifyWorkerWithAppEnqueueSQL}}
 	if n, err := migrate.Run(t.Context(), o); n != 1 || err != nil {
 		t.Fatalf("add producer: applied=%d err=%v", n, err)
 	}
@@ -484,11 +491,9 @@ func testPlatformSnapshots(t *testing.T, c *pgtest.Cluster) {
 	}
 	o := migrate.Options{
 		Owner: "service", Roles: []string{"app", "worker"}, Config: c.Config("service_migrator"),
-		Base: migrate.Input{FS: files},
+		Base:   migrate.Input{FS: files},
+		Checks: []migrate.Check{migrate.Receipts(), migrate.Inbox(), migrate.Sessions()},
 	}
-	o = migrate.WithReceiptVerification(o)
-	o = migrate.WithInboxVerification(o)
-	o = migrate.WithSessionVerification(o)
 	if n, err := migrate.Run(t.Context(), o); n != 4 || err != nil {
 		t.Fatalf("install without River: applied=%d err=%v", n, err)
 	}
@@ -504,17 +509,16 @@ func testPlatformSnapshots(t *testing.T, c *pgtest.Cluster) {
 	deny(t, app, "DELETE FROM app.request_receipt")
 
 	baseChecks := o.Checks
-	checks := func(river, mail string) []migrate.Check {
+	checks := func(mail string) []migrate.Check {
 		return slices.Concat(baseChecks, []migrate.Check{
-			{Name: "river", SQL: river},
 			{Name: "mail", SQL: mail},
 			{Name: "mail.schema", SQL: mailmigrate.VerifySchemaSQL},
 		})
 	}
 	files["00005_river.sql"] = snapshot("jobs/migrate/schema.sql")
 	files["00006_mail.sql"] = snapshot("mail/enqueue/schema.sql")
-	o.River = jobsmigrate.Apply
-	o.Checks = checks(jobsmigrate.VerifyWorkerOnlySQL, mailmigrate.VerifyMailDeliveryOnlySQL)
+	o.River = jobsmigrate.WorkerOnly()
+	o.Checks = checks(mailmigrate.VerifyMailDeliveryOnlySQL)
 	if n, err := migrate.Run(t.Context(), o); n != 2 || err != nil {
 		t.Fatalf("add worker: applied=%d err=%v", n, err)
 	}
@@ -524,7 +528,8 @@ func testPlatformSnapshots(t *testing.T, c *pgtest.Cluster) {
 	sql(t, worker, "SELECT * FROM app.mail_deliveries")
 	files["00007_enqueue_app.sql"] = snapshot("jobs/migrate/enqueue_app.sql")
 	files["00008_mail_app.sql"] = snapshot("mail/enqueue/enqueue_app.sql")
-	o.Checks = checks(jobsmigrate.VerifyWorkerWithAppEnqueueSQL, mailmigrate.VerifyMailWithAppEnqueueSQL)
+	o.River = jobsmigrate.AppEnqueue()
+	o.Checks = checks(mailmigrate.VerifyMailWithAppEnqueueSQL)
 	if n, err := migrate.Run(t.Context(), o); n != 2 || err != nil {
 		t.Fatalf("add API producer: applied=%d err=%v", n, err)
 	}
@@ -536,7 +541,7 @@ func testPlatformSnapshots(t *testing.T, c *pgtest.Cluster) {
 	deny(t, app, "SELECT * FROM app.mail_deliveries")
 	deny(t, app, "CREATE TABLE app.unexpected(id integer)")
 	files["00009_mail_worker.sql"] = snapshot("mail/enqueue/enqueue_worker.sql")
-	o.Checks = checks(jobsmigrate.VerifyWorkerWithAppEnqueueSQL, mailmigrate.VerifyMailWithAppAndWorkerEnqueueSQL)
+	o.Checks = checks(mailmigrate.VerifyMailWithAppAndWorkerEnqueueSQL)
 	if n, err := migrate.Run(t.Context(), o); n != 1 || err != nil {
 		t.Fatalf("add worker producer: applied=%d err=%v", n, err)
 	}
@@ -620,6 +625,16 @@ func testPlatformSnapshots(t *testing.T, c *pgtest.Cluster) {
 	}
 }
 
+func legacyRiver() migrate.River {
+	return migrate.River{
+		Apply: jobsmigrate.Apply,
+		Privileges: migrate.Check{
+			Name: "legacy.cleanup", Requires: "worker",
+			SQL: "SELECT has_table_privilege(current_database() || '_worker','app.river_job','DELETE')",
+		},
+	}
+}
+
 func testLocalMailPrivilegesUpgrade(t *testing.T, c *pgtest.Cluster) {
 	for _, tc := range []struct {
 		owner, base, wantUpgrade string
@@ -637,7 +652,7 @@ func testLocalMailPrivilegesUpgrade(t *testing.T, c *pgtest.Cluster) {
 				Owner:  owner,
 				Roles:  []string{"app", "worker"},
 				Config: c.Config(owner + "_migrator"),
-				River:  jobsmigrate.Apply,
+				River:  legacyRiver(),
 				Base:   migrate.Input{FS: os.DirFS(base + "/migrations")},
 				Extra: []migrate.Input{{FS: fstest.MapFS{
 					legacy: &fstest.MapFile{Data: read(t, jobs+"/migrations/"+legacy)},
@@ -695,7 +710,7 @@ func populated(t *testing.T, c *pgtest.Cluster) {
 	stage2 := migrate.Options{
 		Owner: "populated",
 		Roles: []string{"app", "worker"},
-		River: jobsmigrate.Apply,
+		River: legacyRiver(),
 		Base: migrate.Input{
 			FS: fstest.MapFS{
 				"00001_initial.sql": &fstest.MapFile{Data: mig1},
@@ -723,7 +738,7 @@ func populated(t *testing.T, c *pgtest.Cluster) {
 	assert(t, fresh, "SELECT count(*)=8 FROM app.river_migration")
 
 	withoutRiver := stage2
-	withoutRiver.River = nil
+	withoutRiver.River = migrate.River{}
 	if _, err := migrate.Run(t.Context(), withoutRiver); !errors.Is(err, migrate.ErrHistory) || !strings.Contains(err.Error(), "River disabled") {
 		t.Fatalf("expected River-disabled ErrHistory after disabling River, got %v", err)
 	}

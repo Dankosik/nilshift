@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"log/slog"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -31,6 +32,10 @@ type IDBinding struct {
 func (IDBinding) String() string       { return "[redacted]" }
 func (IDBinding) GoString() string     { return "identity.IDBinding{[redacted]}" }
 func (IDBinding) LogValue() slog.Value { return slog.StringValue("[redacted]") }
+
+func (IDBinding) MarshalText() ([]byte, error) {
+	return nil, errors.New("ID binding cannot be marshaled")
+}
 
 type verifiedPayloadKeySet []byte
 

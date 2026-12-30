@@ -9,5 +9,5 @@ import (
 
 func main() {
 	producer := mailmigrate.AppProducer("invitations", invitations.Migrations(), jobs.Migrations())
-	migrate.WithReceiptVerification(producer).Main()
+	producer.WithChecks(migrate.Receipts()).Main()
 }

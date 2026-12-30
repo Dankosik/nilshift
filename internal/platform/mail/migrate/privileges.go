@@ -1,7 +1,7 @@
 package mailmigrate
 
 import (
-	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/internal/tablecheck"
 	"example.com/backend/internal/platform/postgres/migrate"
 )
 
@@ -15,7 +15,7 @@ const (
 const mailRights = `
 SELECT bool_or(worker) AND bool_or(NOT app_enqueue OR NOT worker)
     AND EXISTS (SELECT FROM pg_catalog.pg_class c WHERE c.oid='app.mail_deliveries'::regclass
-        AND ` + postgres.RestrictedTableSQL + `)
+        AND ` + tablecheck.RestrictedSQL + `)
     AND bool_and(scoped
     AND has_table_privilege(login, attrelid, 'SELECT') = worker
     AND NOT has_table_privilege(login, attrelid, 'DELETE,TRUNCATE,TRIGGER,MAINTAIN')

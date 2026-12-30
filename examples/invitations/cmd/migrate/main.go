@@ -8,5 +8,5 @@ import (
 
 func main() {
 	opts := mailmigrate.AppProducer("invitations", migrate.Input{FS: schema.Files, VerifySQL: schema.Verify})
-	migrate.WithReceiptVerification(opts).Main()
+	opts.WithChecks(migrate.Receipts()).Main()
 }

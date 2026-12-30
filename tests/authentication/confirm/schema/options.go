@@ -16,8 +16,9 @@ func Options() migrate.Options {
 		AND has_table_privilege('confirmations_app', 'app.confirmations', 'INSERT')
 		AND NOT has_any_column_privilege('confirmations_app', 'app.confirmations', 'SELECT,UPDATE')
 		AND NOT has_table_privilege('confirmations_app', 'app.confirmations', 'DELETE,TRUNCATE')`
-	return migrate.WithSessionVerification(migrate.Options{
+	return migrate.Options{
 		Owner: "confirmations", Roles: []string{"app"},
-		Base: migrate.Input{FS: migrations, VerifySQL: existingEmployees},
-	})
+		Base:   migrate.Input{FS: migrations, VerifySQL: existingEmployees},
+		Checks: []migrate.Check{migrate.Sessions()},
+	}
 }

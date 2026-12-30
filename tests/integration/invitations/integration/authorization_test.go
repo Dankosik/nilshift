@@ -28,7 +28,7 @@ import (
 	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/telemetry/correlation"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
@@ -43,7 +43,7 @@ func captureLogs(t testing.TB) *probe.SyncBuffer {
 	t.Helper()
 	buf := &probe.SyncBuffer{}
 	prev := slog.Default()
-	slog.SetDefault(service.NewLogger(buf))
+	slog.SetDefault(correlation.NewLogger(buf))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 	return buf
 }

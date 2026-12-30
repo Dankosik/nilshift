@@ -2,7 +2,7 @@ package migrate
 
 import (
 	"example.com/backend/internal/platform/idempotency/schema"
-	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/internal/tablecheck"
 )
 
 const RuntimeRolesSQL = `WITH roles AS (
@@ -16,13 +16,13 @@ const RuntimeRolesSQL = `WITH roles AS (
 )
 `
 
-const appOnlyTable = postgres.OwnedTableSQL + `
+const appOnlyTable = tablecheck.OwnedSQL + `
     AND NOT EXISTS (SELECT FROM aclexplode(c.relacl)
         WHERE grantee <> c.relowner AND (grantee <> (current_database() || '_app')::regrole OR is_grantable))
     AND NOT EXISTS (SELECT FROM pg_catalog.pg_attribute, aclexplode(attacl)
         WHERE attrelid = c.oid AND (grantee <> (current_database() || '_app')::regrole OR is_grantable))`
 
-const VerifyReceiptSQL = RuntimeRolesSQL + `
+const verifyReceiptSQL = RuntimeRolesSQL + `
 SELECT ` + schema.ReceiptShapeSQL + `
 AND ` + schema.ReceiptConstraintsSQL + `
 AND EXISTS (
@@ -46,7 +46,7 @@ const writableColumnSQL = `attgenerated = '' AND attidentity <> 'a'`
 const sessionColumnSQL = writableColumnSQL + ` AND ` + ValidatedNotNullSQL + `
             AND (atttypid <> 'timestamptz'::regtype OR atttypmod IN (-1, 6))`
 
-const VerifySessionsSQL = RuntimeRolesSQL + `
+const verifySessionsSQL = RuntimeRolesSQL + `
 SELECT (SELECT count(*) = 2 FROM pg_catalog.pg_class c
     WHERE c.oid IN ('app.identity_sessions'::regclass, 'app.identity_session_revocations'::regclass)
         AND ` + appOnlyTable + `)
@@ -86,14 +86,14 @@ AND bool_or(NOT worker) AND bool_and(scoped
          AND has_table_privilege(login, relation, 'UPDATE') END)
 FROM rights CROSS JOIN (VALUES ('app.identity_sessions'), ('app.identity_session_revocations')) AS tables(relation)`
 
-const WorkerTableSQL = postgres.OwnedTableSQL + `
+const WorkerTableSQL = tablecheck.OwnedSQL + `
     AND NOT EXISTS (SELECT FROM aclexplode(c.relacl)
         WHERE grantee <> c.relowner AND (grantee <> (current_database() || '_worker')::regrole OR is_grantable))
     AND NOT EXISTS (SELECT FROM pg_catalog.pg_attribute, aclexplode(attacl)
         WHERE attrelid = c.oid AND (grantee = 0 OR is_grantable
             OR (grantee <> (current_database() || '_worker')::regrole AND privilege_type <> 'SELECT')))`
 
-const VerifyInboxSQL = RuntimeRolesSQL + `
+const verifyInboxSQL = RuntimeRolesSQL + `
 SELECT (SELECT count(*) = 2 FROM pg_catalog.pg_class c
     WHERE c.oid IN ('app.inbox'::regclass, 'app.inbox_quarantine'::regclass)
         AND ` + WorkerTableSQL + `)

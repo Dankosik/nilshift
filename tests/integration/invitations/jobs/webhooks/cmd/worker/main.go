@@ -9,5 +9,5 @@ func main() {
 	resenddelivery.Local{
 		CheckAccess: prepare.CheckSourceAccess,
 		PrepareTx:   prepare.Prepare,
-	}.Main("invitations", "")
+	}.Command("invitations", "").Main()
 }

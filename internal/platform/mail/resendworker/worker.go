@@ -37,7 +37,7 @@ func (l Local) valid() bool {
 	return l.CheckAccess != nil && l.PrepareTx != nil
 }
 
-func (l Local) Main(owner, configFile string) {
+func (l Local) Command(owner, configFile string) jobs.Command[Config] {
 	cmd := jobs.Command[Config]{
 		Owner: owner, ConfigFile: configFile,
 		BeforeIntake: l.BeforeIntake,
@@ -45,7 +45,7 @@ func (l Local) Main(owner, configFile string) {
 	if l.valid() {
 		cmd.Prepare = l.Prepare
 	}
-	cmd.Main()
+	return cmd
 }
 
 func (c Config) Prepare(life *proc.Scope) (Prepared, error) {

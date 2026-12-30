@@ -32,6 +32,7 @@ import (
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/telemetry/correlation"
 	"example.com/backend/tests/contract/rpc/gen/ratesv1"
 	"example.com/backend/tests/fixtures/mtls"
 	"example.com/backend/tests/fixtures/probe"
@@ -150,7 +151,7 @@ func startRates(t *testing.T, dir string, profile accessProfile, logs io.Writer)
 	}
 	if logs != nil {
 		prev := slog.Default()
-		slog.SetDefault(service.NewLogger(logs))
+		slog.SetDefault(correlation.NewLogger(logs))
 		t.Cleanup(func() { slog.SetDefault(prev) })
 	}
 	done := make(chan error, 1)

@@ -201,8 +201,8 @@ func runProcess(ctx context.Context, opts Options, borrowed *pgxpool.Pool, prepa
 		}
 		return err
 	})
-	starting := true
-	defer func() { err = p.finish(ctx, resources, starting, err) }()
+	confirmations := 0
+	defer func() { err = p.finish(ctx, resources, confirmations == 0, err) }()
 	if err == nil {
 		err = resources.CheckStartupAccess(startup)
 	}
@@ -222,19 +222,28 @@ func runProcess(ctx context.Context, opts Options, borrowed *pgxpool.Pool, prepa
 	stop := context.AfterFunc(ctx, resources.Stop)
 	defer stop()
 	err = run(ctx, func() {
-		starting = false
+		confirmations++
+		if confirmations > 1 {
+			return
+		}
 		cancel()
 		if managed {
 			service.LogRuntime(ctx, "worker")
 		}
 	})
-	if !starting {
+	if confirmations > 1 {
+		return errors.Join(err, configerr.ErrAssembly)
+	}
+	if confirmations == 1 {
 		return err
 	}
 	if managed && ctx.Err() == nil && startup.Err() == context.DeadlineExceeded {
 		return errors.Join(ErrStartupTimeout, err)
 	}
-	return proc.CheckStartup(startup, err)
+	if cause := proc.CheckStartup(startup, err); cause != nil {
+		return cause
+	}
+	return configerr.ErrAssembly
 }
 
 func classifyStartupError(parent, startup context.Context, err error) error {

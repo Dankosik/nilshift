@@ -70,6 +70,40 @@ func testCleanupAccess(t *testing.T, db database) {
 	check(t, checkAccess())
 }
 
+func testCleanupBindings(t *testing.T, first, second database) {
+	first.reset(t)
+	object{key: "attachments/first", body: "abc"}.seed(t, first, "open", true)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	a, err := postgres.NewWorkerPool(ctx, "attachments", first.cluster.Config("attachments_worker"))
+	check(t, err)
+	defer a.Close()
+	b, err := postgres.NewWorkerPool(ctx, "attachments", second.cluster.Config("attachments_worker"))
+	check(t, err)
+	defer b.Close()
+	worker, err := cleanup.Open(nil, filecleanup.Config{HistoryVerified: true})
+	check(t, err)
+	previewA, err := worker.Bind(ctx, a)
+	check(t, err)
+	second.exec(t, "REVOKE SELECT ON app.file_cleanup FROM attachments_worker")
+	denied, err := worker.Bind(ctx, b)
+	second.exec(t, "GRANT SELECT ON app.file_cleanup TO attachments_worker")
+	if denied != nil || !errors.Is(err, jobs.ErrAccess) {
+		t.Fatalf("missing view grant: batch=%t err=%v", denied != nil, err)
+	}
+	if report, err := previewA(ctx, 1); err != nil || report.Candidates != 1 {
+		t.Fatalf("first binding after failed bind: %+v %v", report, err)
+	}
+	previewB, err := worker.Bind(ctx, b)
+	check(t, err)
+	if report, err := previewA(ctx, 1); err != nil || report.Candidates != 1 {
+		t.Fatalf("first binding after second bind: %+v %v", report, err)
+	}
+	if report, err := previewB(ctx, 1); err != nil || report.Candidates != 0 {
+		t.Fatalf("second binding: %+v %v", report, err)
+	}
+}
+
 func testCleanupPreviewReadOnly(t *testing.T, db database) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -83,8 +117,9 @@ func testCleanupPreviewReadOnly(t *testing.T, db database) {
 		PreviewSQL:  "UPDATE app.attachment_upload SET state='expired' RETURNING 1",
 	})
 	check(t, err)
-	check(t, preview.Bind(ctx, pool))
-	if _, err := preview.Run(ctx, 1); err == nil {
+	runBatch, err := preview.Bind(ctx, pool)
+	check(t, err)
+	if _, err := runBatch(ctx, 1); err == nil {
 		t.Fatal("preview was allowed to expire a file")
 	}
 	var state string

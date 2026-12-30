@@ -71,7 +71,7 @@ func TestSignedAct(t *testing.T) {
 		}
 	}
 	const visible = " FROM app.act WHERE visible AND employee=$1 AND object_key=$2 AND next_cleanup_at IS NULL"
-	upload := fileflow.Upload(files, func(ctx context.Context, actor, id string) (fileflow.Target, error) {
+	upload, err := fileflow.Upload(files, func(ctx context.Context, actor, id string) (fileflow.Target, error) {
 		target := fileflow.Target{Object: obj}
 		err := app.QueryRow(ctx, "SELECT signed"+visible, actor, id).Scan(&target.AlreadyAccepted)
 		return target, err
@@ -89,6 +89,7 @@ func TestSignedAct(t *testing.T) {
 			return err
 		})
 	}, problem)
+	check(err)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/act", func(w http.ResponseWriter, r *http.Request) {
 		actor, password, ok := r.BasicAuth()
@@ -159,8 +160,9 @@ func TestSignedAct(t *testing.T) {
 	})
 	check(err)
 	defer func() { check(life.Close(ctx)) }()
-	check(worker.Bind(ctx, pool))
-	report, err := worker.Run(ctx, 2)
+	runBatch, err := worker.Bind(ctx, pool)
+	check(err)
+	report, err := runBatch(ctx, 2)
 	check(err)
 	if report.Deleted != 1 || (report.Expired == 1) == cfg.Restart {
 		t.Fatalf("cleanup after restart=%v: %+v", cfg.Restart, report)

@@ -37,21 +37,21 @@ func (v View) Get(ctx context.Context, id int64) (Note, error) {
 	return stored.Note, err
 }
 
-func DatabaseKey(id int64) string {
-	return sharedread.Key("local", "notes", "display", "v2", "1", "public", "ru", strconv.FormatInt(id, 10))
+func DatabaseKey(id int64) []string {
+	return []string{"local", "notes", "display", "v2", "1", "public", "ru", strconv.FormatInt(id, 10)}
 }
 
-func immutableKey(id int64) string {
-	return sharedread.Key("local", "notes", "display", "immutable", "v2", "1", "public", "ru", strconv.FormatInt(id, 10))
+func immutableKey(id int64) []string {
+	return []string{"local", "notes", "display", "immutable", "v2", "1", "public", "ru", strconv.FormatInt(id, 10)}
 }
 
-func New(source *sharedread.Source, cache *valkeyview.Client, key func(int64) string, load func(context.Context, int64) (Note, error), authorize func(context.Context, int64) error) (*View, error) {
+func New(source *sharedread.Source, cache *valkeyview.Client, keyParts func(int64) []string, load func(context.Context, int64) (Note, error), authorize func(context.Context, int64) error) (*View, error) {
 	if load == nil {
 		return nil, sharedread.ErrConfig
 	}
 	v, err := sharedread.New(source, sharedread.Projection[int64, snapshot]{
 		Name: "notes_display", Participants: readers, LoadTimeout: 450 * time.Millisecond,
-		SharedKey: key, AuthorizeDelivery: authorize,
+		KeyParts: keyParts, AuthorizeDelivery: authorize,
 		Load: func(ctx context.Context, id int64) (snapshot, error) {
 			note, err := load(ctx, id)
 			return snapshot{ID: id, Note: note}, err

@@ -40,22 +40,32 @@ type routePlan struct {
 	routes []stagedRoute
 }
 
-func Protect(mux *http.ServeMux, check func(context.Context, []string) error, groups ...Routes) error {
-	if mux == nil {
-		return configerr.ErrAssembly
-	}
+func Protect(check func(context.Context, []string) error, groups ...Routes) (*http.ServeMux, error) {
 	if len(groups) == 0 {
-		return errRoutes.WithReason("missing_routes")
+		return nil, errRoutes.WithReason("missing_routes")
 	}
 	plan := routePlan{check: check, seen: make(map[string]bool)}
 	for _, group := range groups {
 		if err := plan.add(group); err != nil {
-			return err
+			return nil, err
 		}
 	}
+	mux := http.NewServeMux()
 	for _, route := range plan.routes {
-		mux.Handle(route.pattern, route.handler)
+		if err := route.register(mux); err != nil {
+			return nil, err
+		}
 	}
+	return mux, nil
+}
+
+func (route stagedRoute) register(mux *http.ServeMux) (err error) {
+	defer func() {
+		if recover() != nil {
+			err = errRoutes.WithReason("invalid_pattern")
+		}
+	}()
+	mux.Handle(route.pattern, route.handler)
 	return nil
 }
 

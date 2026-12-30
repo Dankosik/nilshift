@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"example.com/backend/internal/platform/httpclient"
+	"example.com/backend/internal/platform/internal/httpscheck"
 )
 
 func newTrustTransport(roots *x509.CertPool, timeout time.Duration) *http.Transport {
@@ -32,12 +33,10 @@ type trustTransport struct {
 
 func (t trustTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if t.ctx == nil || t.ctx.Err() != nil {
-		if r.Body != nil {
-			_ = r.Body.Close()
-		}
+		httpscheck.CloseBody(r.Body)
 		return nil, ErrUnavailable
 	}
-	resp, err := httpclient.RoundTripHTTPS(t.base, r)
+	resp, err := httpscheck.RoundTrip(t.base, r)
 	if err != nil {
 		return nil, err
 	}

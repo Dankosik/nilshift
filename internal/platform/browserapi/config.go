@@ -10,25 +10,31 @@ import (
 	"example.com/backend/internal/platform/web"
 )
 
+type IdentityConfig struct {
+	identity.TrustSource    `yaml:",inline"`
+	browser.SessionSettings `yaml:",inline"`
+	ClientSecretFile        string   `yaml:"ClientSecretFile"`
+	CookieKeyFile           string   `yaml:"CookieKeyFile"`
+	PreviousCookieKeyFiles  []string `yaml:"PreviousCookieKeyFiles"`
+}
+
+func (i IdentityConfig) Validate() error {
+	if err := i.TrustSource.Validate(); err != nil {
+		return err
+	}
+	return i.SessionSettings.Validate()
+}
+
 type Config struct {
 	pgapi.Config `yaml:",inline"`
-	Identity     struct {
-		identity.TrustSource    `yaml:",inline"`
-		browser.SessionSettings `yaml:",inline"`
-		ClientSecretFile        string   `yaml:"ClientSecretFile"`
-		CookieKeyFile           string   `yaml:"CookieKeyFile"`
-		PreviousCookieKeyFiles  []string `yaml:"PreviousCookieKeyFiles"`
-	} `yaml:"Identity"`
+	Identity     IdentityConfig `yaml:"Identity"`
 }
 
 func (c Config) Validate() error {
 	if err := web.ValidateHTTPS(c.Server); err != nil {
 		return err
 	}
-	if err := c.Identity.TrustSource.Validate(); err != nil {
-		return err
-	}
-	return c.Identity.SessionSettings.Validate()
+	return c.Identity.Validate()
 }
 
 func (c Config) loadSessionConfig() (browser.Config, error) {

@@ -102,7 +102,7 @@ func (s Spec) Validate() error {
 	if !strict.ValidUUID(s.ReservationID) || !strict.ValidUUID(s.OrderID) {
 		return ErrInvalid
 	}
-	if !validAmount(s.AmountMinor, s.Currency) || !ValidPaymentToken(s.PaymentToken) || s.PayBy.IsZero() {
+	if !validAmount(s.AmountMinor, s.Currency) || !validPaymentToken(s.PaymentToken) || s.PayBy.IsZero() {
 		return ErrInvalid
 	}
 	return nil
@@ -185,6 +185,6 @@ func ValidCurrency(s string) bool {
 	return true
 }
 
-func ValidPaymentToken(s string) bool {
+func validPaymentToken(s string) bool {
 	return strict.CleanBounded(s, 256)
 }

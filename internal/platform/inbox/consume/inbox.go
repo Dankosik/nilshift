@@ -32,11 +32,14 @@ func (d Delivery) clone() Delivery {
 	return d
 }
 
+type action func(context.Context, pgx.Tx, Delivery, event.Identity) error
+
 type Handler struct {
 	consumer string
 	validate func(event.Message, event.Identity) error
-	apply    func(context.Context, pgx.Tx, Delivery, event.Identity) error
-	redrive  func(context.Context, pgx.Tx, Delivery, event.Identity) error
+	apply    action
+	redrive  action
+	verify   action
 }
 
 func (h Handler) Consumer() string { return h.consumer }
@@ -51,6 +54,20 @@ func (h Handler) ApplyTx(ctx context.Context, tx pgx.Tx, d Delivery) error {
 	if !h.accepts(d) {
 		return configerr.ErrAssembly
 	}
+	return d.runTx(ctx, tx, h.apply)
+}
+
+func (h Handler) VerifyTx(ctx context.Context, tx pgx.Tx, d Delivery) error {
+	if h.verify == nil {
+		return configerr.ErrAssembly
+	}
+	if h.consumer != d.LogicalConsumer {
+		return ErrConflict
+	}
+	return d.runTx(ctx, tx, h.verify)
+}
+
+func (d Delivery) runTx(ctx context.Context, tx pgx.Tx, run action) error {
 	if tx == nil {
 		return ErrAccess
 	}
@@ -58,7 +75,7 @@ func (h Handler) ApplyTx(ctx context.Context, tx pgx.Tx, d Delivery) error {
 	if err != nil {
 		return err
 	}
-	return h.apply(ctx, tx, d.clone(), id)
+	return run(ctx, tx, d.clone(), id)
 }
 
 func Handle[T any](consumer string,
@@ -89,7 +106,7 @@ func (a actions[T]) bind(consumer string) Handler {
 	if !ValidSubscriptionName(consumer) || a.decode == nil || a.effect == nil {
 		return Handler{}
 	}
-	return Handler{
+	h := Handler{
 		consumer: consumer,
 		validate: func(m event.Message, id event.Identity) error {
 			_, err := a.decodeChecked(m, id)
@@ -101,6 +118,10 @@ func (a actions[T]) bind(consumer string) Handler {
 		},
 		redrive: a.redrive,
 	}
+	if a.verify != nil {
+		h.verify = a.verifyTx
+	}
+	return h
 }
 
 func (a actions[T]) decodeChecked(m event.Message, id event.Identity) (T, error) {
@@ -132,6 +153,18 @@ func (a actions[T]) redrive(ctx context.Context, tx pgx.Tx, d Delivery, id event
 	if err != nil {
 		return err
 	}
+	return a.checkDecision(ctx, tx, d, id, fact)
+}
+
+func (a actions[T]) verifyTx(ctx context.Context, tx pgx.Tx, d Delivery, id event.Identity) error {
+	fact, err := a.decodeChecked(d.Message, id)
+	if err != nil {
+		return err
+	}
+	return a.checkDecision(ctx, tx, d, id, fact)
+}
+
+func (a actions[T]) checkDecision(ctx context.Context, tx pgx.Tx, d Delivery, id event.Identity, fact T) error {
 	if err := requireMatch(d.Match(ctx, tx, id)); err != nil {
 		return err
 	}

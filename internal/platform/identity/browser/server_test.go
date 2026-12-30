@@ -25,6 +25,7 @@ import (
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/telemetry/correlation"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -37,7 +38,7 @@ func TestClosedByDefault(t *testing.T) {
 		c.RefreshInterval = time.Second
 	})
 	pool := postgrestest.UnreachablePool(t)
-	accounts := browser.Accounts{Lookup: func(context.Context, browser.Identity) (uuid.UUID, error) {
+	accounts := browser.Accounts{Lookup: func(context.Context, *pgxpool.Pool, browser.Identity) (uuid.UUID, error) {
 		t.Fatal("account lookup before authentication")
 		return uuid.Nil(), nil
 	}}
@@ -169,7 +170,7 @@ func checkInterruptedRequests(t *testing.T, auth *browser.Server, origin string)
 			t.Run(tc.name, func(t *testing.T) {
 				var logBuf bytes.Buffer
 				prev := slog.Default()
-				slog.SetDefault(service.NewLogger(&logBuf))
+				slog.SetDefault(correlation.NewLogger(&logBuf))
 				t.Cleanup(func() { slog.SetDefault(prev) })
 				r := httptest.NewRequestWithContext(tc.ctx, tc.method, tc.path, strings.NewReader(tc.body))
 				r.AddCookie(&http.Cookie{Name: identity.SessionCookie, Value: "session"})
@@ -209,7 +210,7 @@ func checkRedaction(t *testing.T, auth *browser.Server, cfg browser.Config) {
 	}
 	var logBuf bytes.Buffer
 	var nilServer *browser.Server
-	service.NewLogger(&logBuf).Info("browser_redaction",
+	correlation.NewLogger(&logBuf).Info("browser_redaction",
 		slog.Any("account", browser.Identity{Issuer: "https://issuer.example", Subject: "private-subject"}),
 		slog.Any("server", auth),
 		slog.Any("nil_server", nilServer),
@@ -325,14 +326,20 @@ func checkRoutes(t *testing.T, auth *browser.Server) {
 }
 
 func TestZeroBrowserServerFailsClosed(t *testing.T) {
-	if _, err := browser.PruneExpiredSessions(t.Context(), nil); !errors.Is(err, identity.ErrUnavailable) {
-		t.Fatalf("PruneExpiredSessions(nil) = %v, want ErrUnavailable", err)
+	preview, err := browser.RunSessionCleanup(t.Context(), nil, "preview", time.Second)
+	if !errors.Is(err, identity.ErrUnavailable) || preview.Outcome != "error" || preview.EligibleCount != nil {
+		t.Fatalf("preview without a pool = %+v, %v", preview, err)
+	}
+	if _, err := browser.RunSessionCleanup(t.Context(), nil, "execute", time.Second); !errors.Is(err, identity.ErrUnavailable) {
+		t.Fatalf("cleanup without a pool = %v, want ErrUnavailable", err)
 	}
 	pool := postgrestest.UnreachablePool(t)
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := browser.PruneExpiredSessions(canceled, pool); !errors.Is(err, context.Canceled) {
-		t.Fatalf("canceled PruneExpiredSessions = %v, want context.Canceled", err)
+	result, err := browser.RunSessionCleanup(canceled, pool, "execute", time.Second)
+	if !errors.Is(err, context.Canceled) || result.Outcome != "canceled" || result.ConfirmedDeletedCount == nil ||
+		*result.ConfirmedDeletedCount != 0 || !result.LastSuccessAt.IsZero() {
+		t.Fatalf("canceled cleanup = %+v, %v", result, err)
 	}
 	depCfg, err := pgxpool.ParseConfig("postgres://localhost:1/test?sslmode=disable")
 	if err != nil {
@@ -344,8 +351,8 @@ func TestZeroBrowserServerFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer depPool.Close()
-	if _, err := browser.PruneExpiredSessions(t.Context(), depPool); !errors.Is(err, identity.ErrUnavailable) {
-		t.Fatalf("internal timeout PruneExpiredSessions = %v, want ErrUnavailable", err)
+	if _, err := browser.RunSessionCleanup(t.Context(), depPool, "execute", time.Second); !errors.Is(err, identity.ErrUnavailable) {
+		t.Fatalf("internal timeout during cleanup = %v, want ErrUnavailable", err)
 	}
 	if browser.CheckAccess(t.Context(), nil) == nil || browser.CheckAccess(t.Context(), depPool) == nil {
 		t.Fatal("CheckAccess must reject nil or failing pool")

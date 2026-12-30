@@ -5,6 +5,7 @@ package integration_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 	"uuid"
@@ -43,7 +44,12 @@ func TestPaymentDecisions(t *testing.T) {
 	cfg.LockTimeoutMillis, cfg.StatementTimeoutMillis = 3000, 4000
 	pool := openWorkerPool(t, "payments", cfg)
 	t.Run("missing_recorder", func(t *testing.T) {
-		assertIncompleteSettlement(t, db, pool, nil, jobs.ErrRegistry)
+		id, _ := seedDispatched(t, db)
+		assertIncompleteSettlement(t, db, pool, id, nil, jobs.ErrRegistry)
+	})
+	t.Run("noncanonical_payment_id", func(t *testing.T) {
+		id, _ := seedDispatched(t, db)
+		assertIncompleteSettlement(t, db, pool, strings.ReplaceAll(id, "-", ""), onSettled, payworker.ErrInvalidReply)
 	})
 	t.Run("changed_decline_code", func(t *testing.T) {
 		id, _ := seedDispatched(t, db)
@@ -105,7 +111,8 @@ func TestPaymentDecisions(t *testing.T) {
 		}
 	})
 	t.Run("without_publication", func(t *testing.T) {
-		assertIncompleteSettlement(t, db, pool, &payworker.SettlementRecorder{}, jobs.ErrRegistry)
+		id, _ := seedDispatched(t, db)
+		assertIncompleteSettlement(t, db, pool, id, &payworker.SettlementRecorder{}, jobs.ErrRegistry)
 	})
 	t.Run("concurrent_dispatch", func(t *testing.T) {
 		id, jobID := seedPending(t, db)
@@ -231,10 +238,9 @@ func TestPaymentDecisions(t *testing.T) {
 	}
 }
 
-func assertIncompleteSettlement(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool, onSettled *payworker.SettlementRecorder, wantErr error) {
+func assertIncompleteSettlement(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool, id string, onSettled *payworker.SettlementRecorder, wantErr error) {
 	t.Helper()
 	ctx := t.Context()
-	id, _ := seedDispatched(t, db)
 	res := payworker.ChargeResult{Status: payworker.StatusSucceeded, ProviderName: "stub", ProviderChargeID: "ref_1"}
 	var decision payworker.Decision
 	err := postgres.Transact(ctx, pool, func(tx pgx.Tx) error {

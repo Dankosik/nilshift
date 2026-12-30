@@ -175,13 +175,14 @@ func (s *Service) GetPayment(parent context.Context, actor Actor, paymentID stri
 	}
 	ctx, cancel := budget.OperationContext(parent, readTimeout)
 	defer cancel()
+	ref := paymentstate.Reference{PaymentID: paymentID, TenantID: actor.TenantID, PrincipalID: actor.PrincipalID}
 	return s.db().Read(ctx, "read", func(conn *pgx.Conn) (PaymentView, error) {
-		p, err := paymentstate.Current(ctx, conn, paymentID, actor.TenantID, actor.PrincipalID)
+		p, err := paymentstate.Current(ctx, conn, ref)
 		if err != nil {
 			return PaymentView{}, err
 		}
 		return PaymentView{
-			PaymentID: paymentID, ReservationID: p.ReservationID, OrderID: p.OrderID, AmountMinor: p.AmountMinor, Currency: p.Currency,
+			PaymentID: ref.PaymentID, ReservationID: p.ReservationID, OrderID: p.OrderID, AmountMinor: p.AmountMinor, Currency: p.Currency,
 			Status: api.PaymentStatus(p.OwnerStatus()), CreatedAt: p.CreatedAt, FinalizedAt: p.FinalizedAt,
 		}, nil
 	})

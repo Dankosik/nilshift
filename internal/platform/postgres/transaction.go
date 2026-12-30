@@ -14,6 +14,14 @@ import (
 var (
 	ErrCommitAborted = errors.New("postgres commit aborted")
 	ErrCommitUnknown = errors.New("postgres commit outcome unknown")
+	ErrDecision      = errors.New("invalid postgres transaction decision")
+)
+
+type Decision uint8
+
+const (
+	CommitChanges Decision = iota + 1
+	ReturnExisting
 )
 
 type commitError struct {
@@ -67,15 +75,15 @@ func (db Operation) Read[T any](ctx context.Context, phase string, query func(*p
 func (db Operation) Update[T any](parent context.Context, save func(context.Context, pgx.Tx) (T, error)) (T, error) {
 	op, cancel := db.OperationContext(parent)
 	defer cancel()
-	return db.Write(op, nil, func(work context.Context, tx pgx.Tx) (T, bool, error) {
+	return db.Write(op, nil, func(work context.Context, tx pgx.Tx) (T, Decision, error) {
 		value, err := save(work, tx)
-		return value, err == nil, err
+		return value, CommitChanges, err
 	})
 }
 
 func (db Operation) Write[T any](op context.Context,
 	lookup func(ctx context.Context, conn *pgx.Conn) (value T, found bool, err error),
-	save func(ctx context.Context, tx pgx.Tx) (value T, shouldCommit bool, err error),
+	save func(ctx context.Context, tx pgx.Tx) (value T, decision Decision, err error),
 ) (T, error) {
 	var zero T
 	work, stop := WorkContext(op, db.CommitReserve)
@@ -119,14 +127,13 @@ func lookupForWrite[T any](ctx context.Context, conn *pgxpool.Conn,
 	return value, found, err
 }
 
-const commitPhase = "commit"
-
 func write[T any](op, work context.Context, conn writeConn,
 	opts pgx.TxOptions,
 	obs Observer,
-	save func(context.Context, pgx.Tx) (T, bool, error),
+	save func(context.Context, pgx.Tx) (T, Decision, error),
 ) (result T, err error) {
 	var tx pgx.Tx
+	var technical bool
 	phase, start := "begin", time.Now()
 	defer func() {
 		elapsed := time.Since(start)
@@ -136,7 +143,7 @@ func write[T any](op, work context.Context, conn writeConn,
 			workCtx = work
 		}
 		rollbackElapsed, rollbackErr := releaseWrite(op, conn, tx)
-		if phase == commitPhase {
+		if technical {
 			obs.emitTechnical(detached, phase, elapsed, err)
 		} else if err != nil {
 			err = obs.observe(workCtx, phase, elapsed, err)
@@ -156,12 +163,16 @@ func write[T any](op, work context.Context, conn writeConn,
 		return result, err
 	}
 	phase, start = "write", time.Now()
-	value, shouldCommit, err := save(work, tx)
+	value, decision, err := save(work, tx)
 	if err != nil {
 		return result, err
 	}
+	if decision != CommitChanges && decision != ReturnExisting {
+		technical = true
+		return result, ErrDecision
+	}
 	obs.emit(work, phase, time.Since(start), "ok", "none")
-	if !shouldCommit {
+	if decision == ReturnExisting {
 		return value, nil
 	}
 	phase, start = "before_commit", time.Now()
@@ -170,7 +181,7 @@ func write[T any](op, work context.Context, conn writeConn,
 	}
 	start = time.Now()
 	err = Commit(op, tx)
-	phase = commitPhase
+	phase, technical = "commit", true
 	if err != nil {
 		return result, err
 	}

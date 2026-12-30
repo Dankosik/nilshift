@@ -162,11 +162,13 @@ func TestBookingReservationPages(t *testing.T) {
 		check(t, err)
 		auth, err := identity.Bearer(o.trust, identity.Profile{ClientID: "booking-web", Audience: "booking-api"}, access.ScopeRead)
 		check(t, err)
-		mux := http.NewServeMux()
-		check(t, identity.Protect(mux, handler.Routes(&svc.ServiceContext{
+		list, err := pages.NewReservations(store, tooShort)
+		check(t, err)
+		mux, err := identity.Protect(handler.Routes(&svc.ServiceContext{
 			Reservations: store,
 			Customer:     func(context.Context) (uuid.UUID, error) { return account, nil },
-		}, pages.Reservations{Store: store, Cursors: tooShort}.List)...))
+		}, list)...)
+		check(t, err)
 		server, err := web.New(service.Server{ListenOn: "127.0.0.1:8080", MaxConcurrent: 1, TimeoutMillis: 2000, ShutdownWaitMillis: 5000, MaxBytes: 4096}, auth(mux))
 		check(t, err)
 		assertProblem(t, serveRec(server.ServeHTTP, request()), 500, "internal", "")

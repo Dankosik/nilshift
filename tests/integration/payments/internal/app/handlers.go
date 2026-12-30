@@ -5,7 +5,7 @@ import (
 	"net/http"
 
 	"example.com/backend/internal/platform/idempotency/httpcommand"
-	"example.com/backend/internal/platform/idempotency/pgproblem"
+	"example.com/backend/internal/platform/idempotency/pghttp"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/integration/payments/internal/api"
@@ -26,8 +26,8 @@ func (s *demoServer) StartPayment(w http.ResponseWriter, r *http.Request, _ api.
 		web.Problem(w, http.StatusBadRequest)
 		return
 	}
-	var req api.StartPaymentRequest
-	if !web.Decode(w, r, s.limit, &req) {
+	req, ok := web.Decode[api.StartPaymentRequest](w, r, s.limit)
+	if !ok {
 		return
 	}
 	if req.PaymentToken == nil {
@@ -67,7 +67,7 @@ func (s *demoServer) GetPayment(w http.ResponseWriter, r *http.Request, id api.I
 	web.JSON(w, http.StatusOK, view)
 }
 
-var writeError = pgproblem.WithFallback(func(w http.ResponseWriter, err error) {
+var writeError = pghttp.Problems(func(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, svc.ErrInvalid):
 		web.Problem(w, http.StatusBadRequest)

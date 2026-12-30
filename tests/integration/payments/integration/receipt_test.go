@@ -25,6 +25,7 @@ import (
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/telemetry/correlation"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 	"example.com/backend/tests/integration/payments/internal/app"
@@ -57,7 +58,7 @@ func TestPaymentReceipt(t *testing.T) {
 	}
 	var logs probe.SyncBuffer
 	prev := slog.Default()
-	slog.SetDefault(service.NewLogger(&logs))
+	slog.SetDefault(correlation.NewLogger(&logs))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
 	var attempts [2]struct {

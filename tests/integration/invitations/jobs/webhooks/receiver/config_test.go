@@ -79,11 +79,11 @@ func TestRecipientKeyStartupDiagnostics(t *testing.T) {
 			}
 			var checks bearerapi.API
 			resources, apiErr := proc.Assemble(func(scope *proc.Scope) error {
-				mount, err := receiver.Prepare(api, scope)
+				build, err := receiver.Prepare(api, scope)
 				if err != nil {
 					return err
 				}
-				checks, err = mount(pool, api, scope)
+				checks, err = build(pool)
 				return err
 			})
 			t.Cleanup(func() {

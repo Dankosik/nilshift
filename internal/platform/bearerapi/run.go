@@ -2,7 +2,6 @@ package bearerapi
 
 import (
 	"context"
-	"net/http"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -41,7 +40,9 @@ func (c Config) base() Config { return c }
 
 type Mount[C Settings] func(*pgxpool.Pool, C, *proc.Scope) (API, error)
 
-type Prepare[C Settings] func(config C, life *proc.Scope) (Mount[C], error)
+type BuildAPI func(pool *pgxpool.Pool) (API, error)
+
+type Prepare[C Settings] func(config C, life *proc.Scope) (BuildAPI, error)
 
 func Main[C Settings](opts Options, mount Mount[C]) {
 	MainPrepared(opts, mount.prepare())
@@ -77,7 +78,11 @@ func (mount Mount[C]) prepare() Prepare[C] {
 	if mount == nil {
 		return nil
 	}
-	return func(C, *proc.Scope) (Mount[C], error) { return mount, nil }
+	return func(c C, life *proc.Scope) (BuildAPI, error) {
+		return func(pool *pgxpool.Pool) (API, error) {
+			return mount(pool, c, life)
+		}, nil
+	}
 }
 
 func Run[C Settings](ctx context.Context, opts Options, c C, mount Mount[C]) error {
@@ -112,15 +117,15 @@ func runPrepared[C Settings](ctx context.Context, opts Options, c C, prepareBefo
 		if err != nil {
 			return nil, err
 		}
-		mount, err := prepareBeforePool(c, life)
+		build, err := prepareBeforePool(c, life)
 		if err != nil {
 			return nil, err
 		}
-		if mount == nil {
+		if build == nil {
 			return nil, configerr.ErrAssembly
 		}
-		return func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (*web.Server, error) {
-			api, err := mount(pool, c, life)
+		return func(startup context.Context, pool *pgxpool.Pool, _ *proc.Scope) (*web.Server, error) {
+			api, err := build(pool)
 			if err != nil {
 				return nil, err
 			}
@@ -130,8 +135,8 @@ func runPrepared[C Settings](ctx context.Context, opts Options, c C, prepareBefo
 }
 
 func (api API) server(ctx context.Context, cfg service.Server, auth trustassembly.Bearer, tls web.Option) (*web.Server, error) {
-	mux := http.NewServeMux()
-	if err := identity.Protect(mux, api.Routes...); err != nil {
+	mux, err := identity.Protect(api.Routes...)
+	if err != nil {
 		return nil, err
 	}
 	if err := api.Startup(ctx); err != nil {

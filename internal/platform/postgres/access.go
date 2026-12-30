@@ -3,11 +3,12 @@ package postgres
 import (
 	"context"
 	"errors"
-	"strings"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"example.com/backend/internal/platform/internal/tablecheck"
 )
 
 const (
@@ -24,16 +25,13 @@ type TableAccess struct {
 }
 
 func (a TableAccess) Valid() bool {
-	validName := func(name string) bool { return name != "" && strings.TrimSpace(name) == name }
-	if !validName(a.Table) {
+	if !tablecheck.ValidNames(a.Table) {
 		return false
 	}
-	for _, column := range a.Update {
-		if !validName(column) {
-			return false
-		}
+	if len(a.Update) != 0 {
+		return tablecheck.ValidNames(a.Update...)
 	}
-	return a.Select || a.Insert || len(a.Update) > 0
+	return a.Select || a.Insert
 }
 
 func (a TableAccess) CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {

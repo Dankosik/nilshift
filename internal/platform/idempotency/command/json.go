@@ -2,6 +2,7 @@ package command
 
 import (
 	"context"
+	"net/http"
 
 	"github.com/jackc/pgx/v5"
 
@@ -10,11 +11,28 @@ import (
 )
 
 type JSON[I, T any] struct {
-	Operation   string
-	Format      idempotency.JSON[I, T]
-	Equal       func(I, I) bool
-	Observation Observation
+	Operation string
+	Format    idempotency.JSON[I, T]
+	Equal     func(I, I) bool
 }
+
+type Attempt[I, T any] struct {
+	TenantID, PrincipalID, Key string
+	Intent                     I
+	Candidate                  T
+	ApplyTx                    func(context.Context, pgx.Tx, I, T) error
+	LoadAuthorizedIntent       func(context.Context, idempotency.RowQuerier, T) (I, error)
+}
+
+type Result[T any] struct {
+	body     T
+	status   int
+	replayed bool
+}
+
+func (r Result[T]) Body() T        { return r.body }
+func (r Result[T]) Status() int    { return r.status }
+func (r Result[T]) Replayed() bool { return r.replayed }
 
 func EqualValues[I comparable](a, b I) bool { return a == b }
 
@@ -22,49 +40,53 @@ func (j JSON[I, T]) Validate() error {
 	if !idempotency.ValidOperation(j.Operation) || j.Equal == nil {
 		return ErrInvalid
 	}
-	return j.Format.Validate()
+	if err := j.Format.Validate(); err != nil {
+		return err
+	}
+	if j.Format.HTTPStatus == http.StatusNoContent || j.Format.HTTPStatus == http.StatusResetContent {
+		return ErrInvalid
+	}
+	return nil
 }
 
-func (j JSON[I, T]) Run(ctx context.Context, db postgres.Operation, scope idempotency.Scope, intent I, candidate T,
-	applyWinnerTx func(context.Context, pgx.Tx, T) error,
-	authorizeAndVerifyReplay func(ctx context.Context, q idempotency.RowQuerier, savedIntent I, savedResponse T) error,
-) (T, idempotency.Outcome, error) {
-	if scope.Operation != "" && scope.Operation != j.Operation {
-		var zero T
-		return zero, "", ErrInvalid
-	}
-	scope.Operation = j.Operation
-	return Run(ctx, db, Op[T]{
-		Scope:       scope,
-		Observation: j.Observation,
+func (j JSON[I, T]) Do(ctx context.Context, db postgres.Operation, a Attempt[I, T]) (Result[T], error) {
+	body, outcome, err := Run(ctx, db, Op[T]{
+		Scope: idempotency.Scope{TenantID: a.TenantID, PrincipalID: a.PrincipalID, Key: a.Key, Operation: j.Operation},
 		CheckBeforeLookup: func() error {
-			if authorizeAndVerifyReplay == nil {
+			if a.ApplyTx == nil || a.LoadAuthorizedIntent == nil {
 				return ErrInvalid
 			}
 			return j.Validate()
 		},
 		PrepareCandidateTx: func(context.Context, pgx.Tx) (T, idempotency.Receipt, error) {
-			receipt, err := j.Format.Encode(intent, candidate)
-			return candidate, receipt, err
+			receipt, err := j.Format.Encode(a.Intent, a.Candidate)
+			return a.Candidate, receipt, err
 		},
-		ApplyWinnerTx: applyWinnerTx,
+		ApplyWinnerTx: func(ctx context.Context, tx pgx.Tx, candidate T) error {
+			return a.ApplyTx(ctx, tx, a.Intent, candidate)
+		},
 		Replay: func(ctx context.Context, q idempotency.RowQuerier, saved idempotency.Receipt) (T, error) {
 			var zero T
 			savedResponse, err := j.Format.DecodeResponse(saved)
 			if err != nil {
 				return zero, err
 			}
-			savedIntent, err := j.Format.DecodeIntent(saved)
+			original, err := a.LoadAuthorizedIntent(ctx, q, savedResponse)
 			if err != nil {
 				return zero, err
 			}
-			if err := authorizeAndVerifyReplay(ctx, q, savedIntent, savedResponse); err != nil {
-				return zero, err
+			savedIntent, err := j.Format.DecodeIntent(saved)
+			if err != nil || !j.Equal(savedIntent, original) {
+				return zero, idempotency.ErrUnresolved
 			}
-			if !j.Equal(savedIntent, intent) {
+			if !j.Equal(savedIntent, a.Intent) {
 				return zero, idempotency.ErrMismatch
 			}
 			return savedResponse, nil
 		},
 	})
+	if err != nil {
+		return Result[T]{}, err
+	}
+	return Result[T]{body: body, status: j.Format.HTTPStatus, replayed: outcome.IsReplay()}, nil
 }

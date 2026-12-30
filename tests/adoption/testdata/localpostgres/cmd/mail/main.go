@@ -12,5 +12,5 @@ var files embed.FS
 
 func main() {
 	opts := mailmigrate.AppProducer("studio", migrate.Input{FS: files})
-	migrate.WithReceiptVerification(opts).Main()
+	opts.WithChecks(migrate.Receipts()).Main()
 }

@@ -44,7 +44,7 @@ func (o Options) collectSources() ([]source, error) {
 			return nil, fmt.Errorf("duplicate version %05d across inputs (%s and %s): %w", all[i].Version, all[i-1].Name, all[i].Name, ErrSources)
 		}
 	}
-	if o.River != nil && !slices.ContainsFunc(all, func(s source) bool {
+	if o.River.Apply != nil && !slices.ContainsFunc(all, func(s source) bool {
 		return strings.HasSuffix(s.Name, "_river.sql")
 	}) {
 		return nil, fmt.Errorf("missing *_river.sql migration for River: %w", ErrSources)

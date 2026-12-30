@@ -28,10 +28,10 @@ func TestBrowserPreflight(t *testing.T) {
 	fix := postgrestest.WriteFixture(t, "secret-canary")
 	opts := browserapi.Options{Owner: "staff", ServiceName: "staff-site", StartupTimeout: time.Second}
 	site := browserapi.Site{
-		Accounts: func(*pgxpool.Pool) browser.Accounts {
-			t.Fatal("preflight opened an account resolver")
-			return browser.Accounts{}
-		},
+		Accounts: browser.Accounts{Lookup: func(context.Context, *pgxpool.Pool, browser.Identity) (uuid.UUID, error) {
+			t.Fatal("preflight looked up an account")
+			return uuid.Nil(), nil
+		}},
 		CheckAccess: func(context.Context, *pgxpool.Pool) error { t.Fatal("preflight queried PostgreSQL"); return nil },
 		Mount: func(*http.ServeMux, *pgxpool.Pool, service.Server) error {
 			t.Fatal("preflight mounted a handler")
@@ -50,6 +50,9 @@ func TestBrowserPreflight(t *testing.T) {
 	c.Identity.AttemptTTL = time.Minute
 	c.Identity.IdleTTL = time.Hour
 	c.Identity.AbsoluteTTL = time.Hour
+	if err := c.Identity.Validate(); err != nil {
+		t.Fatalf("standalone OIDC settings require no secret files: %v", err)
+	}
 	if err := service.ValidateConfig(&c); err != nil {
 		t.Fatalf("valid session settings require no secret files: %v", err)
 	}
@@ -57,7 +60,7 @@ func TestBrowserPreflight(t *testing.T) {
 		field  string
 		mutate func(*browserapi.Config)
 	}{
-		{"Issuer", func(c *browserapi.Config) { c.Identity.Issuer = "" }},
+		{"Issuer", func(c *browserapi.Config) { c.Identity.Issuer, c.Identity.Origin = "", "" }},
 		{"Origin", func(c *browserapi.Config) { c.Identity.Origin = "http://staff.example" }},
 		{"Audience", func(c *browserapi.Config) { c.Identity.Scope = "staff.read" }},
 		{"IdleTTL", func(c *browserapi.Config) { c.Identity.IdleTTL = 0 }},
@@ -65,6 +68,9 @@ func TestBrowserPreflight(t *testing.T) {
 	} {
 		bad := c
 		test.mutate(&bad)
+		if d, ok := configerr.Details(bad.Identity.Validate()); !ok || d.Field != test.field {
+			t.Errorf("expected standalone identity to reject %s, got %+v", test.field, d)
+		}
 		if d, ok := configerr.Details(service.ValidateConfig(&bad)); !ok || d.Field != test.field {
 			t.Errorf("expected invalid %s before reading secrets, got %+v", test.field, d)
 		}
@@ -125,9 +131,9 @@ func TestSiteHome(t *testing.T) {
 	t.Cleanup(trust.Close)
 	site := browserapi.Site{
 		Home: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("home")) }),
-		Accounts: func(*pgxpool.Pool) browser.Accounts {
-			return browser.Accounts{Lookup: func(context.Context, browser.Identity) (uuid.UUID, error) { return uuid.Nil(), browser.ErrForbidden }}
-		},
+		Accounts: browser.Accounts{Lookup: func(context.Context, *pgxpool.Pool, browser.Identity) (uuid.UUID, error) {
+			return uuid.Nil(), browser.ErrForbidden
+		}},
 		CheckAccess: func(context.Context, *pgxpool.Pool) error { return nil },
 		Mount:       func(*http.ServeMux, *pgxpool.Pool, service.Server) error { return nil },
 	}

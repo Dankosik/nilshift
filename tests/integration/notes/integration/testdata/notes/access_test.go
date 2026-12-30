@@ -16,6 +16,7 @@ import (
 
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/telemetry/correlation"
 	"example.com/backend/tests/integration/notes/internal/notes"
 )
 
@@ -49,7 +50,7 @@ func TestNotesAccess(t *testing.T) {
 	}
 	var logs bytes.Buffer
 	prev := slog.Default()
-	slog.SetDefault(service.NewLogger(&logs))
+	slog.SetDefault(correlation.NewLogger(&logs))
 	defer slog.SetDefault(prev)
 	calls := func() int64 {
 		t.Helper()

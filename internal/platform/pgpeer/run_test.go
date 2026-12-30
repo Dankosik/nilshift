@@ -128,9 +128,20 @@ func TestRPCExportsOnDrain(t *testing.T) {
 	defer conn.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
+	var checks atomic.Int32
+	mount := func(_ *pgxpool.Pool, life *proc.Scope) (func(*grpc.Server), error) {
+		if err := life.Require(func(context.Context) error { checks.Add(1); return nil }); err != nil {
+			return nil, err
+		}
+		return func(*grpc.Server) {
+			if checks.Load() != 1 || !errors.Is(life.Require(func(context.Context) error { return nil }), proc.ErrRegistration) {
+				t.Error("registered before startup checks or before sealing the scope")
+			}
+		}, nil
+	}
 	runServer := func(ctx context.Context, opts pgpeer.ServerOptions) error {
 		return pgpeer.RunServer(ctx, opts, func(context.Context, *pgxpool.Pool) error { return nil },
-			func(*grpc.Server, *pgxpool.Pool) {},
+			mount,
 			func(_ *proc.Scope, register func(*grpc.Server), options ...peer.ServerOption) (*peer.Server, error) {
 				return peer.NewTLSServer(cfg.RPC.Server, cfg.RPC.TLS, cfg.RPC.AllowedPeers, register, options...)
 			})
@@ -148,6 +159,9 @@ func TestRPCExportsOnDrain(t *testing.T) {
 	stop()
 	if err := <-done; err != nil || callErr != nil || reply.GetStatus() != health.HealthCheckResponse_SERVING {
 		t.Fatalf("run=%v health=%v call=%v", err, reply, callErr)
+	}
+	if checks.Load() != 2 {
+		t.Errorf("mounted dependency checked %d times, want startup and health", checks.Load())
 	}
 	if !traces.Load() || !calls.Load() || !poolMetrics.Load() {
 		t.Fatalf("traces=%t calls=%t pool=%t", traces.Load(), calls.Load(), poolMetrics.Load())
@@ -181,7 +195,9 @@ func TestCollectorTimeoutLeavesTimeToClosePool(t *testing.T) {
 		pool = p
 		t.Cleanup(p.Close)
 		return postgres.ErrTarget
-	}, func(*grpc.Server, *pgxpool.Pool) { t.Error("registered after failed readiness") })
+	}, func(*pgxpool.Pool, *proc.Scope) (func(*grpc.Server), error) {
+		return func(*grpc.Server) { t.Error("registered after failed readiness") }, nil
+	})
 	if !errors.Is(err, postgres.ErrTarget) || errors.Is(err, proc.ErrCleanupTimeout) || pool == nil || !postgrestest.IsClosedPool(t.Context(), pool) {
 		t.Fatalf("startup failure must preserve its cause and close the pool: %v", err)
 	}
@@ -215,7 +231,9 @@ func TestLocalMaterialBeforeDatabase(t *testing.T) {
 		return pgpeer.Run(t.Context(), c, opts, func(ctx context.Context, pool *pgxpool.Pool) error {
 			checked = true
 			return pool.Ping(ctx)
-		}, func(*grpc.Server, *pgxpool.Pool) { t.Error("registered without database access") })
+		}, func(*pgxpool.Pool, *proc.Scope) (func(*grpc.Server), error) {
+			return func(*grpc.Server) { t.Error("registered without database access") }, nil
+		})
 	}
 	c.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "invalid"}
 	if err := run(); checked || !errors.Is(err, telemetry.ErrConfig) {
@@ -310,9 +328,69 @@ func TestCanceledPreflightSkipsReadinessAndReleasesPool(t *testing.T) {
 	err := pgpeer.Run(ctx, cfg, opts, func(ctx context.Context, _ *pgxpool.Pool) error {
 		t.Errorf("started readiness after preflight cancellation: %v", ctx.Err())
 		return nil
-	}, func(*grpc.Server, *pgxpool.Pool) { t.Error("registered server after cancellation") })
+	}, func(*pgxpool.Pool, *proc.Scope) (func(*grpc.Server), error) {
+		t.Error("mounted server after cancellation")
+		return nil, nil
+	})
 	if !errors.Is(err, context.Canceled) || pool == nil || !postgrestest.IsClosedPool(t.Context(), pool) {
 		t.Fatalf("canceled startup: err=%v pool=%p", err, pool)
+	}
+}
+
+func TestMountFailureReleasesResources(t *testing.T) {
+	dir := peertest.WriteStandardPKI(t, time.Now(), "worker.test")
+	cfg := pgpeer.Config{
+		Postgres: postgrestest.WriteFixture(t, "db-password").Config("orders", "orders_app"),
+		RPC: peerapi.Config{
+			Server:       service.Server{ListenOn: "127.0.0.1:8801", TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 2, ShutdownWaitMillis: 4000},
+			AllowedPeers: []string{"worker.test"}, TLS: peertest.TLSFiles(dir, "server"),
+		},
+	}
+	opts := pgpeer.Options{Name: "orders", Database: pgpeer.Application(postgres.DefaultWriteBudget()), Methods: peerapi.Allow()}
+	check := func(context.Context, *pgxpool.Pool) error {
+		t.Error("readiness after failed mount")
+		return nil
+	}
+	if err := pgpeer.Run(t.Context(), cfg, opts, check, nil); !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("nil mount: %v", err)
+	}
+	failure := errors.New("producer unavailable")
+	for _, tc := range []struct {
+		name   string
+		finish func(context.CancelFunc) (func(*grpc.Server), error)
+		want   error
+	}{
+		{"nil registration", func(context.CancelFunc) (func(*grpc.Server), error) { return nil, nil }, configerr.ErrAssembly},
+		{"panic", func(context.CancelFunc) (func(*grpc.Server), error) { panic("mount") }, proc.ErrAssembly},
+		{"canceled", func(cancel context.CancelFunc) (func(*grpc.Server), error) {
+			cancel()
+			return func(*grpc.Server) { t.Error("registered after cancellation") }, nil
+		}, context.Canceled},
+		{"failure on cancellation", func(cancel context.CancelFunc) (func(*grpc.Server), error) {
+			cancel()
+			return nil, failure
+		}, failure},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var pool *pgxpool.Pool
+			var released atomic.Int32
+			err := pgpeer.Run(ctx, cfg, opts, check, func(p *pgxpool.Pool, life *proc.Scope) (func(*grpc.Server), error) {
+				pool = p
+				t.Cleanup(p.Close)
+				if err := life.OwnClose(func() { released.Add(1) }); err != nil {
+					return nil, err
+				}
+				return tc.finish(cancel)
+			})
+			if !errors.Is(err, tc.want) || ctx.Err() != nil && !errors.Is(err, ctx.Err()) {
+				t.Errorf("startup error = %v", err)
+			}
+			if released.Load() != 1 || pool == nil || !postgrestest.IsClosedPool(t.Context(), pool) {
+				t.Fatalf("partial startup: releases=%d, pool=%p", released.Load(), pool)
+			}
+		})
 	}
 }
 
@@ -330,11 +408,13 @@ func TestRequiredCheckPanicReleasesPool(t *testing.T) {
 		}
 		t.Cleanup(p.Close)
 		return nil
-	}, func(*grpc.Server, *pgxpool.Pool) { t.Error("registered after a failed access check") },
-		func(life *proc.Scope, register func(*grpc.Server), options ...peer.ServerOption) (*peer.Server, error) {
-			if err := life.Require(func(context.Context) error { panic("private-canary") }); err != nil {
-				return nil, err
-			}
+	}, func(_ *pgxpool.Pool, life *proc.Scope) (func(*grpc.Server), error) {
+		if err := life.Require(func(context.Context) error { panic("private-canary") }); err != nil {
+			return nil, err
+		}
+		return func(*grpc.Server) { t.Error("registered after a failed access check") }, nil
+	},
+		func(_ *proc.Scope, register func(*grpc.Server), options ...peer.ServerOption) (*peer.Server, error) {
 			return peer.NewServer(service.LocalConfig{
 				Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 500, MaxBytes: 4096, MaxConcurrent: 2,
 			}, register, options...)
@@ -352,10 +432,13 @@ func TestServerBuildBeforePool(t *testing.T) {
 		Name: "orders", Database: pgpeer.Application(postgres.DefaultWriteBudget()),
 	}
 	check := func(context.Context, *pgxpool.Pool) error { t.Fatal("checked without pool"); return nil }
-	register := func(*grpc.Server, *pgxpool.Pool) { t.Fatal("registered without pool") }
+	mount := func(*pgxpool.Pool, *proc.Scope) (func(*grpc.Server), error) {
+		t.Fatal("mounted without pool")
+		return nil, nil
+	}
 	missing := opts
 	missing.Database = pgpeer.Reader("")
-	err := pgpeer.RunServer(t.Context(), missing, check, register, func(*proc.Scope, func(*grpc.Server), ...peer.ServerOption) (*peer.Server, error) {
+	err := pgpeer.RunServer(t.Context(), missing, check, mount, func(*proc.Scope, func(*grpc.Server), ...peer.ServerOption) (*peer.Server, error) {
 		t.Error("built a reader without a projection")
 		return nil, pgpeer.ErrTrust
 	})
@@ -367,7 +450,7 @@ func TestServerBuildBeforePool(t *testing.T) {
 		{nil, configerr.ErrAssembly},
 	} {
 		released := false
-		err := pgpeer.RunServer(t.Context(), opts, check, register, func(life *proc.Scope, _ func(*grpc.Server), _ ...peer.ServerOption) (*peer.Server, error) {
+		err := pgpeer.RunServer(t.Context(), opts, check, mount, func(life *proc.Scope, _ func(*grpc.Server), _ ...peer.ServerOption) (*peer.Server, error) {
 			if err := life.OwnClose(func() { released = true }); err != nil {
 				return nil, err
 			}

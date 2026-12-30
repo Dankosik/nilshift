@@ -90,7 +90,7 @@ func newSite(t *testing.T) *site {
 	dir := t.TempDir()
 	s := &site{bin: notesBin, caFile: dir + "/api/ca.crt"}
 	s.cluster = pgtest.Start(t)
-	s.cluster.Provision(t, "..", "notes", "app")
+	db := s.cluster.Provision(t, "..")
 	var err error
 	s.admin, err = pgx.Connect(t.Context(), s.cluster.AdminDSN("notes"))
 	if err != nil {
@@ -104,7 +104,7 @@ func newSite(t *testing.T) *site {
 	s.config, err = service.Load[bearerapi.Config]("../etc/notes.yaml")
 	check(t, err)
 	c := &s.config
-	c.Postgres = s.cluster.Config("notes_app")
+	c.Postgres = db.App
 	s.issuer = identitytest.New(t, "notes-web", "notes-api", "notes.read notes.write")
 	c.Identity.Issuer = s.issuer.Issuer
 	c.Identity.CAFile = dir + "/issuer.crt"

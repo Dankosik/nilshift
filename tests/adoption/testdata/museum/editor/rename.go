@@ -8,14 +8,13 @@ import (
 	"net/http"
 	"uuid"
 
-	"github.com/jackc/pgx/v5"
-
 	"example.org/museum/internal/catalog"
 	"example.org/museum/internal/platform/idempotency"
 	"example.org/museum/internal/platform/idempotency/command"
 	"example.org/museum/internal/platform/identity/bearer"
 	"example.org/museum/internal/platform/service/strict"
 	"example.org/museum/internal/platform/web"
+	"github.com/jackc/pgx/v5"
 )
 
 type intent struct {
@@ -39,10 +38,9 @@ var (
 	denied = errors.New("edit denied")
 	stale  = errors.New("title changed")
 	rename = command.JSON[intent, saved]{
-		Operation:   "exhibitions.rename",
-		Equal:       command.EqualValues[intent],
-		Format:      idempotency.JSON[intent, saved]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: http.StatusOK},
-		Observation: command.Observation{Denied: []error{denied}},
+		Operation: "exhibitions.rename",
+		Equal:     command.EqualValues[intent],
+		Format:    idempotency.JSON[intent, saved]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: http.StatusOK},
 	}
 )
 
@@ -53,7 +51,7 @@ func (h *editor) rename(ctx context.Context, actor identity.Access, key string, 
 	if !i.valid() {
 		return saved{}, web.StatusError(http.StatusBadRequest)
 	}
-	op := idempotency.Scope{Key: key}
+	op := idempotency.Scope{Operation: rename.Operation, Key: key}
 	err := h.db.Pool.QueryRow(ctx, `SELECT museum,editor FROM app.titles JOIN app.editors USING(museum)
  WHERE exhibition=$1 AND locale=$2 AND issuer=$3 AND subject=$4`, i.Exhibition, i.Locale, actor.Issuer, actor.Subject).Scan(&op.TenantID, &op.PrincipalID)
 	if err != nil {
@@ -82,21 +80,39 @@ func (h *editor) rename(ctx context.Context, actor identity.Access, key string, 
 		}
 		return nil
 	}
-	replay := func(ctx context.Context, q idempotency.RowQuerier, old intent, s saved) error {
-		if !old.valid() || !strict.ValidUUID(s.Change) || s.Revision != old.Reviewed+1 {
-			return idempotency.ErrUnresolved
+	replay := func(ctx context.Context, q idempotency.RowQuerier, receipt idempotency.Receipt) (saved, error) {
+		s, err := rename.Format.DecodeResponse(receipt)
+		if err != nil || !strict.ValidUUID(s.Change) {
+			return saved{}, idempotency.ErrUnresolved
+		}
+		old, err := rename.Format.DecodeIntent(receipt)
+		if err != nil || !old.valid() || s.Revision != old.Reviewed+1 {
+			return saved{}, idempotency.ErrUnresolved
 		}
 		var allowed bool
-		err := q.QueryRow(ctx, replayAccess, op.TenantID, op.PrincipalID, actor.Issuer, actor.Subject,
+		err = q.QueryRow(ctx, replayAccess, op.TenantID, op.PrincipalID, actor.Issuer, actor.Subject,
 			i.Exhibition, i.Locale, old.Exhibition, old.Locale).Scan(&allowed)
 		if err != nil {
-			return err
+			return saved{}, err
 		}
 		if !allowed {
-			return denied
+			return saved{}, denied
 		}
-		return nil
+		if !rename.Equal(old, i) {
+			return saved{}, idempotency.ErrMismatch
+		}
+		return s, nil
 	}
-	result, _, err := rename.Run(ctx, h.db, op, i, candidate, apply, replay)
+	result, _, err := command.Run(ctx, h.db, command.Op[saved]{
+		Scope:             op,
+		Observation:       command.Observation{Denied: []error{denied}},
+		CheckBeforeLookup: rename.Validate,
+		PrepareCandidateTx: func(context.Context, pgx.Tx) (saved, idempotency.Receipt, error) {
+			receipt, err := rename.Format.Encode(i, candidate)
+			return candidate, receipt, err
+		},
+		ApplyWinnerTx: apply,
+		Replay:        replay,
+	})
 	return result, err
 }

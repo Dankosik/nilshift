@@ -25,7 +25,7 @@ type Projection[K comparable, V any] struct {
 	Name              string
 	Participants      int
 	LoadTimeout       time.Duration
-	SharedKey         func(K) string
+	KeyParts          func(K) []string
 	AuthorizeDelivery func(context.Context, K) error
 	Load              func(context.Context, K) (V, error)
 	Validate          func(K, V) error
@@ -39,8 +39,8 @@ func (p Projection[K, V]) check() error {
 		return configuration.Field("Participants", configerr.OutOfRange)
 	case p.LoadTimeout <= 0:
 		return configuration.Field("LoadTimeout", configerr.OutOfRange)
-	case p.SharedKey == nil:
-		return configuration.Field("SharedKey", configerr.Required)
+	case p.KeyParts == nil:
+		return configuration.Field("KeyParts", configerr.Required)
 	case p.AuthorizeDelivery == nil:
 		return configuration.Field("AuthorizeDelivery", configerr.Required)
 	case p.Load == nil:

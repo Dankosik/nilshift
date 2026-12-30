@@ -3,36 +3,14 @@ package service_test
 import (
 	"bytes"
 	"encoding/json/v2"
-	"log/slog"
 	"math"
 	"runtime"
 	"runtime/debug"
-	"runtime/metrics"
-	"strings"
 	"testing"
 
-	"go.opentelemetry.io/otel/trace"
-
 	"example.com/backend/internal/platform/service"
-	"example.com/backend/internal/platform/telemetry/correlation"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 )
-
-type redactedSecret struct {
-	Raw string
-}
-
-func (redactedSecret) LogValue() slog.Value {
-	return slog.StringValue("[redacted]")
-}
-
-type redactedPointerSecret struct {
-	Raw string
-}
-
-func (*redactedPointerSecret) LogValue() slog.Value {
-	return slog.StringValue("[redacted]")
-}
 
 func parseJSONLines(t *testing.T, raw []byte) []map[string]any {
 	t.Helper()
@@ -49,62 +27,6 @@ func parseJSONLines(t *testing.T, raw []byte) []map[string]any {
 		entries = append(entries, entry)
 	}
 	return entries
-}
-
-func TestLoggerRedactsSecretsAndCorrelatesContext(t *testing.T) {
-	service.NewLogger(nil).InfoContext(t.Context(), "discarded")
-
-	const (
-		wantTrace = "0123456789abcdef0123456789abcdef"
-		wantSpan  = "0123456789abcdef"
-		wantRef   = "fedcba9876543210"
-		canary    = "struct-secret-canary"
-	)
-	sc := correlation.ParseTraceparent("00-" + wantTrace + "-" + wantSpan + "-01")
-	ctx := correlation.WithOperationRef(trace.ContextWithSpanContext(t.Context(), sc), wantRef)
-
-	var nilPtr *redactedPointerSecret
-	var buf bytes.Buffer
-	logger := service.NewLogger(&buf).WithGroup("http")
-	logger.DebugContext(ctx, "ignored_debug", slog.String("invoice_id", "inv-debug"))
-	logger.InfoContext(ctx, "invoice_created",
-		slog.String("invoice_id", "inv-123"),
-		slog.Any("val", redactedSecret{Raw: canary + "-val"}),
-		slog.Any("ptr", &redactedPointerSecret{Raw: canary + "-ptr"}),
-		slog.Any("nil_ptr", nilPtr),
-	)
-
-	out := buf.String()
-	if strings.Contains(out, canary) || strings.Contains(out, "PANIC") {
-		t.Fatalf("LogValuer leaked canary or panicked: %s", out)
-	}
-	entries := parseJSONLines(t, buf.Bytes())
-	if len(entries) != 1 {
-		t.Fatalf("got %d entries, want 1: %s", len(entries), out)
-	}
-	entry := entries[0]
-	if entry["level"] != "INFO" || entry["msg"] != "invoice_created" ||
-		entry["trace_id"] != wantTrace || entry["span_id"] != wantSpan || entry["op_ref"] != wantRef {
-		t.Fatalf("unexpected correlated entry: %v", entry)
-	}
-	group, ok := entry["http"].(map[string]any)
-	if !ok || group["invoice_id"] != "inv-123" ||
-		group["val"] != "[redacted]" || group["ptr"] != "[redacted]" || group["nil_ptr"] != "[redacted]" {
-		t.Fatalf("unexpected http group: %v", entry)
-	}
-}
-
-func TestGOGCPercentDecoding(t *testing.T) {
-	if got, ok := service.GOGCPercent(metrics.Value{}); ok || got != 0 {
-		t.Fatalf("unavailable GOGC = (%d, %t), want (0, false)", got, ok)
-	}
-	prev := debug.SetGCPercent(0)
-	t.Cleanup(func() { debug.SetGCPercent(prev) })
-	samples := []metrics.Sample{{Name: service.MetricGOGC}}
-	metrics.Read(samples)
-	if got, ok := service.GOGCPercent(samples[0].Value); !ok || got != 0 {
-		t.Fatalf("zero GOGC = (%d, %t), want (0, true)", got, ok)
-	}
 }
 
 func TestLogRuntimeEnvelope(t *testing.T) {

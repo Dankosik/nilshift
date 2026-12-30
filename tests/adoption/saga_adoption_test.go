@@ -37,6 +37,7 @@ func TestInventoryPaymentsSagaAdoption(t *testing.T) {
 		"endpoint", "event", "idempotency", "inbox/consume", "inbox/runner", "internal/httpassembly", "internal/pgrun",
 		"jetstream", "jobs", "outbox/record", "outbox/relay", "pgapi", "proc", "postgres", "paymentworker", "paymentrelay", "paymentstate", "paymentjob", "paymentschema",
 		"regfile", "service", "secretfile", "telemetry", "tlsroots", "web", "webhook/ingest", "webhook/stripe", "worker",
+		"internal/httpscheck", "internal/tablecheck", "internal/runtimemetrics",
 	}
 	for _, rel := range platformDirs {
 		adoptiontest.CopyTreeSkipTests(t, filepath.Join(root, "internal", "platform", rel), filepath.Join(dir, "internal", "platform", rel), nil)

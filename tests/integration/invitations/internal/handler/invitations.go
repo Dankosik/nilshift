@@ -7,7 +7,7 @@ import (
 	"uuid"
 
 	"example.com/backend/internal/platform/idempotency/httpcommand"
-	"example.com/backend/internal/platform/idempotency/pgproblem"
+	"example.com/backend/internal/platform/idempotency/pghttp"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/integration/invitations/internal/api"
@@ -93,7 +93,7 @@ func problem(ctx context.Context, w http.ResponseWriter, err error) {
 	writeProblem(ctx, w, err)
 }
 
-var writeProblem = pgproblem.WithFallback(func(w http.ResponseWriter, err error) {
+var writeProblem = pghttp.Problems(func(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, svc.ErrResendLimited):
 		web.Problem(w, http.StatusTooManyRequests)

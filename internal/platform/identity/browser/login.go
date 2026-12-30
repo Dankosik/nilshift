@@ -89,7 +89,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 	}
 	user := Identity{Issuer: principal.Issuer, Subject: principal.Subject}
 	if s.accounts.OnLogin != nil {
-		if err := s.accounts.OnLogin(ctx, user); err != nil {
+		if err := s.accounts.OnLogin(ctx, s.pool, user); err != nil {
 			rejectErr(w, r, "account", accountError(ctx, err))
 			return
 		}

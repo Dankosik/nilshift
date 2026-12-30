@@ -7,13 +7,13 @@ import (
 	"path"
 	"strings"
 
-	"example.com/backend/internal/platform/pgapi"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/web"
 )
 
 type API struct {
 	Routes []web.Routes
-	pgapi.Checks
+	postgres.Checks
 	SignedPOST func(context.Context) (pattern string, handler http.Handler, err error)
 }
 

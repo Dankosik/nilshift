@@ -168,13 +168,13 @@ func (s Store) Save(ctx context.Context, req Request) (Response, idempotency.Out
 	db := s.draftDB()
 	op, cancel := db.OperationContext(ctx)
 	defer cancel()
-	got, err := db.Write(op, nil, func(ctx context.Context, tx pgx.Tx) (draftWriteOutcome, bool, error) {
+	got, err := db.Write(op, nil, func(ctx context.Context, tx pgx.Tx) (draftWriteOutcome, postgres.Decision, error) {
 		return saveDraftTx(ctx, tx, s.Inserter, req)
 	})
 	return got.resp, got.outcome, draftWriteError(err)
 }
 
-func saveDraftTx(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], req Request) (draftWriteOutcome, bool, error) {
+func saveDraftTx(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], req Request) (draftWriteOutcome, postgres.Decision, error) {
 	id := uuid.NewV7()
 	result := Response{Intent: req.Intent, DraftID: id.String(), Revision: 1, Status: "draft"}
 	var at time.Time
@@ -189,21 +189,21 @@ func saveDraftTx(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], r
 	if errors.Is(err, pgx.ErrNoRows) {
 		saved, err := lookup(ctx, tx, req)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return draftWriteOutcome{}, false, ErrUnknown
+			return draftWriteOutcome{}, 0, ErrUnknown
 		}
 		if err != nil {
-			return draftWriteOutcome{}, false, err
+			return draftWriteOutcome{}, 0, err
 		}
-		return draftWriteOutcome{resp: saved, outcome: idempotency.OutcomeReplayedRace}, false, nil
+		return draftWriteOutcome{resp: saved, outcome: idempotency.OutcomeReplayedRace}, postgres.ReturnExisting, nil
 	}
 	if err != nil {
-		return draftWriteOutcome{}, false, err
+		return draftWriteOutcome{}, 0, err
 	}
 	result.ExpiresAt = result.ExpiresAt.UTC()
 	if err := record(ctx, tx, client, req, result, at); err != nil {
-		return draftWriteOutcome{}, false, err
+		return draftWriteOutcome{}, 0, err
 	}
-	return draftWriteOutcome{resp: result, outcome: idempotency.OutcomeCreated}, true, nil
+	return draftWriteOutcome{resp: result, outcome: idempotency.OutcomeCreated}, postgres.CommitChanges, nil
 }
 
 func record(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], req Request, result Response, at time.Time) error {

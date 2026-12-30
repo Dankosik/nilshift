@@ -10,5 +10,5 @@ import (
 func main() {
 	producer := jobsmigrate.AppProducer("invitations", invitations.Migrations())
 	producer.Extra = []migrate.Input{{FS: events.MigrationsFS, VerifySQL: events.VerifySQL}}
-	migrate.WithReceiptVerification(producer).Main()
+	producer.WithChecks(migrate.Receipts()).Main()
 }

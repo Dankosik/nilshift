@@ -47,8 +47,8 @@ type server struct {
 }
 
 func (s server) CreateQuote(w http.ResponseWriter, r *http.Request) {
-	var req api.QuoteRequest
-	if !web.Decode(w, r, s.limit, &req) {
+	req, ok := web.Decode[api.QuoteRequest](w, r, s.limit)
+	if !ok {
 		return
 	}
 	if req.Source == nil || req.Tier == nil || req.AmountCents == nil || *req.AmountCents < 0 || *req.AmountCents > 1_000_000_000 {

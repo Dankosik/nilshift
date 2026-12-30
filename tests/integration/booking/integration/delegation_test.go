@@ -39,7 +39,9 @@ import (
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/telemetry/correlation"
 	"example.com/backend/internal/platform/tlsroots"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/fixtures/mtls"
@@ -128,9 +130,16 @@ func waitBookingReady(t *testing.T, client *http.Client, addr string, rpc, porta
 	}
 }
 
+func releaseBookingRPC(pool *pgxpool.Pool, trust *identity.Trust, runErr error) {
+	if proc.CanReleaseDependencies(runErr, peer.ErrDrainTimeout) {
+		trust.Close()
+		pool.Close()
+	}
+}
+
 func serveBookingRPCChild(t *testing.T) {
 	t.Helper()
-	slog.SetDefault(service.NewLogger(os.Stdout))
+	slog.SetDefault(correlation.NewLogger(os.Stdout))
 	dir := os.Getenv("TEST_BKG_DIR")
 	cfg, err := pgxpool.ParseConfig(os.Getenv("TEST_BKG_DSN"))
 	check(t, err)
@@ -142,16 +151,17 @@ func serveBookingRPCChild(t *testing.T) {
 	defer cancel()
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	check(t, err)
-	defer pool.Close()
+	var trust *identity.Trust
+	var runErr error
+	defer func() { releaseBookingRPC(pool, trust, runErr) }()
 
-	trust := loadBookingTrust(t, os.Getenv("TEST_BKG_ISSUER"), filepath.Join(dir, "oidc-ca.pem"))
-	defer trust.Close()
-
-	run, err := bookingrpc.NewServer(ctx, bookingRPCConfig(dir, os.Getenv("TEST_BKG_LISTEN")), trust, pool)
-	check(t, err)
+	trust = loadBookingTrust(t, os.Getenv("TEST_BKG_ISSUER"), filepath.Join(dir, "oidc-ca.pem"))
+	run, runErr := bookingrpc.NewIntegrationServer(ctx, bookingRPCConfig(dir, os.Getenv("TEST_BKG_LISTEN")), trust, pool)
+	check(t, runErr)
 	runCtx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	check(t, run(runCtx))
+	runErr = run(runCtx)
+	check(t, runErr)
 }
 
 func bookingRPCConfig(dir, listen string) bookingrpc.ServerConfig {
@@ -184,7 +194,7 @@ func bookingRPCConfig(dir, listen string) bookingrpc.ServerConfig {
 
 func serveBookingPortalChild(t *testing.T) {
 	t.Helper()
-	slog.SetDefault(service.NewLogger(os.Stdout))
+	slog.SetDefault(correlation.NewLogger(os.Stdout))
 	server := newBookingPortal(t, os.Getenv("TEST_BKG_DIR"), os.Getenv("TEST_BKG_ISSUER"),
 		os.Getenv("TEST_BKG_LISTEN"), os.Getenv("TEST_BKG_TARGET"), nil)
 	runCtx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
@@ -285,14 +295,15 @@ func (e *bookingDelegationEnv) startObservedRPC(t *testing.T, observe grpc.Unary
 	cfg.ConnConfig.RuntimeParams["default_transaction_isolation"] = "repeatable read"
 	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
 	check(t, err)
-	t.Cleanup(pool.Close)
+	var trust *identity.Trust
+	var runErr error
+	t.Cleanup(func() { releaseBookingRPC(pool, trust, runErr) })
 	reservations, err := svc.NewReservations(nil, pool, nil)
 	check(t, err)
 	check(t, reservations.CheckSchema(t.Context()))
 	handler := bookingrpc.NewIntegrationHandler(reservations)
 
-	trust := loadBookingTrust(t, e.provider.Issuer, filepath.Join(e.dir, "oidc-ca.pem"))
-	t.Cleanup(trust.Close)
+	trust = loadBookingTrust(t, e.provider.Issuer, filepath.Join(e.dir, "oidc-ca.pem"))
 	e.rpcAddr, e.rpcProc = bookingFreeAddr(t), nil
 	c := bookingRPCConfig(e.dir, e.rpcAddr)
 	guard, err := delegation.NewServer(trust, c.Delegation())
@@ -303,7 +314,10 @@ func (e *bookingDelegationEnv) startObservedRPC(t *testing.T, observe grpc.Unary
 		return reservations.CheckAccess(ctx) == nil
 	}))
 	check(t, err)
-	serveBookingTest(t, server.Serve)
+	serveBookingTest(t, func(ctx context.Context) error {
+		runErr = server.Serve(ctx)
+		return runErr
+	})
 }
 
 func newBookingDelegationEnv(t *testing.T) *bookingDelegationEnv {

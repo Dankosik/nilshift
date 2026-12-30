@@ -42,13 +42,13 @@ func Decode(source stripe.Source, receipt ingest.Receipt) (stripe.Notice, error)
 }
 
 func (w worker) work(ctx context.Context, job *river.Job[ingest.Args]) error {
-	receipt, err := ingest.LoadForAttempt(ctx, w.pool, job)
+	attempt, err := ingest.LoadForAttempt(ctx, w.pool, job)
 	if err != nil {
 		return err
 	}
-	notice, err := Decode(w.source, receipt)
+	notice, err := Decode(w.source, attempt.Receipt)
 	if err != nil {
-		return w.block(ctx, job, "unsupported_projection")
+		return block(attempt, "unsupported_projection")
 	}
 	canRetry := job.Attempt < job.MaxAttempts
 	binding, err := stripepay.Lookup(ctx, w.pool, w.source, notice.PaymentIntentID)
@@ -56,7 +56,7 @@ func (w worker) work(ctx context.Context, job *river.Job[ingest.Args]) error {
 		if canRetry {
 			return payworker.ErrUnconfirmed
 		}
-		return w.block(ctx, job, "binding_missing")
+		return block(attempt, "binding_missing")
 	}
 	if err != nil {
 		return err
@@ -75,13 +75,13 @@ func (w worker) work(ctx context.Context, job *river.Job[ingest.Args]) error {
 	} else {
 		q.unconfirmed = ingest.Blocked(blockReason, binding.PaymentID)
 	}
-	return ingest.RunAttempt(ctx, w.pool, job, func(tx pgx.Tx) (ingest.Decision, error) {
+	return attempt.Run(func(tx pgx.Tx) (ingest.Decision, error) {
 		return q.applyTx(ctx, tx, w.settle)
 	})
 }
 
-func (w worker) block(ctx context.Context, job *river.Job[ingest.Args], reason string) error {
-	return ingest.RunAttempt(ctx, w.pool, job, func(pgx.Tx) (ingest.Decision, error) {
+func block(attempt ingest.Attempt, reason string) error {
+	return attempt.Run(func(pgx.Tx) (ingest.Decision, error) {
 		return ingest.Blocked(reason, ""), nil
 	})
 }
