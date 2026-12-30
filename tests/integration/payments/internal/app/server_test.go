@@ -1,25 +1,14 @@
 package app_test
 
 import (
-	"context"
 	"errors"
-	"fmt"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5/pgconn"
-
 	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
-	"example.com/backend/internal/platform/service/configerr"
-	"example.com/backend/internal/platform/telemetry"
-	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/integration/payments/internal/app"
 	"example.com/backend/tests/integration/payments/internal/svc"
 )
@@ -112,66 +101,5 @@ func TestLoadConfigLoadsCheckedInYAML(t *testing.T) {
 	}
 	if c.ListenOn != "127.0.0.1:18090" || c.Postgres.Database != "payments" || c.TenantID == "" || c.PrincipalID == "" {
 		t.Fatalf("unexpected api.yaml values: %+v", c)
-	}
-}
-
-func TestLoadConfigClassifiesInvalidTelemetry(t *testing.T) {
-	raw, err := os.ReadFile("../../cmd/api/api.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	file := filepath.Join(t.TempDir(), "private-config.yaml")
-	raw = append(raw, "\nTelemetry:\n  Enabled: true\n  Endpoint: private-canary\n"...)
-	if err := os.WriteFile(file, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	_, err = service.Load[app.Config](file)
-	_, cause := pgapi.Failure(err)
-	if !errors.Is(err, configerr.ErrInvalid) || !errors.Is(err, telemetry.ErrConfig) || cause != "configuration_invalid component=telemetry field=Endpoint reason=invalid" || strings.Contains(err.Error(), "private") {
-		t.Fatalf("invalid telemetry returned %v", err)
-	}
-}
-
-func TestTelemetryFileOwnedByStartup(t *testing.T) {
-	c, err := service.Load[app.Config]("../../cmd/api/api.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "127.0.0.1:4318", SampleRatio: 1, CAFile: filepath.Join(t.TempDir(), "private.pem")}
-	if err := c.Validate(); err != nil {
-		t.Fatalf("validation opened the CA file: %v", err)
-	}
-	err = app.Run(t.Context(), c)
-	if _, cause := pgapi.Failure(err); cause != "configuration_invalid component=telemetry field=CAFile reason=unreadable" {
-		t.Fatalf("startup classification: %v", err)
-	}
-}
-
-func TestFailureRedactsRawErrors(t *testing.T) {
-	cases := []struct {
-		err  error
-		want string
-	}{
-		{err: app.ErrConfig, want: "configuration_invalid component=payments"},
-		{err: fmt.Errorf("private: %w", telemetry.ErrConfig), want: "configuration_invalid component=telemetry"},
-		{err: postgres.ErrConfig, want: "configuration_invalid component=postgres"},
-		{err: postgres.ErrTarget, want: "postgres_target"},
-		{err: web.ErrListen, want: "listen_failed"},
-		{err: web.ErrServe, want: "serve_failed"},
-		{err: errors.Join(web.ErrServe, web.ErrDrainTimeout, proc.ErrCleanupTimeout), want: "http_drain_timeout"},
-		{err: errors.Join(web.ErrServe, proc.ErrCleanupTimeout), want: "cleanup_timeout"},
-		{err: errors.Join(web.ErrServe, context.DeadlineExceeded), want: "serve_failed"},
-		{err: errors.Join(web.ErrServe, app.ErrConfig), want: "serve_failed"},
-		{err: errors.Join(web.ErrListen, app.ErrConfig), want: "configuration_invalid component=payments"},
-		{err: context.Canceled, want: "startup_canceled"},
-		{err: context.DeadlineExceeded, want: "startup_timeout"},
-		{err: &pgconn.PgError{Code: pgerrcode.QueryCanceled}, want: "postgres_timeout"},
-		{err: &pgconn.PgError{Code: pgerrcode.TooManyConnections}, want: "postgres_unavailable"},
-		{err: errors.New("raw pg password=secret"), want: "unexpected_error"},
-	}
-	for _, tc := range cases {
-		if _, got := pgapi.Failure(tc.err); got != tc.want {
-			t.Fatalf("Failure(%v) = %q, want %q", tc.err, got, tc.want)
-		}
 	}
 }

@@ -49,19 +49,18 @@ func serveProbes(t *testing.T, serve func(context.Context) error) context.Cancel
 	return drain
 }
 
-func TestReadinessUnderDatabasePressure(t *testing.T) {
-	pg := pgtest.Start(t)
-	pg.Prepare(t, "orders", "app")
-	admin := connect(t, pg.AdminDSN("orders"))
-	blocker := connect(t, pg.AdminDSN("orders"))
-	sql(t, admin, "CREATE TABLE app.effects (id int PRIMARY KEY); INSERT INTO app.effects VALUES (1); GRANT SELECT ON app.effects TO orders_app")
-	cfg := pg.Config("orders_app")
+func testReadinessUnderDatabasePressure(t *testing.T, pg *pgtest.Cluster) {
+	pg.Prepare(t, "readiness", "app")
+	admin := connect(t, pg.AdminDSN("readiness"))
+	blocker := connect(t, pg.AdminDSN("readiness"))
+	sql(t, admin, "CREATE TABLE app.effects (id int PRIMARY KEY); INSERT INTO app.effects VALUES (1); GRANT SELECT ON app.effects TO readiness_app")
+	cfg := pg.Config("readiness_app")
 	cfg.MaxConns = 1
 	cfg.LockTimeoutMillis = 2000
 	cfg.StatementTimeoutMillis = 3000
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	pool, err := postgres.NewPool(ctx, "orders", cfg)
+	pool, err := postgres.NewPool(ctx, "readiness", cfg)
 	check(t, err)
 	t.Cleanup(pool.Close)
 	check(t, pool.Ping(ctx))
@@ -183,7 +182,7 @@ func TestReadinessUnderDatabasePressure(t *testing.T) {
 				sql(t, blocker, "BEGIN; LOCK TABLE app.effects IN ACCESS EXCLUSIVE MODE")
 				before := succeeded.Load()
 				pending := send()
-				pgtest.AwaitSQL(t, admin, 2*time.Second, time.Millisecond, `SELECT EXISTS (SELECT FROM pg_stat_activity WHERE usename='orders_app' AND $1=ANY(pg_blocking_pids(pid)))`, blocker.PgConn().PID())
+				pgtest.AwaitSQL(t, admin, 2*time.Second, time.Millisecond, `SELECT EXISTS (SELECT FROM pg_stat_activity WHERE usename='readiness_app' AND $1=ANY(pg_blocking_pids(pid)))`, blocker.PgConn().PID())
 				live()
 				if drain {
 					tc.drain()

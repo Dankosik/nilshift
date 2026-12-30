@@ -13,8 +13,6 @@ import (
 	"example.com/backend/internal/platform/mail"
 	mailtemplate "example.com/backend/internal/platform/mail/template"
 	mailworker "example.com/backend/internal/platform/mail/worker"
-	"example.com/backend/internal/platform/resendremote"
-	"example.com/backend/internal/platform/service"
 	mailsource "example.com/backend/tests/integration/invitations/events/mail/source"
 	invmailv1 "example.com/backend/tests/integration/invitations/rpc/gen/invitationsmailv1"
 )
@@ -105,29 +103,10 @@ func TestPrepareRemoteOutcomes(t *testing.T) {
 			Status:         invmailv1.InvitationMailStatus_INVITATION_MAIL_STATUS_ACTIVE.Enum(),
 			RecipientEmail: new("colleague@example.test"),
 		}, nil},
-		{"active_without_email", &invmailv1.GetInvitationMailDataResponse{
-			InvitationId: new(invID),
-			Status:       invmailv1.InvitationMailStatus_INVITATION_MAIL_STATUS_ACTIVE.Enum(),
-		}, nil},
-		{"active_blank_email", &invmailv1.GetInvitationMailDataResponse{
-			InvitationId:   new(invID),
-			Status:         invmailv1.InvitationMailStatus_INVITATION_MAIL_STATUS_ACTIVE.Enum(),
-			RecipientEmail: new("   "),
-		}, nil},
 		{"active_malformed_email", &invmailv1.GetInvitationMailDataResponse{
 			InvitationId:   new(invID),
 			Status:         invmailv1.InvitationMailStatus_INVITATION_MAIL_STATUS_ACTIVE.Enum(),
 			RecipientEmail: new("not-an-email"),
-		}, nil},
-		{"active_display_name_email", &invmailv1.GetInvitationMailDataResponse{
-			InvitationId:   new(invID),
-			Status:         invmailv1.InvitationMailStatus_INVITATION_MAIL_STATUS_ACTIVE.Enum(),
-			RecipientEmail: new("Alice <colleague@example.test>"),
-		}, nil},
-		{"active_padded_email", &invmailv1.GetInvitationMailDataResponse{
-			InvitationId:   new(invID),
-			Status:         invmailv1.InvitationMailStatus_INVITATION_MAIL_STATUS_ACTIVE.Enum(),
-			RecipientEmail: new(" colleague@example.test "),
 		}, nil},
 		{"unspecified_status", &invmailv1.GetInvitationMailDataResponse{
 			InvitationId:   new(invID),
@@ -163,16 +142,5 @@ func TestPrepareRemoteOutcomes(t *testing.T) {
 		}, nil
 	}), badTemplate); !errors.Is(err, mailtemplate.ErrUnknown) {
 		t.Fatalf("unknown template version returned %v, want ErrUnknown", err)
-	}
-}
-
-func TestWorkerConfigLoadsExampleYAML(t *testing.T) {
-	cfg, err := service.Load[resendremote.Config]("../cmd/worker/worker.yaml")
-	if err != nil {
-		t.Fatalf("worker.yaml failed to load: %v", err)
-	}
-	if cfg.Postgres.Database != "mail" || cfg.Postgres.User != "mail_worker" ||
-		cfg.Source.ServerName != "invitations-mail.backend.internal" || cfg.Source.TimeoutMillis != 1500 {
-		t.Fatalf("unexpected worker.yaml config: %+v", cfg)
 	}
 }

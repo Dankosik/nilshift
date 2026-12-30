@@ -152,18 +152,30 @@ func TestRiverMigration(t *testing.T) {
 	sql(t, admin, "INSERT INTO app.river_migration(line,version) VALUES('main',4)")
 	migration(t, run(t), "applied=0")
 
-	t.Run("populated", populated)
+	t.Run("populated", func(t *testing.T) { populated(t, c) })
 }
 
-func TestMigrationChecksumsAndPostconditions(t *testing.T) {
+func TestMigrationAndSchemaContracts(t *testing.T) {
 	c := pgtest.Start(t)
-	c.Prepare(t, "orders", "app")
-	admin := connect(t, c.AdminDSN("orders"))
+	t.Run("checksums_and_postconditions", func(t *testing.T) { testMigrationChecksumsAndPostconditions(t, c) })
+	t.Run("empty_goose_version", func(t *testing.T) { testEmptyGooseVersion(t, c) })
+	t.Run("interrupted_checksum_commit", func(t *testing.T) { testInterruptedChecksumCommit(t, c) })
+	t.Run("lost_session_between_river_and_goose", func(t *testing.T) { testLostSessionBetweenRiverAndGoose(t, c) })
+	t.Run("worker_only_river", func(t *testing.T) { testWorkerOnlyRiver(t, c) })
+	t.Run("platform_snapshots", func(t *testing.T) { testPlatformSnapshots(t, c) })
+	t.Run("local_mail_privileges_upgrade", func(t *testing.T) { testLocalMailPrivilegesUpgrade(t, c) })
+	t.Run("lab_receipt_upgrade", func(t *testing.T) { testLabReceiptUpgrade(t, c) })
+	t.Run("table_contract", func(t *testing.T) { testTableContract(t, c) })
+}
+
+func testMigrationChecksumsAndPostconditions(t *testing.T, c *pgtest.Cluster) {
+	c.Prepare(t, "checksums", "app")
+	admin := connect(t, c.AdminDSN("checksums"))
 	sql(t, admin, observeDDL)
 
-	mig1 := "-- +goose Up\nCREATE TABLE app.initial(id bigint PRIMARY KEY, code text NOT NULL);\nGRANT SELECT ON app.initial TO orders_app;\n"
-	mig2 := "-- +goose Up\nCREATE TABLE app.secondary(id bigint PRIMARY KEY);\nGRANT SELECT ON app.secondary TO orders_app;\n"
-	verify := "SELECT has_table_privilege('orders_app','app.initial','SELECT') AND has_table_privilege('orders_app','app.secondary','SELECT');"
+	mig1 := "-- +goose Up\nCREATE TABLE app.initial(id bigint PRIMARY KEY, code text NOT NULL);\nGRANT SELECT ON app.initial TO checksums_app;\n"
+	mig2 := "-- +goose Up\nCREATE TABLE app.secondary(id bigint PRIMARY KEY);\nGRANT SELECT ON app.secondary TO checksums_app;\n"
+	verify := "SELECT has_table_privilege('checksums_app','app.initial','SELECT') AND has_table_privilege('checksums_app','app.secondary','SELECT');"
 
 	baseFS := func() fstest.MapFS {
 		return fstest.MapFS{
@@ -173,10 +185,10 @@ func TestMigrationChecksumsAndPostconditions(t *testing.T) {
 	}
 	opts := func(fsys fstest.MapFS) migrate.Options {
 		return migrate.Options{
-			Owner:  "orders",
+			Owner:  "checksums",
 			Roles:  []string{"app"},
 			Base:   migrate.Input{FS: fsys, VerifySQL: verify},
-			Config: c.Config("orders_migrator"),
+			Config: c.Config("checksums_migrator"),
 		}
 	}
 
@@ -200,11 +212,11 @@ func TestMigrationChecksumsAndPostconditions(t *testing.T) {
 		t.Fatalf("noop run: applied=%d err=%v, want applied=0 err=nil", applied, err)
 	}
 
-	sql(t, admin, "REVOKE SELECT ON app.initial FROM orders_app")
+	sql(t, admin, "REVOKE SELECT ON app.initial FROM checksums_app")
 	if _, err := migrate.Run(t.Context(), opts(baseFS())); !errors.Is(err, migrate.ErrPostconditions) || !strings.Contains(err.Error(), "Base.VerifySQL: expected true") {
 		t.Errorf("noop verify.sql failure got %v, want failed Base predicate", err)
 	}
-	sql(t, admin, "GRANT SELECT ON app.initial TO orders_app")
+	sql(t, admin, "GRANT SELECT ON app.initial TO checksums_app")
 	if applied, err := migrate.Run(t.Context(), opts(baseFS())); applied != 0 || err != nil {
 		t.Fatalf("restored noop run: applied=%d err=%v", applied, err)
 	}
@@ -310,13 +322,13 @@ func TestMigrationChecksumsAndPostconditions(t *testing.T) {
 		t.Fatalf("repaired concurrent unique index run: applied=%d err=%v, want applied=1 err=nil", applied, err)
 	}
 
-	withInvalidIdx["00005_revoke.sql"] = &fstest.MapFile{Data: []byte("-- +goose Up\nREVOKE SELECT ON migrations.goose_db_version FROM orders_migrator;\n")}
+	withInvalidIdx["00005_revoke.sql"] = &fstest.MapFile{Data: []byte("-- +goose Up\nREVOKE SELECT ON migrations.goose_db_version FROM checksums_migrator;\n")}
 	n, err := migrate.Run(t.Context(), opts(withInvalidIdx))
 	assert(t, admin, "SELECT max(version_id)=5 AND (SELECT max(version)=5 FROM migrations.applied_checksums) FROM migrations.goose_db_version")
 	if n != 1 || err == nil {
 		t.Fatalf("lost journal access after commit: applied=%d err=%v", n, err)
 	}
-	sql(t, admin, "GRANT SELECT ON migrations.goose_db_version TO orders_migrator")
+	sql(t, admin, "GRANT SELECT ON migrations.goose_db_version TO checksums_migrator")
 	if n, err := migrate.Run(t.Context(), opts(withInvalidIdx)); n != 0 || err != nil {
 		t.Fatalf("restored journal access: applied=%d err=%v", n, err)
 	}
@@ -326,8 +338,7 @@ func TestMigrationChecksumsAndPostconditions(t *testing.T) {
 	}
 }
 
-func TestEmptyGooseVersion(t *testing.T) {
-	c := pgtest.Start(t)
+func testEmptyGooseVersion(t *testing.T, c *pgtest.Cluster) {
 	c.Prepare(t, "ledger", "app")
 	const body = "-- +goose Up\n-- reserved version\n"
 	o := migrate.Options{
@@ -343,8 +354,7 @@ func TestEmptyGooseVersion(t *testing.T) {
 		"SELECT count(*)=1 FROM migrations.applied_checksums WHERE version=7 AND sha256=$1", sha256Hex([]byte(body)))
 }
 
-func TestInterruptedChecksumCommit(t *testing.T) {
-	c := pgtest.Start(t)
+func testInterruptedChecksumCommit(t *testing.T, c *pgtest.Cluster) {
 	for _, tc := range []struct {
 		owner      string
 		migration  string
@@ -402,11 +412,10 @@ func TestInterruptedChecksumCommit(t *testing.T) {
 	}
 }
 
-func TestLostSessionBetweenRiverAndGoose(t *testing.T) {
-	c := pgtest.Start(t)
-	c.Prepare(t, "dispatch", "worker")
+func testLostSessionBetweenRiverAndGoose(t *testing.T, c *pgtest.Cluster) {
+	c.Prepare(t, "lostsession", "worker")
 	o := migrate.Options{
-		Owner: "dispatch", Roles: []string{"worker"}, Config: c.Config("dispatch_migrator"),
+		Owner: "lostsession", Roles: []string{"worker"}, Config: c.Config("lostsession_migrator"),
 		Base: migrate.Input{FS: fstest.MapFS{
 			"00001_river.sql": &fstest.MapFile{Data: []byte(platformSchema(t, "jobs/migrate/schema.sql"))},
 		}},
@@ -423,7 +432,7 @@ func TestLostSessionBetweenRiverAndGoose(t *testing.T) {
 	if n, err := migrate.Run(t.Context(), o); n != 0 || err == nil || err.Error() != want {
 		t.Fatalf("lost session: applied=%d err=%v, want 0 and %q", n, err, want)
 	}
-	admin := connect(t, c.AdminDSN("dispatch"))
+	admin := connect(t, c.AdminDSN("lostsession"))
 	assert(t, admin, "SELECT to_regclass('app.river_migration') IS NOT NULL AND NOT EXISTS (SELECT FROM migrations.applied_checksums)")
 	o.River = jobsmigrate.WorkerOnly()
 	if n, err := migrate.Run(t.Context(), o); n != 1 || err != nil {
@@ -431,11 +440,10 @@ func TestLostSessionBetweenRiverAndGoose(t *testing.T) {
 	}
 }
 
-func TestWorkerOnlyRiver(t *testing.T) {
-	c := pgtest.Start(t)
-	c.Prepare(t, "dispatch", "app,worker")
+func testWorkerOnlyRiver(t *testing.T, c *pgtest.Cluster) {
+	c.Prepare(t, "workeronly", "app,worker")
 	o := migrate.Options{
-		Owner: "dispatch", Roles: []string{"app", "worker"}, Config: c.Config("dispatch_migrator"),
+		Owner: "workeronly", Roles: []string{"app", "worker"}, Config: c.Config("workeronly_migrator"),
 		Base: migrate.Input{FS: fstest.MapFS{
 			"00001_river.sql": &fstest.MapFile{Data: []byte(platformSchema(t, "jobs/migrate/schema.sql"))},
 		}},
@@ -444,15 +452,15 @@ func TestWorkerOnlyRiver(t *testing.T) {
 	if n, err := migrate.Run(t.Context(), o); n != 1 || err != nil {
 		t.Fatalf("install River: applied=%d err=%v", n, err)
 	}
-	app := connect(t, c.DSN("dispatch_app"))
+	app := connect(t, c.DSN("workeronly_app"))
 	deny(t, app, "SELECT * FROM app.river_job")
-	admin := connect(t, c.AdminDSN("dispatch"))
+	admin := connect(t, c.AdminDSN("workeronly"))
 	o.Checks = []migrate.Check{migrate.PrimaryKey("app.river_job", "id")}
-	sql(t, admin, "GRANT UPDATE(args) ON app.river_job TO dispatch_worker")
+	sql(t, admin, "GRANT UPDATE(args) ON app.river_job TO workeronly_worker")
 	if n, err := migrate.Run(t.Context(), o); n != 0 || !errors.Is(err, migrate.ErrPostconditions) || !strings.Contains(err.Error(), "river.worker") {
 		t.Fatalf("extra worker update: applied=%d err=%v", n, err)
 	}
-	sql(t, admin, "REVOKE UPDATE(args) ON app.river_job FROM dispatch_worker")
+	sql(t, admin, "REVOKE UPDATE(args) ON app.river_job FROM workeronly_worker")
 	if n, err := migrate.Run(t.Context(), o); n != 0 || err != nil {
 		t.Fatalf("restored worker grants: applied=%d err=%v", n, err)
 	}
@@ -470,8 +478,7 @@ func TestWorkerOnlyRiver(t *testing.T) {
 	deny(t, app, "UPDATE app.river_job SET state='completed'")
 }
 
-func TestPlatformSnapshots(t *testing.T) {
-	c := pgtest.Start(t)
+func testPlatformSnapshots(t *testing.T, c *pgtest.Cluster) {
 	c.Prepare(t, "service", "app,worker")
 	snapshot := func(path string) *fstest.MapFile {
 		return &fstest.MapFile{Data: []byte(platformSchema(t, path))}
@@ -628,8 +635,7 @@ func legacyRiver() migrate.River {
 	}
 }
 
-func TestLocalMailPrivilegesUpgrade(t *testing.T) {
-	c := pgtest.Start(t)
+func testLocalMailPrivilegesUpgrade(t *testing.T, c *pgtest.Cluster) {
 	for _, tc := range []struct {
 		owner, base, wantUpgrade string
 	}{
@@ -682,28 +688,27 @@ func TestLocalMailPrivilegesUpgrade(t *testing.T) {
 	}
 }
 
-func populated(t *testing.T) {
-	c := pgtest.Start(t)
-	c.Prepare(t, "orders", "app")
-	admin := connect(t, c.AdminDSN("orders"))
+func populated(t *testing.T, c *pgtest.Cluster) {
+	c.Prepare(t, "populated", "app")
+	admin := connect(t, c.AdminDSN("populated"))
 
 	mig1 := []byte("-- +goose Up\nCREATE TABLE app.saved(id bigint PRIMARY KEY);\nINSERT INTO app.saved VALUES(42);\n")
 	stage1 := migrate.Options{
-		Owner:  "orders",
+		Owner:  "populated",
 		Roles:  []string{"app"},
 		Base:   migrate.Input{FS: fstest.MapFS{"00001_initial.sql": &fstest.MapFile{Data: mig1}}},
-		Config: c.Config("orders_migrator"),
+		Config: c.Config("populated_migrator"),
 	}
 	if n, err := migrate.Run(t.Context(), stage1); n != 1 || err != nil {
 		t.Fatalf("seed populated database: applied=%d, %v", n, err)
 	}
-	assert(t, admin, "SELECT to_regclass('app.river_job') IS NULL AND to_regrole('orders_worker') IS NULL")
-	sql(t, admin, "CREATE ROLE orders_worker LOGIN; GRANT USAGE ON SCHEMA app TO orders_worker; ALTER ROLE orders_worker IN DATABASE orders SET search_path = app, pg_temp")
+	assert(t, admin, "SELECT to_regclass('app.river_job') IS NULL AND to_regrole('populated_worker') IS NULL")
+	sql(t, admin, "CREATE ROLE populated_worker LOGIN; GRANT USAGE ON SCHEMA app TO populated_worker; ALTER ROLE populated_worker IN DATABASE populated SET search_path = app, pg_temp")
 	sql(t, admin, observeDDL)
 
-	riverSQL := read(t, fixture+"/orders/migrations/00002_river.sql")
+	riverSQL := []byte(strings.ReplaceAll(string(read(t, fixture+"/orders/migrations/00002_river.sql")), "orders_", "populated_"))
 	stage2 := migrate.Options{
-		Owner: "orders",
+		Owner: "populated",
 		Roles: []string{"app", "worker"},
 		River: legacyRiver(),
 		Base: migrate.Input{
@@ -713,7 +718,7 @@ func populated(t *testing.T) {
 			},
 			VerifySQL: "SELECT id=42 FROM app.saved;",
 		},
-		Config: c.Config("orders_migrator"),
+		Config: c.Config("populated_migrator"),
 	}
 	if n, err := migrate.Run(t.Context(), stage2); n != 1 || err != nil {
 		t.Fatalf("stage2 migrate: applied=%d err=%v, want applied=1 err=nil", n, err)
@@ -727,13 +732,14 @@ func populated(t *testing.T) {
 		t.Fatalf("stage2 bad verify got %v, want ErrPostconditions", err)
 	}
 
-	fresh := connect(t, c.AdminDSN("orders"))
+	fresh := connect(t, c.AdminDSN("populated"))
 	assert(t, fresh, "SELECT count(*)=1 AND bool_and(id=42) FROM app.saved")
 	assert(t, fresh, "SELECT count(DISTINCT pid)=1 AND bool_or(command LIKE '%river_migration%') AND bool_or(command LIKE '%GRANT USAGE%') FROM public.observed")
 	assert(t, fresh, "SELECT count(*)=8 FROM app.river_migration")
 
-	stage1.Roles = []string{"app", "worker"}
-	if _, err := migrate.Run(t.Context(), stage1); !errors.Is(err, migrate.ErrHistory) {
-		t.Fatalf("expected ErrHistory after disabling River, got %v", err)
+	withoutRiver := stage2
+	withoutRiver.River = migrate.River{}
+	if _, err := migrate.Run(t.Context(), withoutRiver); !errors.Is(err, migrate.ErrHistory) || !strings.Contains(err.Error(), "River disabled") {
+		t.Fatalf("expected River-disabled ErrHistory after disabling River, got %v", err)
 	}
 }

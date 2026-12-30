@@ -18,6 +18,7 @@ import (
 )
 
 func TestPoolsRejectStandbyUntilPromotion(t *testing.T) {
+	t.Parallel()
 	c := pgtest.Start(t)
 	c.Prepare(t, "orders", "app,worker")
 	ctx := t.Context()

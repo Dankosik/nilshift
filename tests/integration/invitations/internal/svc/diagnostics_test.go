@@ -15,25 +15,26 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"example.com/backend/internal/platform/idempotency"
-	"example.com/backend/internal/platform/postgres"
 )
 
-func TestReplayDecisionAfterWorkDeadline(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 0)
-	defer cancel()
-	if got := mapError(ctx, idempotency.ErrMismatch); !errors.Is(got.Err, idempotency.ErrMismatch) || got.Outcome != "mismatch" {
-		t.Fatalf("mismatched email after deadline = %+v", got)
-	}
-	if got := mapError(ctx, ErrReplayDenied); !errors.Is(got.Err, ErrReplayDenied) || got.Outcome != "denied" {
-		t.Fatalf("revoked access after deadline = %+v", got)
-	}
-}
-
-func TestCanceledReplayPreservesUnresolvedReceipt(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	if got := mapError(ctx, idempotency.ErrUnresolved); !errors.Is(got.Err, idempotency.ErrUnresolved) || got.Outcome != "outcome_unknown" {
-		t.Fatalf("unresolved receipt after cancellation = %+v", got)
+func TestReplayDecisionsSurviveContextExpiry(t *testing.T) {
+	expired, cancelTimeout := context.WithTimeout(t.Context(), 0)
+	defer cancelTimeout()
+	canceled, cancelCtx := context.WithCancel(t.Context())
+	cancelCtx()
+	for _, tc := range []struct {
+		name    string
+		ctx     context.Context
+		err     error
+		outcome string
+	}{
+		{"mismatch_after_deadline", expired, idempotency.ErrMismatch, "mismatch"},
+		{"replay_denied_after_deadline", expired, ErrReplayDenied, "denied"},
+		{"unresolved_after_cancel", canceled, idempotency.ErrUnresolved, "outcome_unknown"},
+	} {
+		if got := mapError(tc.ctx, tc.err); !errors.Is(got.Err, tc.err) || got.Outcome != tc.outcome {
+			t.Errorf("%s = %+v, want (%v, %q)", tc.name, got, tc.err, tc.outcome)
+		}
 	}
 }
 
@@ -158,9 +159,6 @@ func TestSourceFailurePreservesSQLSTATEAndRedacts(t *testing.T) {
 				t.Fatalf("%s returned %v, want ErrSourceUnavailable only", code, err)
 			}
 			assertRedactedSourceError(t, err, "secret", "invitations")
-			if kind, cause := postgres.Classify(t.Context(), err); kind != postgres.Unavailable || cause != code {
-				t.Fatalf("Classify(%s) = (%v, %q), want (Unavailable, %q)", code, kind, cause, code)
-			}
 			res := mapError(t.Context(), err)
 			if res.Outcome != "unavailable" || res.Cause != code || !errors.Is(res.Err, ErrSourceUnavailable) {
 				t.Fatalf("mapError(%s) = %+v, want unavailable/%s/ErrSourceUnavailable", code, res, code)

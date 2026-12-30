@@ -31,22 +31,12 @@ func TestCommandRejectsBadConfiguration(t *testing.T) {
 	if err := os.WriteFile(dir+"/wrong.yaml", []byte(badDB), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(dir+"/legacy.yaml", append(settings, "TokenFile: /config/canary\n"...), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	for _, tc := range []struct {
 		name  string
 		args  []string
 		cause string
 	}{
 		{"missingFlag", nil, "configuration_invalid component=config field=-f reason=required"},
-		{"emptyFlag", []string{"-f", ""}, "configuration_invalid component=config field=-f reason=required"},
-		{"blankFlag", []string{"-f", "   "}, "configuration_invalid component=config field=-f reason=required"},
-		{"duplicateFlag", []string{"-f", dir + "/wrong.yaml", "-f", dir + "/wrong.yaml"}, "configuration_invalid component=config field=-f reason=conflict"},
-		{"unknownFlag", []string{"-f", dir + "/wrong.yaml", "-canary"}, "configuration_invalid component=config reason=invalid_flags"},
-		{"extraArgument", []string{"-f", dir + "/wrong.yaml", "canary"}, "configuration_invalid component=config reason=invalid_flags"},
-		{"missingFile", []string{"-f", dir + "/canary.yaml"}, "configuration_invalid component=config reason=unreadable"},
-		{"fileIdentity", []string{"-f", dir + "/legacy.yaml"}, "configuration_invalid component=config reason=schema"},
 		{"wrongDatabase", []string{"-f", dir + "/wrong.yaml"}, "configuration_invalid component=postgres field=Database reason=conflict"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

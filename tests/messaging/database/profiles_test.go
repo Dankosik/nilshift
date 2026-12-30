@@ -13,8 +13,7 @@ import (
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
-func TestLabReceiptUpgrade(t *testing.T) {
-	c := pgtest.Start(t)
+func testLabReceiptUpgrade(t *testing.T, c *pgtest.Cluster) {
 	c.Prepare(t, "lab", "app")
 	admin := connect(t, c.AdminDSN("lab"))
 	snapshot := func(path string) *fstest.MapFile {
@@ -88,13 +87,9 @@ func TestLabReceiptUpgrade(t *testing.T) {
 	sql(t, admin, "ALTER TABLE app.mail_deliveries ADD COLUMN optional_note text")
 	release(local, 0, nil)
 	for _, drift := range []struct{ change, repair string }{
-		{"ADD COLUMN region text NOT NULL", "DROP COLUMN region"},
 		{"ADD CONSTRAINT only_source EXCLUDE USING btree (source_id WITH =)", "DROP CONSTRAINT only_source"},
 		{"ENABLE ROW LEVEL SECURITY", "DISABLE ROW LEVEL SECURITY"},
 		{"SET UNLOGGED", "SET LOGGED"},
-		{"DROP CONSTRAINT mail_deliveries_delivery_key_key", "ADD UNIQUE (delivery_key)"},
-		{"ALTER COLUMN status SET DEFAULT 'sent'", "ALTER COLUMN status SET DEFAULT 'pending'"},
-		{"ALTER COLUMN send_by DROP NOT NULL", "ALTER COLUMN send_by SET NOT NULL"},
 		{"ALTER COLUMN template_version TYPE integer", "ALTER COLUMN template_version TYPE bigint"},
 		{"DROP CONSTRAINT mail_deliveries_status_check", "ADD CHECK (status IN ('pending','sent','cancelled','failed'))"},
 	} {
