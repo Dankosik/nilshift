@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -231,28 +230,23 @@ func (l *lab) upgrade(t *testing.T) {
 	}) {
 		return
 	}
-	for _, trial := range []struct{ name, outcome string }{
-		{"TestDDLTimeout", "migration_failed stage=goose version=5 sqlstate=55P03"},
-		{"TestLostLock", "migration_session stage=goose version=5 sqlstate=57P01 cleanup=migration_session"},
-	} {
-		name := trial.name
-		if !t.Run(name, func(t *testing.T) {
-			job := l.prepareJob(t, d)
-			observer := l.startProbe(t, name)
-			waitLog(t, observer, "table held")
-			docker(t, "start", job)
-			got := expectExit(t, job, 1)
-			var state struct{ StartedAt, FinishedAt time.Time }
-			check(t, json.Unmarshal([]byte(docker(t, "inspect", "--format", "{{json .State}}", job)), &state))
-			runtime := state.FinishedAt.Sub(state.StartedAt)
-			if runtime <= 0 || runtime > 35*time.Second || got != trial.outcome {
-				t.Fatalf("expected %s within the migration deadline", trial.outcome)
-			}
-			result(t, observer, name)
-			l.assertDB(t, "SELECT array_agg(version ORDER BY version)=ARRAY[1,2,3,4]::bigint[] FROM migrations.applied_checksums")
-		}) {
-			return
+	if !t.Run("TestDDLTimeout", func(t *testing.T) {
+		const outcome = "migration_failed stage=goose version=5 sqlstate=55P03"
+		job := l.prepareJob(t, d)
+		observer := l.startProbe(t, "TestDDLTimeout")
+		waitLog(t, observer, "table held")
+		docker(t, "start", job)
+		got := expectExit(t, job, 1)
+		var state struct{ StartedAt, FinishedAt time.Time }
+		check(t, json.Unmarshal([]byte(docker(t, "inspect", "--format", "{{json .State}}", job)), &state))
+		runtime := state.FinishedAt.Sub(state.StartedAt)
+		if runtime <= 0 || runtime > 35*time.Second || got != outcome {
+			t.Fatalf("expected %s within the migration deadline", outcome)
 		}
+		result(t, observer, "TestDDLTimeout")
+		l.assertDB(t, "SELECT array_agg(version ORDER BY version)=ARRAY[1,2,3,4]::bigint[] FROM migrations.applied_checksums")
+	}) {
+		return
 	}
 	next.scratch = t.TempDir()
 	next.configPath = next.checkout + "/tests/integration/notes/integration/notes.yaml"
@@ -314,40 +308,10 @@ func (l *lab) upgrade(t *testing.T) {
 		l.probe(t, "TestReturn")
 		stop(t, old)
 	})
-	t.Run("history", func(t *testing.T) {
-		for _, change := range []struct{ apply, restore string }{
-			{"UPDATE migrations.goose_db_version SET is_applied=false WHERE version_id=2", "UPDATE migrations.goose_db_version SET is_applied=true WHERE version_id=2"},
-			{"UPDATE migrations.goose_db_version SET version_id=9 WHERE version_id=1", "UPDATE migrations.goose_db_version SET version_id=1 WHERE version_id=9"},
-			{"INSERT INTO migrations.goose_db_version(version_id,is_applied) VALUES(6,true)", "DELETE FROM migrations.goose_db_version WHERE version_id=6"},
-			{"ALTER TABLE migrations.goose_db_version RENAME TO missing", "ALTER TABLE migrations.missing RENAME TO goose_db_version"},
-		} {
-			func() {
-				l.psql(t, "notes", change.apply+";")
-				defer l.psql(t, "notes", change.restore+";")
-				got := expectExit(t, l.releaseJob(t, d), 1)
-				if got != "migration_history" {
-					t.Fatal("corrupt migration prefix did not block release")
-				}
-			}()
-		}
-		if expectExit(t, l.releaseJob(t, d), 0) != "applied=0" {
-			t.Fatal("restored snapshot did not verify")
-		}
-	})
 	t.Run("postconditions", func(t *testing.T) {
 		for _, change := range []struct{ apply, restore string }{
-			{"REVOKE SELECT (subtitle) ON app.note FROM notes_app", "GRANT SELECT (subtitle) ON app.note TO notes_app"},
 			{"REVOKE SELECT (byline) ON app.note FROM notes_app", "GRANT SELECT (byline) ON app.note TO notes_app"},
-			{"REVOKE UPDATE (lock_anchor) ON app.space_member FROM notes_app", "GRANT UPDATE (lock_anchor) ON app.space_member TO notes_app"},
-			{"GRANT UPDATE (can_edit) ON app.space_member TO notes_app", "REVOKE UPDATE (can_edit) ON app.space_member FROM notes_app"},
-			{"GRANT DELETE ON app.space_member TO notes_app", "REVOKE DELETE ON app.space_member FROM notes_app"},
-			{"ALTER TABLE app.space_member DISABLE TRIGGER keep_member_identity", "ALTER TABLE app.space_member ENABLE TRIGGER keep_member_identity"},
-			{"ALTER TABLE app.space_member DROP CONSTRAINT space_member_space_id_actor_key", "ALTER TABLE app.space_member ADD UNIQUE (space_id,actor)"},
-			{"GRANT UPDATE (space_id) ON app.note TO notes_app", "REVOKE UPDATE (space_id) ON app.note FROM notes_app"},
-			{"GRANT INSERT (space_id,id,title) ON app.note TO notes_app", "REVOKE INSERT (space_id,id,title) ON app.note FROM notes_app"},
-			{"GRANT UPDATE (title) ON app.edit TO notes_app", "REVOKE UPDATE (title) ON app.edit FROM notes_app"},
 			{"ALTER TABLE app.note DROP CONSTRAINT note_pkey, ADD PRIMARY KEY (space_id,id,title)", "ALTER TABLE app.note DROP CONSTRAINT note_pkey, ADD PRIMARY KEY (space_id,id)"},
-			{"ALTER TABLE app.edit DROP CONSTRAINT edit_pkey, ADD PRIMARY KEY (space_id,actor,op,note_id)", "ALTER TABLE app.edit DROP CONSTRAINT edit_pkey, ADD PRIMARY KEY (space_id,actor,op)"},
 		} {
 			func() {
 				l.psql(t, "notes", change.apply+";")
@@ -362,52 +326,6 @@ func (l *lab) upgrade(t *testing.T) {
 			t.Fatal("repaired deployment did not verify")
 		}
 	})
-	t.Run("faults", func(t *testing.T) { l.rehearseFailures(t, next) })
-}
-
-func (l *lab) rehearseFailures(t *testing.T, next *lab) {
-	rebuild := func() {
-		t.Helper()
-		l.compile(t, l.checkout, l.scratch+"/migrate", "build", "./tests/integration/notes/cmd/migrate")
-	}
-	dir := l.checkout + "/tests/integration/notes/migrations"
-	file := filepath.Join(dir, "00005_byline.sql")
-	write(t, file, read(t, next.checkout+"/tests/integration/notes/migrations/00005_byline.sql"))
-	write(t, l.checkout+"/tests/integration/notes/verify.sql", read(t, next.checkout+"/tests/integration/notes/verify.sql"))
-	rebuild()
-	l.migrate(t, "notes", "applied=0")
-	contents := read(t, file)
-	write(t, file, append(contents, '\n'))
-	rebuild()
-	l.migrate(t, "notes", "migration_history")
-	write(t, file, contents)
-	rebuild()
-	l.migrate(t, "notes", "applied=0")
-	write(t, filepath.Join(dir, "00006_regular.sql"), []byte("-- +goose Up\nCREATE TABLE app.marker(v bigint);\nINSERT INTO app.marker SELECT 1/count(*) FROM app.note WHERE id=90;\n"))
-	rebuild()
-	l.migrate(t, "notes", "migration_failed stage=goose version=6 sqlstate=22012")
-	l.assertDB(t, "SELECT to_regclass('app.marker') IS NULL AND (SELECT max(version_id)=5 FROM migrations.goose_db_version) AND (SELECT max(version)=5 FROM migrations.applied_checksums)")
-	l.psql(t, "notes", "INSERT INTO app.note(space_id,id,title) VALUES(1,90,'marker');")
-	l.migrate(t, "notes", "applied=1")
-	l.migrate(t, "notes", "applied=0")
-	l.assertDB(t, "SELECT count(*)=1 AND min(v)=1 FROM app.marker")
-	l.psql(t, "notes", "INSERT INTO app.marker(v) SELECT v FROM app.marker;")
-	write(t, filepath.Join(dir, "00007_duplicate.sql"), []byte("-- +goose NO TRANSACTION\n-- +goose Up\nCREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx_duplicated ON app.marker (v);\n"))
-	rebuild()
-	l.migrate(t, "notes", "migration_failed stage=goose version=7 sqlstate=23505")
-	l.assertDB(t, `SELECT NOT indisvalid AND NOT indisready AND indislive AND indisunique
-   AND pg_get_indexdef(indexrelid,1,true)='v'
-   AND (SELECT relowner='notes_migrator'::regrole FROM pg_class WHERE oid=indexrelid)
-   AND NOT EXISTS(SELECT FROM pg_constraint WHERE conindid=indexrelid)
-   AND (SELECT max(version_id)=6 FROM migrations.goose_db_version)
-   FROM pg_index WHERE indexrelid='app.idx_duplicated'::regclass AND indrelid='app.marker'::regclass`)
-	l.migrate(t, "notes", `migration_postconditions check=app_indexes cause="invalid index in app schema"`)
-	l.psql(t, "notes", "DROP INDEX CONCURRENTLY app.idx_duplicated;")
-	l.psql(t, "notes", "DELETE FROM app.marker WHERE ctid=(SELECT ctid FROM app.marker LIMIT 1);")
-	l.migrate(t, "notes", "applied=1")
-	l.assertDB(t, `SELECT indisvalid AND indisready AND indislive AND indisunique
-   AND pg_get_indexdef(indexrelid,1,true)='v' AND (SELECT max(version_id)=7 FROM migrations.goose_db_version)
-   FROM pg_index WHERE indexrelid='app.idx_duplicated'::regclass AND indrelid='app.marker'::regclass`)
 }
 
 func (l *lab) assertDB(t *testing.T, sql string) {

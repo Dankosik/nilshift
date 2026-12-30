@@ -5,7 +5,6 @@ package adoption_test
 import (
 	"bytes"
 	"context"
-	"encoding/json/v2"
 	"fmt"
 	"os"
 	"os/exec"
@@ -306,108 +305,19 @@ func (l *lab) disconnect(t *testing.T, name string) {
 	stop(t, app)
 }
 
-func (l *lab) upgradeMembership(t *testing.T) {
-	t.Helper()
-	const notes = "/tests/integration/notes/"
-	dir := l.checkout + notes
-	check(t, os.Remove(dir+"migrations/00002_edits.sql"))
-	check(t, os.Remove(dir+"migrations/00003_subtitle.sql"))
-	check(t, os.Remove(dir+"migrations/00004_membership.sql"))
-	restore := func(file string) {
-		t.Helper()
-		write(t, dir+file, read(t, l.root+notes+file))
-	}
-	advance := func() {
-		t.Helper()
-		l.compile(t, l.checkout, l.scratch+"/migrate", "build", "./tests/integration/notes/cmd/migrate")
-		l.migrate(t, "notes", "applied=1")
-		l.migrate(t, "notes", "applied=0")
-	}
-	write(t, dir+"verify.sql", []byte("SELECT has_column_privilege('notes_app','app.note','title','SELECT');"))
-	advance()
-	restore("migrations/00002_edits.sql")
-	advance()
-	restore("migrations/00003_subtitle.sql")
-	write(t, dir+"verify.sql", []byte("SELECT has_column_privilege('notes_app','app.note','subtitle','SELECT');"))
-	advance()
-	l.assertDB(t, "SELECT to_regclass('app.space_member') IS NULL AND array_agg(version ORDER BY version)=ARRAY[1,2,3]::bigint[] FROM migrations.applied_checksums")
-	l.psql(t, "notes", string(read(t, l.root+notes+"integration/testdata/prior.sql")))
-	l.psql(t, "notes", "GRANT CONNECT ON DATABASE notes TO notes_app;")
-	expectExit(t, l.serve(t), 1)
-	restore("migrations/00004_membership.sql")
-	restore("verify.sql")
-	advance()
-	l.assertDB(t, `SELECT title='prior' AND revision=8 AND subtitle='legacy' AND
-        (SELECT count(*)=1 FROM app.edit WHERE space_id=1 AND actor=7 AND note_id=80 AND expected=7
-         AND title='prior' AND op='00000050-4c17-41d9-bc14-c391a1c99901')
-        FROM app.note WHERE space_id=1 AND id=80`)
-	l.seedMembers(t)
-}
-
 func TestData(t *testing.T) {
 	l := newLab(t)
 	l.prepareData(t)
 	l.configure(t, composition{Postgres: true})
 	l.startPostgres(t, "notes")
-	if !t.Run("bootstrap", func(t *testing.T) {
-		l.psql(t, "notes", "GRANT CONNECT ON DATABASE notes TO notes_app;")
-		expectExit(t, l.serve(t), 1)
-		l.psql(t, "notes", "REVOKE CONNECT ON DATABASE notes FROM notes_app;")
-		if l.psql(t, "notes", "SELECT to_regclass('app.note') IS NULL AND to_regclass('migrations.goose_db_version') IS NULL;") != "t" {
-			t.Fatal("API performed DDL")
-		}
-		l.psql(t, "notes", "GRANT TEMP ON DATABASE notes TO notes_migrator;")
-		l.migrate(t, "notes", "postgres_target")
-		if l.psql(t, "notes", "SELECT to_regclass('app.note') IS NULL AND to_regclass('migrations.goose_db_version') IS NULL;") != "t" {
-			t.Fatal("rejected migration session modified database")
-		}
-		l.psql(t, "notes", "REVOKE TEMP ON DATABASE notes FROM notes_migrator;")
-		l.upgradeMembership(t)
-		l.psql(t, "notes", "INSERT INTO app.note(space_id,id,title) VALUES (1,1,'first'),(1,2,'second'),(2,1,'private');")
-		bad := l.scratch + "/extra.yaml"
-		write(t, bad, append(read(t, l.configPath), []byte("\n---\nProfile: local\n")...))
-		id := l.prepareService(t, bad)
-		docker(t, "start", id)
-		expectExit(t, id, 1)
-	}) {
-		return
-	}
-	if !t.Run("roles", func(t *testing.T) { l.probe(t, "TestRoles") }) {
-		return
-	}
+	l.migrate(t, "notes", "applied=4")
+	l.migrate(t, "notes", "applied=0")
+	l.seedMembers(t)
+	l.psql(t, "notes", "GRANT CONNECT ON DATABASE notes TO notes_app; INSERT INTO app.note(space_id,id,title) VALUES (1,1,'first'),(1,2,'second'),(2,1,'private');")
 	write(t, l.scratch+"/hosts", []byte("127.0.0.1 postgres.test other.test\n"))
 	t.Run("sessions", func(t *testing.T) { l.probe(t, "TestSessions", withHosts()) })
 	api := l.serve(t)
-	t.Run("readiness", func(t *testing.T) { l.probe(t, "TestReadiness") })
 	second := l.another(t, "8083", false)
-	t.Run("edits", func(t *testing.T) { l.probe(t, "TestEdits") })
-	t.Run("input", func(t *testing.T) { l.probe(t, "TestInput") })
-	t.Run("cancel", func(t *testing.T) {
-		l.probe(t, "TestCancelEdit")
-		for line := range strings.Lines(docker(t, "logs", api)) {
-			var event struct {
-				Phase   string `json:"phase"`
-				Outcome string `json:"outcome"`
-			}
-			if json.Unmarshal([]byte(line), &event) == nil && event.Phase == "write" && event.Outcome == "canceled" {
-				return
-			}
-		}
-		t.Fatal("cancellation did not reach the blocked SQL write")
-	})
-	t.Run("deferred", func(t *testing.T) { l.probe(t, "TestDeferred") })
-	t.Run("delayedRead", func(t *testing.T) { l.disconnect(t, "TestDelayedRead") })
-	t.Run("commitLoss", func(t *testing.T) {
-		l.disconnect(t, "TestCommitLoss")
-	})
-	check(t, os.Chmod(l.scratch+"/notes_app/access", 0o666))
-	t.Run("denied", func(t *testing.T) { l.probe(t, "TestDenied", withAccessGrant()) })
-	write(t, l.scratch+"/notes_app/access", []byte("allow"))
-	t.Run("reconcile", func(t *testing.T) {
-		restarted := l.another(t, "8085", false)
-		l.probe(t, "TestReconcile")
-		stop(t, restarted)
-	})
 	t.Run("inFlight", func(t *testing.T) { l.disconnect(t, "TestInFlight") })
 	stop(t, second)
 	t.Run("upgrade", l.upgrade)

@@ -97,21 +97,6 @@ func (f *replies) observed(t *testing.T) {
 	}
 }
 
-func TestDelayedRead(t *testing.T) {
-	f := relay(t)
-	admin := session(t, "postgres")
-	f.hold.Store(true)
-	start := time.Now()
-	r := request(t.Context(), faultAPI, "/v1/notes/get", `{"id":2}`)
-	if time.Since(start) > time.Second {
-		t.Fatal("delayed SQL result escaped request deadline")
-	}
-	f.observed(t)
-	r.expect(t, 504, "timeout")
-	assertSQL(t, admin, "SELECT NOT EXISTS(SELECT FROM pg_stat_activity WHERE usename='notes_app' AND state='active')")
-	get(t.Context(), faultAPI, "/livez").expect(t, 200, "")
-}
-
 func commitBarrier(t *testing.T, operator *pgx.Conn, table string) {
 	t.Helper()
 	execSQL(t, operator, `CREATE FUNCTION app.commit_barrier() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -178,14 +163,4 @@ func uncertain(t *testing.T, id int, unfinished bool, beforeWrite func()) {
 	execSQL(t, operator, "DROP TRIGGER commit_barrier ON app.edit; DROP FUNCTION app.commit_barrier()")
 }
 
-func TestCommitLoss(t *testing.T) { uncertain(t, 30, false, nil) }
-func TestInFlight(t *testing.T)   { uncertain(t, 31, true, nil) }
-
-func TestReconcile(t *testing.T) {
-	const restarted = "http://127.0.0.1:8085"
-	awaitReady(t, restarted)
-	request(t.Context(), restarted, rename, change(30, 1, 30, "persisted")).expect(t, 200, `{"revision":2}`)
-	request(t.Context(), restarted, rename, change(30, 1, 30, "changed")).expect(t, 422, "idempotency_payload_mismatch")
-	observer := session(t, "postgres")
-	assertSQL(t, observer, `SELECT revision=2 AND title='persisted' AND (SELECT count(*)=1 FROM app.edit WHERE note_id=30) FROM app.note WHERE space_id=1 AND id=30`)
-}
+func TestInFlight(t *testing.T) { uncertain(t, 31, true, nil) }

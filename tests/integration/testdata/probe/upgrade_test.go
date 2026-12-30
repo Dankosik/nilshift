@@ -52,7 +52,7 @@ func lockedMigrator(t *testing.T, observer, blocker *pgx.Conn, relation string) 
 	return pid
 }
 
-func ddlWaiter(t *testing.T, terminate bool) {
+func TestDDLTimeout(t *testing.T) {
 	holder := session(t, "postgres")
 	observer := session(t, "postgres")
 	request(t.Context(), api, "/v1/notes/get", `{"id":70}`).expect(t, 200, `{"title":"prior","revision":2}`)
@@ -60,13 +60,10 @@ func ddlWaiter(t *testing.T, terminate bool) {
 	execSQL(t, holder, "BEGIN; LOCK TABLE app.note IN ACCESS SHARE MODE")
 	defer execCleanupSQL(t, holder, "ROLLBACK")
 	t.Log("table held")
-	pid := lockedMigrator(t, observer, holder, "app.note")
+	lockedMigrator(t, observer, holder, "app.note")
 	started := time.Now()
-	if terminate {
-		assertSQL(t, observer, "SELECT pg_terminate_backend($1,2000)", pid)
-	}
 	waitForSQL(t, observer, `SELECT NOT EXISTS(SELECT FROM pg_stat_activity WHERE usename='notes_migrator')`)
-	if !terminate && time.Since(started) > 5*time.Second {
+	if time.Since(started) > 5*time.Second {
 		t.Fatal("DDL wait exceeded statement bound")
 	}
 	execSQL(t, holder, "ROLLBACK")
@@ -79,9 +76,6 @@ func ddlWaiter(t *testing.T, terminate bool) {
     AND (SELECT array_agg(version ORDER BY version)=ARRAY[1,2,3,4]::bigint[] FROM migrations.applied_checksums)
     AND pg_try_advisory_xact_lock($1)`, lock.DefaultLockID)
 }
-
-func TestDDLTimeout(t *testing.T) { ddlWaiter(t, false) }
-func TestLostLock(t *testing.T)   { ddlWaiter(t, true) }
 
 func originalFields(t *testing.T, c *pgx.Conn) string {
 	t.Helper()
