@@ -66,6 +66,11 @@ func cursorKey(t *testing.T) (string, []byte) {
 
 func newProtectedAPI(t *testing.T, pool *pgxpool.Pool, trust *identity.Trust, keyFiles ...string) (*web.Server, error) {
 	t.Helper()
+	return newBookingAPI(t, pool, trust, nil, keyFiles...)
+}
+
+func newBookingAPI(t *testing.T, pool *pgxpool.Pool, trust *identity.Trust, delivery *booking.Delivery, keyFiles ...string) (*web.Server, error) {
+	t.Helper()
 	ctx := t.Context()
 	dir := t.TempDir()
 	check(t, mtls.Write(dir))
@@ -82,7 +87,7 @@ func newProtectedAPI(t *testing.T, pool *pgxpool.Pool, trust *identity.Trust, ke
 	check(t, err)
 	var mux *http.ServeMux
 	resources, err := proc.Assemble(func(extra *proc.Scope) error {
-		build, err := booking.Prepare(nil)(config, extra)
+		build, err := booking.Prepare(delivery)(config, extra)
 		if err != nil {
 			return err
 		}

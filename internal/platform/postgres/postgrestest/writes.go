@@ -52,6 +52,14 @@ func PrepareWriters(ctx context.Context, pool *pgxpool.Pool, count int) error {
 }
 
 func ConcurrentWrites(parent context.Context, control *pgx.Conn, table pgx.Identifier, count int, write func(context.Context, int) error) error {
+	return concurrentWrites(parent, control, table, "SHARE", "RowExclusiveLock", count, write)
+}
+
+func ConcurrentLockingReads(ctx context.Context, control *pgx.Conn, table pgx.Identifier, count int, read func(context.Context, int) error) error {
+	return concurrentWrites(ctx, control, table, "EXCLUSIVE", "RowShareLock", count, read)
+}
+
+func concurrentWrites(parent context.Context, control *pgx.Conn, table pgx.Identifier, holdMode, waitMode string, count int, write func(context.Context, int) error) error {
 	if count < 1 {
 		return errors.New("expected at least one writer")
 	}
@@ -69,7 +77,7 @@ func ConcurrentWrites(parent context.Context, control *pgx.Conn, table pgx.Ident
 		workers.Wait()
 	}()
 	relation := table.Sanitize()
-	if _, err := tx.Exec(barrierCtx, "LOCK TABLE "+relation+" IN SHARE MODE"); err != nil {
+	if _, err := tx.Exec(barrierCtx, "LOCK TABLE "+relation+" IN "+holdMode+" MODE"); err != nil {
 		return errors.Join(fmt.Errorf("hold writes to %s (%s)", relation, barrierFailure(barrierCtx, err)), barrierCtx.Err())
 	}
 	done := make(chan error, count)
@@ -87,7 +95,7 @@ func ConcurrentWrites(parent context.Context, control *pgx.Conn, table pgx.Ident
 			}
 		})
 	}
-	if err := waitForBlockedWriters(barrierCtx, tx, relation, count, done); err != nil {
+	if err := waitForBlockedWriters(barrierCtx, tx, relation, waitMode, count, done); err != nil {
 		return err
 	}
 	if err := postgres.Rollback(writerCtx, tx); err != nil {
@@ -106,16 +114,16 @@ func barrierFailure(ctx context.Context, err error) string {
 	return fmt.Sprintf("%T, cause=%s", err, cause)
 }
 
-func waitForBlockedWriters(ctx context.Context, tx pgx.Tx, relation string, count int, done <-chan error) error {
+func waitForBlockedWriters(ctx context.Context, tx pgx.Tx, relation, mode string, count int, done <-chan error) error {
 	const query = `SELECT count(DISTINCT pid) FROM pg_catalog.pg_locks
 		WHERE locktype = 'relation' AND database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
-		AND relation = $1::text::regclass AND mode = 'RowExclusiveLock' AND NOT granted
+		AND relation = $1::text::regclass AND mode = $2 AND NOT granted
 		AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`
 	ticker := time.NewTicker(5 * time.Millisecond)
 	defer ticker.Stop()
 	var waiting int
 	for {
-		if err := tx.QueryRow(ctx, query, relation).Scan(&waiting); err != nil {
+		if err := tx.QueryRow(ctx, query, relation, mode).Scan(&waiting); err != nil {
 			return errors.Join(fmt.Errorf("observe writers on %s, last saw %d/%d (%s)", relation, waiting, count, barrierFailure(ctx, err)), ctx.Err())
 		}
 		if waiting > count {
