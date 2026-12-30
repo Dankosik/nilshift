@@ -841,6 +841,22 @@ func TestOTLPBoundsCollectorResponseSize(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = tel.Shutdown(context.WithoutCancel(t.Context()), 2*time.Second) })
 
+			isResponseTooLarge := func(err error) bool {
+				if err == nil {
+					return false
+				}
+				_, maxBytes := errors.AsType[*http.MaxBytesError](err)
+				return maxBytes || strings.Contains(err.Error(), "response body too large")
+			}
+			var sdkTooLarge atomic.Bool
+			baseHandler := otel.GetErrorHandler()
+			otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) {
+				if isResponseTooLarge(err) {
+					sdkTooLarge.Store(true)
+				}
+				baseHandler.Handle(err)
+			}))
+
 			ctx, span := otel.Tracer("telemetry-test").Start(t.Context(), "oversized.span")
 			counter, err := otel.Meter("telemetry-test").Int64Counter("oversized_ops_total")
 			if err != nil {
@@ -853,9 +869,15 @@ func TestOTLPBoundsCollectorResponseSize(t *testing.T) {
 			if traceHits.Load() == 0 || metricHits.Load() == 0 {
 				t.Fatalf("%s: collector did not receive both trace (%d) and metric (%d) exports", tc.name, traceHits.Load(), metricHits.Load())
 			}
-			failed := shutdownErr != nil || strings.Contains(logs.String(), "telemetry SDK reported an issue")
-			if failed != tc.wantReject {
-				t.Fatalf("%s: rejected=%v (shutdownErr=%v, logs=%q), want %v", tc.name, failed, shutdownErr, logs.String(), tc.wantReject)
+			rejected := isResponseTooLarge(shutdownErr) || sdkTooLarge.Load()
+			if rejected != tc.wantReject {
+				t.Fatalf("%s: rejected=%v (shutdownErr=%v, sdkTooLarge=%v, logs=%q), want %v", tc.name, rejected, shutdownErr, sdkTooLarge.Load(), logs.String(), tc.wantReject)
+			}
+			if !tc.wantReject && shutdownErr != nil {
+				t.Fatalf("%s: unexpected shutdown error: %v", tc.name, shutdownErr)
+			}
+			if tc.bigPath == "/v1/traces" && !strings.Contains(logs.String(), "telemetry SDK reported an issue") {
+				t.Fatalf("%s: missing classified telemetry SDK log: %q", tc.name, logs.String())
 			}
 		})
 	}

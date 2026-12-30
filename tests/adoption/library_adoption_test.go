@@ -66,6 +66,10 @@ func copyInstrumentation(t *testing.T, root, dir string) {
 	}
 }
 
+var selectedStandalonePlatform = []string{
+	"endpoint", "httpapi", "internal/httpassembly", "internal/runtimemetrics", "proc", "regfile", "service", "tlsroots", "web",
+}
+
 func prepareAdoptedStandalone(t *testing.T, root, name, module string, wholeLibrary bool) *adoptedStandalone {
 	t.Helper()
 	dir := t.TempDir()
@@ -78,7 +82,7 @@ func prepareAdoptedStandalone(t *testing.T, root, name, module string, wholeLibr
 		check(t, os.CopyFS(filepath.Join(dir, "internal", "platform"), os.DirFS(filepath.Join(root, "internal", "platform"))))
 	} else {
 		copyInstrumentation(t, root, dir)
-		for _, pkg := range []string{"endpoint", "httpapi", "internal/httpassembly", "internal/runtimemetrics", "proc", "regfile", "service", "tlsroots", "web"} {
+		for _, pkg := range selectedStandalonePlatform {
 			check(t, os.CopyFS(filepath.Join(dir, "internal", "platform", pkg), os.DirFS(filepath.Join(root, "internal", "platform", pkg))))
 		}
 	}
@@ -215,19 +219,16 @@ func assertStandaloneExecutedTests(t *testing.T, full, selected *adoptedStandalo
 	}
 
 	shared := func(rel string) bool {
-		return rel == "internal/platform/endpoint" ||
-			rel == "internal/platform/httpapi" ||
-			rel == "internal/platform/internal/httpassembly" ||
-			rel == "internal/platform/internal/runtimemetrics" ||
-			rel == "internal/platform/proc" ||
-			rel == "internal/platform/regfile" ||
-			rel == "internal/platform/service" ||
-			strings.HasPrefix(rel, "internal/platform/service/") ||
-			strings.HasPrefix(rel, "internal/platform/telemetry/") ||
-			rel == "internal/platform/tlsroots" ||
-			rel == "internal/platform/web" ||
-			strings.HasPrefix(rel, "internal/platform/web/") ||
-			strings.HasPrefix(rel, standaloneProductApp+"/")
+		if strings.HasPrefix(rel, "internal/platform/telemetry/") || strings.HasPrefix(rel, standaloneProductApp+"/") {
+			return true
+		}
+		for _, pkg := range selectedStandalonePlatform {
+			prefix := "internal/platform/" + pkg
+			if rel == prefix || strings.HasPrefix(rel, prefix+"/") {
+				return true
+			}
+		}
+		return false
 	}
 	fullTests := make(map[adoptiontest.RequiredTest]bool)
 	for _, test := range full.tests.Tests {
