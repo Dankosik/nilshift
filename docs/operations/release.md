@@ -85,6 +85,8 @@ Before enabling local mail, verify resend privileges on every replica. An author
 
 [Recover the same request](../building-a-service.md#recover-a-write-by-key) on another replica. Verify the original IDs and `Location` without a second delivery. Reusing the key for another invitation returns `422`. Revoked access must hide both results and conflicts behind `403`. Stop retries on either refusal. Preserve [accepted deliveries](README.md#mail-acceptance-and-duplicate-risk) through rollback.
 
+For a historical rehearsal, point `NILSHIFT_INVITATIONS_PREVIOUS` at a trusted, unpacked previous source tree before running the Invitations adoption checks. Verify the predecessor's binary digests against the intended release. With no previous tree the check compares the current repository with an independent product copy. That establishes portability only. Keep the scoped key, receipt, delivery and job linked across both migrations, replay and worker handoff. Check the original job finishes while admission is closed. Test the reverse handoff only for a predecessor that still enforces the required permissions.
+
 ## Deployment approval boundary
 
 Before promoting to production, the deployment owner independently verifies:
