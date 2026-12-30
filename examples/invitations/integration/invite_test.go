@@ -250,6 +250,11 @@ func TestLostReply(t *testing.T) {
 	for _, point := range oteltest.IntSumPoints(t, metrics, "db_operations_total") {
 		phase, _ := point.Attributes.Value("db.phase")
 		outcome, _ := point.Attributes.Value("db.outcome")
+		if phase.AsString() == "write" && outcome.AsString() == "unavailable" {
+			if cause, _ := point.Attributes.Value("db.cause"); cause.AsString() != "42501" {
+				t.Errorf("missing queue INSERT privilege reported as %q", cause.AsString())
+			}
+		}
 		outcomes[phase.AsString()+"/"+outcome.AsString()] += point.Value
 	}
 	for phase, want := range map[string]int64{

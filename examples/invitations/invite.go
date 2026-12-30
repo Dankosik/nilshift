@@ -89,7 +89,7 @@ func (s *Service) insertInvitation(ctx context.Context, tx pgx.Tx, account, emai
 		return postgres.ErrTarget
 	}
 	if err := s.enqueue(ctx, tx, id); err != nil {
-		return errors.Join(command.ErrEffectFailed, postgres.ErrTarget, err)
+		return errors.Join(command.ErrEffectFailed, err)
 	}
 	return nil
 }
