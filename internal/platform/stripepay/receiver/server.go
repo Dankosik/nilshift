@@ -37,7 +37,7 @@ func (c Config) Validate() error {
 		return err
 	}
 	switch {
-	case time.Duration(c.TimeoutMillis)*time.Millisecond <= postgres.DefaultWriteBudget().CommitReserve:
+	case postgres.DefaultWriteBudget().ValidateTimeout(c.TimeoutMillis) != nil:
 		return fmt.Errorf("%w: %w", errConfig.Field("TimeoutMillis", configerr.Conflict), ingest.ErrConfig)
 	case c.Stripe.Source.Scope != "" && c.Stripe.Source.Scope != paymentstate.StripeWebhookScope:
 		return fmt.Errorf("%w: %w", errConfig.Field("Stripe.Source.Scope", configerr.Invalid), ingest.ErrConfig)

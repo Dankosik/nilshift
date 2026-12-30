@@ -30,6 +30,53 @@ func (db database) reset(t *testing.T) {
 	db.exec(t, "TRUNCATE app.webhook_conflicts,app.webhook_events,app.river_job")
 }
 
+func (db database) writeBudget(t *testing.T) {
+	db.reset(t)
+	cfg := db.cluster.Config("hooks_app")
+	cfg.MaxConns = 1
+	cfg.WriteLockTimeoutMillis, cfg.WriteStatementTimeoutMillis = 4000, 5000
+	startup, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	pool, err := postgres.NewPool(startup, "hooks", cfg)
+	check(t, err)
+	defer pool.Close()
+	h, err := handler(t, pool, "acct_a")
+	check(t, err)
+	s := httptest.NewServer(h)
+	defer s.Close()
+
+	t.Run("busy_pool", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+		defer cancel()
+		held, err := pool.Acquire(ctx)
+		check(t, err)
+		defer held.Release()
+		expect(t, s, request(ctx, s, body), 503, "unavailable")
+		if pool.Stat().CanceledAcquireCount() == 0 {
+			t.Fatal("request did not wait for a connection")
+		}
+		db.assert(t, empty)
+	})
+	expect(t, s, request(t.Context(), s, body), 200, "")
+	db.assert(t, one)
+
+	t.Run("locked_event_without_host_deadline", func(t *testing.T) {
+		db.exec(t, "BEGIN; SELECT id FROM app.webhook_events FOR UPDATE")
+		defer db.cleanupExec(t, "ROLLBACK")
+		ctx, cancel := context.WithTimeout(t.Context(), 2500*time.Millisecond)
+		defer cancel()
+		result := deliver(s, request(ctx, s, body), 503)
+		pgtest.AwaitSQL(t, db.admin, time.Second, 5*time.Millisecond, `SELECT EXISTS (
+			SELECT FROM pg_stat_activity WHERE usename='hooks_app' AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))`)
+		check(t, <-result)
+	})
+	ready, stop := context.WithTimeout(t.Context(), 2*time.Second)
+	defer stop()
+	check(t, pool.Ping(ready))
+	expect(t, s, request(t.Context(), s, body), 200, "")
+	db.assert(t, one)
+}
+
 func (db database) failure(t *testing.T) {
 	db.reset(t)
 	ctx := t.Context()

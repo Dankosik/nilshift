@@ -97,6 +97,7 @@ func TestWebhook(t *testing.T) {
 		db.assert(t, one)
 	})
 	t.Run("missing_event_time", db.missingEventTime)
+	t.Run("write_budget", db.writeBudget)
 	t.Run("mandatory_writes", db.failure)
 	t.Run("concurrent", db.concurrent)
 	t.Run("unknown_commit", db.unknown)

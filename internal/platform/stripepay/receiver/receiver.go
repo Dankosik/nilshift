@@ -31,19 +31,12 @@ func Prepare(config stripe.Config) (*stripe.Verifier, error) {
 }
 
 func Endpoint(ctx context.Context, pool *pgxpool.Pool, verifier *stripe.Verifier, maxBytes int64, commitReserve time.Duration) (http.Handler, error) {
-	if verifier == nil || pool == nil {
+	if verifier == nil {
 		return nil, ingest.ErrConfig
 	}
 	source := verifier.Source()
 	if !paymentSource(source) {
 		return nil, ingest.ErrConfig
-	}
-	if err := paymentstate.CheckStripe(ctx, pool, source.AccountID); err != nil {
-		return nil, err
-	}
-	const verify = "SELECT current_user='paystripe_webhook' AND " + schema.AppReceiptsDeniedSQL + " AND " + paymentstate.StripeWebhookAccessSQL
-	if err := postgres.CheckAccess(ctx, pool, verify); err != nil {
-		return nil, err
 	}
 	receive, err := ingest.New(ctx, pool, maxBytes, commitReserve, func(header http.Header, body []byte) ingest.Notice[stripe.Notice] {
 		n, err := verifier.Verify(header, body)
@@ -59,6 +52,13 @@ func Endpoint(ctx context.Context, pool *pgxpool.Pool, verifier *stripe.Verifier
 		return notice
 	}, stripe.Notice.Equivalent)
 	if err != nil {
+		return nil, err
+	}
+	if err := paymentstate.CheckStripe(ctx, pool, source.AccountID); err != nil {
+		return nil, err
+	}
+	const verify = "SELECT current_user='paystripe_webhook' AND " + schema.AppReceiptsDeniedSQL + " AND " + paymentstate.StripeWebhookAccessSQL
+	if err := postgres.CheckAccess(ctx, pool, verify); err != nil {
 		return nil, err
 	}
 	mux := http.NewServeMux()

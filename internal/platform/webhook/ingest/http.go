@@ -57,7 +57,10 @@ func observeReceipt(ctx context.Context, outcome string) {
 func New[T any](ctx context.Context, pool *pgxpool.Pool, maxBytes int64, commitReserve time.Duration,
 	verify func(http.Header, []byte) Notice[T], equivalent func(a, b T) bool,
 ) (http.Handler, error) {
-	if pool == nil || maxBytes <= 0 || commitReserve <= 0 || verify == nil || equivalent == nil {
+	writes := postgres.DefaultWriteBudget()
+	writes.CommitReserve = commitReserve
+	db := writes.Operation(postgres.Observer{Pool: pool})
+	if db.Pool == nil || maxBytes <= 0 || verify == nil || equivalent == nil {
 		return nil, ErrConfig
 	}
 	if err := schema.CheckAccess(ctx, pool); err != nil {
@@ -67,8 +70,6 @@ func New[T any](ctx context.Context, pool *pgxpool.Pool, maxBytes int64, commitR
 	if err != nil {
 		return nil, err
 	}
-	db := postgres.DefaultWriteBudget().Operation(postgres.Observer{Pool: pool})
-	db.CommitReserve = commitReserve
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		outcome := "transport"

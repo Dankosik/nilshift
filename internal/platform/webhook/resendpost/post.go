@@ -39,12 +39,12 @@ func Prepare(source resendhook.Source, signingSecretFiles []string) (*Subscripti
 	return &Subscription{endpoint: endpoint}, nil
 }
 
-func (s *Subscription) SignedPOST(pool *pgxpool.Pool, pattern string, maxBytes int64, reserve time.Duration) func(context.Context) (string, http.Handler, error) {
+func (s *Subscription) SignedPOST(pool *pgxpool.Pool, pattern string, maxBytes int64, commitReserve time.Duration) func(context.Context) (string, http.Handler, error) {
 	return func(ctx context.Context) (string, http.Handler, error) {
 		if s == nil || s.endpoint == nil {
 			return "", nil, ingest.ErrConfig
 		}
-		handler, err := ingest.New(ctx, pool, maxBytes, reserve, s.verify, s.endpoint.Equivalent)
+		handler, err := ingest.New(ctx, pool, maxBytes, commitReserve, s.verify, s.endpoint.Equivalent)
 		return pattern, handler, err
 	}
 }

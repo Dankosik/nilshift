@@ -4,8 +4,11 @@ package pgtest
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +18,43 @@ import (
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/tests/fixtures/probe"
 )
+
+type webhookDeadlines struct {
+	insert, commit time.Time
+}
+
+func (d *webhookDeadlines) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
+	switch {
+	case strings.HasPrefix(q.SQL, "INSERT INTO app.webhook_events"):
+		d.insert, _ = ctx.Deadline()
+	case q.SQL == "commit":
+		d.commit, _ = ctx.Deadline()
+	}
+	return ctx
+}
+
+func (*webhookDeadlines) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func CheckWebhookBudget(t *testing.T, source *pgxpool.Pool, r *http.Request, mount func(*pgxpool.Pool) http.Handler) {
+	t.Helper()
+	var deadlines webhookDeadlines
+	cfg := source.Config()
+	cfg.ConnConfig.Tracer = &deadlines
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	check(t, err)
+	t.Cleanup(pool.Close)
+	h := mount(pool)
+	w := httptest.NewRecorder()
+	end := time.Now().Add(time.Second)
+	ctx, cancel := context.WithDeadline(r.Context(), end)
+	defer cancel()
+	h.ServeHTTP(w, r.WithContext(ctx))
+	commit := deadlines.commit.Sub(deadlines.insert)
+	response := end.Sub(deadlines.commit)
+	if w.Code != http.StatusOK || commit != 550*time.Millisecond || response != 50*time.Millisecond {
+		t.Fatalf("signed event: HTTP %d, commit reserve %v, response reserve %v", w.Code, commit, response)
+	}
+}
 
 func (c *Cluster) WebhookOperator(t *testing.T, admin *pgx.Conn, sourceID string) *pgxpool.Pool {
 	t.Helper()

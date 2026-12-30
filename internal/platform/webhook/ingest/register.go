@@ -20,6 +20,8 @@ type delivery[T any] struct {
 }
 
 func (d *delivery[T]) register(ctx context.Context, db postgres.Operation, client *river.Client[pgx.Tx]) (string, error) {
+	op, cancel := db.OperationContext(ctx)
+	defer cancel()
 	var projection []byte
 	if d.Status == Supported {
 		var err error
@@ -29,7 +31,7 @@ func (d *delivery[T]) register(ctx context.Context, db postgres.Operation, clien
 		}
 	}
 
-	return db.Write(ctx, nil, func(ctx context.Context, tx pgx.Tx) (string, postgres.Decision, error) {
+	return db.Write(op, nil, func(ctx context.Context, tx pgx.Tx) (string, postgres.Decision, error) {
 		if d.Status == Incompatible {
 			return d.redelivery(ctx, tx, nil)
 		}
