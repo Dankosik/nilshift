@@ -6,29 +6,25 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-
-	"example.com/backend/tests/fixtures/adoptiontest"
 )
 
 func copyMuseum(t *testing.T, services ...string) string {
 	t.Helper()
-	root, err := filepath.Abs("../..")
-	check(t, err)
-	dir := t.TempDir()
-	check(t, os.CopyFS(dir, os.DirFS("testdata/museum")))
-	adoptiontest.CopyTreeSkipTests(t, root+"/internal/platform", dir+"/internal/platform", map[string]bool{"testdata": true})
-	for _, name := range []string{"LICENSE", "go.mod", "go.sum", "deploy/postgres.sql", "deploy/reader.sql", "deploy/valkey.conf", "dev/generate/bearer.tmpl", "dev/generate/main.go"} {
-		write(t, dir+"/"+name, read(t, root+"/"+name))
-	}
-	write(t, dir+"/editor/api/oapi-codegen.yaml", read(t, root+"/dev/generate/bearer.yaml"))
-	rewriteProductModule(t, dir, "example.org/museum")
-	t.Setenv("PATH", filepath.Join(root, ".tools", "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
-	for _, service := range services {
-		run(t, dir, "go", "run", "./dev/generate", "generate", "http", service+"/api")
-		run(t, dir, "go", "run", "./dev/generate", "check", "http", service+"/api")
-	}
-	assertNoTemplateReferences(t, dir)
-	adoptiontest.Product(t, dir)
+	_, dir := prepareProduct(t, productSpec{
+		module: "example.org/museum",
+		files:  []string{"deploy/postgres.sql", "deploy/reader.sql", "deploy/valkey.conf", "dev/generate/bearer.tmpl", "dev/generate/main.go"},
+		src:    "testdata/museum",
+		beforeRewrite: func(root, dir string) {
+			write(t, dir+"/editor/api/oapi-codegen.yaml", read(t, root+"/dev/generate/bearer.yaml"))
+		},
+		afterRewrite: func(root, dir string) {
+			t.Setenv("PATH", filepath.Join(root, ".tools", "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
+			for _, service := range services {
+				run(t, dir, "go", "run", "./dev/generate", "generate", "http", service+"/api")
+				run(t, dir, "go", "run", "./dev/generate", "check", "http", service+"/api")
+			}
+		},
+	})
 	return dir
 }
 

@@ -3,7 +3,6 @@
 package adoption_test
 
 import (
-	"encoding/json/v2"
 	"path/filepath"
 	"testing"
 
@@ -14,14 +13,11 @@ import (
 )
 
 func TestProtectedWriteAdoption(t *testing.T) {
-	dir := t.TempDir()
-	for _, file := range []string{"LICENSE", "go.mod", "go.sum"} {
-		write(t, filepath.Join(dir, file), read(t, filepath.Join("..", "..", file)))
-	}
-	adoptiontest.CopyTreeSkipTests(t, "../../internal/platform", filepath.Join(dir, "internal", "platform"), map[string]bool{"testdata": true})
-	adoptiontest.CopyTreeSkip(t, "testdata/bookmarks", filepath.Join(dir, "bookmarks"), nil)
-	rewriteProductModule(t, dir, "example.org/library")
-	assertNoTemplateReferences(t, dir)
+	_, dir := prepareProduct(t, productSpec{
+		module: "example.org/library",
+		src:    "testdata/bookmarks",
+		dst:    "bookmarks",
+	})
 
 	db := pgtest.Start(t)
 	db.Prepare(t, "library", "app")
@@ -38,11 +34,7 @@ func TestProtectedWriteAdoption(t *testing.T) {
 		GRANT SELECT ON app.readers TO library_app;
 		GRANT SELECT, INSERT ON app.bookmarks TO library_app;`)
 	check(t, err)
-	for _, role := range []string{"app", "migrator"} {
-		cfg, err := json.Marshal(db.Config("library_" + role))
-		check(t, err)
-		write(t, filepath.Join(dir, "bookmarks", role+".json"), cfg)
-	}
+	writeRoleConfigs(t, db, "library", filepath.Join(dir, "bookmarks"), "app", "migrator")
 	adoptiontest.RunGoTest(t, dir, []string{"-mod=readonly", "-race", "-count=1", "-tags=integration", "./bookmarks"},
 		adoptiontest.RequiredTest{Package: "example.org/library/bookmarks", Test: "TestBookmark"})
 }

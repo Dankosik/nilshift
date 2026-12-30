@@ -3,35 +3,34 @@
 package adoption_test
 
 import (
-	"path/filepath"
+	"context"
+	"errors"
 	"testing"
 	"time"
 	"uuid"
 
+	"github.com/cenkalti/backoff/v7"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/jetstream"
-	"example.com/backend/tests/fixtures/adoptiontest"
 	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 )
 
 func TestIndependentDeliveryAdoption(t *testing.T) {
-	root, err := filepath.Abs("../..")
-	check(t, err)
-	dir, bin := t.TempDir(), t.TempDir()
-	for _, file := range []string{"LICENSE", "go.mod", "go.sum", "deploy/postgres.sql", "dev/migrations.sh"} {
-		write(t, filepath.Join(dir, file), read(t, filepath.Join(root, file)))
-	}
-	adoptiontest.CopyTreeSkipTests(t, root+"/internal/platform", dir+"/internal/platform", map[string]bool{"testdata": true})
-	adoptiontest.CopyTreeSkip(t, "testdata/delivery", dir+"/delivery", nil)
-	for _, name := range []string{"journal", "mileage"} {
-		run(t, dir, "bash", "dev/migrations.sh", "add", "delivery/"+name+"/cmd/migrate/migrations", "inbox")
-	}
-	rewriteProduct(t, dir)
-	assertNoTemplateReferences(t, dir)
+	_, dir := prepareProduct(t, productSpec{
+		files: []string{"deploy/postgres.sql", "dev/migrations.sh"},
+		src:   "testdata/delivery",
+		dst:   "delivery",
+		beforeRewrite: func(_, dir string) {
+			for _, name := range []string{"journal", "mileage"} {
+				run(t, dir, "bash", "dev/migrations.sh", "add", "delivery/"+name+"/cmd/migrate/migrations", "inbox")
+			}
+		},
+	})
+	bin := t.TempDir()
 	verifyAdoptedCommands(t, dir, bin, []adoptedCommandSpec{
 		{name: "journal", pkg: "./delivery/journal/cmd/consume", forbidMods: []string{"github.com/riverqueue/", "github.com/pressly/goose/v3"}},
 		{name: "mileage", pkg: "./delivery/mileage/cmd/consume", forbidMods: []string{"github.com/riverqueue/", "github.com/pressly/goose/v3"}},
@@ -77,13 +76,16 @@ func TestIndependentDeliveryAdoption(t *testing.T) {
  AND to_regclass('app.river_job') IS NULL AND (SELECT count(*)=1 FROM app.inbox)`)
 	send(uuid.NewV7().String(), time.Now(), 1, 60)
 	pgtest.AwaitSQLWhileRunning(t, mileage, counter, 15*time.Second, 25*time.Millisecond, "SELECT EXISTS (SELECT FROM app.trips WHERE metres=130)")
-	deadline := time.After(10 * time.Second)
-	for send(id, at, 2, 70) == first {
-		select {
-		case <-deadline:
-			t.Fatal("broker never admitted duplicate publication")
-		case <-time.After(100 * time.Millisecond):
+	waitCtx, cancelWait := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancelWait()
+	pending := errors.New("duplicate publication still deduplicated")
+	if _, err := backoff.Retry(waitCtx, func() (struct{}, error) {
+		if send(id, at, 2, 70) == first {
+			return struct{}{}, pending
 		}
+		return struct{}{}, nil
+	}, backoff.WithBackOff(backoff.NewConstantBackOff(100*time.Millisecond)), backoff.WithMaxElapsedTime(0)); err != nil {
+		t.Fatal("broker never admitted duplicate publication")
 	}
 	send(uuid.NewV7().String(), time.Now(), 3, 15)
 	pgtest.AwaitSQLWhileRunning(t, journal, audit, 15*time.Second, 25*time.Millisecond, `SELECT

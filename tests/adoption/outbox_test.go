@@ -4,7 +4,6 @@ package adoption_test
 
 import (
 	"context"
-	"encoding/json/v2"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -17,17 +16,7 @@ import (
 )
 
 func TestOutboxAdoption(t *testing.T) {
-	root, err := filepath.Abs("../..")
-	check(t, err)
-	dir := t.TempDir()
-	for _, file := range []string{"LICENSE", "go.mod", "go.sum"} {
-		write(t, filepath.Join(dir, file), read(t, filepath.Join(root, file)))
-	}
-	for _, rel := range []string{"internal/platform", "tests/fixtures/probe", "tests/fixtures/pgtest"} {
-		adoptiontest.CopyTreeSkipTests(t, filepath.Join(root, rel), filepath.Join(dir, rel), map[string]bool{"testdata": true})
-	}
-	adoptiontest.CopyTreeSkip(t, "testdata/shipment", filepath.Join(dir, "shipment"), nil)
-	rewriteProduct(t, dir)
+	_, dir := prepareProduct(t, productSpec{src: "testdata/shipment", dst: "shipment"})
 	deps := strings.Fields(run(t, dir, "go", "list", "-mod=readonly", "-deps", "./shipment"))
 	adoptiontest.Paths(deps).Reject(t, "github.com/nats-io/", "github.com/pressly/goose/", "example.com/backend/")
 
@@ -51,11 +40,7 @@ func TestOutboxAdoption(t *testing.T) {
 		GRANT INSERT ON app.dispatched TO dispatch_app;
 		GRANT SELECT ON app.dispatched TO dispatch_worker`)
 	check(t, err)
-	for _, role := range []string{"app", "worker"} {
-		raw, err := json.Marshal(db.Config("dispatch_" + role))
-		check(t, err)
-		write(t, filepath.Join(dir, "shipment", role+".json"), raw)
-	}
+	writeRoleConfigs(t, db, "dispatch", filepath.Join(dir, "shipment"), "app", "worker")
 	adoptiontest.RunGoTest(t, dir, []string{"-mod=readonly", "-race", "-count=1", "-tags=integration", "./shipment"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/shipment", Test: "TestVerifiedDispatch"})
 }

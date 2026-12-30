@@ -151,6 +151,8 @@ func TestRentalReady(t *testing.T) {
 		if confirm != nil {
 			confirm(id)
 		}
+		ticker := time.NewTicker(20 * time.Millisecond)
+		defer ticker.Stop()
 		for {
 			var ok bool
 			check(pool.QueryRow(ctx, condition, id).Scan(&ok))
@@ -158,7 +160,7 @@ func TestRentalReady(t *testing.T) {
 				return rental
 			}
 			select {
-			case <-time.After(20 * time.Millisecond):
+			case <-ticker.C:
 			case <-done:
 				t.Fatal("worker stopped before delivery settled")
 			case <-ctx.Done():

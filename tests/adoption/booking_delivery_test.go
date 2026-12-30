@@ -106,13 +106,7 @@ func TestBookingAdoption(t *testing.T) {
 
 	baseCtx, baseCancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer baseCancel()
-	admin, err := pgx.Connect(baseCtx, cluster.AdminDSN("booking"))
-	check(t, err)
-	defer func() {
-		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 5*time.Second)
-		defer cancel()
-		_ = admin.Close(cleanCtx)
-	}()
+	admin := adoptionAdmin(t, cluster, "booking")
 
 	provider := identitytest.New(t, "booking-web", "booking-api", "booking.read booking.write")
 	_, err = admin.Exec(baseCtx, `WITH staff AS (

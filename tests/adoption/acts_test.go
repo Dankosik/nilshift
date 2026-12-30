@@ -22,14 +22,12 @@ import (
 
 func TestSignedActAdoption(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	for _, file := range []string{"LICENSE", "go.mod", "go.sum", "deploy/postgres.sql"} {
-		write(t, filepath.Join(dir, file), read(t, filepath.Join("..", "..", file)))
-	}
-	adoptiontest.CopyTreeSkipTests(t, "../../internal/platform", filepath.Join(dir, "internal", "platform"), map[string]bool{"testdata": true})
-	adoptiontest.CopyTreeSkip(t, "testdata/acts", filepath.Join(dir, "acts"), nil)
-	rewriteProductModule(t, dir, "example.org/workshop")
-	assertNoTemplateReferences(t, dir)
+	_, dir := prepareProduct(t, productSpec{
+		module: "example.org/workshop",
+		files:  []string{"deploy/postgres.sql"},
+		src:    "testdata/acts",
+		dst:    "acts",
+	})
 	deps := strings.Fields(run(t, dir, "go", "list", "-mod=readonly", "-deps", "./internal/platform/fileflow"))
 	adoptiontest.Paths(deps).Reject(t, "github.com/riverqueue/", "github.com/jackc/pgx/", "github.com/nats-io/")
 	db := pgtest.StartFrom(t, dir)
