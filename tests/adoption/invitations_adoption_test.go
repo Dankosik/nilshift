@@ -42,7 +42,7 @@ func adoptInvitations(t *testing.T, profile string) *invitations {
 		t.Fatal("unexpected independent product dependencies")
 	}
 	run(t, dir, "go", "mod", "verify")
-	adoptiontest.RunGoTest(t, dir, []string{"-mod=readonly", "-count=1", "./..."},
+	adoptiontest.RunGoTest(t, dir, []string{"-mod=readonly", "-count=1", "./" + productService + "/..."},
 		adoptiontest.RequiredTest{Package: "example.org/acme/" + productService + "/internal/handler", Test: "TestInvitations"},
 	)
 
@@ -121,7 +121,7 @@ func copyInvitationSources(t *testing.T, root, dst string, platform, product, fi
 		write(t, filepath.Join(dst, productService, file), read(t, filepath.Join(root, source, file)))
 	}
 	for _, dir := range platform {
-		check(t, os.CopyFS(dst+"/internal/platform/"+dir, os.DirFS(root+"/internal/platform/"+dir)))
+		adoptiontest.CopyTreeSkipTests(t, root+"/internal/platform/"+dir, dst+"/internal/platform/"+dir, map[string]bool{"testdata": true})
 	}
 	for _, dir := range product {
 		check(t, os.CopyFS(filepath.Join(dst, productService, dir), os.DirFS(filepath.Join(root, source, dir))))

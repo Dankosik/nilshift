@@ -346,7 +346,7 @@ func (l *lab) upgradeMembership(t *testing.T) {
 
 func TestData(t *testing.T) {
 	l := newLab(t)
-	l.prepare(t)
+	l.prepareData(t)
 	l.configure(t, composition{Postgres: true})
 	l.startPostgres(t, "notes")
 	if !t.Run("bootstrap", func(t *testing.T) {

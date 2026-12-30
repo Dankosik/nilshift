@@ -23,7 +23,6 @@ func TestShippingAdoption(t *testing.T) {
 	adoptiontest.CopyTreeSkip(t, "testdata/shipping", filepath.Join(dir, "shipping"), nil)
 	run(t, dir, "bash", "dev/migrations.sh", "add", "shipping/migrations", "receipts", "exports")
 	rewriteProduct(t, dir)
-	run(t, dir, "go", "mod", "tidy")
 	api := strings.Fields(run(t, dir, "go", "list", "-mod=readonly", "-deps", "./shipping"))
 	adoptiontest.Paths(api).Reject(t, "example.org/acme/internal/platform/exportworker", "example.org/acme/internal/platform/jobs", "example.org/acme/internal/platform/postgres/migrate")
 	deps := strings.Fields(run(t, dir, "go", "list", "-mod=readonly", "-tags=integration", "-deps", "-test", "./shipping"))

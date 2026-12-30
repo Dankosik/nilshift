@@ -51,7 +51,7 @@ func (l *lab) startValkey(t *testing.T, args ...string) string {
 
 func TestCache(t *testing.T) {
 	l := newLab(t)
-	l.prepare(t)
+	l.prepareCache(t)
 	l.configure(t, composition{Postgres: true, Cache: true})
 	check(t, os.Chmod(l.scratch+"/notes_app/access", 0o666))
 	l.startPostgres(t, "notes")

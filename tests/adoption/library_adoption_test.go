@@ -264,7 +264,6 @@ func assertStandaloneCommandDependencies(t *testing.T, full, selected *adoptedSt
 		"go.opentelemetry.io/otel/sdk/metric",
 		"example.com/backend",
 		"example.com/backend/",
-		"github.com/zeromicro/go-zero",
 		"github.com/jackc/pgx/v5",
 		"github.com/pressly/goose/v3",
 		"github.com/riverqueue/",

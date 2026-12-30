@@ -25,7 +25,6 @@ func TestWebhookAdoption(t *testing.T) {
 	const async = "tests/integration/webhook"
 	adoptiontest.CopyTreeSkip(t, filepath.Join(root, async), filepath.Join(dir, async), nil)
 	rewriteProduct(t, dir)
-	run(t, dir, "go", "mod", "tidy")
 	deps := strings.Fields(run(t, dir, "go", "list", "-mod=readonly", "-tags=integration", "-deps", "-test", "./sync"))
 	adoptiontest.Paths(deps).Reject(t, "github.com/riverqueue/", "github.com/stripe/", "github.com/nats-io/")
 	adoptiontest.RunGoTest(t, dir, []string{

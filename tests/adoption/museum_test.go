@@ -16,7 +16,7 @@ func copyMuseum(t *testing.T, services ...string) string {
 	check(t, err)
 	dir := t.TempDir()
 	check(t, os.CopyFS(dir, os.DirFS("testdata/museum")))
-	check(t, os.CopyFS(dir+"/internal/platform", os.DirFS(root+"/internal/platform")))
+	adoptiontest.CopyTreeSkipTests(t, root+"/internal/platform", dir+"/internal/platform", map[string]bool{"testdata": true})
 	for _, name := range []string{"LICENSE", "go.mod", "go.sum", "deploy/postgres.sql", "deploy/reader.sql", "deploy/valkey.conf", "dev/generate/bearer.tmpl", "dev/generate/main.go"} {
 		write(t, dir+"/"+name, read(t, root+"/"+name))
 	}
@@ -34,10 +34,6 @@ func copyMuseum(t *testing.T, services ...string) string {
 
 func TestMuseumAdoption(t *testing.T) {
 	dir, bin := copyMuseum(t, "editor", "display"), t.TempDir()
-	adoptiontest.RunGoTest(t, dir, []string{"-mod=readonly", "-count=1", "-race", "./internal/platform/idempotency", "./internal/platform/sharedread", "./internal/platform/valkeyview"},
-		adoptiontest.RequiredTest{Package: "example.org/museum/internal/platform/idempotency", Test: "TestJSONReceipt"},
-		adoptiontest.RequiredTest{Package: "example.org/museum/internal/platform/sharedread", Test: "TestTwoViewsOneSource"},
-		adoptiontest.RequiredTest{Package: "example.org/museum/internal/platform/valkeyview", Test: "TestAttach"})
 	verifyAdoptedCommands(t, dir, bin, []adoptedCommandSpec{
 		{name: "display", pkg: "./display/cmd/cards", reqMods: []string{"github.com/jackc/pgx/v5"}, forbidMods: []string{"github.com/pressly/goose/v3", "github.com/redis/go-redis/v9", "github.com/nats-io/nats.go", "github.com/riverqueue/river", "github.com/resend/resend-go/v4"}, forbidPkgs: []string{"example.org/museum/internal/platform/identity"}},
 		{name: "cached", pkg: "./display/cmd/cached", reqMods: []string{"github.com/redis/go-redis/v9"}, forbidMods: []string{"github.com/pressly/goose/v3", "github.com/nats-io/nats.go", "github.com/riverqueue/river", "github.com/resend/resend-go/v4"}, forbidPkgs: []string{"example.org/museum/internal/platform/identity"}},

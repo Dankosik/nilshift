@@ -60,7 +60,7 @@ func rewriteProduct(t *testing.T, dir string, moves ...pathRewrite) {
 	rewriteProductModule(t, dir, "example.org/acme", moves...)
 }
 
-func (l *lab) prepare(t *testing.T) {
+func (l *lab) prepareBase(t *testing.T) {
 	t.Helper()
 	for _, path := range []string{"go.mod", "go.sum", "deploy/postgres.sql", "deploy/valkey.conf"} {
 		write(t, l.checkout+"/"+path, read(t, l.root+"/"+path))
@@ -68,19 +68,29 @@ func (l *lab) prepare(t *testing.T) {
 	for _, dir := range []string{"internal/platform", "tests/integration/notes"} {
 		check(t, os.CopyFS(l.checkout+"/"+dir, os.DirFS(l.root+"/"+dir)))
 	}
-	const notes = "/tests/integration/notes"
-	run(t, l.checkout, "git", "init", "-q", "-b", "main")
-	l.commit(t)
 	l.app = l.scratch + "/notes"
 	l.compile(t, l.checkout, l.app, "build", "-tags=integration", "./tests/integration/notes/integration")
 	l.compile(t, l.checkout, l.scratch+"/migrate", "build", "./tests/integration/notes/cmd/migrate")
+	l.prepareCase(t)
+}
+
+func (l *lab) prepareData(t *testing.T) {
+	t.Helper()
+	l.prepareBase(t)
+	run(t, l.checkout, "git", "init", "-q", "-b", "main")
+	l.commit(t)
+}
+
+func (l *lab) prepareCache(t *testing.T) {
+	t.Helper()
+	l.prepareBase(t)
+	const notes = "/tests/integration/notes"
 	check(t, os.CopyFS(l.checkout+notes+"/integration/legacy", os.DirFS(l.checkout+notes+"/integration/testdata/notes")))
 	cacheHooks := l.checkout + "/internal/platform/valkeyview/export_test.go"
 	probeHooks := l.checkout + "/internal/platform/valkeyview/probe.go"
 	check(t, os.Rename(cacheHooks, probeHooks))
 	l.compile(t, l.checkout, l.scratch+"/repository", "test", "-c", "-tags=integration", "./tests/integration/notes/integration/legacy")
 	check(t, os.Rename(probeHooks, cacheHooks))
-	l.prepareCase(t)
 }
 
 func (l *lab) seedMembers(t *testing.T) {

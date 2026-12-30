@@ -12,7 +12,6 @@ import (
 	"encoding/pem"
 	"math/big"
 	"net"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -29,9 +28,7 @@ func TestInvitationsRollout(t *testing.T) {
 
 	v1Bin := i.scratch + "/api"
 	v2Bin := i.scratch + "/api_v2"
-	v2Dir := i.scratch + "/v2_checkout"
-	check(t, os.CopyFS(v2Dir, os.DirFS(i.checkout)))
-	write(t, v2Dir+"/"+productService+"/internal/svc/email.go", []byte(`package svc
+	write(t, i.checkout+"/"+productService+"/internal/svc/email.go", []byte(`package svc
 
 import "strings"
 
@@ -41,7 +38,7 @@ func CanInviteEmail(email string) bool {
 		(!strings.Contains(local, "+") || strings.HasSuffix(local, "+invite") || strings.HasSuffix(local, "+rollout"))
 }
 `))
-	i.compile(t, v2Dir, v2Bin, "build", "./"+productService+"/cmd/api")
+	i.compile(t, i.checkout, v2Bin, "build", "./"+productService+"/cmd/api")
 	if sha256.Sum256(read(t, v1Bin)) == sha256.Sum256(read(t, v2Bin)) {
 		t.Fatal("predecessor and candidate binaries are identical")
 	}
