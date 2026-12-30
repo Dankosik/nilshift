@@ -14,8 +14,7 @@ import (
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
-func TestTableContract(t *testing.T) {
-	c := pgtest.Start(t)
+func testTableContract(t *testing.T, c *pgtest.Cluster) {
 	c.Prepare(t, "meter", "app,worker")
 	admin := connect(t, c.AdminDSN("meter"))
 	access := postgres.TableAccess{Table: "app.trips", Select: true, Insert: true, Update: []string{"metres"}}

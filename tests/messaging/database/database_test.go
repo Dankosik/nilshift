@@ -123,6 +123,7 @@ func openPool(t *testing.T, c *pgtest.Cluster, login string) *pgxpool.Pool {
 }
 
 func TestWorkerRoles(t *testing.T) {
+	t.Parallel()
 	c := pgtest.Start(t)
 	c.Prepare(t, "orders", "app")
 	owner := connect(t, c.AdminDSN("orders"))
@@ -193,17 +194,27 @@ func TestWorkerRoles(t *testing.T) {
 	assert(t, projection, "SELECT to_regrole('snapshots_app') IS NULL AND to_regclass('app.river_job') IS NULL AND has_column_privilege('app.projection','revision','UPDATE')")
 }
 
-func TestWorkerTransactionRetryAfterRollback(t *testing.T) {
-	reader := oteltest.RecordMetrics(t)
+func TestPoolAndTransactions(t *testing.T) {
 	c := pgtest.Start(t)
-	c.Prepare(t, "orders", "worker")
-	admin := connect(t, c.AdminDSN("orders"))
-	sql(t, admin, "CREATE TABLE app.effects (id int PRIMARY KEY); GRANT INSERT ON app.effects TO orders_worker")
-	cfg := c.Config("orders_worker")
+	t.Run("worker_transaction_retry_after_rollback", func(t *testing.T) { testWorkerTransactionRetryAfterRollback(t, c) })
+	t.Run("write_barrier_diagnostics", func(t *testing.T) { testWriteBarrierDiagnostics(t, c) })
+	t.Run("worker_write_timeouts", func(t *testing.T) { testWorkerWriteTimeouts(t, c) })
+	t.Run("operation_single_connection", func(t *testing.T) { testOperationSingleConnection(t, c) })
+	t.Run("pool_check_target_and_timeouts", func(t *testing.T) { testPoolCheckTargetPerConnectionAndTimeouts(t, c) })
+	t.Run("pool_primary_write_requirements", func(t *testing.T) { testPoolPrimaryWriteRequirements(t, c) })
+	t.Run("readiness_under_database_pressure", func(t *testing.T) { testReadinessUnderDatabasePressure(t, c) })
+}
+
+func testWorkerTransactionRetryAfterRollback(t *testing.T, c *pgtest.Cluster) {
+	reader := oteltest.RecordMetrics(t)
+	c.Prepare(t, "retry", "worker")
+	admin := connect(t, c.AdminDSN("retry"))
+	sql(t, admin, "CREATE TABLE app.effects (id int PRIMARY KEY); GRANT INSERT ON app.effects TO retry_worker")
+	cfg := c.Config("retry_worker")
 	cfg.MaxConns = 1
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	pool, err := postgres.NewWorkerPool(ctx, "orders", cfg)
+	pool, err := postgres.NewWorkerPool(ctx, "retry", cfg)
 	check(t, err)
 	defer pool.Close()
 
@@ -242,10 +253,9 @@ func TestWorkerTransactionRetryAfterRollback(t *testing.T) {
 	}
 }
 
-func TestWriteBarrierDiagnostics(t *testing.T) {
-	c := pgtest.Start(t)
-	c.Prepare(t, "orders", "app")
-	control := connect(t, c.AdminDSN("orders"))
+func testWriteBarrierDiagnostics(t *testing.T, c *pgtest.Cluster) {
+	c.Prepare(t, "barrier", "app")
+	control := connect(t, c.AdminDSN("barrier"))
 	err := postgrestest.ConcurrentWrites(t.Context(), control, pgx.Identifier{"app", "missing"}, 1, func(context.Context, int) error {
 		t.Error("writer started without a table lock")
 		return nil
@@ -256,15 +266,14 @@ func TestWriteBarrierDiagnostics(t *testing.T) {
 	assert(t, control, "SELECT true")
 }
 
-func TestWorkerWriteTimeouts(t *testing.T) {
-	c := pgtest.Start(t)
-	c.Prepare(t, "orders", "worker")
-	cfg := c.Config("orders_worker")
+func testWorkerWriteTimeouts(t *testing.T, c *pgtest.Cluster) {
+	c.Prepare(t, "timeouts", "worker")
+	cfg := c.Config("timeouts_worker")
 	cfg.MaxConns = 1
 	cfg.WriteLockTimeoutMillis, cfg.WriteStatementTimeoutMillis = 810, 920
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	pool, err := postgres.NewWorkerPool(ctx, "orders", cfg)
+	pool, err := postgres.NewWorkerPool(ctx, "timeouts", cfg)
 	check(t, err)
 	defer pool.Close()
 	conn, err := pool.Acquire(ctx)
@@ -375,16 +384,15 @@ func checkBeginCancellation(t *testing.T, ctx context.Context, db postgres.Opera
 	}
 }
 
-func TestOperationSingleConnection(t *testing.T) {
-	c := pgtest.Start(t)
-	c.Prepare(t, "orders", "app")
-	admin := connect(t, c.AdminDSN("orders"))
-	sql(t, admin, "CREATE TABLE app.effects (id int PRIMARY KEY); GRANT SELECT, INSERT ON app.effects TO orders_app")
-	cfg := c.Config("orders_app")
+func testOperationSingleConnection(t *testing.T, c *pgtest.Cluster) {
+	c.Prepare(t, "singleconn", "app")
+	admin := connect(t, c.AdminDSN("singleconn"))
+	sql(t, admin, "CREATE TABLE app.effects (id int PRIMARY KEY); GRANT SELECT, INSERT ON app.effects TO singleconn_app")
+	cfg := c.Config("singleconn_app")
 	cfg.MaxConns = 1
 	ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
 	defer stop()
-	pool, err := postgres.NewPool(ctx, "orders", cfg)
+	pool, err := postgres.NewPool(ctx, "singleconn", cfg)
 	check(t, err)
 	defer pool.Close()
 	db := postgres.Operation{Pool: pool, AcquireTimeout: time.Second, CommitReserve: time.Second}
@@ -550,14 +558,13 @@ func TestOperationSingleConnection(t *testing.T) {
 	assert(t, admin, "SELECT array_agg(id ORDER BY id) = ARRAY[1,2,3] FROM app.effects")
 }
 
-func TestPoolCheckTargetPerConnectionAndTimeouts(t *testing.T) {
-	c := pgtest.Start(t)
-	c.Provision(t, fixture+"/orders", "orders", "app,worker")
-	owner := connect(t, c.AdminDSN("orders"))
+func testPoolCheckTargetPerConnectionAndTimeouts(t *testing.T, c *pgtest.Cluster) {
+	c.Prepare(t, "target", "app,worker")
+	owner := connect(t, c.AdminDSN("target"))
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
-	cfg := c.Config("orders_app")
+	cfg := c.Config("target_app")
 	cfg.MaxConns = 2
 	cfg.LockTimeoutMillis = 120
 	cfg.StatementTimeoutMillis = 340
@@ -565,7 +572,7 @@ func TestPoolCheckTargetPerConnectionAndTimeouts(t *testing.T) {
 	cfg.WriteLockTimeoutMillis = 820
 	cfg.WriteStatementTimeoutMillis = 930
 
-	pool, err := postgres.NewPool(ctx, "orders", cfg)
+	pool, err := postgres.NewPool(ctx, "target", cfg)
 	check(t, err)
 	t.Cleanup(pool.Close)
 
@@ -583,8 +590,8 @@ func TestPoolCheckTargetPerConnectionAndTimeouts(t *testing.T) {
 		t.Fatalf("unexpected session timeouts: lock=%q stmt=%q idle=%q", lockT, stmtT, idleT)
 	}
 
-	sql(t, owner, "GRANT TEMP ON DATABASE orders TO orders_app")
-	defer sqlCleanup(t, owner, "REVOKE TEMP ON DATABASE orders FROM orders_app")
+	sql(t, owner, "GRANT TEMP ON DATABASE target TO target_app")
+	defer sqlCleanup(t, owner, "REVOKE TEMP ON DATABASE target FROM target_app")
 
 	if err := pool.Ping(ctx); !errors.Is(err, postgres.ErrTarget) {
 		t.Fatalf("second connection with widened privilege got %T, want ErrTarget", err)
@@ -593,14 +600,14 @@ func TestPoolCheckTargetPerConnectionAndTimeouts(t *testing.T) {
 	otherCfg := cfg
 	otherCfg.WriteLockTimeoutMillis = 410
 	otherCfg.WriteStatementTimeoutMillis = 510
-	freshPool, err := postgres.NewPool(ctx, "orders", otherCfg)
+	freshPool, err := postgres.NewPool(ctx, "target", otherCfg)
 	check(t, err)
 	defer freshPool.Close()
 	if err := freshPool.Ping(ctx); !errors.Is(err, postgres.ErrTarget) {
 		t.Fatalf("new pool with widened privilege got %v, want ErrTarget", err)
 	}
 
-	sql(t, owner, "REVOKE TEMP ON DATABASE orders FROM orders_app")
+	sql(t, owner, "REVOKE TEMP ON DATABASE target FROM target_app")
 	check(t, freshPool.Ping(ctx))
 	conn2, err := pool.Acquire(ctx)
 	check(t, err)
@@ -641,7 +648,7 @@ func TestPoolCheckTargetPerConnectionAndTimeouts(t *testing.T) {
 		}
 	})
 	t.Run("outside_platform_pool_uses_defaults", func(t *testing.T) {
-		config, err := pgxpool.ParseConfig(c.DSN("orders_app"))
+		config, err := pgxpool.ParseConfig(c.DSN("target_app"))
 		check(t, err)
 		config.MaxConns = 1
 		config.ConnConfig.RuntimeParams["default_transaction_isolation"] = "repeatable read"
@@ -672,32 +679,31 @@ func TestPoolCheckTargetPerConnectionAndTimeouts(t *testing.T) {
 	})
 }
 
-func TestPoolPrimaryWriteRequirements(t *testing.T) {
-	c := pgtest.Start(t)
-	c.Prepare(t, "orders", "app,worker")
-	admin := connect(t, c.AdminDSN("orders"))
+func testPoolPrimaryWriteRequirements(t *testing.T, c *pgtest.Cluster) {
+	c.Prepare(t, "writecheck", "app,worker")
+	admin := connect(t, c.AdminDSN("writecheck"))
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	app := openPool(t, c, "orders_app")
-	worker := openPool(t, c, "orders_worker")
-	sql(t, admin, "ALTER DATABASE orders SET default_transaction_read_only = on")
-	defer sqlCleanup(t, admin, "ALTER DATABASE orders RESET default_transaction_read_only")
+	app := openPool(t, c, "writecheck_app")
+	worker := openPool(t, c, "writecheck_worker")
+	sql(t, admin, "ALTER DATABASE writecheck SET default_transaction_read_only = on")
+	defer sqlCleanup(t, admin, "ALTER DATABASE writecheck RESET default_transaction_read_only")
 	for _, pool := range []*pgxpool.Pool{app, worker} {
 		pool.Reset()
 		if err := pool.Ping(ctx); !errors.Is(err, postgres.ErrTarget) {
 			t.Fatalf("writer reconnect to read-only primary got %T, want ErrTarget", err)
 		}
 	}
-	cfg := c.Config("orders_migrator")
+	cfg := c.Config("writecheck_migrator")
 	cfg.MaxConns = 1
 	cfg.IdleInTxTimeoutMillis = 3500
-	migrator, err := postgres.NewMigrationPool(ctx, "orders", cfg)
+	migrator, err := postgres.NewMigrationPool(ctx, "writecheck", cfg)
 	check(t, err)
 	defer migrator.Close()
 	if err := migrator.Ping(ctx); !errors.Is(err, postgres.ErrTarget) {
 		t.Fatalf("migrator on read-only primary got %T, want ErrTarget", err)
 	}
-	sql(t, admin, "ALTER DATABASE orders RESET default_transaction_read_only")
+	sql(t, admin, "ALTER DATABASE writecheck RESET default_transaction_read_only")
 	check(t, app.Ping(ctx))
 	check(t, worker.Ping(ctx))
 	check(t, migrator.Ping(ctx))
@@ -786,4 +792,17 @@ func TestRiverPrivileges(t *testing.T) {
 		return err
 	}))
 	assert(t, app, "SELECT state='available' FROM app.river_job WHERE id=1")
+
+	t.Run("migration_diagnostics", func(t *testing.T) {
+		sql(t, owner, "REVOKE SELECT ON app.river_migration FROM orders_migrator")
+		migration(t, c.Migration(t, fixture+"/orders", "orders"), "migration_failed stage=river sqlstate=42501")
+		sql(t, owner, "GRANT SELECT ON app.river_migration TO orders_migrator")
+		sql(t, owner, "ALTER TABLE app.order_draft RENAME TO missing")
+		migration(t, c.Migration(t, fixture+"/orders", "orders"), `migration_postconditions check=Base.VerifySQL cause="query failed" sqlstate=42P01`)
+		sql(t, owner, "REVOKE EXECUTE ON FUNCTION pg_advisory_unlock(bigint) FROM PUBLIC")
+		migration(t, c.Migration(t, fixture+"/orders", "orders"), `migration_postconditions check=Base.VerifySQL cause="query failed" sqlstate=42P01 cleanup=migration_session`)
+		sql(t, owner, "GRANT EXECUTE ON FUNCTION pg_advisory_unlock(bigint) TO PUBLIC")
+		sql(t, owner, "ALTER TABLE app.missing RENAME TO order_draft")
+		migration(t, c.Migration(t, fixture+"/orders", "orders"), "applied=0")
+	})
 }

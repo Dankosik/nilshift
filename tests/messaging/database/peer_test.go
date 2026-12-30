@@ -23,8 +23,7 @@ import (
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
-func TestPeerPoolDrain(t *testing.T) {
-	db := pgtest.Start(t)
+func testPeerPoolDrain(t *testing.T, db *pgtest.Cluster) {
 	db.Prepare(t, "schedule", "app")
 	dir := peertest.WriteStandardPKI(t, time.Now(), "worker.test")
 	for _, scenario := range []string{"drained", "blocked"} {
@@ -36,7 +35,7 @@ func TestPeerPoolDrain(t *testing.T) {
 			cfg := pgpeer.Config{
 				Postgres: db.Config("schedule_app"),
 				RPC: peerapi.Config{
-					Server: service.Server{ListenOn: addr, TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 2, ShutdownWaitMillis: 4000},
+					Server: service.Server{ListenOn: addr, TimeoutMillis: 650, MaxBytes: 4096, MaxConcurrent: 2, ShutdownWaitMillis: 2650},
 					TLS:    peertest.TLSFiles(dir, "server"), AllowedPeers: []string{"worker.test"},
 				},
 			}
