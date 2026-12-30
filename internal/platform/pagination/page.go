@@ -4,13 +4,13 @@ import (
 	"context"
 	"errors"
 	"math"
-	"net/http"
 	"strings"
 	"time"
 
 	"example.com/backend/internal/platform/cursor"
-	"example.com/backend/internal/platform/web"
 )
+
+var ErrRequest = errors.New("invalid page request")
 
 type Request struct {
 	Size  *int
@@ -44,18 +44,15 @@ func (l List[T, P, C]) Reader[Q any](
 			size = *req.Size
 		}
 		if size < 1 || size > l.MaxSize {
-			return Page[T]{}, web.StatusError(http.StatusBadRequest)
+			return Page[T]{}, ErrRequest
 		}
 		if req.Token != nil && (strings.TrimSpace(*req.Token) == "" || strings.Contains(*req.Token, ",")) {
-			return Page[T]{}, web.StatusError(http.StatusBadRequest)
+			return Page[T]{}, ErrRequest
 		}
 		scope := binding(query)
 		var after *P
 		if req.Token != nil {
 			position, err := l.Codec.Open(*req.Token, scope)
-			if errors.Is(err, cursor.ErrInvalid) {
-				return Page[T]{}, web.ErrInvalidCursor
-			}
 			if err != nil {
 				return Page[T]{}, err
 			}

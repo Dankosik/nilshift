@@ -201,6 +201,7 @@ func TestPoolAndTransactions(t *testing.T) {
 	t.Run("worker_write_timeouts", func(t *testing.T) { testWorkerWriteTimeouts(t, c) })
 	t.Run("operation_single_connection", func(t *testing.T) { testOperationSingleConnection(t, c) })
 	t.Run("pool_check_target_and_timeouts", func(t *testing.T) { testPoolCheckTargetPerConnectionAndTimeouts(t, c) })
+	t.Run("external_app_pool", func(t *testing.T) { testExternalAppPool(t, c) })
 	t.Run("pool_primary_write_requirements", func(t *testing.T) { testPoolPrimaryWriteRequirements(t, c) })
 	t.Run("readiness_under_database_pressure", func(t *testing.T) { testReadinessUnderDatabasePressure(t, c) })
 }

@@ -72,11 +72,10 @@ func TestMembershipRevocation(t *testing.T) {
 			writing := make(chan struct{})
 			revokerPID := revoker.Conn().PgConn().PID()
 			if tc.writerFirst {
-				opened := openInvitations(t, db.App, false, func(work context.Context, tx pgx.Tx, _ string) error {
+				inv, _ = openInvitations(t, db.App, false, func(work context.Context, tx pgx.Tx, _ string) error {
 					close(writing)
 					return waitForMembershipLock(work, observer.Conn(), tx.Conn().PgConn().PID(), revokerPID)
 				})
-				inv = opened.Service()
 			} else {
 				revoke()
 			}
@@ -86,7 +85,7 @@ func TestMembershipRevocation(t *testing.T) {
 			var wg sync.WaitGroup
 			wg.Go(func() {
 				defer close(done)
-				got, _, err := inv.Create(ctx, member, key, "member@example.test")
+				got, _, err := inv.Create(ctx, member, key, svc.Invite{Email: "member@example.test"})
 				id, createErr = got.ID, err
 			})
 			defer func() {
@@ -136,7 +135,7 @@ func TestMembershipRevocation(t *testing.T) {
 				t.Fatalf("next admission got %+v, %v", m, err)
 			}
 			if !tc.canInvite {
-				got, _, err := inv.Create(ctx, member, key, "member@example.test")
+				got, _, err := inv.Create(ctx, member, key, svc.Invite{Email: "member@example.test"})
 				if !errors.Is(err, svc.ErrForbidden) || got.ID != "" {
 					t.Fatalf("same key after revocation returned %+v, err=%v", got, err)
 				}

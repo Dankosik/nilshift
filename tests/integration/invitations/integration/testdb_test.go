@@ -274,8 +274,7 @@ func migrateInvitations(t *testing.T, cluster *pgtest.Cluster, want int) {
 		Roles:  []string{"app"},
 		Base:   invitations.Migrations(),
 		Config: cluster.Config("invitations_migrator"),
-		Checks: []migrate.Check{migrate.Receipts()},
-	})
+	}.WithChecks(migrate.Receipts()))
 	check(t, err)
 	if applied != want {
 		t.Fatalf("applied %d migrations, want %d", applied, want)

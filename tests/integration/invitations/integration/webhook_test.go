@@ -15,14 +15,17 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"go.yaml.in/yaml/v4"
 
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/resenddelivery"
 	"example.com/backend/internal/platform/tlsroots"
 	"example.com/backend/internal/platform/webhook/ingest"
 	"example.com/backend/internal/platform/webhook/resendhook"
 	"example.com/backend/internal/platform/webhook/svix/svixtest"
 	"example.com/backend/tests/fixtures/mtls"
+	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 	"example.com/backend/tests/integration/invitations/jobs/prepare"
 	"example.com/backend/tests/integration/invitations/jobs/webhooks/receiver"
@@ -37,11 +40,11 @@ var trackedMail = resenddelivery.Local{CheckAccess: prepare.CheckSourceAccess, P
 
 type webhookFlow struct {
 	*dispatchSuite
-	site   *invitationSite
-	url    string
-	http   *http.Client
-	api    *probe.Process
-	source resendhook.Source
+	site *invitationSite
+	url  string
+	http *http.Client
+	api  *probe.Process
+	cfg  receiver.Config
 }
 
 func newWebhookFlow(t *testing.T) *webhookFlow {
@@ -76,7 +79,7 @@ func newWebhookFlow(t *testing.T) *webhookFlow {
 	check(t, err)
 	client := &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13}}}
 	t.Cleanup(client.CloseIdleConnections)
-	f := &webhookFlow{dispatchSuite: s, site: site, url: "https://" + cfg.ListenOn, http: client, api: api, source: cfg.Source}
+	f := &webhookFlow{dispatchSuite: s, site: site, url: "https://" + cfg.ListenOn, http: client, api: api, cfg: cfg}
 	awaitCondOrDone(t, t.Context(), "mixed API readiness", api.Done(), api.Wait, func() bool {
 		return probe.SendWith(client, f.request(t, "GET", "/readyz", ""), 4096).Status == 200
 	})
@@ -111,10 +114,13 @@ func (f *webhookFlow) delivered(t *testing.T, event, id, emailID, to string) {
 	f.send(t, f.signedEvent(t, event, body), 200, "")
 }
 
+func sentBody(id, emailID string) string {
+	return fmt.Sprintf(`{"type":"email.sent","created_at":"2026-03-04T18:35:10Z","data":{"email_id":%q,"to":[%q],"tags":{"delivery_id":%q}}}`, emailID, trackedRecipient, id)
+}
+
 func (f *webhookFlow) sent(t *testing.T, event, id, emailID string) {
 	t.Helper()
-	body := fmt.Sprintf(`{"type":"email.sent","created_at":"2026-03-04T18:35:10Z","data":{"email_id":%q,"to":[%q],"tags":{"delivery_id":%q}}}`, emailID, trackedRecipient, id)
-	f.send(t, f.signedEvent(t, event, body), 200, "")
+	f.send(t, f.signedEvent(t, event, sentBody(id, emailID)), 200, "")
 }
 
 func (f *webhookFlow) testSentAfterLostReply(t *testing.T) {
@@ -150,7 +156,7 @@ func (f *webhookFlow) testSentAfterLostReply(t *testing.T) {
 }
 
 func (f *webhookFlow) testRedrive(t *testing.T) {
-	recipients, err := f.source.Open()
+	recipients, err := f.cfg.Source.Open()
 	check(t, err)
 	tracker := resenddelivery.Tracker{Recipients: recipients}
 	cfg := f.trackedConfig(t)
@@ -222,7 +228,7 @@ func (f *webhookFlow) testRedrive(t *testing.T) {
 
 func (f *webhookFlow) trackedConfig(t *testing.T) resenddelivery.Config {
 	t.Helper()
-	return trackedWorkerConfig(t, f.dispatchSuite, f.source)
+	return trackedWorkerConfig(t, f.dispatchSuite, f.cfg.Source)
 }
 
 func trackedWorkerConfig(t *testing.T, s *dispatchSuite, source resendhook.Source) resenddelivery.Config {
@@ -256,6 +262,29 @@ func TestResendWebhook(t *testing.T) {
 	t.Run("sent after lost reply", f.testSentAfterLostReply)
 	t.Run("lost reply and replacement", func(t *testing.T) { f.testLostReply(t, start) })
 	t.Run("redrive", f.testRedrive)
+	t.Run("write_budget", f.testWriteBudget)
+}
+
+func (f *webhookFlow) testWriteBudget(t *testing.T) {
+	r := f.signedEvent(t, "msg_budget", sentBody(uuid.New().String(), "re_budget"))
+	pgtest.CheckWebhookBudget(t, f.app, r, func(pool *pgxpool.Pool) http.Handler {
+		var h http.Handler
+		resources, err := proc.Assemble(func(scope *proc.Scope) error {
+			build, err := receiver.Prepare(f.cfg, scope)
+			if err != nil {
+				return err
+			}
+			api, err := build(pool)
+			if err != nil {
+				return err
+			}
+			_, h, err = api.SignedPOST(t.Context())
+			return err
+		})
+		cleanupResources(t, resources.Close)
+		check(t, err)
+		return h
+	})
 }
 
 func (f *webhookFlow) testEarly(t *testing.T, start func(*testing.T) *probe.Process) {

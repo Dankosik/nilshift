@@ -103,8 +103,13 @@ func (l *lab) compile(t *testing.T, dir, output string, args ...string) {
 
 func (l *lab) migrate(t *testing.T, owner, expect string) {
 	t.Helper()
+	l.runMigrator(t, l.scratch+"/migrate", owner, expect)
+}
+
+func (l *lab) runMigrator(t *testing.T, binary, owner, expect string) {
+	t.Helper()
 	options := []string{
-		"--mount", bind(l.scratch+"/migrate", "/migrate"),
+		"--mount", bind(binary, "/migrate"),
 		"--mount", bind(l.scratch+"/"+owner+"_migrator", "/run/migration"),
 		"-e", "DATA_CA_FILE=/run/migration/ca.crt", "-e", "DATA_PASSWORD_FILE=/run/migration/password", "-e", "DATA_ADDRESS=127.0.0.1:5432",
 	}

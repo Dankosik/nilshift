@@ -138,7 +138,7 @@ func TestAssignmentUpgrade(t *testing.T) {
 	if !migrated {
 		t.Fatal("export transfer left legacy storage or lost the pending job")
 	}
-	service := startService(t, db.Config("tickets_app"), true)
+	service := startService(t, db.Config("tickets_app"), svc.Intake{Open: true, Closed: true})
 	checkCSV := func(id string) {
 		t.Helper()
 		csv, err := service.File(ctx, first.actor, id)

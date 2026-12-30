@@ -26,7 +26,7 @@ func TestInvitations(t *testing.T) {
 	const payload = `{"email":"alex@example.test"}`
 	key, id := uuid.New().String(), uuid.New().String()
 	calls := 0
-	service := &svc.ServiceContext{
+	service := &handler.ServiceContext{
 		MaxBytes: int64(len(payload)),
 		Authorize: func(ctx context.Context, action svc.Action) (svc.Actor, error) {
 			access, ok := identity.Caller(ctx)
@@ -35,12 +35,12 @@ func TestInvitations(t *testing.T) {
 			}
 			return svc.Actor{PrincipalID: access.Subject}, nil
 		},
-		Create: func(_ context.Context, actor svc.Actor, k, email string) (api.Created, idempotency.Outcome, error) {
-			if actor.PrincipalID != "admin" || k != key || email != "alex@example.test" {
+		Create: func(_ context.Context, actor svc.Actor, k string, req svc.Invite) (svc.Created, idempotency.Outcome, error) {
+			if actor.PrincipalID != "admin" || k != key || req.Email != "alex@example.test" {
 				t.Fatal("wrong actor, key or intent")
 			}
 			calls++
-			return api.Created{ID: id}, idempotency.OutcomeCreated, nil
+			return svc.Created{ID: id}, idempotency.OutcomeCreated, nil
 		},
 	}
 	h := issuer.Handler(t, profile, handler.Routes(service))

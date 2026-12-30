@@ -7,13 +7,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"example.com/backend/internal/platform/idempotency"
-	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/postgres"
 )
 
 var errQuery = errors.New("invitation query failed")
 
 func mapError(ctx context.Context, err error) postgres.Result {
+	effect := errors.Is(err, command.ErrEffectFailed)
 	switch {
 	case errors.Is(err, idempotency.ErrUnresolved):
 		return postgres.Result{Outcome: "outcome_unknown", Cause: "unresolved", Err: idempotency.ErrUnresolved}
@@ -25,7 +26,7 @@ func mapError(ctx context.Context, err error) postgres.Result {
 		return postgres.Result{Outcome: "denied", Cause: "rate_limit", Err: ErrResendLimited}
 	case errors.Is(err, ErrForbidden):
 		return postgres.Result{Outcome: "denied", Cause: "denied", Err: ErrForbidden}
-	case errors.Is(err, ErrNotFound), errors.Is(err, pgx.ErrNoRows):
+	case errors.Is(err, ErrNotFound), errors.Is(err, pgx.ErrNoRows) && !effect:
 		return postgres.Result{Outcome: "not_found", Cause: "not_found", Err: ErrNotFound}
 	}
 	kind, outcome, cause := postgres.TechnicalOutcome(ctx, err)
@@ -36,6 +37,8 @@ func mapError(ctx context.Context, err error) postgres.Result {
 		mapped := ErrDependencyTimeout
 		if errors.Is(err, ErrSourceTimeout) || errors.Is(err, ErrSourceUnavailable) {
 			mapped = ErrSourceTimeout
+		} else if effect {
+			mapped = errors.Join(mapped, err)
 		}
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			mapped = errors.Join(mapped, context.DeadlineExceeded)
@@ -45,9 +48,14 @@ func mapError(ctx context.Context, err error) postgres.Result {
 		mapped := ErrDependencyUnavailable
 		if errors.Is(err, ErrSourceUnavailable) {
 			mapped = ErrSourceUnavailable
+		} else if effect {
+			mapped = errors.Join(mapped, err)
 		}
 		return postgres.Result{Outcome: outcome, Cause: cause, Err: mapped}
 	case postgres.Target:
+		if effect {
+			return postgres.Result{Outcome: outcome, Cause: cause, Err: err}
+		}
 		return postgres.Result{Outcome: outcome, Cause: cause, Err: postgres.ErrTarget}
 	default:
 	}
@@ -56,16 +64,11 @@ func mapError(ctx context.Context, err error) postgres.Result {
 		return postgres.Result{Outcome: "timeout", Cause: "deadline", Err: ErrSourceTimeout}
 	case errors.Is(err, ErrSourceUnavailable):
 		return postgres.Result{Outcome: "unavailable", Cause: "source", Err: ErrSourceUnavailable}
+	case errors.Is(err, ErrDependencyTimeout):
+		return postgres.Result{Outcome: "timeout", Cause: "deadline", Err: ErrDependencyTimeout}
+	case effect:
+		return postgres.Result{Outcome: "unavailable", Cause: cause, Err: err}
 	default:
 		return postgres.Result{Outcome: "failed", Cause: cause, Err: errQuery}
-	}
-}
-
-func RecordSourceError(ctx context.Context, err error) {
-	switch {
-	case errors.Is(err, ErrSourceTimeout):
-		identity.RecordAuthSourceError(ctx, identity.AuthSourceTimeout)
-	case errors.Is(err, ErrSourceUnavailable):
-		identity.RecordAuthSourceError(ctx, identity.AuthSourceUnavailable)
 	}
 }

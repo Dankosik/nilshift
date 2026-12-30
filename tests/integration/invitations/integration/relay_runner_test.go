@@ -54,8 +54,7 @@ func TestInvitationRelayRunnerLifecycle(t *testing.T) {
 		Base:   migrate.Input{FS: schema.MigrationsFS, VerifySQL: schema.VerifySQL},
 		Extra:  []migrate.Input{{FS: audit.MigrationsFS}},
 		Config: cluster.Config("audit_migrator"),
-		Checks: []migrate.Check{migrate.Inbox()},
-	})
+	}.WithChecks(migrate.Inbox()))
 	check(t, err)
 
 	invAdmin := connectConn(t, cluster.AdminDSN("invitations"))

@@ -24,8 +24,10 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 
 	"example.com/backend/internal/platform/idempotency"
+	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/identitytest"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/telemetry/correlation"
@@ -34,6 +36,7 @@ import (
 	"example.com/backend/tests/fixtures/probe"
 	invapi "example.com/backend/tests/integration/invitations/internal/api"
 	"example.com/backend/tests/integration/invitations/internal/app"
+	"example.com/backend/tests/integration/invitations/internal/handler"
 	"example.com/backend/tests/integration/invitations/internal/svc"
 	"example.com/backend/tests/integration/invitations/jobs/producer"
 	"example.com/backend/tests/integration/invitations/notice"
@@ -100,7 +103,17 @@ func seedSite(t *testing.T, db *testDB) *invitationSite {
 	return site
 }
 
-func openInvitations(t *testing.T, pool *pgxpool.Pool, mail bool, hook svc.EnqueueTx) *svc.OpenedInvitations {
+func openProfile(t *testing.T, pool *pgxpool.Pool, profile svc.Profile) (svc.Invitations, *proc.Resources) {
+	t.Helper()
+	startup, cancel := context.WithTimeout(t.Context(), app.Options().StartupTimeout)
+	defer cancel()
+	inv, resources, err := profile.Open(startup, pool)
+	check(t, err)
+	cleanupResources(t, resources.Close)
+	return inv, resources
+}
+
+func openInvitations(t *testing.T, pool *pgxpool.Pool, mail bool, hook svc.EnqueueTx) (svc.Invitations, *proc.Resources) {
 	t.Helper()
 	profile := svc.WithDelivery(func(*proc.Scope, *pgxpool.Pool) (svc.EnqueueTx, error) {
 		return hook, nil
@@ -119,10 +132,7 @@ func openInvitations(t *testing.T, pool *pgxpool.Pool, mail bool, hook svc.Enque
 			}, nil
 		})
 	}
-	opened, err := profile.Open(pool)
-	check(t, err)
-	cleanupResources(t, opened.Close)
-	return opened
+	return openProfile(t, pool, profile)
 }
 
 type replica struct {
@@ -143,31 +153,28 @@ func (site *invitationSite) mount(t *testing.T, pool *pgxpool.Pool, team string)
 	}
 	t.Cleanup(trust.Close)
 	api := new(replica)
-	opened := openInvitations(t, pool, site.mail, func(context.Context, pgx.Tx, string) error {
+	inv, resources := openInvitations(t, pool, site.mail, func(context.Context, pgx.Tx, string) error {
 		api.writes.Add(1)
 		if api.beforeCommit != nil {
 			return api.beforeCommit()
 		}
 		return nil
 	})
-	svcCtx, err := newServiceContext(4096, trust, identity.Profile{ClientID: "team-web", Audience: "team-api"}, team, opened.Service())
+	svcCtx, err := newServiceContext(4096, trust, identity.Profile{ClientID: "team-web", Audience: "team-api"}, team, inv)
 	if err != nil {
 		t.Fatal(err)
 	}
 	create := svcCtx.Create
-	svcCtx.Create = func(ctx context.Context, actor svc.Actor, key, email string) (invapi.Created, idempotency.Outcome, error) {
+	svcCtx.Create = func(ctx context.Context, actor svc.Actor, key string, req svc.Invite) (svc.Created, idempotency.Outcome, error) {
 		api.attempts.Add(1)
-		result, outcome, err := create(ctx, actor, key, email)
+		result, outcome, err := create(ctx, actor, key, req)
 		if err == nil && api.afterCommit != nil {
 			api.afterCommit(ctx)
 		}
 		return result, outcome, err
 	}
-	if err := opened.CheckStartup(t.Context()); err != nil {
-		t.Fatal(err)
-	}
 	ready := func(ctx context.Context) bool {
-		return trust.Ready(ctx) == nil && opened.Ready(ctx)
+		return trust.Ready(ctx) == nil && resources.CheckAccess(ctx) == nil
 	}
 	api.Server = mountInvitations(t, svcCtx, ready, &api.reads)
 	return api
@@ -214,6 +221,39 @@ func (site *invitationSite) count(t *testing.T, n int) {
 			t.Fatalf("expected one delivery and job per invitation for %d invitations", n)
 		}
 	}
+}
+
+func TestInvitationAcrossEntrypoints(t *testing.T) {
+	site := newSite(t)
+	ctx := t.Context()
+	inv := svc.Invitations{DB: site.App}
+	server := site.serveProfile(t, app.Mount(svc.NoDelivery))
+	subject := svc.Subject{Issuer: site.issuer.Issuer, Name: "admin"}
+	actor, err := inv.Authorize(ctx, site.team, subject, svc.CreateInvitation)
+	check(t, err)
+	first, outcome, err := inv.Create(ctx, actor, strings.Trim(key, `"`), svc.Invite{Email: email})
+	if err != nil || outcome != idempotency.OutcomeCreated || first.ID == "" {
+		t.Fatalf("direct create returned %+v %s %v", first, outcome, err)
+	}
+	if id := create(t, server, site.signed(t, post(t, server, payload), "admin")); id != first.ID {
+		t.Fatal("HTTP replay lost the direct creation")
+	}
+	send(t, server, site.signed(t, post(t, server, `{"email":"invalid address@example.test"}`), "admin"), 400, "invalid_request")
+	site.exec(t, "UPDATE app.team_members SET can_invite=false")
+	reader, err := inv.Authorize(ctx, site.team, subject, svc.GetInvitation)
+	check(t, err)
+	if _, err := inv.Authorize(ctx, site.team, subject, svc.CreateInvitation); !errors.Is(err, svc.ErrForbidden) {
+		t.Fatalf("read-only member authorized to create: %v", err)
+	}
+	site.exec(t, "REVOKE SELECT (email) ON app.invitations FROM invitations_app")
+	if got, err := inv.Get(ctx, reader, first.ID); !errors.Is(err, svc.ErrSourceUnavailable) || got != (svc.Invitation{}) {
+		t.Fatalf("unavailable card returned %+v %v", got, err)
+	}
+	site.exec(t, "GRANT SELECT (email) ON app.invitations TO invitations_app")
+	if got, err := inv.Get(ctx, reader, first.ID); err != nil || got != (svc.Invitation{ID: first.ID, Email: email}) {
+		t.Fatalf("read-only recovery returned %+v %v", got, err)
+	}
+	site.count(t, 1)
 }
 
 func TestProtectedInvitation(t *testing.T) {
@@ -400,12 +440,12 @@ func checkAccessLog(t *testing.T, signals string, want []accessOutcome) {
 	}
 }
 
-func newServiceContext(maxBytes int64, trust *identity.Trust, profile identity.Profile, team string, inv svc.Invitations) (*svc.ServiceContext, error) {
+func newServiceContext(maxBytes int64, trust *identity.Trust, profile identity.Profile, team string, inv svc.Invitations) (*handler.ServiceContext, error) {
 	auth, err := identity.Bearer(trust, profile, string(svc.GetInvitation))
 	if err != nil {
 		return nil, err
 	}
-	svcCtx, err := svc.NewServiceContext(maxBytes, team, inv)
+	svcCtx, err := handler.NewServiceContext(maxBytes, team, inv)
 	if err != nil {
 		return nil, err
 	}
@@ -625,13 +665,35 @@ func TestInvitationReadiness(t *testing.T) {
 }
 
 func testInvitationRollback(t *testing.T, site *invitationSite) {
+	logs := captureLogs(t)
+	failed := site.mount(t, site.App, site.team)
+	cause := errors.New("private delivery failure")
+	failed.beforeCommit = func() error { return cause }
+	send(t, failed.Server, site.post(t, failed, payload), 503, "dependency_unavailable").hides(t, cause.Error())
+	site.count(t, 0)
+	inv, _ := openInvitations(t, site.App, true, func(context.Context, pgx.Tx, string) error { return cause })
+	actor := svc.Actor{TenantID: site.team, PrincipalID: site.account}
+	got, outcome, err := inv.Create(t.Context(), actor, strings.Trim(key, `"`), svc.Invite{Email: email})
+	if !errors.Is(err, cause) || !errors.Is(err, command.ErrEffectFailed) || got.ID != "" || outcome != "" {
+		t.Fatalf("required delivery failure returned %+v %q %v", got, outcome, err)
+	}
+	site.count(t, 0)
 	first := site.mount(t, site.App, site.team)
 	second := site.mount(t, site.App, site.team)
 	reader := oteltest.RecordMetrics(t)
 	site.exec(t, "REVOKE INSERT (args) ON app.river_job FROM invitations_app")
-	send(t, first.Server, site.post(t, first, payload), 503, "dependency_unavailable")
+	send(t, first.Server, request(t, first.Server, http.MethodGet, "/readyz", ""), 503, "unavailable")
+	got, outcome, err = inv.Create(t.Context(), actor, strings.Trim(key, `"`), svc.Invite{Email: email})
+	if !postgres.IsInsufficientPrivilege(err) || !errors.Is(err, command.ErrEffectFailed) || got.ID != "" || outcome != "" {
+		t.Fatalf("enqueue privilege failure lost its cause or published a result: %+v %q %v", got, outcome, err)
+	}
+	send(t, first.Server, site.post(t, first, payload), 503, "dependency_unavailable").hides(t, "river_job")
+	if strings.Contains(logs.String(), cause.Error()) || strings.Contains(logs.String(), "river_job") {
+		t.Fatal("delivery failure exposed the dependency error")
+	}
 	site.count(t, 0)
 	site.exec(t, "GRANT INSERT (args) ON app.river_job TO invitations_app")
+	send(t, first.Server, request(t, first.Server, http.MethodGet, "/readyz", ""), 200, "")
 	id := create(t, second.Server, site.post(t, second, payload))
 	if got := create(t, first.Server, site.post(t, first, payload)); got != id {
 		t.Fatal("retry after rollback did not recover the replacement decision")
@@ -646,7 +708,7 @@ func testInvitationRollback(t *testing.T, site *invitationSite) {
 		}
 		outcomes[outcome.AsString()] += p.Value
 	}
-	if !maps.Equal(outcomes, map[string]int64{"aborted": 1, "created": 1, "replayed": 1}) {
+	if !maps.Equal(outcomes, map[string]int64{"aborted": 2, "created": 1, "replayed": 1}) {
 		t.Fatalf("idempotency outcomes after failed enqueue, retry and replay = %v", outcomes)
 	}
 }

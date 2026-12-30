@@ -87,9 +87,25 @@ func TestCommandReplyAfterCommit(t *testing.T) {
 	if !errors.Is(err, postgres.ErrCommitUnknown) || result != (command.Result[*reply]{}) {
 		t.Fatalf("lost commit confirmation returned %+v, %v", result, err)
 	}
-	w := httptest.NewRecorder()
-	if !pghttp.Handle(ctx, w, err) || w.Code != 500 || !strings.Contains(w.Body.String(), `"outcome_unknown"`) {
-		t.Fatalf("cancellation hid the lost commit: %d %s", w.Code, w.Body)
+	for _, tc := range []struct {
+		cause  error
+		status int
+		code   string
+	}{
+		{err, 500, "outcome_unknown"},
+		{ctx.Err(), 499, "request_canceled"},
+	} {
+		handler, wrapErr := web.APIHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !pghttp.Handle(r.Context(), w, tc.cause) {
+				t.Fatal("canceled command reached the fallback writer")
+			}
+		}))
+		check(t, wrapErr)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodPost, "/reserve", nil))
+		if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.code) {
+			t.Fatalf("command after cancellation: %d %s, want %d %s", w.Code, w.Body, tc.status, tc.code)
+		}
 	}
 
 	reader := postgres.DefaultWriteBudget().Operation(postgres.Observer{Pool: openPool(t, pg, "calc_app")})
@@ -115,19 +131,24 @@ func TestCommandReplyAfterCommit(t *testing.T) {
 		Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 1000, MaxBytes: 256, MaxConcurrent: 1,
 	}), mux)
 	check(t, err)
-	for _, extra := range []any{func() {}, panicOnMarshal{}, nil} {
-		recovered.Body().Extra = extra
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/reserve", strings.NewReader("{}"))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Idempotency-Key", `"`+attempt.Key+`"`)
-		w := httptest.NewRecorder()
-		server.ServeHTTP(w, req)
-		if extra == nil {
-			if w.Code != 201 || w.Header().Get("Idempotency-Replayed") != "true" || !strings.Contains(w.Body.String(), attempt.Candidate.ID) {
-				t.Fatalf("recovered reply: %d %v %s", w.Code, w.Header(), w.Body)
+	hosted, err := web.APIHandler(mux)
+	check(t, err)
+	for _, handler := range []http.Handler{server, hosted} {
+		for _, extra := range []any{func() {}, panicOnMarshal{}, nil} {
+			recovered.Body().Extra = extra
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/reserve", strings.NewReader("{}"))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Idempotency-Key", `"`+attempt.Key+`"`)
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			headers := w.Result().Header
+			if extra == nil {
+				if w.Code != 201 || headers.Get("Idempotency-Replayed") != "true" || !strings.Contains(w.Body.String(), attempt.Candidate.ID) {
+					t.Fatalf("recovered reply: %d %v %s", w.Code, headers, w.Body)
+				}
+			} else if w.Code != 500 || headers.Get("Idempotency-Replayed") != "" || !strings.Contains(w.Body.String(), `"internal"`) {
+				t.Fatalf("serialization failure published a replay: %d %v %s", w.Code, headers, w.Body)
 			}
-		} else if w.Code != 500 || w.Header().Get("Idempotency-Replayed") != "" || !strings.Contains(w.Body.String(), `"internal"`) {
-			t.Fatalf("serialization failure published a replay: %d %v %s", w.Code, w.Header(), w.Body)
 		}
 	}
 }

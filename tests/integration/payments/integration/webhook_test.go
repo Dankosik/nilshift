@@ -290,4 +290,13 @@ func TestStripeWebhookIngress(t *testing.T) {
 	check(t, err)
 	_, err = receiver.Mount(ctx, f.intake, f.cfg)
 	check(t, err)
+	t.Run("write_budget", func(t *testing.T) {
+		body := stripeBody("evt_budget", "succeeded", "pi_order")
+		r := stripeRequest(t, f.server, http.MethodPost, receiver.Path, body, webhookSecret, time.Now())
+		pgtest.CheckWebhookBudget(t, f.intake, r, func(pool *pgxpool.Pool) http.Handler {
+			h, err := receiver.Mount(t.Context(), pool, f.cfg)
+			check(t, err)
+			return h
+		})
+	})
 }

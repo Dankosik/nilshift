@@ -306,6 +306,25 @@ func TestShipmentOwner(t *testing.T) {
 	recovered := createShipment(t, client, second, token, key, "pallet", 201)
 	checkShipment(t, client, second, reader, recovered, "pallet")
 	createShipment(t, client, second, token, key, "parcel", 422)
+
+	changeReceiptStatus := func(from, to int) {
+		t.Helper()
+		tag, err := admin.Exec(ctx, `UPDATE app.request_receipt SET http_status=$3
+			WHERE operation='shipments.create' AND idempotency_key=$1 AND http_status=$2`, key, from, to)
+		check(t, err)
+		if tag.RowsAffected() != 1 {
+			t.Fatalf("changed %d shipment receipts from %d to %d, want one", tag.RowsAffected(), from, to)
+		}
+	}
+	changeReceiptStatus(201, 202)
+	resp = <-begin(second, "pallet")
+	check(t, resp.Err)
+	probe.CheckDelegationProblem(t, resp.Status, resp.Header, resp.Body, 500, "outcome_unknown", committed, "pallet", key)
+	changeReceiptStatus(202, 201)
+	if restored := createShipment(t, client, second, token, key, "pallet", 201); restored != committed {
+		t.Fatalf("restored receipt returned shipment %s, want %s", restored, committed)
+	}
+
 	id, err := owner.Create(ctx, pool, access, key, "pallet")
 	check(t, err)
 	visible, err := owner.List(ctx, pool, access)

@@ -27,7 +27,7 @@ import (
 
 func TestRunDefaultsScopeAndRequiresWebhookRole(t *testing.T) {
 	noBudget := webhook.Config{
-		ListenOn: "127.0.0.1:8080", TimeoutMillis: 550, MaxBytes: 4096,
+		ListenOn: "127.0.0.1:8080", TimeoutMillis: 600, MaxBytes: 4096,
 		MaxConcurrent: 8, ShutdownWaitMillis: 5000,
 		Stripe: stripe.Config{Source: stripe.Source{Scope: "payments"}},
 	}
@@ -111,7 +111,7 @@ func TestConfigValidationOrder(t *testing.T) {
 		correct      func()
 	}{
 		{"HTTPS", configerr.Detail{Component: "server", Field: "ListenOn", Reason: "invalid"}, false, func() { cfg.ListenOn = "127.0.0.1:8080" }},
-		{"timeout", configerr.Detail{Component: "stripe_webhook", Field: "TimeoutMillis", Reason: "conflict"}, true, func() { cfg.TimeoutMillis = 551 }},
+		{"timeout", configerr.Detail{Component: "stripe_webhook", Field: "TimeoutMillis", Reason: "conflict"}, true, func() { cfg.TimeoutMillis = 601 }},
 		{"scope", configerr.Detail{Component: "stripe_webhook", Field: "Stripe.Source.Scope", Reason: "invalid"}, true, func() { cfg.Stripe.Source.Scope = "" }},
 		{"live_mode", configerr.Detail{Component: "stripe_webhook", Field: "Stripe.Source.LiveMode", Reason: "unsupported"}, true, func() { cfg.Stripe.Source.LiveMode = false }},
 		{"telemetry", configerr.Detail{Component: "telemetry", Field: "Endpoint", Reason: "invalid"}, false, func() { cfg.Telemetry = nil }},

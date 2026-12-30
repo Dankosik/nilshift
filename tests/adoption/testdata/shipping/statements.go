@@ -58,10 +58,10 @@ func statementCommand() exportjob.Command[filter] {
 			}
 			return err
 		},
-		AuthorizeReplay: func(ctx context.Context, q idempotency.RowQuerier, a exportjob.Actor, f filter) error {
+		AuthorizeReplay: func(ctx context.Context, q idempotency.RowQuerier, a exportjob.Actor, run filter) error {
 			var ok bool
 			return q.QueryRow(ctx, `SELECT download FROM app.warehouse_access
- WHERE tenant_id=$1 AND user_id=$2 AND warehouse=$3 AND download`, a.TenantID, a.UserID, f.Warehouse).Scan(&ok)
+ WHERE tenant_id=$1 AND user_id=$2 AND warehouse=$3 AND download`, a.TenantID, a.UserID, run.Warehouse).Scan(&ok)
 		},
 	}
 }

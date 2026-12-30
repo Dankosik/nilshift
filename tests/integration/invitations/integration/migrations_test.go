@@ -4,6 +4,7 @@ package integration_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/integration/invitations"
+	"example.com/backend/tests/integration/invitations/internal/app"
 	"example.com/backend/tests/integration/invitations/internal/svc"
 	"example.com/backend/tests/integration/invitations/jobs/webhooks"
 )
@@ -103,9 +105,8 @@ func TestPreviousMailSource(t *testing.T) {
 				SQL: "SELECT has_table_privilege('invitations_worker','app.river_job','DELETE')",
 			},
 		},
-		Extra:  []migrate.Input{{FS: fstest.MapFS{river: &fstest.MapFile{Data: data}}}},
-		Checks: []migrate.Check{migrate.Receipts()},
-	})
+		Extra: []migrate.Input{{FS: fstest.MapFS{river: &fstest.MapFile{Data: data}}}},
+	}.WithChecks(migrate.Receipts()))
 	if n != 3 || err != nil {
 		t.Fatalf("previous events: applied=%d err=%v", n, err)
 	}
@@ -126,10 +127,7 @@ func TestPreviousMailSource(t *testing.T) {
 func TestInvitationRequiredEmail(t *testing.T) {
 	site := newSite(t)
 	ctx := t.Context()
-	opened, err := svc.Profile(svc.NoDelivery).Open(site.App)
-	check(t, err)
-	cleanupResources(t, opened.Close)
-	check(t, opened.CheckStartup(ctx))
+	inv, resources := openProfile(t, site.App, svc.NoDelivery)
 	site.exec(t, `ALTER TABLE app.invitations ALTER COLUMN email DROP NOT NULL;
 		INSERT INTO app.invitations (team_id,id,created_by,email)
 			VALUES (gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),NULL);
@@ -137,20 +135,23 @@ func TestInvitationRequiredEmail(t *testing.T) {
 	applied, err := migrate.Run(ctx, migrate.Options{
 		Owner: "invitations", Roles: []string{"app"}, Base: invitations.Migrations(),
 		Config: site.Cluster.Config("invitations_migrator"),
-		Checks: []migrate.Check{migrate.Receipts()},
-	})
+	}.WithChecks(migrate.Receipts()))
 	if applied != 0 || !errors.Is(err, migrate.ErrPostconditions) {
 		t.Errorf("unvalidated email constraint: applied=%d err=%v", applied, err)
 	}
-	if err := opened.CheckStartup(ctx); !errors.Is(err, postgres.ErrTarget) {
-		t.Errorf("startup with historical NULL email: %v", err)
+	check(t, resources.CheckAccess(ctx))
+	startup, cancel := context.WithTimeout(ctx, app.Options().StartupTimeout)
+	refused, partial, err := svc.Profile(svc.NoDelivery).Open(startup, site.App)
+	cancel()
+	if refused.DB != nil || partial != nil || !errors.Is(err, postgres.ErrTarget) {
+		t.Errorf("startup with historical NULL email: %v, %v, %v", refused.DB, partial, err)
 	}
+	check(t, site.App.Ping(ctx))
 	site.exec(t, `UPDATE app.invitations SET email='alex@example.test' WHERE email IS NULL;
 		ALTER TABLE app.invitations VALIDATE CONSTRAINT required_email`)
 	migrateInvitations(t, site.Cluster, 0)
 	site.exec(t, "ALTER TABLE app.invitations ADD COLUMN optional_note text")
-	check(t, opened.CheckStartup(ctx))
-	inv := svc.Invitations{DB: site.App}
+	check(t, inv.Checks().Startup(ctx))
 	site.exec(t, "ALTER TABLE app.request_receipt ALTER COLUMN response_version TYPE integer")
 	if err := inv.Checks().Schema(ctx); !errors.Is(err, postgres.ErrTarget) {
 		t.Fatalf("schema with an integer receipt version: got %v, want target rejection", err)

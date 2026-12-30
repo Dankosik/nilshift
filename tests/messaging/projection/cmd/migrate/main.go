@@ -7,9 +7,8 @@ import (
 
 func main() {
 	migrate.Options{
-		Owner:  "snapshots",
-		Roles:  []string{"worker"},
-		Base:   migrate.Input{FS: schema.MigrationsFS, VerifySQL: schema.VerifySQL},
-		Checks: []migrate.Check{migrate.Inbox()},
-	}.Main()
+		Owner: "snapshots",
+		Roles: []string{"worker"},
+		Base:  migrate.Input{FS: schema.MigrationsFS, VerifySQL: schema.VerifySQL},
+	}.WithChecks(migrate.Inbox()).Main()
 }

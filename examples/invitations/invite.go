@@ -3,23 +3,30 @@ package invitations
 import (
 	"context"
 	"errors"
-	"net/http"
 	"strings"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
 
-	"example.com/backend/examples/invitations/internal/api"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service/strict"
-	"example.com/backend/internal/platform/web"
 )
 
-var create = command.JSON[string, api.Created]{
+type Invite struct {
+	Email string
+}
+
+type Created struct {
+	ID string `json:"id"`
+}
+
+var ErrInvalidEmail = errors.New("invalid invitation email")
+
+var create = command.JSON[string, Created]{
 	Operation: "invitations.create",
-	Format:    idempotency.JSON[string, api.Created]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: http.StatusCreated},
+	Format:    idempotency.JSON[string, Created]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: 201},
 	Equal:     command.EqualValues[string],
 }
 
@@ -36,29 +43,32 @@ func databaseError(ctx context.Context, err error) postgres.Result {
 	return postgres.Result{Outcome: outcome, Cause: cause, Err: err}
 }
 
-func (s *server) invite(ctx context.Context, account, key string, body api.CreateInvitationRequest) (command.Result[api.Created], error) {
-	if body.Email == nil || !strict.ValidBareEmail(*body.Email) {
-		return command.Result[api.Created]{}, web.StatusError(http.StatusBadRequest)
+func (s *Service) Create(ctx context.Context, member Member, key string, invite Invite) (command.Result[Created], error) {
+	if member.service != s || member.account == "" {
+		return command.Result[Created]{}, command.ErrDenied
 	}
-	email := *body.Email
+	email := invite.Email
+	if !strict.ValidBareEmail(email) {
+		return command.Result[Created]{}, ErrInvalidEmail
+	}
 	if _, domain, ok := strings.Cut(email, "@"); !ok || !strict.EqualFoldASCII(domain, "example.test") {
-		return command.Result[api.Created]{}, command.ErrDenied
+		return command.Result[Created]{}, command.ErrDenied
 	}
-	return create.Do(ctx, s.db, command.Attempt[string, api.Created]{
+	return create.Do(ctx, s.db, command.Attempt[string, Created]{
 		TenantID:    s.team,
-		PrincipalID: account,
+		PrincipalID: member.account,
 		Key:         key,
 		Intent:      email,
-		Candidate:   api.Created{ID: uuid.New().String()},
-		ApplyTx: func(ctx context.Context, tx pgx.Tx, address string, inv api.Created) error {
-			return s.insertInvitation(ctx, tx, account, address, inv.ID)
+		Candidate:   Created{ID: uuid.New().String()},
+		ApplyTx: func(ctx context.Context, tx pgx.Tx, address string, inv Created) error {
+			return s.insertInvitation(ctx, tx, member.account, address, inv.ID)
 		},
-		LoadAuthorizedIntent: func(ctx context.Context, q idempotency.RowQuerier, inv api.Created) (string, error) {
+		LoadAuthorizedIntent: func(ctx context.Context, q idempotency.RowQuerier, inv Created) (string, error) {
 			if !strict.ValidUUID(inv.ID) {
 				return "", idempotency.ErrUnresolved
 			}
 			var address string
-			err := q.QueryRow(ctx, replaySQL, s.team, account, inv.ID).Scan(&address)
+			err := q.QueryRow(ctx, replaySQL, s.team, member.account, inv.ID).Scan(&address)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return "", command.ErrDenied
 			}
@@ -67,7 +77,7 @@ func (s *server) invite(ctx context.Context, account, key string, body api.Creat
 	})
 }
 
-func (s *server) insertInvitation(ctx context.Context, tx pgx.Tx, account, email, id string) error {
+func (s *Service) insertInvitation(ctx context.Context, tx pgx.Tx, account, email, id string) error {
 	if err := s.lockMember(ctx, tx, account); err != nil {
 		return err
 	}
@@ -79,7 +89,7 @@ func (s *server) insertInvitation(ctx context.Context, tx pgx.Tx, account, email
 		return postgres.ErrTarget
 	}
 	if err := s.enqueue(ctx, tx, id); err != nil {
-		return errors.Join(command.ErrEffectFailed, postgres.ErrTarget, err)
+		return errors.Join(command.ErrEffectFailed, err)
 	}
 	return nil
 }

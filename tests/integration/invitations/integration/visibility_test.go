@@ -15,7 +15,7 @@ import (
 
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/identitytest"
-	"example.com/backend/tests/integration/invitations/internal/api"
+	"example.com/backend/tests/integration/invitations/internal/handler"
 	"example.com/backend/tests/integration/invitations/internal/svc"
 )
 
@@ -61,12 +61,12 @@ func TestInvitationVisibilityAfterAdmission(t *testing.T) {
 	revoke := make(chan string, 1)
 	var lookups atomic.Int32
 	get := service.Get
-	service.Get = func(ctx context.Context, who svc.Actor, id string) (api.Invitation, error) {
+	service.Get = func(ctx context.Context, who svc.Actor, id string) (svc.Invitation, error) {
 		lookups.Add(1)
 		select {
 		case sql := <-revoke:
 			if _, err := db.Admin.Exec(ctx, sql); err != nil {
-				return api.Invitation{}, err
+				return svc.Invitation{}, err
 			}
 		default:
 		}
@@ -144,7 +144,7 @@ func TestInvitationVisibilityAfterAdmission(t *testing.T) {
 	read(id, 200, "")
 
 	t.Run("missingCallerFailsClosed", func(t *testing.T) {
-		unwrapped, err := svc.NewServiceContext(4096, actor.TenantID, inv)
+		unwrapped, err := handler.NewServiceContext(4096, actor.TenantID, inv)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/tests/integration/invitations/internal/api"
 	"example.com/backend/tests/integration/invitations/internal/svc"
 )
 
@@ -45,13 +44,22 @@ func TestCreateRequiresCommitAndResponseTimeBeforeAcquire(t *testing.T) {
 	defer pool.Close()
 	invitations := svc.Invitations{DB: pool}
 	actor := svc.Actor{TenantID: "10000000-0000-4000-8000-000000000001", PrincipalID: "20000000-0000-4000-8000-000000000001"}
-	if _, _, err := invitations.Create(t.Context(), actor, "30000000-0000-4000-8000-000000000001", "alex@outside.test"); !errors.Is(err, svc.ErrForbidden) || tr.attempts != 0 {
+	if _, err := invitations.Get(t.Context(), actor, "bad"); !errors.Is(err, svc.ErrNotFound) || tr.attempts != 0 {
+		t.Fatalf("malformed ID returned %v with %d acquisition attempts", err, tr.attempts)
+	}
+	if _, err := invitations.Authorize(t.Context(), actor.TenantID, svc.Subject{}, svc.GetInvitation); !errors.Is(err, svc.ErrForbidden) || tr.attempts != 0 {
+		t.Fatalf("missing subject returned %v with %d acquisition attempts", err, tr.attempts)
+	}
+	if _, _, err := invitations.Create(t.Context(), actor, "30000000-0000-4000-8000-000000000001", svc.Invite{Email: "invalid address@example.test"}); !errors.Is(err, svc.ErrInvalidEmail) || tr.attempts != 0 {
+		t.Fatalf("malformed recipient returned %v with %d acquisition attempts", err, tr.attempts)
+	}
+	if _, _, err := invitations.Create(t.Context(), actor, "30000000-0000-4000-8000-000000000001", svc.Invite{Email: "alex@outside.test"}); !errors.Is(err, svc.ErrForbidden) || tr.attempts != 0 {
 		t.Fatalf("forbidden recipient returned %v with %d acquisition attempts", err, tr.attempts)
 	}
 	short, cancel := context.WithTimeout(t.Context(), 590*time.Millisecond)
 	defer cancel()
-	got, _, err := invitations.Create(short, actor, "30000000-0000-4000-8000-000000000001", "alex@example.test")
-	if !errors.Is(err, context.DeadlineExceeded) || got != (api.Created{}) || tr.attempts != 0 || tr.queries != 0 {
+	got, _, err := invitations.Create(short, actor, "30000000-0000-4000-8000-000000000001", svc.Invite{Email: "alex@example.test"})
+	if !errors.Is(err, context.DeadlineExceeded) || got != (svc.Created{}) || tr.attempts != 0 || tr.queries != 0 {
 		t.Fatalf("short write returned %+v, %v with %d acquisition attempts and %d queries", got, err, tr.attempts, tr.queries)
 	}
 	canceled, stop := context.WithCancel(t.Context())
@@ -64,11 +72,11 @@ func TestCreateRequiresCommitAndResponseTimeBeforeAcquire(t *testing.T) {
 func TestMissingScopeRefusesBothOperations(t *testing.T) {
 	var invitations svc.Invitations
 	const id = "30000000-0000-4000-8000-000000000001"
-	for _, actor := range []svc.Actor{{TenantID: "one"}, {PrincipalID: "alex"}} {
-		if got, _, err := invitations.Create(t.Context(), actor, id, "alex@example.test"); !errors.Is(err, svc.ErrForbidden) || got != (api.Created{}) {
+	for _, actor := range []svc.Actor{{}, {TenantID: "one"}, {PrincipalID: "alex"}} {
+		if got, _, err := invitations.Create(t.Context(), actor, id, svc.Invite{Email: "alex@example.test"}); !errors.Is(err, svc.ErrForbidden) || got != (svc.Created{}) {
 			t.Fatalf("create returned %+v, %v with missing scope", got, err)
 		}
-		if got, err := invitations.Get(t.Context(), actor, id); !errors.Is(err, svc.ErrForbidden) || got != (api.Invitation{}) {
+		if got, err := invitations.Get(t.Context(), actor, id); !errors.Is(err, svc.ErrForbidden) || got != (svc.Invitation{}) {
 			t.Fatalf("get returned %+v, %v with missing scope", got, err)
 		}
 	}

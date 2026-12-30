@@ -16,8 +16,7 @@ var verifySQL string
 func Migrations() migrate.Options {
 	return migrate.Options{
 		Owner: "attachments", Roles: []string{"app", "worker"},
-		Base:   migrate.Input{FS: migrations, VerifySQL: verifySQL},
-		River:  jobsmigrate.WorkerOnly(),
-		Checks: []migrate.Check{migrate.Receipts()},
-	}
+		Base:  migrate.Input{FS: migrations, VerifySQL: verifySQL},
+		River: jobsmigrate.WorkerOnly(),
+	}.WithChecks(migrate.Receipts())
 }

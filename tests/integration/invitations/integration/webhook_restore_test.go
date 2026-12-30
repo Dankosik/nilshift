@@ -3,12 +3,13 @@
 package integration_test
 
 import (
+	"errors"
 	"testing"
 	"uuid"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"example.com/backend/internal/platform/idempotency"
+	"example.com/backend/internal/platform/idempotency/command"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	delivery "example.com/backend/internal/platform/resenddelivery"
 	"example.com/backend/tests/integration/invitations/internal/svc"
@@ -25,15 +26,40 @@ func TestMailIndependentRestore(t *testing.T) {
 	s.exec(t, `INSERT INTO app.team_members (team_id,account_id,active,can_invite,can_read_invitations)
 		VALUES ($1,$2,true,true,true)`, actor.TenantID, actor.PrincipalID)
 	before := s.cluster.Snapshot(t, "invitations")
-	service := resendService(t, s.app, actor)
+	service, resources := openProfile(t, s.app, svc.WithMail(producer.Attach))
 	createKey, resendKey := uuid.New().String(), uuid.New().String()
-	invite, _, err := service.Create(ctx, actor, createKey, trackedRecipient)
+	invite, _, err := service.Create(ctx, actor, createKey, svc.Invite{Email: trackedRecipient})
 	check(t, err)
-	resend, _, err := service.Resend(ctx, actor, resendKey, invite.ID)
+	req := svc.ResendRequest{InvitationID: invite.ID}
+	for _, invalid := range []struct {
+		service svc.Invitations
+		actor   svc.Actor
+		req     svc.ResendRequest
+	}{
+		{svc.Invitations{DB: s.app}, actor, req},
+		{service, svc.Actor{}, req},
+		{service, actor, svc.ResendRequest{}},
+	} {
+		if got, err := invalid.service.Resend(ctx, invalid.actor, resendKey, invalid.req); !errors.Is(err, svc.ErrForbidden) || got.Status() != 0 {
+			t.Fatalf("invalid resend returned %+v %v", got, err)
+		}
+	}
+	s.exec(t, "REVOKE INSERT (args) ON app.river_job FROM invitations_app")
+	if got, err := service.Resend(ctx, actor, resendKey, req); !errors.Is(err, command.ErrEffectFailed) || !postgres.IsInsufficientPrivilege(err) || got != (command.Result[svc.ResendAccepted]{}) {
+		t.Fatalf("failed resend lost its enqueue error or returned an ID: %+v %v", got, err)
+	}
+	expect(t, s.admin, `SELECT NOT EXISTS(TABLE app.invitation_resends)
+		AND (SELECT count(*) FROM app.request_receipt)=1 AND (SELECT count(*) FROM app.mail_deliveries)=1
+		AND (SELECT count(*) FROM app.river_job)=1`)
+	s.exec(t, "GRANT INSERT (args) ON app.river_job TO invitations_app")
+	resend, err := service.Resend(ctx, actor, resendKey, req)
 	check(t, err)
+	if resend.Replayed() || resend.Status() != 202 || resend.Body().InvitationID != invite.ID {
+		t.Fatal("expected a new acceptance for the original invitation after rollback")
+	}
 	s.runUntil(t, `SELECT (SELECT count(*)=2 AND bool_and(status='sent') FROM app.mail_deliveries)
 		AND count(*)=2 AND bool_and(state='completed') FROM app.river_job`)
-	keys := []string{"invitation:" + invite.ID, "invitation:resend:" + resend.RequestID}
+	keys := []string{"invitation:" + invite.ID, "invitation:resend:" + resend.Body().RequestID}
 	var ids [2]string
 	for i, key := range keys {
 		check(t, s.admin.QueryRow(ctx, "SELECT delivery_id FROM app.mail_deliveries WHERE delivery_key=$1", key).Scan(&ids[i]))
@@ -46,6 +72,10 @@ func TestMailIndependentRestore(t *testing.T) {
 		}
 	}
 	after := s.cluster.Snapshot(t, "invitations")
+	cleanup, cancel := cleanupCtx(t)
+	check(t, resources.Close(cleanup))
+	cancel()
+	check(t, s.app.Ping(ctx))
 	s.pool.Close()
 	s.app.Close()
 	check(t, s.admin.Close(ctx))
@@ -86,25 +116,14 @@ func TestMailIndependentRestore(t *testing.T) {
 			t.Fatal("replay repeated the send")
 		}
 	}
-	service = resendService(t, openPool(t, "invitations", s.cluster.Config("invitations_app")), actor)
-	if got, status, err := service.Create(ctx, actor, createKey, trackedRecipient); err != nil || status != idempotency.OutcomeReplayed || got != invite {
+	service, _ = openProfile(t, openPool(t, "invitations", s.cluster.Config("invitations_app")), svc.WithMail(producer.Attach))
+	if got, status, err := service.Create(ctx, actor, createKey, svc.Invite{Email: trackedRecipient}); err != nil || status != idempotency.OutcomeReplayed || got != invite {
 		t.Fatalf("lost initial receipt: %s %v", status, err)
 	}
-	if got, status, err := service.Resend(ctx, actor, resendKey, invite.ID); err != nil || status != idempotency.OutcomeReplayed || got != resend {
-		t.Fatalf("lost resend receipt: %s %v", status, err)
+	if got, err := service.Resend(ctx, actor, resendKey, req); err != nil || !got.Replayed() || got.Status() != 202 || got.Body() != resend.Body() {
+		t.Fatalf("lost resend receipt: %+v %v", got, err)
 	}
 	expect(t, db, `SELECT (SELECT count(*)=2 FROM app.mail_deliveries)
 		AND (SELECT count(*)=2 AND bool_and(state='completed') FROM app.river_job)
 		AND count(*)=2 AND count(delivered_at)=2 FROM app.mail_delivered`)
-}
-
-func resendService(t *testing.T, pool *pgxpool.Pool, actor svc.Actor) *svc.ServiceContext {
-	t.Helper()
-	opened, err := svc.WithMail(producer.Attach).Open(pool)
-	check(t, err)
-	cleanupResources(t, opened.Close)
-	check(t, pool.Ping(t.Context()))
-	service, err := svc.NewServiceContext(4096, actor.TenantID, opened.Service())
-	check(t, err)
-	return service
 }

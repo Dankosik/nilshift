@@ -25,6 +25,10 @@ type Actor struct {
 	UserID   string
 }
 
+type Intake struct {
+	Open, Closed bool
+}
+
 type Service struct {
 	Pool  *pgxpool.Pool
 	start exportjob.Start[export.Filter]
@@ -40,7 +44,7 @@ func (s Service) db() postgres.Operation {
 	return Writes().Operation(postgres.Observer{Pool: s.Pool, Message: "tickets postgres", MapError: mapError})
 }
 
-func Attach(life *proc.Scope, pool *pgxpool.Pool, accepting bool) (Service, error) {
+func Attach(life *proc.Scope, pool *pgxpool.Pool, intake Intake) (Service, error) {
 	s := Service{Pool: pool}
 	start, err := exportjob.AttachCommand(life, s.db(), exportjob.Command[export.Filter]{
 		Profile: export.Profile(), Operation: "tickets.export.start", Equal: command.EqualValues[export.Filter],
@@ -64,11 +68,12 @@ func Attach(life *proc.Scope, pool *pgxpool.Pool, accepting bool) (Service, erro
 			}
 			return err
 		},
-		Admit: func(context.Context, pgx.Tx, exportjob.Actor, export.Filter) error {
-			if !accepting {
-				return ErrAdmissionClosed
+		Admit: func(_ context.Context, _ pgx.Tx, _ exportjob.Actor, f export.Filter) error {
+			status := api.TicketFiltersStatus(f.Filters.Status)
+			if status == api.Open && intake.Open || status == api.Closed && intake.Closed {
+				return nil
 			}
-			return nil
+			return ErrAdmissionClosed
 		},
 	})
 	if err != nil {

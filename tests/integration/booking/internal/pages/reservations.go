@@ -2,11 +2,14 @@ package pages
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"time"
 	"uuid"
 
 	"example.com/backend/internal/platform/cursor"
 	"example.com/backend/internal/platform/pagination"
+	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/integration/booking/internal/api"
 	"example.com/backend/tests/integration/booking/internal/handler"
 	"example.com/backend/tests/integration/booking/internal/ownerapi"
@@ -42,7 +45,12 @@ func NewReservations(store svc.Reservations, codec *cursor.Codec[uuid.UUID, Bind
 	}
 	return func(ctx context.Context, member svc.Staff, params ownerapi.ListReservationsParams) (ownerapi.ReservationPage, error) {
 		result, err := read(ctx, member, pagination.Request{Size: params.PageSize, Token: params.PageToken})
-		if err != nil {
+		switch {
+		case errors.Is(err, pagination.ErrRequest):
+			return ownerapi.ReservationPage{}, web.StatusError(http.StatusBadRequest)
+		case errors.Is(err, cursor.ErrInvalid):
+			return ownerapi.ReservationPage{}, web.ErrInvalidCursor
+		case err != nil:
 			return ownerapi.ReservationPage{}, err
 		}
 		page := ownerapi.ReservationPage{Items: make([]api.Reservation, len(result.Items)), NextPageToken: result.NextToken}

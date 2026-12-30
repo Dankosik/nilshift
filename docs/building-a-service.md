@@ -4,7 +4,16 @@
 
 Give your coding agent this guide, the platform and one user action. Specify permissions, atomic changes and lost-reply recovery. Examples verify these guarantees.
 
-Start with Layer 2 runners and workflows. Use Layer 1 for distinct semantics such as business-key uniqueness or custom shutdown.
+Start with one product method and the Layer 2 workflow it needs. A direct caller, an [existing server](#use-an-existing-server) and a nilshift runner can all use the same method. Use Layer 1 for distinct semantics such as business-key uniqueness or custom shutdown.
+
+## Define the operation first
+
+1. **Identify the caller.** Resolve a verified issuer and subject to a local account and tenant. Pass the resulting product member explicitly. Keep its fields private when callers must obtain it from the service. Reject empty grants and grants issued by another service. Recheck current rights on the object inside the operation.
+2. **Separate intent from identity.** Give a write its own request key and a typed input. Put the target ID in the input so callers cannot swap two positional strings. Keep generated wire types, token checks and response headers in the transport.
+3. **Choose one transaction owner.** Inside an existing transaction, use components that take that transaction. Otherwise let the [keyed command](#recover-a-write-by-key) or a product [write](#choose-the-transaction-boundary) own the entire decision. Enforce business uniqueness separately when two different keys compete for the same resource.
+4. **Return a decision.** After success, keep the confirmed ID. To open its details, check access again and read by ID. If that read fails, recover the read. A deliberate second action, such as a resend, has its own key and quota. A lost reply to either action uses that action's original key.
+
+Put the methods in an importable product package. Check its imports before wiring the server. An ordinary Go caller should be able to issue the command and read the result without importing a generated API, a Bearer adapter or the web package. Keep HTTP status errors and request decoding in a separate transport package. Share the saved success status through the receipt format.
 
 ## 1. Start from one shared platform copy per product
 
@@ -95,6 +104,15 @@ Choose the profile by caller and data access. Use the single-projection profile 
 Build a fresh server for each launch attempt and give process-wide telemetry one owner. Register cleanup as soon as you acquire a resource, then register required access checks. When assembling directly, arrange cleanup even if assembly returns resources with an error. Managed HTTPS and PostgreSQL runners check dependencies before listening and on readiness. Use each check's context because startup ends before serving.
 
 Runners stop admission, drain handlers and await autonomous work before closing clients and pools. Never defer client cleanup outside the runner. Exit on drain failure.
+
+### Use an existing server
+
+Keep the host in charge of trust, listeners, admission, timeouts, logging and the pool. Set a finite socket read deadline. An early HTTP/1 refusal can request connection closure while the server is still waiting for unread body bytes. Reuse the product's assembly and method. Keep the host framework in the consuming module. For a direct Go caller omit routing entirely.
+
+1. **Connect.** Configure verified TLS, SCRAM and finite waits. Chain the PostgreSQL application session check after host setup on every new physical connection. Use the service database and its application login. One successful ping says nothing about the next connection.
+2. **Open.** Give process assembly a startup deadline and a separate cleanup budget. Borrow the pool. Bind the write budget, validate command formats and attach producers once. Register cleanup immediately for owned resources. Run the combined product and receipt schema checks once and register access checks with the resource scope. Opening verifies registered checks before returning the service. On failure report both setup and cleanup errors.
+3. **Serve.** Wrap the whole protected branch, including authentication, in the API response handler. Managed servers already finalize responses. Authenticate before routing, including redirects and errors. A single unambiguous Bearer credential still needs token verification. Check scopes and membership before binding. Either forward the whole branch to the protected mux or bind once in the host route. Check the path, query, key and body contract, call the method and write one response. If the host cancels a child context while the outer request remains live, the host must finish that response.
+4. **Probe and stop.** Readiness combines open admission with the registered checks under a fresh deadline. Withdraw readiness, close admission, signal stopping and wait for handlers. Close owned resources under a separate deadline. The pool owner releases it only after all users have stopped. If drain cannot be confirmed, keep dependencies alive until process exit.
 
 ### Build the first HTTP operation
 
@@ -198,7 +216,9 @@ For optional CodeQL copy log check and model pack together. Models resolve again
 
 ### Prepare a database for a new service
 
-Keep `deploy/postgres.sql` beside the platform. Embed one numbered migration sequence. Supply database and runtime roles. Business tables alone need `app`, tables and grants without snapshots. Check keys, columns and access. Use custom checks for multi-role tables, views and domain invariants.
+Keep `deploy/postgres.sql` beside the platform. Use it as the cluster operator to provision the database, schemas and selected logins. The migrator creates objects with granted schema permissions. Leave database and schema ownership with the operator. Supply only the matching login to each process. Business tables alone need `app`. Local mail needs `app,worker` with separate grants and pools.
+
+Embed one numbered migration sequence. Extend the chosen profile with receipt and product checks and use the returned options. Inspect the combined plan for all required roles and checks, including queue and delivery grants. Check keys, columns and access. Use custom checks for multi-role tables, views and domain invariants.
 
 Copy `dev/migrations.sh` and `.squawk.toml`, install Goose and Squawk and request features from the module root. For receipts and local mail, generate and check migrations, then inspect the plan.
 
@@ -293,7 +313,7 @@ Before rollout verify clocks, trailers and intermediary retries. Correlate trace
 
 | Need | Path |
 | --- | --- |
-| One current query | Pool and request context |
+| One current query | Use a bounded read on the supplied pool. Cap acquisition separately from query time, including on direct calls and membership checks |
 | Atomic work with caller deadline | Transaction helper with session or longer write limits |
 | Commit on success, roll back on error | Bind budget to request timeout and pool at assembly. Use update callback |
 | Predetermined response | Receipt command with winning change and replay check |
@@ -311,7 +331,7 @@ Map PostgreSQL HTTP/RPC errors before business errors. Unknown commits outrank t
 
 ### Recover a write by key
 
-Share one budget across startup and execution. Leave work time after commit, response and portal reserves. Direct signed intake uses its own commit budget.
+Validate the write budget at startup and apply it once per operation. Leave work time after commit, response and portal reserves. Direct signed intake uses its own commit budget.
 
 | Decision | Recovery path |
 | --- | --- |
@@ -324,12 +344,12 @@ Both receipt paths own lookup and transaction control. The typed path validates 
 
 Return the confirmed result, which may replace the candidate. On error discard the result and check for an unknown outcome before handling timeouts. For a JSON response with a replay indicator, declare that header in the HTTP contract and send it only on authorized success. Keep a custom response writer for resource links, polling instructions or contracts without that indicator. A portal can only expose a replay decision confirmed by the owner.
 
-Scope keys by tenant, caller and operation. Standard receipt commands require canonical lowercase, nonzero UUIDs for the tenant, caller and key. Define intent fields, equality, success status and format versions together for [readability across releases](architecture/conditional-editing.md#retention-and-release). Share status with the HTTP writer. Use value equality only for canonical fields. Exclude rollout settings.
+Scope keys by tenant, caller and operation. Standard receipt commands require canonical lowercase, nonzero UUIDs for the tenant, caller and key. Accept a single quoted key on HTTP. Keep the input out of the key so a changed request conflicts. Define intent fields, equality, success status and format versions together for [readability across releases](architecture/conditional-editing.md#retention-and-release). Share status with the HTTP writer. Use value equality only for canonical fields. Exclude rollout settings.
 
 1. Validate common input before lookup. Concurrent inserts may wait within budget. Require evidence of matching execution for `409 idempotency_in_progress`. Lock timeout alone proves nothing.
-2. On hits and lost insert races verify the saved result and current access before comparing intent. If denial must take precedence over an unreadable intent, recover the original target from the saved response, authorize it, then decode the intent. If the target cannot be established, preserve uncertainty. Skip feature and quota checks.
+2. On hits and lost insert races verify the saved response, including its expected status. Authorize the original target before decoding intent. If the target cannot be established, preserve uncertainty. To detect a receipt pointing at another accessible object with identical inputs after an independent restore, persist and check the scoped key on the product row. Skip feature and quota checks.
 3. Only winners check revision, feature availability and quota. Protect access through commit. Atomically save receipt, quota, changes and required jobs with frozen choices, versions and inputs. Refusals leave keys unused unless explicitly recorded.
-4. Choose local delivery plus job or publication for independent subscribers at assembly. Check local queue and delivery access at startup and readiness. Workers recheck expiry and eligibility per attempt. Keep provider and broker calls outside transactions and credentials with their users.
+4. Choose local delivery plus job or publication for independent subscribers at assembly. Check local queue and delivery access at startup and readiness. Mark a failed mandatory effect while preserving its underlying cause. Return the error so the entire write rolls back. Workers recheck expiry and eligibility per attempt. Keep provider and broker calls outside transactions and credentials with their users.
 
 Preserve lookup during closure. Limits or overload may delay it. After lost replies or `500 outcome_unknown`, neither 429 nor 503 settles prior writes. Bound waits and retry identical requests under the same scoped key only within confirmed retention. Fresh attempts face current admission. Stop and [reconcile](decisions/004-contracts.md#client-recovery) on uncertain or expired windows or possible receipt loss.
 
@@ -381,7 +401,7 @@ go doc -all ./internal/platform/web/webtest
 ```
 
 1. **Authorize.** Match test issuer, client and audience across handler and token. Configure routes, subject, scopes and issuer-specific database grants. Rebuild each request from method, target, unquoted UUID key and optional JSON. Missing credentials and insufficient scopes must leave no effects.
-2. **Disconnect.** Ignoring a successful response misses transport failures. The loopback helper captures a fresh protected request's reply, waits for one normal handler return and requires disconnect. Relative targets use HTTP. Use HTTPS to prove TLS beyond direct calls.
+2. **Disconnect.** The loopback helper captures a fresh protected request's reply, waits for one normal handler return and requires disconnect. Relative targets use HTTP. Use HTTPS to prove TLS beyond direct calls. For a custom host, count requests at the server. A client that can recreate a keyed request body may retry transparently and hide the lost reply. Verify one completed attempt before explicitly retrying.
 3. **Replay.** Compare status and resource ID with a consistent control snapshot. Count rows before checking links. Expect one invitation, receipt, pending delivery and available job targeting it. Repeat within retention and compare response and full snapshot including job IDs.
 4. **Contend.** Give the HTTP helper a deadline, pool, control connection, table, handler and two fresh requests sharing a new key. Observe both sessions blocked before releasing the table barrier. Check replies in order and committed effects. Outside HTTP use the barrier directly. Test row guarantees separately by locking the row and observing blockers.
 5. **Revoke.** Retry with a valid token. Verify refusal without disclosure or change.
@@ -390,12 +410,13 @@ HTTP reply loss preserves database acknowledgement. For uncertain commits pause 
 
 Use workers for execution and real brokers for redelivery. Verify production ingress and providers separately from local simulations.
 
-**Rehearse an upgrade on one database.** From a clean candidate checkout, unpack the previous release into an empty temporary directory (`git archive "$release" | tar -x -C "$previous"`). Keep separate trees because the cluster caches migrators by directory. Append migrations without changing released files.
+**Rehearse an upgrade on one database.** Unpack the previous release from the repository root into an empty temporary directory (`git -C "$root" archive "$release" | tar -x -C "$previous"`). Running the archive from a test package can omit the migrator. Keep separate trees because the cluster caches migrators by directory. Append migrations without changing released files.
 
 1. **Provision once.** With unchanged roles, start the test cluster at the product root and provision the previous service directory containing `cmd/migrate`. The built migrator's offline plan selects the database owner and runtime roles. Check the returned role configurations against the intended deployment.
 2. **Leave work pending.** Run the previous writer from its own tree with the returned application configuration. Save the request, reply, receipt and linked job ID and arguments. SQL fixtures on the old schema establish compatibility only with the supplied data.
 3. **Upgrade and repeat.** Run `cluster.Migration(t, currentService, owner).CombinedOutput()` twice with the new service directory. Require success with the expected migration count, then `applied=0`. After each run verify the expanded schema and confirm that the decision and pending job are unchanged.
 4. **Replay and execute.** Retry the same key and input through the new API before and after running the new worker. Expect the original reply and a single job. Verify the business effect directly. For a delivery bonus, check one credit for the right shipment, courier and amount.
+5. **Rehearse the reverse path.** Pause new requests while keeping authorized recovery and processing available. Check the original job, its queue, arguments and final effect. Verify that every proposed rollback reader honors the latest permissions and decisions. Retire writers that could omit newly required work before enabling it. An old replay must never create that work retroactively.
 
 Try this from a clean nilshift checkout with Go, just and local Docker. The previous museum API saves a title change and stops. After migration, a separately built API enforces a new replay permission. It must refuse recovery when access is revoked and return the original decision when access is restored. The upgraded worker must send one notice to the curator through a local HTTPS receiver.
 
@@ -479,6 +500,8 @@ For a [Stripe test payment](operations/stripe-test.md) use the dedicated receive
 Fix account, environment and subscription in trusted settings across key rotation. Expose only the signed route. Separate verification and receipt permissions from payment and sending rights.
 
 Use **shared intake** when the provider supplies event time and accepts HTTP 200 for recorded conflicts. Your product must support pausing pending work for review. Signature time establishes delivery freshness. Use it as event time only if the provider guarantees they coincide.
+
+Pass only the commit reserve to shared intake. It caps the database operation even without a host deadline and preserves time for one response under a tighter request deadline. Reject settings that leave no work time. A lost commit confirmation leaves acceptance uncertain.
 
 Supply a verifier, minimal versioned projection and comparison rule. Migrate receipts and grants. Register webhook jobs on every maintenance leader before traffic. [Verify signature and envelope](decisions/004-contracts.md#event-evolution) on the bounded body before checking subscription.
 

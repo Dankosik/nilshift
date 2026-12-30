@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -174,18 +175,48 @@ func (api *bearerAPI) post(t *testing.T, want int, auth ...string) {
 	api.request(t, want, "POST", "/items", bearerBody, http.Header{"Authorization": auth})
 }
 
+func TestRequestBearerPresentation(t *testing.T) {
+	if token, status := identity.RequestBearer(nil); token != "" || status != identity.BearerMissing {
+		t.Fatal("nil request presented credentials")
+	}
+	for _, tc := range []struct {
+		name   string
+		header http.Header
+		token  string
+		status identity.BearerStatus
+	}{
+		{"missing", nil, "", identity.BearerMissing},
+		{"session only", http.Header{"Cookie": {"__Host-session=value"}}, "", identity.BearerMissing},
+		{"other scheme", http.Header{"Authorization": {"Basic example"}}, "", identity.BearerInvalid},
+		{"other scheme with session", http.Header{"Authorization": {"Basic example"}, "Cookie": {"__Host-session=value"}}, "", identity.BearerAmbiguous},
+		{"duplicate", http.Header{"Authorization": {"Bearer a", "Bearer a"}}, "", identity.BearerAmbiguous},
+		{"combined", http.Header{"Authorization": {"Bearer a, Bearer b"}}, "", identity.BearerAmbiguous},
+		{"mixed", http.Header{"Authorization": {"Bearer a"}, "Cookie": {"other=c", "__Host-session=value"}}, "", identity.BearerAmbiguous},
+		{"unverified", http.Header{"Authorization": {"bearer  opaque"}, "Cookie": {"other=c"}}, "opaque", identity.BearerValid},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", http.NoBody)
+			r.Header = tc.header
+			if token, status := identity.RequestBearer(r); status != tc.status || token != tc.token {
+				t.Fatalf("got status %d and token present=%t, want %d and present=%t", status, token != "", tc.status, tc.token != "")
+			}
+		})
+	}
+}
+
 func TestBearerRejectsInvalidCredentialsBeforeOperation(t *testing.T) {
 	issuer := newBearerIssuer(t)
 	api := mountBearer(t, issuer.Trust(t), "a")
 	valid := issuer.signBearer(t, issuer.claims("a"))
-	api.post(t, 200, valid)
-	api.post(t, 401)
-	api.post(t, 401, valid, valid)
+	authorization := "Authorization: " + valid
+	api.withholdBody(t, 401, "Bearer")
+	api.withholdBody(t, 401, "Bearer", authorization, authorization)
+	api.withholdBody(t, 401, "Bearer", authorization, "Cookie: __Host-session=value")
 	api.post(t, 401, valid+", "+valid)
 	api.post(t, 401, "Bearer")
 	api.post(t, 401, valid+" extra")
 	api.post(t, 401, "Basic "+strings.TrimPrefix(valid, "Bearer "))
-	api.request(t, 401, "POST", "/items", bearerBody, http.Header{"Authorization": {valid}, "Cookie": {"__Host-session=value"}})
+	api.post(t, 200, valid)
 	for _, path := range []string{"/new", "/readyz/details", "/%6civez", "/alias/../readyz"} {
 		api.request(t, 401, "GET", path, "", nil)
 	}
@@ -440,8 +471,12 @@ func TestBearerRequiresConfiguration(t *testing.T) {
 	}
 }
 
-func (api *bearerAPI) withholdBody(t *testing.T, status int, authorization string) {
+func (api *bearerAPI) withholdBody(t *testing.T, status int, challenge string, headers ...string) {
 	t.Helper()
+	var want []string
+	if challenge != "" {
+		want = []string{challenge}
+	}
 	for _, framing := range []string{"Content-Length: 2", "Transfer-Encoding: chunked"} {
 		t.Run(fmt.Sprintf("%d_%s", status, framing), func(t *testing.T) {
 			conn, err := net.DialTimeout("tcp", api.server.Listener.Addr().String(), time.Second)
@@ -453,7 +488,7 @@ func (api *bearerAPI) withholdBody(t *testing.T, status int, authorization strin
 				t.Fatal(err)
 			}
 			before := api.calls.Load()
-			request := "POST /items HTTP/1.1\r\nHost: local\r\nContent-Type: application/json\r\n" + framing + "\r\nAuthorization: " + authorization + "\r\n\r\n"
+			request := "POST /items HTTP/1.1\r\nHost: local\r\nContent-Type: application/json\r\n" + strings.Join(append([]string{framing}, headers...), "\r\n") + "\r\n\r\n"
 			if _, err := io.WriteString(conn, request); err != nil {
 				t.Fatal(err)
 			}
@@ -462,6 +497,9 @@ func (api *bearerAPI) withholdBody(t *testing.T, status int, authorization strin
 				t.Fatal(err)
 			}
 			checkBearerProblem(t, resp, status, "")
+			if got := resp.Header.Values("WWW-Authenticate"); !slices.Equal(got, want) {
+				t.Fatalf("got %d challenge fields, want exactly %q", len(got), want)
+			}
 			if !resp.Close || api.calls.Load() != before {
 				t.Fatal("did not reject before body handling and close the connection")
 			}
@@ -507,10 +545,10 @@ func TestBearerTrustFailuresAndRecovery(t *testing.T) {
 	api.request(t, 200, "GET", "/readyz", "", nil)
 	api.post(t, 200, valid)
 	api.post(t, 401, unrecognized)
-	api.withholdBody(t, 401, unrecognized)
+	api.withholdBody(t, 401, `Bearer error="invalid_token"`, "Authorization: "+unrecognized)
 	limited := issuer.claims("a")
 	limited["scope"] = "read recreate"
-	api.withholdBody(t, 403, issuer.signBearer(t, limited))
+	api.withholdBody(t, 403, "", "Authorization: "+issuer.signBearer(t, limited))
 	delete(limited, "scope")
 	api.post(t, 403, issuer.signBearer(t, limited))
 	issuer.offline()
@@ -518,7 +556,7 @@ func TestBearerTrustFailuresAndRecovery(t *testing.T) {
 	api.post(t, 200, valid)
 	api.post(t, 503, unrecognized)
 	issuer.Clock.Add(60)
-	api.withholdBody(t, 503, valid)
+	api.withholdBody(t, 503, "", "Authorization: "+valid)
 	api.checkKeepAlive503(t, valid)
 	api.request(t, 503, "GET", "/readyz", "", nil)
 	api.request(t, 200, "GET", "/livez", "", nil)

@@ -199,6 +199,17 @@ func ParseBearer(values []string) (string, BearerStatus) {
 	return token, BearerValid
 }
 
+func RequestBearer(r *http.Request) (string, BearerStatus) {
+	if r == nil {
+		return "", BearerMissing
+	}
+	token, status := ParseBearer(r.Header.Values("Authorization"))
+	if status != BearerMissing && len(r.CookiesNamed(SessionCookie)) != 0 {
+		return "", BearerAmbiguous
+	}
+	return token, status
+}
+
 type bearerAuth struct {
 	invalidToken bool
 	subject      SubjectToken
@@ -224,11 +235,11 @@ func (auth bearerAuth) reject(w http.ResponseWriter, r *http.Request) {
 }
 
 func authenticateBearer(r *http.Request, trust *Trust, profile Profile, scope string) (auth bearerAuth, respond bool) {
-	token, bearerStatus := ParseBearer(r.Header.Values("Authorization"))
+	token, bearerStatus := RequestBearer(r)
 	switch {
 	case bearerStatus == BearerMissing:
 		return bearerAuth{outcome: "missing", status: http.StatusUnauthorized}, true
-	case bearerStatus == BearerAmbiguous || len(r.CookiesNamed(SessionCookie)) != 0:
+	case bearerStatus == BearerAmbiguous:
 		return bearerAuth{outcome: "ambiguous", status: http.StatusUnauthorized}, true
 	case bearerStatus != BearerValid:
 		return bearerAuth{outcome: "invalid", status: http.StatusUnauthorized}, true

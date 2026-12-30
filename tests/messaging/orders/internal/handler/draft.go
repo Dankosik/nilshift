@@ -43,7 +43,7 @@ func authorizeBuyer(w http.ResponseWriter, r *http.Request, authorize func(*http
 	}
 	key, err := httpcommand.Key(r.Header)
 	if err != nil {
-		web.Problem(w, http.StatusBadRequest)
+		pghttp.Handle(r.Context(), w, err)
 		return Buyer{}, "", false
 	}
 	return buyer, key, true

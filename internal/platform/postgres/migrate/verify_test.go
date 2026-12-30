@@ -17,10 +17,9 @@ func TestPlanChecks(t *testing.T) {
 	}
 	opts := migrate.Options{
 		Owner: "lab", Roles: []string{"app"},
-		Base:   input("00001_base.sql", "SELECT true"),
-		Extra:  []migrate.Input{input("00002_extra.sql", " "), input("00003_extension.sql", "SELECT true")},
-		Checks: []migrate.Check{{Name: "catalog.keys", SQL: "SELECT true"}},
-	}
+		Base:  input("00001_base.sql", "SELECT true"),
+		Extra: []migrate.Input{input("00002_extra.sql", " "), input("00003_extension.sql", "SELECT true")},
+	}.WithChecks(migrate.Check{Name: "catalog.keys", SQL: "SELECT true"})
 	plan, err := opts.Plan()
 	invalid := opts
 	invalid.Owner = "redaction-canary\nsecret"
@@ -52,8 +51,7 @@ func TestPlanChecks(t *testing.T) {
 		migrate.PrimaryKey("app.trips", "id", ""),
 		migrate.PrimaryKey("app.trips", " id "),
 	} {
-		bad := opts
-		bad.Checks = append(bad.Checks, c)
+		bad := opts.WithChecks(c)
 		if _, err := bad.Plan(); !errors.Is(err, migrate.ErrSources) || strings.Contains(err.Error(), "redaction-canary") {
 			t.Errorf("plan accepted %q: %v", c.Name, err)
 		}
@@ -78,8 +76,7 @@ func TestPlanChecks(t *testing.T) {
 	combined := opts.WithChecks()
 	combined.Roles[0] = "worker"
 	combined.Extra[0].VerifySQL = "SELECT false"
-	combined.Checks[0].SQL = "SELECT false"
-	if opts.Roles[0] != "app" || opts.Extra[0].VerifySQL != " " || opts.Checks[0].SQL == "SELECT false" {
+	if opts.Roles[0] != "app" || opts.Extra[0].VerifySQL != " " {
 		t.Fatal("editing one profile changed another")
 	}
 }
@@ -90,8 +87,7 @@ func TestRiverPrivileges(t *testing.T) {
 		Base: migrate.Input{FS: fstest.MapFS{
 			"00001_river.sql": {Data: []byte("-- +goose Up\nSELECT 1;")},
 		}, VerifySQL: "SELECT true"},
-		Checks: []migrate.Check{{Name: "catalog.keys", SQL: "SELECT true"}},
-	}
+	}.WithChecks(migrate.Check{Name: "catalog.keys", SQL: "SELECT true"})
 	privileges := migrate.Check{Name: "river.worker", Requires: "worker", SQL: "SELECT true"}
 	opts.River = migrate.River{Apply: noopRiver, Privileges: privileges}
 	plan, err := opts.Plan()
@@ -124,8 +120,7 @@ func TestWithChecks(t *testing.T) {
 		Base: migrate.Input{FS: fstest.MapFS{
 			"00001_base.sql": {Data: []byte("-- +goose Up\nSELECT 1;")},
 		}},
-		Checks: []migrate.Check{migrate.Receipts()},
-	}
+	}.WithChecks(migrate.Receipts())
 	opts := base.WithChecks(migrate.Inbox(), migrate.Receipts(), migrate.Sessions(), migrate.Inbox())
 	plan, err := opts.Plan()
 	if err != nil || !slices.Equal(plan.Checks, []string{"app_indexes", "runtime_roles", "receipts", "inbox", "sessions"}) {
@@ -133,12 +128,9 @@ func TestWithChecks(t *testing.T) {
 	}
 	conflict := migrate.Receipts()
 	conflict.Requires = "worker"
-	direct := base
-	direct.Checks = []migrate.Check{migrate.Receipts(), migrate.Receipts()}
 	key := migrate.PrimaryKey("app.trips", "id")
 	unbound := migrate.Check{Name: key.Name, SQL: key.SQL}
 	for _, invalid := range []migrate.Options{
-		direct,
 		base.WithChecks(conflict),
 		base.WithChecks(migrate.Check{Name: "receipts", Requires: "app", SQL: "SELECT true"}),
 		base.WithChecks(key, migrate.PrimaryKey("app.trips", "tenant_id", "id")),

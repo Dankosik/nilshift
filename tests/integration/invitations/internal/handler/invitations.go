@@ -8,7 +8,7 @@ import (
 
 	"example.com/backend/internal/platform/idempotency/httpcommand"
 	"example.com/backend/internal/platform/idempotency/pghttp"
-	"example.com/backend/internal/platform/service/strict"
+	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/integration/invitations/internal/api"
 	"example.com/backend/tests/integration/invitations/internal/svc"
@@ -17,12 +17,12 @@ import (
 const maxInvitationBytes = 4096
 
 type server struct {
-	svc           *svc.ServiceContext
+	svc           *ServiceContext
 	writes, reads *web.ActorPolicy[svc.Actor]
 	maxBytes      int64
 }
 
-func Routes(s *svc.ServiceContext) web.Routes {
+func Routes(s *ServiceContext) web.Routes {
 	srv := &server{
 		svc:      s,
 		writes:   Policy(s, svc.CreateInvitation),
@@ -35,7 +35,7 @@ func Routes(s *svc.ServiceContext) web.Routes {
 	}}
 }
 
-func Policy(s *svc.ServiceContext, action svc.Action) *web.ActorPolicy[svc.Actor] {
+func Policy(s *ServiceContext, action svc.Action) *web.ActorPolicy[svc.Actor] {
 	return &web.ActorPolicy[svc.Actor]{
 		Scopes:       action.RequiredScopes(),
 		Authenticate: s.Auth,
@@ -51,11 +51,11 @@ func (s *server) CreateInvitation(w http.ResponseWriter, r *http.Request, _ api.
 }
 
 func (s *server) createInvitation(ctx context.Context, actor svc.Actor, key string, req api.CreateInvitationJSONRequestBody) (api.Created, error) {
-	if req.Email == nil || !strict.ValidBareEmail(*req.Email) {
+	if req.Email == nil {
 		return api.Created{}, web.StatusError(http.StatusBadRequest)
 	}
-	created, _, err := s.svc.Create(ctx, actor, key, *req.Email)
-	return created, err
+	created, _, err := s.svc.Create(ctx, actor, key, svc.Invite{Email: *req.Email})
+	return api.Created{ID: created.ID}, err
 }
 
 func writeCreated(w http.ResponseWriter, created api.Created) {
@@ -85,16 +85,23 @@ func (s *server) GetInvitation(w http.ResponseWriter, r *http.Request, id uuid.U
 		problem(r.Context(), w, err)
 		return
 	}
-	web.JSON(w, http.StatusOK, invitation)
+	web.JSON(w, http.StatusOK, api.Invitation{ID: invitation.ID, Email: invitation.Email})
 }
 
 func problem(ctx context.Context, w http.ResponseWriter, err error) {
-	svc.RecordSourceError(ctx, err)
+	switch {
+	case errors.Is(err, svc.ErrSourceTimeout):
+		identity.RecordAuthSourceError(ctx, identity.AuthSourceTimeout)
+	case errors.Is(err, svc.ErrSourceUnavailable):
+		identity.RecordAuthSourceError(ctx, identity.AuthSourceUnavailable)
+	}
 	writeProblem(ctx, w, err)
 }
 
 var writeProblem = pghttp.Problems(func(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, svc.ErrInvalidEmail):
+		web.Problem(w, http.StatusBadRequest)
 	case errors.Is(err, svc.ErrResendLimited):
 		web.Problem(w, http.StatusTooManyRequests)
 	case errors.Is(err, svc.ErrForbidden):

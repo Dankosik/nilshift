@@ -10,31 +10,46 @@ import (
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/tests/integration/invitations/internal/api"
+	"example.com/backend/internal/platform/service/strict"
 )
 
-func (inv Invitations) Create(parent context.Context, actor Actor, key, email string) (api.Created, idempotency.Outcome, error) {
-	return command.Run(parent, inv.db(), command.Op[api.Created]{
+type Invite struct {
+	Email string
+}
+
+type Created struct {
+	ID string `json:"id"`
+}
+
+func (inv Invitations) Create(parent context.Context, actor Actor, key string, req Invite) (Created, idempotency.Outcome, error) {
+	email := req.Email
+	return command.Run(parent, inv.db(), command.Op[Created]{
 		Scope:       actor.InvitationScope(CreateInvitation, key),
 		Observation: command.Observation{LogMessage: "create invitation", Denied: []error{ErrForbidden}, TimedOut: ErrDependencyTimeout, Unavailable: ErrDependencyUnavailable},
 		CheckBeforeLookup: func() error {
-			if !actor.valid() || !CanInviteEmail(email) {
+			if !actor.valid() {
+				return ErrForbidden
+			}
+			if !strict.ValidBareEmail(email) {
+				return ErrInvalidEmail
+			}
+			if !CanInviteEmail(email) {
 				return ErrForbidden
 			}
 			return nil
 		},
-		PrepareCandidateTx: func(ctx context.Context, tx pgx.Tx) (api.Created, idempotency.Receipt, error) {
+		PrepareCandidateTx: func(ctx context.Context, tx pgx.Tx) (Created, idempotency.Receipt, error) {
 			if err := RecheckCreateTx(ctx, tx, actor); err != nil {
-				return api.Created{}, idempotency.Receipt{}, err
+				return Created{}, idempotency.Receipt{}, err
 			}
-			created := api.Created{ID: uuid.New().String()}
+			created := Created{ID: uuid.New().String()}
 			candidateReceipt, err := createReceipt.Encode(email, created)
 			return created, candidateReceipt, err
 		},
-		ApplyWinnerTx: func(ctx context.Context, tx pgx.Tx, created api.Created) error {
+		ApplyWinnerTx: func(ctx context.Context, tx pgx.Tx, created Created) error {
 			return inv.insert(ctx, tx, actor, created.ID, email)
 		},
-		Replay: func(ctx context.Context, db idempotency.RowQuerier, saved idempotency.Receipt) (api.Created, error) {
+		Replay: func(ctx context.Context, db idempotency.RowQuerier, saved idempotency.Receipt) (Created, error) {
 			return replay(ctx, db, actor, saved, email)
 		},
 	})

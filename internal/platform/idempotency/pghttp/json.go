@@ -17,12 +17,16 @@ func JSON[A, B, T any](w http.ResponseWriter, r *http.Request, p *web.ActorPolic
 		web.Problem(w, http.StatusInternalServerError)
 		return
 	}
-	httpcommand.RunJSON(p, w, r, limit, run, func(w http.ResponseWriter, result command.Result[T]) {
-		if result.Status() == 0 {
-			web.Problem(w, http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Idempotency-Replayed", strconv.FormatBool(result.Replayed()))
-		web.JSON(w, result.Status(), result.Body())
-	})
+	httpcommand.RunJSON(p, w, r, limit, run, WriteJSON[T])
+}
+
+func WriteJSON[T any](w http.ResponseWriter, result command.Result[T]) {
+	const replayHeader = "Idempotency-Replayed"
+	if result.Status() == 0 {
+		w.Header().Del(replayHeader)
+		web.Problem(w, http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set(replayHeader, strconv.FormatBool(result.Replayed()))
+	web.JSON(w, result.Status(), result.Body())
 }

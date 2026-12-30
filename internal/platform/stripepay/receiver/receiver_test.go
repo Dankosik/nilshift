@@ -46,6 +46,9 @@ func TestPaymentEndpoint(t *testing.T) {
 	if h, err := receiver.Endpoint(t.Context(), nil, valid, 4096, time.Second); h != nil || !errors.Is(err, ingest.ErrConfig) {
 		t.Fatalf("nil pool returned h=%v err=%v, want ingest.ErrConfig", h, err)
 	}
+	if h, err := receiver.Endpoint(t.Context(), pool, valid, 4096, 2*time.Second); h != nil || !errors.Is(err, ingest.ErrConfig) {
+		t.Fatalf("excessive commit reserve returned h=%v err=%v, want ingest.ErrConfig", h, err)
+	}
 	for _, bad := range []stripe.Source{
 		{AccountID: "acct_rental", Scope: "payments", LiveMode: true},
 		{AccountID: "acct_rental", Scope: "orders"},

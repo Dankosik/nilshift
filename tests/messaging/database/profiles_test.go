@@ -47,7 +47,7 @@ func testLabReceiptUpgrade(t *testing.T, c *pgtest.Cluster) {
 		assertSQL(t, t.Context(), admin, `SELECT array_agg(filename ORDER BY version)=$1
 			AND array_agg(sha256 ORDER BY version)=$2 FROM migrations.applied_checksums`, plan.Files, sums)
 	}
-	appOnly := migrate.Options{Owner: "lab", Roles: []string{"app"}, Base: base, Checks: []migrate.Check{migrate.Receipts()}}
+	appOnly := migrate.Options{Owner: "lab", Roles: []string{"app"}, Base: base}.WithChecks(migrate.Receipts())
 	release(appOnly, 1, nil)
 	missing := migrate.Options{Owner: "lab", Roles: []string{"app", "worker"}, Base: base}
 	release(missing, 0, migrate.ErrPostconditions)
@@ -83,6 +83,7 @@ func testLabReceiptUpgrade(t *testing.T, c *pgtest.Cluster) {
 
 	sql(t, admin, "CREATE ROLE lab_worker LOGIN; GRANT USAGE ON SCHEMA app TO lab_worker")
 	local := mailmigrate.AppProducer("lab", base, migrate.Input{FS: extra}).WithChecks(migrate.Receipts())
+	local = local.WithChecks(migrate.PrimaryKey("app.mail_deliveries", "delivery_id"))
 	release(local, 4, nil)
 	sql(t, admin, "ALTER TABLE app.mail_deliveries ADD COLUMN optional_note text")
 	release(local, 0, nil)
@@ -100,6 +101,8 @@ func testLabReceiptUpgrade(t *testing.T, c *pgtest.Cluster) {
 	}
 	sql(t, admin, "CREATE ROLE lab_reader")
 	for _, grant := range []struct{ change, repair string }{
+		{"REVOKE INSERT(source_id) ON app.mail_deliveries FROM lab_app", "GRANT INSERT(source_id) ON app.mail_deliveries TO lab_app"},
+		{"GRANT UPDATE(source_id) ON app.mail_deliveries TO lab_app", "REVOKE UPDATE(source_id) ON app.mail_deliveries FROM lab_app"},
 		{"GRANT SELECT ON app.mail_deliveries TO lab_reader", "REVOKE SELECT ON app.mail_deliveries FROM lab_reader"},
 		{"GRANT SELECT(delivery_key) ON app.mail_deliveries TO lab_reader", "REVOKE SELECT(delivery_key) ON app.mail_deliveries FROM lab_reader"},
 		{"GRANT SELECT ON app.mail_deliveries TO PUBLIC", "REVOKE SELECT ON app.mail_deliveries FROM PUBLIC"},

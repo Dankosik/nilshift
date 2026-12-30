@@ -12,6 +12,17 @@ import (
 	"example.com/backend/internal/platform/web"
 )
 
+func TestWriteJSONRejectsUnconfirmedResult(t *testing.T) {
+	w := httptest.NewRecorder()
+	w.Header().Set("Location", "/items/1")
+	w.Header().Set("Idempotency-Replayed", "false")
+	pghttp.WriteJSON(w, command.Result[int]{})
+	h := w.Result().Header
+	if w.Code != 500 || h.Get("Content-Type") != "application/problem+json" || h.Get("Location") != "" || h.Get("Idempotency-Replayed") != "" {
+		t.Fatalf("unconfirmed result: %d %v %s", w.Code, h, w.Body)
+	}
+}
+
 func TestJSONRejectsInvalidCallsAndUnconfirmedResults(t *testing.T) {
 	type input struct {
 		Name string `json:"name"`
@@ -50,20 +61,23 @@ func TestJSONRejectsInvalidCallsAndUnconfirmedResults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	const validKey = `"30000000-0000-4000-8000-0000000000ab"`
 	for _, tc := range []struct {
-		path string
-		want int
+		path, key string
+		want      int
 	}{
-		{"/missing", 500},
-		{"/unconfigured", 500},
-		{"/no-limit", 500},
-		{"/create?", 400},
-		{"/create", 403},
-		{"/create", 500},
+		{"/missing", validKey, 500},
+		{"/unconfigured", validKey, 500},
+		{"/no-limit", validKey, 500},
+		{"/no-limit", "invalid", 500},
+		{"/create", "invalid", 400},
+		{"/create?", validKey, 400},
+		{"/create", validKey, 403},
+		{"/create", validKey, 500},
 	} {
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, tc.path, strings.NewReader(`{"name":"item"}`))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Idempotency-Key", `"30000000-0000-4000-8000-0000000000ab"`)
+		req.Header.Set("Idempotency-Key", tc.key)
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, req)
 		if w.Code != tc.want || w.Header().Get("Idempotency-Replayed") != "" || w.Header().Get("Content-Type") != "application/problem+json" {

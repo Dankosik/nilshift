@@ -104,7 +104,7 @@ func TestStatements(t *testing.T) {
 	t.Run("related_job", func(t *testing.T) {
 		rejected := errors.New("notice rejected")
 		paused := errors.New("statement intake paused")
-		accepting := true
+		var pausedDay string
 		noticeErr := rejected
 		notices := 0
 		var start exportjob.Start[filter]
@@ -114,8 +114,8 @@ func TestStatements(t *testing.T) {
 				return err
 			}
 			cmd := statementCommand()
-			cmd.Admit = func(context.Context, pgx.Tx, exportjob.Actor, filter) error {
-				if !accepting {
+			cmd.Admit = func(_ context.Context, _ pgx.Tx, _ exportjob.Actor, f filter) error {
+				if f.Day == pausedDay {
 					return paused
 				}
 				return nil
@@ -169,7 +169,7 @@ func TestStatements(t *testing.T) {
 		if err != nil || outcome != idempotency.OutcomeCreated {
 			t.Fatalf("retry: %q %q %v", id, outcome, err)
 		}
-		accepting = false
+		pausedDay = f.Day
 		if got, outcome, err := start(ctx, actor, uuid.NewV7().String(), f); !errors.Is(err, paused) || got != "" || outcome != "" {
 			t.Fatalf("paused intake: %q %q %v", got, outcome, err)
 		}
@@ -182,6 +182,10 @@ func TestStatements(t *testing.T) {
  AND count(*) FILTER (WHERE kind='statement_notice')=1 AND count(*) FILTER (WHERE args->>'export_id'=$1)=2
  FROM app.river_job`, id).Scan(&linked); err != nil || !linked {
 			t.Fatalf("linked jobs: %t %v", linked, err)
+		}
+		f.Day = "2026-03-02"
+		if got, outcome, err := start(ctx, actor, uuid.NewV7().String(), f); err != nil || outcome != idempotency.OutcomeCreated || got == id || notices != 3 {
+			t.Fatalf("unpaused day: %q %q %v notice attempts=%d", got, outcome, err, notices)
 		}
 	})
 	exec("TRUNCATE app.request_receipt, app.export_runs, app.river_job")
@@ -341,8 +345,17 @@ func TestStatements(t *testing.T) {
 	key = first
 	exec("INSERT INTO app.warehouse_access(tenant_id,user_id,warehouse,download) VALUES ($1,$2,'south',true)", actor.TenantID, actor.UserID)
 	request("POST", "/statements/south/2026-03-01", 404)
+	exec(`UPDATE app.export_runs SET input=jsonb_set(input,'{request,operation}','"other.operation"') WHERE export_id=$1`, id)
+	request("POST", path, 500)
+	exec(`UPDATE app.export_runs SET input=jsonb_set(input,'{request,operation}','"shipping.statement"') WHERE export_id=$1`, id)
+	exec(`UPDATE app.request_receipt SET intent=jsonb_set(intent,'{warehouse}','"south"') WHERE idempotency_key=$1`, key)
+	request("POST", "/statements/south/2026-03-01", 404)
+	exec(`UPDATE app.request_receipt SET comparison_version=2,intent=jsonb_set(intent,'{warehouse}','"north"') WHERE idempotency_key=$1`, key)
+	request("POST", "/statements/south/2026-03-01", 404)
 	exec("DELETE FROM app.warehouse_access WHERE tenant_id=$1 AND user_id=$2 AND warehouse='south'", actor.TenantID, actor.UserID)
 	exec("UPDATE app.warehouse_access SET download=true")
+	request("POST", path, 500)
+	exec("UPDATE app.request_receipt SET comparison_version=1 WHERE idempotency_key=$1", key)
 	lockGrant, err := admin.Begin(ctx)
 	check(err)
 	defer func() { _ = postgres.Rollback(ctx, lockGrant) }()
@@ -371,9 +384,6 @@ func TestStatements(t *testing.T) {
 		request("POST", path, 500)
 	}
 	exec("UPDATE app.request_receipt SET response=jsonb_build_object('export_id',$1::text) WHERE idempotency_key=$2", id, key)
-	exec(`UPDATE app.export_runs SET input=jsonb_set(input,'{request,operation}','"other.operation"') WHERE export_id=$1`, id)
-	request("POST", path, 500)
-	exec(`UPDATE app.export_runs SET input=jsonb_set(input,'{request,operation}','"shipping.statement"') WHERE export_id=$1`, id)
 	exec(`UPDATE app.export_runs SET input=jsonb_set(input,'{filter,day}','"2026-03-02"') WHERE export_id=$1`, id)
 	request("POST", path, 500)
 	exec(`UPDATE app.export_runs SET input=jsonb_set(input,'{filter,day}','"2026-03-01"') WHERE export_id=$1`, id)

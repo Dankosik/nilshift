@@ -3,18 +3,26 @@
 package integration_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 	"uuid"
 
+	"github.com/jackc/pgx/v5"
+
 	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/strict"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
@@ -128,7 +136,8 @@ func TestResendReadiness(t *testing.T) {
 	old, oldKey := createAndRead(server), uuid.New().String()
 	previous := accept(old, oldKey)
 	fresh, newKey := createAndRead(server), uuid.New().String()
-	for _, permission := range []string{"SELECT ON app.invitation_resend_source", "UPDATE (requested_at) ON app.invitation_resends"} {
+	reader := oteltest.RecordMetrics(t)
+	for _, permission := range []string{"SELECT ON app.invitation_resend_source", "UPDATE (requested_at) ON app.invitation_resends", "INSERT (args) ON app.river_job"} {
 		site.exec(t, "REVOKE "+permission+" FROM invitations_app")
 		send(t, server, request(t, server, http.MethodGet, "/readyz", ""), 503, "unavailable")
 		send(t, server, request(t, server, http.MethodGet, "/livez", ""), 200, "")
@@ -151,6 +160,13 @@ func TestResendReadiness(t *testing.T) {
 		site.exec(t, "GRANT "+permission+" TO invitations_app")
 		send(t, server, request(t, server, http.MethodGet, "/readyz", ""), 200, "")
 	}
+	points := oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, reader), "auth_source_errors_total")
+	if len(points) != 1 || points[0].Value != 1 {
+		t.Fatal("only the missing resend source should count as an authorization dependency failure")
+	}
+	if reason, _ := points[0].Attributes.Value("access.reason"); reason.AsString() != "source_unavailable" {
+		t.Fatalf("unexpected authorization failure: %v", reason)
+	}
 	requestID := accept(fresh, newKey)
 	if accept(fresh, newKey) != requestID {
 		t.Fatal("recovered resend did not replay")
@@ -161,6 +177,131 @@ func TestResendReadiness(t *testing.T) {
 		JOIN app.invitation_resends r ON r.invitation_id=d.source_id
 		WHERE d.source_id=$1 AND d.delivery_key=$2 AND j.kind='mail_send_v1' AND d.status='pending'`,
 		fresh, "invitation:resend:"+requestID)
+}
+
+func TestResendRevocation(t *testing.T) {
+	site := newMailSite(t)
+	server := site.serveMail(t)
+	db := connectConn(t, site.Cluster.AdminDSN("invitations"))
+	ctx := t.Context()
+	id := create(t, server, site.signed(t, post(t, server, payload), "admin"))
+	request := func() *http.Request {
+		return site.resend(t, server, id, key)
+	}
+	for _, change := range []struct {
+		revoke, restore string
+	}{
+		{"UPDATE app.team_members SET can_invite=false", "UPDATE app.team_members SET can_invite=true"},
+		{"UPDATE app.invitations SET access_revoked=true", "UPDATE app.invitations SET access_revoked=false"},
+	} {
+		revoker := beginMembershipTx(t, site.Admin)
+		_, err := revoker.Exec(ctx, change.revoke)
+		check(t, err)
+		done := pending(t, &replica{Server: server}, request())
+		pgtest.AwaitSQL(t, db, time.Second, time.Millisecond, `SELECT EXISTS (
+			SELECT FROM pg_locks WHERE relation='app.request_receipt'::regclass
+			AND mode='RowExclusiveLock' AND granted AND $1::integer=ANY(pg_blocking_pids(pid)))`, revoker.Conn().PgConn().PID())
+		check(t, postgres.Commit(ctx, revoker))
+		done(403, "forbidden").hides(t, id)
+		send(t, server, request(), 403, "forbidden").hides(t, id)
+		site.count(t, 1)
+		expect(t, db, "SELECT NOT EXISTS(TABLE app.invitation_resends)")
+		site.exec(t, change.restore)
+	}
+	accepted := send(t, server, request(), 202, "")
+	site.exec(t, "UPDATE app.request_receipt SET comparison_version=7 WHERE operation='invitations.resend'")
+	site.exec(t, "UPDATE app.invitations SET access_revoked=true")
+	send(t, server, request(), 403, "forbidden").hides(t, id)
+	site.exec(t, "UPDATE app.invitations SET access_revoked=false")
+	send(t, server, request(), 500, "outcome_unknown").hides(t, id)
+	site.exec(t, "UPDATE app.request_receipt SET comparison_version=1 WHERE operation='invitations.resend'")
+	if replay := send(t, server, request(), 202, ""); !bytes.Equal(replay.body, accepted.body) {
+		t.Fatal("restoring access and receipt version lost the original acceptance")
+	}
+}
+
+func TestResendAdmission(t *testing.T) {
+	site := newMailSite(t)
+	server := site.serveMail(t)
+	db := connectConn(t, site.Cluster.AdminDSN("invitations"))
+	ctx := t.Context()
+	id := create(t, server, site.signed(t, post(t, server, payload), "admin"))
+	second := site.signed(t, post(t, server, payload), "admin")
+	second.Header.Set("Idempotency-Key", `"`+uuid.New().String()+`"`)
+	other := create(t, server, second)
+	reader := oteltest.RecordMetrics(t)
+	attempt := func(target, key string) *http.Request {
+		return site.resend(t, server, target, `"`+key+`"`)
+	}
+	race := func(a, b string) [2]probe.HTTPResult {
+		t.Helper()
+		reqs := [2]*http.Request{attempt(id, a), attempt(id, b)}
+		var replies [2]probe.HTTPResult
+		check(t, postgrestest.PrepareWriters(ctx, site.App, len(reqs)))
+		check(t, postgrestest.ConcurrentWrites(ctx, db, pgx.Identifier{"app", "request_receipt"}, len(reqs), func(ctx context.Context, i int) error {
+			replies[i] = probe.SendWith(server.Client(), reqs[i].WithContext(ctx), 4096)
+			return replies[i].Err
+		}))
+		return replies
+	}
+	acceptance := func(r probe.HTTPResult) svc.ResendAccepted {
+		t.Helper()
+		var got svc.ResendAccepted
+		if r.Status != 202 || r.Header.Get("Location") != collection+"/"+id ||
+			json.Unmarshal(r.Body, &got, json.RejectUnknownMembers(true)) != nil ||
+			got.InvitationID != id || !strict.ValidUUID(got.RequestID) {
+			t.Fatalf("invalid resend acceptance: %d %s", r.Status, r.Body)
+		}
+		return got
+	}
+	winner, denied := uuid.New().String(), uuid.New().String()
+	pair := race(winner, denied)
+	if pair[0].Status == 429 {
+		winner, denied = denied, winner
+		pair[0], pair[1] = pair[1], pair[0]
+	}
+	first := acceptance(pair[0])
+	var problem struct {
+		Code string `json:"code"`
+	}
+	if pair[1].Status != 429 || pair[1].Header.Get("Location") != "" || json.Unmarshal(pair[1].Body, &problem) != nil || problem.Code != "rate_limited" {
+		t.Fatalf("second key returned %d %s", pair[1].Status, pair[1].Body)
+	}
+	var slot time.Time
+	check(t, db.QueryRow(ctx, "SELECT requested_at FROM app.invitation_resends WHERE invitation_id=$1", id).Scan(&slot))
+	if got := acceptance(probe.Send(attempt(id, winner), 4096)); got != first {
+		t.Fatal("lookup replay changed the accepted request")
+	}
+	send(t, server, attempt(other, winner), 422, "idempotency_payload_mismatch").hides(t, first.RequestID)
+	expect(t, db, `SELECT requested_at=$2 AND NOT EXISTS (SELECT FROM app.request_receipt WHERE idempotency_key=$3)
+		AND (SELECT count(*) FROM app.mail_deliveries)=3 AND (SELECT count(*) FROM app.river_job)=3
+		FROM app.invitation_resends WHERE invitation_id=$1`, id, slot, denied)
+
+	site.exec(t, "UPDATE app.invitation_resends SET requested_at=requested_at-interval '1 minute' WHERE invitation_id=$1", id)
+	reused := race(denied, denied)
+	next := acceptance(reused[0])
+	if next != acceptance(reused[1]) || next == first {
+		t.Fatal("race replay did not recover the single new acceptance")
+	}
+	send(t, server, attempt(id, uuid.New().String()), 429, "rate_limited")
+	expect(t, db, `SELECT count(*)=2 AND count(DISTINCT j.id)=2 AND (SELECT count(*) FROM app.river_job)=4
+		AND (SELECT count(*) FROM app.mail_deliveries)=4
+		FROM app.request_receipt r JOIN app.mail_deliveries d ON d.delivery_key='invitation:resend:'||(r.response->>'request_id')
+		JOIN app.river_job j ON j.args->>'delivery_id'=d.delivery_id::text AND j.kind='mail_send_v1'
+		WHERE r.operation='invitations.resend' AND r.http_status=202 AND r.response_version=1 AND r.comparison_version=1
+		AND r.intent#>>'{}'=$1 AND r.response->>'invitation_id'=$1 AND d.source_id::text=$1
+		AND (r.idempotency_key, r.response->>'request_id') IN (($2::uuid,$3::text), ($4::uuid,$5::text))`,
+		id, winner, first.RequestID, denied, next.RequestID)
+	outcomes := map[string]int64{}
+	for _, p := range oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, reader), "idempotency_outcomes_total") {
+		if op, _ := p.Attributes.Value("operation"); op.AsString() == "invitations.resend" {
+			outcome, _ := p.Attributes.Value("op_outcome")
+			outcomes[outcome.AsString()] += p.Value
+		}
+	}
+	if !maps.Equal(outcomes, map[string]int64{"created": 2, "replayed": 1, "replayed_race": 1, "denied": 2, "mismatch": 1}) {
+		t.Fatalf("resend command outcomes = %v", outcomes)
+	}
 }
 
 func (site *invitationSite) resend(t *testing.T, api *httptest.Server, id, k string) *http.Request {

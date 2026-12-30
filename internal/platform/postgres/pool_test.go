@@ -303,6 +303,17 @@ func TestConstructorsRequireLiveBoundedContext(t *testing.T) {
 	requireRefusal(t, expired, cfg.Database, cfg, context.DeadlineExceeded)
 }
 
+func TestCheckAppSessionRequiresConnection(t *testing.T) {
+	if err := postgres.CheckAppSession(t.Context(), nil, "ledger"); !errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("missing connection = %v, want ErrTarget", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := postgres.CheckAppSession(ctx, nil, "ledger"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled check = %v, want context.Canceled", err)
+	}
+}
+
 func TestConstructorsRejectInvalidTargets(t *testing.T) {
 	ctx, base, _ := testConfig(t)
 	requirePoolRefusal(t, ctx, "other", base, postgres.ErrConfig)

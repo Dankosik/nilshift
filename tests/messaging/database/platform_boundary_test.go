@@ -57,9 +57,8 @@ func testPublicationDecisions(t *testing.T, pg *pgtest.Cluster) {
 			"00001_inbox.sql": {Data: []byte(platformSchema(t, "inbox/consume/schema.sql"))},
 			"00002_river.sql": {Data: []byte(platformSchema(t, "jobs/migrate/schema.sql"))},
 		}},
-		River:  jobsmigrate.WorkerOnly(),
-		Checks: []migrate.Check{migrate.Inbox()},
-	})
+		River: jobsmigrate.WorkerOnly(),
+	}.WithChecks(migrate.Inbox()))
 	check(t, err)
 
 	for _, tc := range []struct {
