@@ -35,12 +35,11 @@ var indexedShardSpecs = []indexedShardSpec{
 			"TestInvitationObligations":          4,
 			"TestStandaloneLibraryAdoptionModes": 4,
 			"TestBookingAdoption":                3,
-			"TestData":                           3,
 			"TestInvitationsRollout":             3,
-			"TestCache":                          2,
 			"TestInvitationEventMailAdoption":    2,
 			"TestInvitations":                    2,
 			"TestInventoryPaymentsSagaAdoption":  2,
+			"TestMuseumAdoption":                 2,
 		},
 	},
 	{

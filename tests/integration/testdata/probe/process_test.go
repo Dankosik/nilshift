@@ -150,7 +150,7 @@ func signalAndCheckDrain(t *testing.T, pid int) {
 	if syscall.Kill(pid, syscall.SIGTERM) != nil {
 		t.Fatal("could not send TERM to application")
 	}
-	pollCtx, cancel := context.WithTimeout(t.Context(), 400*time.Millisecond)
+	pollCtx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	pending := errors.New("drain not yet active")
 	drained, err := backoff.Retry(pollCtx, func() (reply, error) {

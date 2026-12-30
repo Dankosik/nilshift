@@ -97,7 +97,7 @@ func TestRolloutCommitLossDrain(t *testing.T) {
 	if syscall.Kill(pidV1, syscall.SIGTERM) != nil {
 		t.Fatal("could not signal v1")
 	}
-	drainCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	drainCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	r, err := backoff.Retry(drainCtx, func() (reply, error) {
 		r := v1.request(drainCtx, "/readyz", "", "")

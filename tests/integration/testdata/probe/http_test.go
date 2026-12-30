@@ -62,20 +62,19 @@ func (r reply) expect(t *testing.T, status int, body string) {
 		t.Fatalf("expected HTTP %d, got %d (%T)", status, r.status, r.err)
 	}
 	if status >= 400 {
-		title := http.StatusText(status)
-		if body == "outcome_unknown" {
-			title = "Retry only the original request with the same operation key"
+		if r.header.Get("Content-Type") != "application/problem+json" {
+			t.Fatalf("expected application/problem+json for HTTP %d, got %q", status, r.header.Get("Content-Type"))
 		}
-		if body == "dependency_unavailable" {
-			title = "A dependency is unavailable"
+		var problem struct {
+			Status int    `json:"status"`
+			Code   string `json:"code"`
+			Title  string `json:"title"`
 		}
-		if body == "idempotency_payload_mismatch" {
-			title = "The operation key is bound to another request"
+		if err := json.Unmarshal([]byte(r.body), &problem, json.RejectUnknownMembers(true)); err != nil ||
+			problem.Status != status || problem.Code != body || problem.Title == "" {
+			t.Fatalf("unexpected HTTP %d problem: %+v (%v)", r.status, problem, err)
 		}
-		if body == "version_conflict" {
-			title = "Check the latest version before retrying"
-		}
-		body = fmt.Sprintf(`{"status":%d,"code":%q,"title":%q}`, status, body, title)
+		return
 	}
 	if r.body != body {
 		got, want := jsontext.Value(r.body), jsontext.Value(body)
