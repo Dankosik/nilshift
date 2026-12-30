@@ -65,12 +65,6 @@ type pair struct {
 	Error   string `json:"error"`
 }
 
-type pause struct {
-	received chan struct{}
-	release  chan struct{}
-	aborted  atomic.Bool
-}
-
 type realm struct {
 	*httptest.Server
 	roots                 *x509.CertPool
@@ -79,7 +73,6 @@ type realm struct {
 	secret                map[string]string
 	tokens                atomic.Pointer[pair]
 	nonce                 atomic.Pointer[string]
-	hold                  atomic.Pointer[pause]
 	outage                atomic.Bool
 	jwksFetches           atomic.Int64
 }
@@ -103,17 +96,6 @@ func (k *realm) capture(res *http.Response) error {
 		return err
 	}
 	k.tokens.Store(&p)
-	if gate := k.hold.Swap(nil); gate != nil {
-		close(gate.received)
-		select {
-		case <-gate.release:
-		case <-res.Request.Context().Done():
-		}
-		if err := res.Request.Context().Err(); err != nil {
-			gate.aborted.Store(true)
-			return err
-		}
-	}
 	return nil
 }
 
