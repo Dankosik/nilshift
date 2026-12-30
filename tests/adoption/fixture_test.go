@@ -81,18 +81,6 @@ func (l *lab) prepareData(t *testing.T) {
 	l.commit(t)
 }
 
-func (l *lab) prepareCache(t *testing.T) {
-	t.Helper()
-	l.prepareBase(t)
-	const notes = "/tests/integration/notes"
-	check(t, os.CopyFS(l.checkout+notes+"/integration/legacy", os.DirFS(l.checkout+notes+"/integration/testdata/notes")))
-	cacheHooks := l.checkout + "/internal/platform/valkeyview/export_test.go"
-	probeHooks := l.checkout + "/internal/platform/valkeyview/probe.go"
-	check(t, os.Rename(cacheHooks, probeHooks))
-	l.compile(t, l.checkout, l.scratch+"/repository", "test", "-c", "-tags=integration", "./tests/integration/notes/integration/legacy")
-	check(t, os.Rename(probeHooks, cacheHooks))
-}
-
 func (l *lab) seedMembers(t *testing.T) {
 	t.Helper()
 	l.assertDB(t, "SELECT NOT EXISTS (SELECT FROM app.space_member)")

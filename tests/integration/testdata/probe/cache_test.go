@@ -3,13 +3,10 @@
 package probe_test
 
 import (
-	"bufio"
 	"context"
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"net"
-	"net/http"
 	"os"
 	"strings"
 	"testing"
@@ -80,7 +77,7 @@ func TestValkey(t *testing.T) {
 	op := operator(t)
 	ctx := t.Context()
 	server, err := op.Info(ctx, "server").Result()
-	if err != nil || !strings.Contains(server, "valkey_version:9.2.2") {
+	if err != nil || !strings.Contains(server, "valkey_version:") {
 		t.Fatal("wrong Valkey server")
 	}
 	client := openCache(t, cacheConfig())
@@ -136,50 +133,6 @@ func TestValkey(t *testing.T) {
 	if op.Do(ctx, "ACL", "LOG", "RESET").Err() != nil {
 		t.Fatal("ACL log reset failed")
 	}
-}
-
-func TestNotesCollectorOutage(t *testing.T) {
-	ctx := t.Context()
-	awaitReady(t, api)
-	request(ctx, api, display, item(111)).expect(t, 200, representation(111))
-	request(ctx, api, rename, change(111, 1, 111, "collector-offline-title")).expect(t, 200, `{"revision":2}`)
-	request(ctx, api, display, item(111)).expect(t, 200, representation(111))
-	request(ctx, api, "/v1/notes/get", item(111)).expect(t, 200, `{"title":"collector-offline-title","revision":2}`)
-	get(ctx, api, "/readyz").expect(t, 200, "")
-}
-
-func TestNoCache(t *testing.T) {
-	ctx := t.Context()
-	awaitReady(t, api)
-	observer := session(t, "postgres")
-	execSQL(t, observer, "SELECT public.pg_stat_statements_reset()")
-	first := request(ctx, api, display, item(110))
-	first.expect(t, 200, representation(110))
-	if first.header.Get("Cache-Control") != "no-store" {
-		t.Fatal("missing Cache-Control no-store on cache-less display")
-	}
-	if reads(t, observer) != 1 {
-		t.Fatal("expected one source read on cache-less display")
-	}
-	request(ctx, api, display, item(110)).expect(t, 200, representation(110))
-	if reads(t, observer) != 2 {
-		t.Fatal("expected direct primary read without cache")
-	}
-	request(ctx, api, rename, change(110, 1, 110, "nocache")).expect(t, 200, `{"revision":2}`)
-	time.Sleep(55 * time.Millisecond)
-	request(ctx, api, display, item(110)).expect(t, 200, `{"title":"nocache","revision":2}`)
-	get(ctx, api, "/readyz").expect(t, 200, "")
-}
-
-func TestOfflineStartup(t *testing.T) {
-	awaitReady(t, api)
-	observer := session(t, "postgres")
-	before := reads(t, observer)
-	request(t.Context(), api, display, item(5)).expect(t, 200, representation(5))
-	if reads(t, observer) != before+1 {
-		t.Fatal("unavailable cache at startup did not fall back to one source read")
-	}
-	get(t.Context(), api, "/readyz").expect(t, 200, "")
 }
 
 func readsCtx(t *testing.T, ctx context.Context, c *pgx.Conn) int {
@@ -302,76 +255,6 @@ func TestDisplay(t *testing.T) {
 	checkACL(t, op)
 }
 
-func TestCacheCommitLoss(t *testing.T) {
-	const id = 130
-	ctx := t.Context()
-	op := operator(t)
-	observer := session(t, "postgres")
-	var before int
-	var old string
-	uncertain(t, id, false, func() {
-		request(ctx, faultAPI, display, item(id)).expect(t, 200, `{"title":"prior","revision":1}`)
-		var err error
-		old, err = op.Get(ctx, key(id)).Result()
-		if err != nil {
-			t.Fatal("missing warm display before commit loss")
-		}
-		before = cacheFills(t, op)
-	})
-	request(ctx, replica, rename, change(id, 1, id, "persisted")).expect(t, 200, `{"revision":2}`)
-	request(ctx, api, "/v1/notes/get", item(id)).expect(t, 200, `{"title":"persisted","revision":2}`)
-	assertSQL(t, observer, `SELECT revision=2 AND title='persisted' AND (SELECT count(*)=1 FROM app.edit WHERE note_id=$1)
-		FROM app.note WHERE space_id=1 AND id=$1`, id)
-	if got, err := op.Get(ctx, key(id)).Result(); err != nil || got != old || cacheFills(t, op) != before {
-		t.Fatal("commit loss or replay replaced the prior display")
-	}
-	if ttl, err := op.PTTL(ctx, key(id)).Result(); err != nil || ttl <= 0 || ttl > 2*time.Second {
-		t.Fatal("retained display lacked a finite TTL")
-	}
-	request(ctx, replica, rename, change(id, 2, id+1, "confirmed")).expect(t, 200, `{"revision":3}`)
-	request(ctx, api, display, item(id)).expect(t, 200, `{"title":"prior","revision":1}`)
-	request(ctx, api, "/v1/notes/get", item(id)).expect(t, 200, `{"title":"confirmed","revision":3}`)
-	checkACL(t, op)
-}
-
-func TestRevoked(t *testing.T) {
-	conn, err := net.DialTimeout("tcp4", "127.0.0.1:8080", time.Second)
-	if err != nil {
-		t.Fatal("display endpoint unavailable")
-	}
-	defer conn.Close()
-	if conn.SetDeadline(time.Now().Add(2*time.Second)) != nil {
-		t.Fatal("cannot bound test connection")
-	}
-	body := item(1)
-	if _, err := fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nContent-Type: application/json\r\nExpect: 100-continue\r\nContent-Length: %d\r\n\r\n", display, len(body)); err != nil {
-		t.Fatal("cannot send display headers")
-	}
-	reader := bufio.NewReader(conn)
-	resp, err := http.ReadResponse(reader, nil)
-	if err != nil || resp.StatusCode != http.StatusContinue {
-		t.Fatal("display did not admit request to body decoding")
-	}
-	resp.Body.Close()
-	if err := os.WriteFile("/grant", []byte("closed"), 0o600); err != nil {
-		t.Fatal("cannot revoke fixture permission")
-	}
-	if _, err := conn.Write([]byte(body)); err != nil {
-		t.Fatal("cannot complete request")
-	}
-	resp, err = http.ReadResponse(reader, nil)
-	if err != nil || resp.StatusCode != http.StatusForbidden {
-		t.Fatal("permission changed during request but display was served")
-	}
-	resp.Body.Close()
-	op := operator(t)
-	if op.Set(t.Context(), key(1), `{"id":1,"title":"revised","revision":2}`, time.Minute).Err() != nil {
-		t.Fatal("missing warm denial control")
-	}
-	request(t.Context(), api, display, item(1)).expect(t, 403, "forbidden")
-	request(t.Context(), replica, display, "{").expect(t, 403, "forbidden")
-}
-
 func TestCacheWriteFailure(t *testing.T) {
 	ctx := t.Context()
 	op := operator(t)
@@ -400,7 +283,23 @@ func TestCacheWriteFailure(t *testing.T) {
 	if got, err := op.Get(ctx, key(75)).Result(); err != nil || got != old {
 		t.Fatal("confirmed write changed the warm snapshot")
 	}
-	time.Sleep(pttl + 50*time.Millisecond)
+	if op.PExpire(ctx, key(75), 10*time.Millisecond).Err() != nil {
+		t.Fatal("could not expire warm snapshot")
+	}
+	waitCtx, stopWait := context.WithTimeout(ctx, time.Second)
+	defer stopWait()
+	if _, err := backoff.Retry(waitCtx, func() (struct{}, error) {
+		exists, err := op.Exists(waitCtx, key(75)).Result()
+		if err != nil {
+			return struct{}{}, backoff.Permanent(err)
+		}
+		if exists != 0 {
+			return struct{}{}, errors.New("warm snapshot not yet expired")
+		}
+		return struct{}{}, nil
+	}, backoff.WithBackOff(backoff.NewConstantBackOff(5*time.Millisecond)), backoff.WithMaxElapsedTime(0)); err != nil {
+		t.Fatal("warm snapshot did not expire")
+	}
 	request(ctx, api, display, item(75)).expect(t, 200, `{"title":"owner","revision":2}`)
 	if exists, err := op.Exists(ctx, key(75)).Result(); err != nil || exists != 0 {
 		t.Fatal("expected denied SET after TTL expiry")

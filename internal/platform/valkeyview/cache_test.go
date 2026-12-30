@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/json/v2"
 	"errors"
+	"maps"
 	"net"
 	"os"
 	"slices"
@@ -165,6 +166,7 @@ func (f fixture) view(t *testing.T, p sharedread.Projection[int, card]) *sharedr
 }
 
 func TestCacheAside(t *testing.T) {
+	reader := oteltest.RecordMetrics(t)
 	f := setup(t)
 	h := f.hook
 	p := projection()
@@ -223,6 +225,19 @@ func TestCacheAside(t *testing.T) {
 	require(t.Context(), want, nil, "get")
 	delete(h.values, key)
 	require(t.Context(), want, nil, "get")
+	got := map[string]uint64{}
+	for _, point := range oteltest.HistogramPoints(t, oteltest.CollectMetrics(t, reader), "valkey_command_duration_seconds") {
+		cmd, _ := point.Attributes.Value("cache.command")
+		outcome, _ := point.Attributes.Value("cache.outcome")
+		if point.Attributes.Len() != 2 || point.Sum <= 0 {
+			t.Fatalf("unexpected cache command attributes (%d) or duration (%v)", point.Attributes.Len(), point.Sum)
+		}
+		got[cmd.AsString()+"/"+outcome.AsString()] = point.Count
+	}
+	wantMetrics := map[string]uint64{"get/miss": 2, "get/hit": 3, "get/invalid": 3, "set/ok": 4}
+	if !maps.Equal(got, wantMetrics) {
+		t.Fatalf("valkey command metrics = %v, want %v", got, wantMetrics)
+	}
 }
 
 type brokenCodec int

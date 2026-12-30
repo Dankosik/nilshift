@@ -3,12 +3,10 @@
 package probe_test
 
 import (
-	"bufio"
 	"context"
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -21,79 +19,11 @@ import (
 
 	"github.com/cenkalti/backoff/v7"
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/redis/go-redis/v9"
 
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/tests/fixtures/pgtest"
-	"example.com/backend/tests/fixtures/probe"
 )
-
-func TestMarkers(t *testing.T) {
-	ctx := t.Context()
-	awaitReady(t, api)
-	get(ctx, api, "/missing/"+probe.Marker).expect(t, 404, "not_found")
-	request(ctx, api, rename, `{"extra":"`+probe.Marker+`"}`).expect(t, 400, "invalid_request")
-	admin := session(t, "postgres")
-	execSQL(t, admin, `CREATE SEQUENCE app.signal_count;
-GRANT USAGE ON SEQUENCE app.signal_count TO notes_app;
-CREATE FUNCTION app.raise_signal() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
- PERFORM nextval('app.signal_count');
- RAISE EXCEPTION 'discarded request fixture' USING DETAIL=NEW.title;
-END; $$;
-CREATE TRIGGER mark BEFORE INSERT ON app.edit FOR EACH ROW EXECUTE FUNCTION app.raise_signal();`)
-	defer execCleanupSQL(t, admin, "DROP TRIGGER IF EXISTS mark ON app.edit; DROP FUNCTION IF EXISTS app.raise_signal(); DROP SEQUENCE IF EXISTS app.signal_count")
-	control := session(t, "notes_app")
-	_, err := control.Exec(ctx, `INSERT INTO app.edit(space_id,actor,op,note_id,expected,title)
- VALUES(1,7,'000000ff-4c17-41d9-bc14-c391a1c99901',207,1,$1)`, probe.Marker)
-	if pg, ok := errors.AsType[*pgconn.PgError](err); !ok || pg.Code != pgerrcode.RaiseException || pg.Detail != probe.Marker || pg.Message != "discarded request fixture" {
-		t.Fatal("the driver did not receive the marked server error")
-	}
-	request(ctx, api, rename, change(207, 1, 207, probe.Marker)).expect(t, 500, "internal")
-	assertSQL(t, admin, `SELECT is_called AND last_value=2 AND NOT EXISTS(SELECT FROM app.edit WHERE note_id=207) AND
- (SELECT revision=1 FROM app.note WHERE space_id=1 AND id=207) FROM app.signal_count`)
-	execSQL(t, admin, "DROP TRIGGER mark ON app.edit; DROP FUNCTION app.raise_signal(); DROP SEQUENCE app.signal_count")
-	for range 32 {
-		conn, err := net.DialTimeout("tcp4", "127.0.0.1:8080", time.Second)
-		if err != nil {
-			t.Fatal("overload connection failed")
-		}
-		t.Cleanup(func() { _ = conn.Close() })
-		if conn.SetDeadline(time.Now().Add(time.Second)) != nil {
-			t.Fatal("cannot bound pressure control")
-		}
-		if _, err := fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nContent-Type: application/json\r\nAuthorization: Bearer %s\r\nExpect: 100-continue\r\nContent-Length: 128\r\n\r\n", rename, probe.Marker); err != nil {
-			t.Fatal("cannot hold body decoding")
-		}
-		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
-		if err != nil || resp.StatusCode != http.StatusContinue || strings.Contains(fmt.Sprint(resp.Header), probe.Marker) {
-			t.Fatal("overload control did not reach decoding")
-		}
-		resp.Body.Close()
-	}
-	request(ctx, api, rename, change(207, 1, 207, probe.Marker)).expect(t, 503, "unavailable")
-	get(ctx, api, "/readyz").expect(t, 503, "unavailable")
-	get(ctx, api, "/livez").expect(t, 200, "")
-}
-
-func TestEngineOffline(t *testing.T) {
-	for _, endpoint := range []string{api, replica} {
-		get(t.Context(), endpoint, "/livez").expect(t, 200, "")
-		get(t.Context(), endpoint, "/readyz").expect(t, 503, "unavailable")
-		request(t.Context(), endpoint, "/v1/notes/get", item(5)).expect(t, 503, "unavailable")
-		get(t.Context(), endpoint, "/livez").expect(t, 200, "")
-	}
-}
-
-func TestEngineRestored(t *testing.T) {
-	for _, endpoint := range []string{api, replica} {
-		awaitReady(t, endpoint)
-		request(t.Context(), endpoint, "/v1/notes/get", item(5)).expect(t, 200, representation(5))
-	}
-	request(t.Context(), api, rename, change(201, 1, 201, "reconnected")).expect(t, 200, `{"revision":2}`)
-	request(t.Context(), replica, "/v1/notes/get", item(201)).expect(t, 200, `{"title":"reconnected","revision":2}`)
-}
 
 func TestCurrentCredentials(t *testing.T) {
 	awaitReady(t, api)

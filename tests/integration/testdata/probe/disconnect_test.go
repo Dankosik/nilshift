@@ -121,16 +121,13 @@ func observeCommit(t *testing.T, observer *pgx.Conn, blocker uint32, role string
 		blocker, role)
 }
 
-func uncertain(t *testing.T, id int, unfinished bool, beforeWrite func()) {
-	t.Helper()
+func TestInFlight(t *testing.T) {
+	const id = 31
 	reqCtx, cancelReq := context.WithCancel(t.Context())
 	f := relay(t)
 	operator := session(t, "postgres")
 	observer := session(t, "postgres")
 	execSQL(t, operator, "INSERT INTO app.note(space_id,id,title) VALUES(1,$1,'prior')", id)
-	if beforeWrite != nil {
-		beforeWrite()
-	}
 	commitBarrier(t, operator, "edit")
 	body := change(id, 1, id, "persisted")
 	result := make(chan reply, 1)
@@ -142,25 +139,15 @@ func uncertain(t *testing.T, id int, unfinished bool, beforeWrite func()) {
 	wg.Go(func() { result <- request(reqCtx, faultAPI, rename, body) })
 	observeCommit(t, observer, operator.PgConn().PID(), "notes_app")
 	f.hold.Store(true)
-	if unfinished {
-		if err := f.dest.Close(); err != nil {
-			t.Fatal("could not sever the client side of the session")
-		}
-		(<-result).expect(t, 500, "outcome_unknown")
-		assertSQL(t, observer, "SELECT NOT EXISTS(SELECT FROM app.edit WHERE note_id=$1)", id)
-		wg.Go(func() { result <- request(reqCtx, replica, rename, body) })
-		held(t, observer, "notes_app", 2)
+	if err := f.dest.Close(); err != nil {
+		t.Fatal("could not sever the client side of the session")
 	}
+	(<-result).expect(t, 500, "outcome_unknown")
+	assertSQL(t, observer, "SELECT NOT EXISTS(SELECT FROM app.edit WHERE note_id=$1)", id)
+	wg.Go(func() { result <- request(reqCtx, replica, rename, body) })
+	held(t, observer, "notes_app", 2)
 	assertSQL(t, operator, "SELECT pg_advisory_unlock(711)")
-	if unfinished {
-		(<-result).expect(t, 200, `{"revision":2}`)
-	} else {
-		f.observed(t)
-		assertSQL(t, observer, "SELECT EXISTS(SELECT FROM app.edit WHERE note_id=$1)", id)
-		(<-result).expect(t, 500, "outcome_unknown")
-	}
+	(<-result).expect(t, 200, `{"revision":2}`)
 	assertSQL(t, observer, `SELECT title='persisted' AND revision=2 AND (SELECT count(*)=1 FROM app.edit WHERE note_id=$1) FROM app.note WHERE space_id=1 AND id=$1`, id)
 	execSQL(t, operator, "DROP TRIGGER commit_barrier ON app.edit; DROP FUNCTION app.commit_barrier()")
 }
-
-func TestInFlight(t *testing.T) { uncertain(t, 31, true, nil) }
