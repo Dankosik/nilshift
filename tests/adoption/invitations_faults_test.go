@@ -118,11 +118,13 @@ func checkAcquireTimeout(t *testing.T, logs string, acquired, constructing int) 
 	}
 }
 
-func (i *invitations) relayFault(t *testing.T, name string) string {
+func (i *invitations) relayFault(t *testing.T, binary, name string) string {
 	t.Helper()
 	client := i.startProbe(t, name)
 	waitLog(t, client, "database endpoint ready")
-	app := i.serveInvitations(t, "127.0.0.1:55432")
+	cfg := i.baseConfig
+	cfg.Postgres.Address = "127.0.0.1:55432"
+	app := i.startApp(t, binary, "service.yaml", cfg)
 	result(t, client, name)
 	stop(t, app)
 	return i.output(t, app)
@@ -139,10 +141,10 @@ func (i *invitations) faults(t *testing.T) {
 		invitationDiagnostic(t, logs, "rollback", "unavailable", "connection")
 	})
 	t.Run("delayedConnect", func(t *testing.T) {
-		checkAcquireTimeout(t, i.relayFault(t, "TestInvitationsDelayedConnect"), 0, 1)
+		checkAcquireTimeout(t, i.relayFault(t, i.scratch+"/api", "TestInvitationsDelayedConnect"), 0, 1)
 	})
 	t.Run("delayedRead", func(t *testing.T) {
-		invitationDiagnostic(t, i.relayFault(t, "TestInvitationsDelayedRead"), "read", "timeout", "deadline")
+		invitationDiagnostic(t, i.relayFault(t, i.scratch+"/api", "TestInvitationsDelayedRead"), "read", "timeout", "deadline")
 	})
 	t.Run("term", func(t *testing.T) {
 		app := i.serveInvitations(t, "postgres.test:5432")
