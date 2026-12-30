@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"example.com/backend/internal/platform/idempotency/command"
-	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service/budget"
 )
@@ -26,20 +25,32 @@ const (
  WHERE ` + eligible + ` AND m.account_id=$2 AND i.id=$3 AND NOT i.access_revoked`
 )
 
-func (s *server) authorize(parent context.Context, access identity.Access) (string, error) {
+type Subject struct {
+	Issuer, Name string
+}
+
+type Member struct {
+	service *Service
+	account string
+}
+
+func (s *Service) Member(parent context.Context, subject Subject) (Member, error) {
+	if subject.Issuer == "" || subject.Name == "" {
+		return Member{}, command.ErrDenied
+	}
 	ctx, cancel := budget.OperationContext(parent, 450*time.Millisecond)
 	defer cancel()
-	return s.db.Read(ctx, "authorize", func(conn *pgx.Conn) (string, error) {
+	return s.db.Read(ctx, "authorize", func(conn *pgx.Conn) (Member, error) {
 		var account string
-		err := conn.QueryRow(ctx, actorSQL, s.team, access.Issuer, access.Subject).Scan(&account)
+		err := conn.QueryRow(ctx, actorSQL, s.team, subject.Issuer, subject.Name).Scan(&account)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return "", command.ErrDenied
+			return Member{}, command.ErrDenied
 		}
-		return account, err
+		return Member{service: s, account: account}, err
 	})
 }
 
-func (s *server) lockMember(ctx context.Context, tx pgx.Tx, account string) error {
+func (s *Service) lockMember(ctx context.Context, tx pgx.Tx, account string) error {
 	var one int
 	err := tx.QueryRow(ctx, lockSQL, s.team, account).Scan(&one)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -48,8 +59,8 @@ func (s *server) lockMember(ctx context.Context, tx pgx.Tx, account string) erro
 	return err
 }
 
-func (s *server) checks() postgres.Checks {
-	return postgres.Checks{
+func (s *Service) Checks() postgres.Checks {
+	return command.WithReceipts(s.db.Observer, postgres.Checks{
 		Schema: func(ctx context.Context) error {
 			_, err := s.db.Pool.Exec(ctx, `EXPLAIN INSERT INTO app.invitations(id,team_id,created_by,email) VALUES ($1,$2,$3,$4)`, nil, nil, nil, nil)
 			return err
@@ -68,5 +79,5 @@ func (s *server) checks() postgres.Checks {
  AND has_column_privilege('app.invitations','created_by','INSERT')
  AND has_column_privilege('app.invitations','email','INSERT')`)
 		},
-	}
+	})
 }
