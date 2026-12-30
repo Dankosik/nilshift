@@ -18,6 +18,8 @@ Start with one product method. A direct caller, an existing server and a nilshif
 
 Put the methods in an importable product package. Check its imports before wiring the server. An ordinary Go caller should be able to issue the command and read the result without importing a generated API, a Bearer adapter or the web package. Keep HTTP status errors and request decoding in a separate transport package. Share the saved success status through the receipt format.
 
+Start with the [transaction boundary](#choose-the-transaction-boundary). In your editor's test list for the command package, look for create, replay and get without a pool. Follow the ticket key through creation and recovery, then follow the confirmed ID into the status read. The package test checks failure without a pool. Verify the successful path against your own schema and grants.
+
 ## 1. Start from one shared platform copy per product
 
 At the product root, copy the platform once and use the product's module path. Share that copy across services. Include only needed build, deployment and observability templates. For a smaller dependency set, copy selected packages with their dependencies and tests ([ADR 003](decisions/003-distribution.md)). Unused components add no binary size, infrastructure, migrations or credentials.
@@ -318,12 +320,13 @@ Before rollout verify clocks, trailers and intermediary retries. Correlate trace
 
 | Need | Path |
 | --- | --- |
-| One current query | Use a bounded read on the supplied pool. Cap acquisition separately from query time, including on direct calls and membership checks |
+| One current query or list | Pass the parent context and a read limit. The bounded read reserves response time once and caps pool acquisition within that limit. Use the callback context for every query |
 | Required work in an existing transaction | Pass the transaction to the [producer](#send-transactional-email). The caller handles conflicts, commit or rollback and recovery of the whole change |
 | Atomic work with caller deadline | Transaction helper with session or longer write limits |
-| Commit on success, roll back on error | Bind budget to request timeout and pool at assembly. Use update callback |
-| Predetermined response | Receipt command with winning change and replay check |
-| Business record determines winner | Explicit write to roll back tentative changes even on successful replay |
+| Ordinary change | Bind the write budget to the request timeout and pool at assembly. The update workflow commits when the callback succeeds and rolls back on error |
+| Business record proves the original decision | Enforce a scoped unique key and retain the original facts. Use an explicit write when a successful replay must roll back tentative changes |
+| Predictable response and recoverable original intent | Use a typed [receipt command](#recover-a-write-by-key). Supply the winning change and an authorized lookup |
+| Custom preparation or replay order | Use an explicit [receipt command](#recover-a-write-by-key). The product prepares a candidate without effects and decides what replay may reveal |
 
 Update and receipt commands reserve commit and response time from request context. For explicit writes create one operation context before lookup. Use supplied work context and transaction for all SQL and enqueues. Reacquisition risks pool exhaustion or partial commits.
 
@@ -331,7 +334,7 @@ Routes admit callers. Owners enforce tenant, object and action rights.
 
 * **Read.** Include permission in the query if snapshot visibility suffices. Revocation can overlap.
 * **Commit.** Take a [shared lock on the membership row](operations/reader.md#membership-locks) in the winning transaction before changes to serialize revocation.
-* **Replay.** Check current rights on the original object with the supplied connection or transaction before disclosure. Notes requires edit permission before edit lookup.
+* **Replay.** Check current rights on the original object with the supplied connection or transaction before disclosure. After a lost insert race, that transaction still holds the connection. Going back to the pool can block even a single caller. Permission to recover a creation can differ from permission to read the current object.
 
 Map PostgreSQL HTTP/RPC errors before business errors. Unknown commits outrank timeout and cancellation. Without keys require independent evidence before retry.
 
@@ -343,10 +346,12 @@ Validate the write budget at startup and apply it once per operation. Leave work
 | --- | --- |
 | Business row proves outcome or mutation generates result | Transact directly with one authoritative record per scoped key |
 | New ID or predictable revision | Use the typed JSON command when the authorized original facts reconstruct the intent. Supply a candidate, a winning change and an authorized read of those facts |
-| Database time, locks or intent needed to identify the original object | Use the explicit receipt command. Prepare the candidate without effects and control the order of replay checks |
+| Locks or original intent needed before the decision can be reconstructed | Use the explicit receipt command. Prepare the candidate without effects and control the order of replay checks |
 | Remote read for new decisions | Authorize stored results first. Release connection before calling, reserve persistence time and arbitrate locally |
 
 Both receipt paths own lookup and transaction control. The typed path validates the stored response, calls the authorized read and compares the reconstructed facts with the stored intent before comparing the new request. Preserve the facts through cancellation and retention. Use one query for rights and facts when both must come from the same snapshot. Fast recovery can run outside a transaction.
+
+Both paths give the winning change the database time of receipt insertion. For a deadline measured from acceptance, add the product duration to that time and persist the deadline in the same transaction. Commit can still fail. Keep the enqueue clock for deadlines measured from enqueue. A product whose own row proves the decision can record its own acceptance time there.
 
 Return the confirmed result, which may replace the candidate. On error discard the result and check for an unknown outcome before handling timeouts. For a JSON response with a replay indicator, declare that header in the HTTP contract and send it only on authorized success. Keep a custom response writer for resource links, polling instructions or contracts without that indicator. A portal can only expose a replay decision confirmed by the owner.
 
