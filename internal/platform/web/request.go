@@ -2,13 +2,51 @@ package web
 
 import (
 	"context"
+	"log/slog"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"slices"
 	"time"
 
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry/correlation"
 )
+
+func APIHandler(next http.Handler) (http.Handler, error) {
+	if missingHandler(next) {
+		return nil, configerr.ErrAssembly
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rw := newResponse(w, r)
+		ctx, originalForm := r.Context(), r.MultipartForm
+		defer func() {
+			panicked, explicitAbort := classifyPanic(recover())
+			abort := explicitAbort || rw.finalize(ctx.Err(), panicked)
+			if panicked || rw.writeFailed {
+				slog.ErrorContext(ctx, "HTTP response failed", "panic", panicked, "write_failed", rw.writeFailed)
+			}
+			if abort {
+				discardMultipart(r.MultipartForm, originalForm)
+				panic(http.ErrAbortHandler)
+			}
+		}()
+		next.ServeHTTP(rw, r)
+	}), nil
+}
+
+func classifyPanic(failure any) (panicked, explicitAbort bool) {
+	explicitAbort = failure == http.ErrAbortHandler //nolint:errorlint // net/http recognizes only the exact panic sentinel.
+	return failure != nil && !explicitAbort, explicitAbort
+}
+
+func newResponse(w http.ResponseWriter, r *http.Request) *response {
+	return &response{
+		ResponseWriter: w,
+		outerEncoding:  slices.Clone(w.Header().Values("Content-Encoding")),
+		unreadBody:     hasHTTP1Body(r),
+	}
+}
 
 type requestKey struct{}
 
@@ -59,16 +97,10 @@ func (s *Server) handle(w http.ResponseWriter, obsReq *http.Request) {
 	}
 	r := state.original.WithContext(ctx)
 	state.routed = r
-	rw := &response{
-		ResponseWriter: w,
-		outerEncoding:  slices.Clone(w.Header().Values("Content-Encoding")),
-		traceparent:    correlation.Traceparent(ctx),
-		unreadBody:     hasHTTP1Body(r),
-	}
+	rw := newResponse(w, r)
+	rw.traceparent = correlation.Traceparent(ctx)
 	defer func() {
-		failure := recover()
-		explicitAbort := failure == http.ErrAbortHandler //nolint:errorlint // net/http recognizes only the exact panic sentinel.
-		panicked := failure != nil && !explicitAbort
+		panicked, explicitAbort := classifyPanic(recover())
 		obsReq.Pattern = state.routed.Pattern
 		interrupted := ctx.Err()
 		state.abort = explicitAbort || rw.finalize(interrupted, panicked)
@@ -114,7 +146,11 @@ func (state *requestState) finishMultipart() {
 		state.original.MultipartForm = form
 		return
 	}
-	if form != nil && form != state.original.MultipartForm {
+	discardMultipart(form, state.original.MultipartForm)
+}
+
+func discardMultipart(form, original *multipart.Form) {
+	if form != nil && form != original {
 		_ = form.RemoveAll()
 	}
 }

@@ -1698,17 +1698,28 @@ func TestReadJSONBodyBeforeParsing(t *testing.T) {
 const multipartUpload = "--part\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\n\r\nabc\r\n--part--\r\n"
 
 func TestAbortPreservesOuterHandlersUpload(t *testing.T) {
+	abort := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		panic(http.ErrAbortHandler)
+	})
+	host, err := web.APIHandler(abort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serve := mounted(t, nil, func(mux *http.ServeMux) {
+		mux.Handle("POST /upload", abort)
+	})
+	t.Run("server", func(t *testing.T) { checkOuterUpload(t, serve) })
+	t.Run("host", func(t *testing.T) { checkOuterUpload(t, host) })
+}
+
+func checkOuterUpload(t *testing.T, serve http.Handler) {
+	t.Helper()
 	r := httptest.NewRequest(http.MethodPost, "/upload", strings.NewReader(multipartUpload))
 	r.Header.Set("Content-Type", "multipart/form-data; boundary=part")
 	if err := r.ParseMultipartForm(1); err != nil {
 		t.Fatal(err)
 	}
 	defer r.MultipartForm.RemoveAll()
-	serve := mounted(t, nil, func(mux *http.ServeMux) {
-		mux.HandleFunc("POST /upload", func(http.ResponseWriter, *http.Request) {
-			panic(http.ErrAbortHandler)
-		})
-	})
 	defer func() {
 		if got, ok := recover().(error); !ok || !errors.Is(got, http.ErrAbortHandler) {
 			t.Fatalf("expected HTTP abort, got %v", got)
