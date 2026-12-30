@@ -25,9 +25,9 @@ func TestMailIndependentRestore(t *testing.T) {
 	s.exec(t, `INSERT INTO app.team_members (team_id,account_id,active,can_invite,can_read_invitations)
 		VALUES ($1,$2,true,true,true)`, actor.TenantID, actor.PrincipalID)
 	before := s.cluster.Snapshot(t, "invitations")
-	service := resendService(t, s.app, actor)
+	service := resendService(t, s.app)
 	createKey, resendKey := uuid.New().String(), uuid.New().String()
-	invite, _, err := service.Create(ctx, actor, createKey, trackedRecipient)
+	invite, _, err := service.Create(ctx, actor, createKey, svc.Invite{Email: trackedRecipient})
 	check(t, err)
 	resend, _, err := service.Resend(ctx, actor, resendKey, invite.ID)
 	check(t, err)
@@ -86,8 +86,8 @@ func TestMailIndependentRestore(t *testing.T) {
 			t.Fatal("replay repeated the send")
 		}
 	}
-	service = resendService(t, openPool(t, "invitations", s.cluster.Config("invitations_app")), actor)
-	if got, status, err := service.Create(ctx, actor, createKey, trackedRecipient); err != nil || status != idempotency.OutcomeReplayed || got != invite {
+	service = resendService(t, openPool(t, "invitations", s.cluster.Config("invitations_app")))
+	if got, status, err := service.Create(ctx, actor, createKey, svc.Invite{Email: trackedRecipient}); err != nil || status != idempotency.OutcomeReplayed || got != invite {
 		t.Fatalf("lost initial receipt: %s %v", status, err)
 	}
 	if got, status, err := service.Resend(ctx, actor, resendKey, invite.ID); err != nil || status != idempotency.OutcomeReplayed || got != resend {
@@ -98,13 +98,11 @@ func TestMailIndependentRestore(t *testing.T) {
 		AND count(*)=2 AND count(delivered_at)=2 FROM app.mail_delivered`)
 }
 
-func resendService(t *testing.T, pool *pgxpool.Pool, actor svc.Actor) *svc.ServiceContext {
+func resendService(t *testing.T, pool *pgxpool.Pool) svc.Invitations {
 	t.Helper()
 	opened, err := svc.WithMail(producer.Attach).Open(pool)
 	check(t, err)
 	cleanupResources(t, opened.Close)
 	check(t, pool.Ping(t.Context()))
-	service, err := svc.NewServiceContext(4096, actor.TenantID, opened.Service())
-	check(t, err)
-	return service
+	return opened.Service()
 }

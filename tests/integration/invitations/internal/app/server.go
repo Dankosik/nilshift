@@ -44,7 +44,7 @@ func Mount(profile svc.Profile) bearerapi.Mount[Config] {
 
 func MountWithMail(
 	attach func(*proc.Scope, *pgxpool.Pool) (svc.EnqueueMailTx, error),
-	registerResend func(*svc.ServiceContext) web.Routes,
+	registerResend func(*handler.ServiceContext) web.Routes,
 ) bearerapi.Mount[Config] {
 	if registerResend == nil {
 		return nil
@@ -52,7 +52,7 @@ func MountWithMail(
 	return mount(svc.WithMail(attach), registerResend)
 }
 
-func mount(profile svc.Profile, registerResend func(*svc.ServiceContext) web.Routes) bearerapi.Mount[Config] {
+func mount(profile svc.Profile, registerResend func(*handler.ServiceContext) web.Routes) bearerapi.Mount[Config] {
 	if profile == nil {
 		return nil
 	}
@@ -61,7 +61,7 @@ func mount(profile svc.Profile, registerResend func(*svc.ServiceContext) web.Rou
 		if err != nil {
 			return bearerapi.API{}, err
 		}
-		service, err := svc.NewServiceContext(c.MaxBytes, c.TeamID, inv)
+		service, err := handler.NewServiceContext(c.MaxBytes, c.TeamID, inv)
 		if err != nil {
 			return bearerapi.API{}, configerr.ErrAssembly
 		}

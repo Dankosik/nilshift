@@ -20,12 +20,12 @@ type ResendAccepted struct {
 	RequestID    string `json:"request_id"`
 }
 
-func (inv Invitations) resend(parent context.Context, actor Actor, key, invitationID string) (ResendAccepted, idempotency.Outcome, error) {
+func (inv Invitations) Resend(parent context.Context, actor Actor, key, invitationID string) (ResendAccepted, idempotency.Outcome, error) {
 	return command.Run(parent, inv.db(), command.Op[ResendAccepted]{
 		Scope:       actor.InvitationScope(ResendInvitation, key),
 		Observation: command.Observation{LogMessage: "resend invitation", Denied: []error{ErrForbidden, ErrResendLimited}, TimedOut: ErrDependencyTimeout, Unavailable: ErrDependencyUnavailable},
 		CheckBeforeLookup: func() error {
-			if !actor.valid() || !strict.ValidUUID(invitationID) {
+			if inv.enqueueMailTx == nil || !actor.valid() || !strict.ValidUUID(invitationID) {
 				return ErrForbidden
 			}
 			return nil

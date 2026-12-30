@@ -212,7 +212,7 @@ func (s *invitationsDBSuite) expectTimeout(t *testing.T, budget time.Duration) {
 	ctx := t.Context()
 	initial := s.site.countNow(t)
 	s.trace.reset()
-	create, err := web.Protect(nil, handler.Routes(&svc.ServiceContext{
+	create, err := web.Protect(nil, handler.Routes(&handler.ServiceContext{
 		MaxBytes: 4096, Create: s.inv.Create,
 		Authorize: func(context.Context, svc.Action) (svc.Actor, error) { return s.actor, nil },
 	}))
@@ -456,7 +456,7 @@ func (s *invitationsDBSuite) testReserves(t *testing.T) {
 	bounded, finish := context.WithTimeout(ctx, 1200*time.Millisecond)
 	defer finish()
 	end, _ := bounded.Deadline()
-	created, outcome, err := s.inv.Create(bounded, s.actor, uuid.New().String(), recipient)
+	created, outcome, err := s.inv.Create(bounded, s.actor, uuid.New().String(), svc.Invite{Email: recipient})
 	snap := s.trace.snapshot()
 	if err != nil || created.ID == "" || outcome != "created" || snap.commit.Sub(snap.insert) != 550*time.Millisecond || end.Sub(snap.commit) != 50*time.Millisecond {
 		t.Fatal("lost the commit or response reserve")
@@ -514,7 +514,7 @@ func (s *invitationsDBSuite) testPhaseDurations(t *testing.T) {
 		var createErr error
 		var wg sync.WaitGroup
 		wg.Go(func() {
-			_, _, createErr = s.inv.Create(cancelCtx, s.actor, key, recipient)
+			_, _, createErr = s.inv.Create(cancelCtx, s.actor, key, svc.Invite{Email: recipient})
 		})
 		defer func() {
 			stop()
@@ -570,7 +570,7 @@ func (s *invitationsDBSuite) testPhaseDurations(t *testing.T) {
 		var createErr error
 		var wg sync.WaitGroup
 		wg.Go(func() {
-			_, _, createErr = s.inv.Create(cancelCtx, s.actor, key, recipient)
+			_, _, createErr = s.inv.Create(cancelCtx, s.actor, key, svc.Invite{Email: recipient})
 		})
 		defer func() {
 			stop()
@@ -610,7 +610,7 @@ func (s *invitationsDBSuite) testPhaseDurations(t *testing.T) {
 			canceledInRollback.Store(true)
 			stop()
 		})
-		_, _, err := s.inv.Create(cancelCtx, s.actor, key, recipient)
+		_, _, err := s.inv.Create(cancelCtx, s.actor, key, svc.Invite{Email: recipient})
 		if !canceledInRollback.Load() {
 			t.Fatal("rollback hook did not execute")
 		}
@@ -692,7 +692,7 @@ func (s *invitationsDBSuite) testLookupPanicReleasesSlot(t *testing.T) {
 
 	invOwn := svc.Invitations{DB: pool}
 	key := uuid.New().String()
-	_, _, err = invOwn.Create(ctx, member, key, "panic-release@example.test")
+	_, _, err = invOwn.Create(ctx, member, key, svc.Invite{Email: "panic-release@example.test"})
 	check(t, err)
 
 	tr.mu.Lock()
@@ -701,7 +701,7 @@ func (s *invitationsDBSuite) testLookupPanicReleasesSlot(t *testing.T) {
 	var caught any
 	func() {
 		defer func() { caught = recover() }()
-		_, _, _ = invOwn.Create(ctx, member, key, "panic-release@example.test")
+		_, _, _ = invOwn.Create(ctx, member, key, svc.Invite{Email: "panic-release@example.test"})
 	}()
 	if caught == nil {
 		t.Fatal("expected tracer-induced panic during lookup")
@@ -709,7 +709,7 @@ func (s *invitationsDBSuite) testLookupPanicReleasesSlot(t *testing.T) {
 	if leaked := pool.Stat().AcquiredConns(); leaked != 0 {
 		t.Fatalf("lookup panic leaked %d pool connections", leaked)
 	}
-	follow, out, err := invOwn.Create(ctx, member, uuid.New().String(), "after-panic@example.test")
+	follow, out, err := invOwn.Create(ctx, member, uuid.New().String(), svc.Invite{Email: "after-panic@example.test"})
 	if err != nil || follow.ID == "" || out != idempotency.OutcomeCreated {
 		t.Fatalf("follow-up Create after lookup panic failed: (%+v, %q, %v)", follow, out, err)
 	}
@@ -742,7 +742,7 @@ func (s *invitationsDBSuite) testSingleAcquireHandoffAndContention(t *testing.T)
 		release()
 		stealWG.Wait()
 	}()
-	got2, out2, err2 := (svc.Invitations{DB: contended}).Create(ctx, member, uuid.New().String(), "handoff-contended@example.test")
+	got2, out2, err2 := (svc.Invitations{DB: contended}).Create(ctx, member, uuid.New().String(), svc.Invite{Email: "handoff-contended@example.test"})
 	release()
 	stealWG.Wait()
 	if !stealStarted.Load() {

@@ -20,7 +20,6 @@ import (
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/integration/invitations/internal/api"
 	"example.com/backend/tests/integration/invitations/internal/handler"
-	"example.com/backend/tests/integration/invitations/internal/svc"
 )
 
 const (
@@ -41,7 +40,7 @@ func (b observedBody) Read(p []byte) (int, error) {
 	return b.ReadCloser.Read(p)
 }
 
-func mountInvitations(t *testing.T, svcCtx *svc.ServiceContext, ready func(context.Context) bool, reads *atomic.Int32) *httptest.Server {
+func mountInvitations(t *testing.T, svcCtx *handler.ServiceContext, ready func(context.Context) bool, reads *atomic.Int32) *httptest.Server {
 	t.Helper()
 	cfg := service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", MaxConcurrent: 2, MaxBytes: svcCtx.MaxBytes, TimeoutMillis: 2000}
 	mux, err := web.Protect(nil, handler.Routes(svcCtx))

@@ -11,7 +11,6 @@ import (
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/service/strict"
-	"example.com/backend/tests/integration/invitations/internal/api"
 )
 
 const accountSQL = `SELECT account_id FROM app.invitation_accounts WHERE issuer=$1 AND subject=$2`
@@ -53,6 +52,10 @@ type MailSource struct {
 	AccessRevoked bool
 }
 
+type Invitation struct {
+	ID, Email string
+}
+
 func CheckInvitations(ctx context.Context, db *pgxpool.Pool) error {
 	if _, err := db.Exec(ctx, accountSQL+" LIMIT 0", nil, nil); err != nil {
 		return sourceError(ctx, err)
@@ -63,9 +66,12 @@ func CheckInvitations(ctx context.Context, db *pgxpool.Pool) error {
 	return nil
 }
 
-func (inv Invitations) Get(parent context.Context, actor Actor, id string) (api.Invitation, error) {
+func (inv Invitations) Get(parent context.Context, actor Actor, id string) (Invitation, error) {
 	if !actor.valid() {
-		return api.Invitation{}, ErrForbidden
+		return Invitation{}, ErrForbidden
+	}
+	if !strict.ValidUUID(id) {
+		return Invitation{}, ErrNotFound
 	}
 	ctx, cancel := budget.OperationContext(parent, readTimeout)
 	defer cancel()
@@ -77,10 +83,10 @@ func (inv Invitations) Get(parent context.Context, actor Actor, id string) (api.
 		return rec, err
 	})
 	if err != nil {
-		return api.Invitation{}, err
+		return Invitation{}, err
 	}
 	if !rec.member.CanReadInvitation(actor, rec.target) {
-		return api.Invitation{}, ErrForbidden
+		return Invitation{}, ErrForbidden
 	}
 	return rec.invitation, nil
 }
@@ -103,7 +109,7 @@ func (inv Invitations) MailSource(parent context.Context, id string) (MailSource
 }
 
 type invitationRecord struct {
-	invitation api.Invitation
+	invitation Invitation
 	member     Membership
 	target     InvitationAccess
 }

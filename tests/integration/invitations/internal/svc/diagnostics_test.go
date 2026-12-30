@@ -15,6 +15,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"example.com/backend/internal/platform/idempotency"
+	"example.com/backend/internal/platform/idempotency/command"
+	"example.com/backend/internal/platform/postgres"
 )
 
 func TestReplayDecisionsSurviveContextExpiry(t *testing.T) {
@@ -34,6 +36,24 @@ func TestReplayDecisionsSurviveContextExpiry(t *testing.T) {
 	} {
 		if got := mapError(tc.ctx, tc.err); !errors.Is(got.Err, tc.err) || got.Outcome != tc.outcome {
 			t.Errorf("%s = %+v, want (%v, %q)", tc.name, got, tc.err, tc.outcome)
+		}
+	}
+}
+
+func TestRequiredDeliveryFailure(t *testing.T) {
+	for _, tc := range []struct {
+		cause, want error
+	}{
+		{pgx.ErrNoRows, command.ErrEffectFailed},
+		{postgres.ErrTarget, command.ErrEffectFailed},
+		{context.DeadlineExceeded, command.ErrEffectFailed},
+		{ErrSourceTimeout, ErrSourceTimeout},
+		{ErrDependencyTimeout, ErrDependencyTimeout},
+		{ErrForbidden, ErrForbidden},
+	} {
+		got := mapError(t.Context(), errors.Join(command.ErrEffectFailed, tc.cause))
+		if !errors.Is(got.Err, tc.cause) || errors.Is(got.Err, command.ErrEffectFailed) != (tc.want == command.ErrEffectFailed) {
+			t.Errorf("delivery failure with %v returned %v, want %v", tc.cause, got.Err, tc.want)
 		}
 	}
 }

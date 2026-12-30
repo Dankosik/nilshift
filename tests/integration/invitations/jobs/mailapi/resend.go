@@ -19,7 +19,7 @@ func Mount() bearerapi.Mount[app.Config] {
 	return app.MountWithMail(producer.Attach, registerResend)
 }
 
-func registerResend(service *svc.ServiceContext) web.Routes {
+func registerResend(service *handler.ServiceContext) web.Routes {
 	policy := handler.Policy(service, svc.ResendInvitation)
 	return web.Routes{Register: api.Register(server{service, policy}), Policies: map[string]web.RoutePolicy{
 		api.OperationResendInvitation: policy.Route(),
@@ -27,7 +27,7 @@ func registerResend(service *svc.ServiceContext) web.Routes {
 }
 
 type server struct {
-	service *svc.ServiceContext
+	service *handler.ServiceContext
 	policy  *web.ActorPolicy[svc.Actor]
 }
 
