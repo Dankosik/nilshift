@@ -1,13 +1,21 @@
-# ADR 001 — Go stdlib foundation, standard bricks, and thin assembly chassis
+# ADR 001 — Standard Go components and reusable workflows
 
 ## Decision
 
 Start with Go stdlib for HTTP routing and serving, structured logs, signal cancellation and strict JSON. Use mature libraries and official SDKs for gRPC, PostgreSQL, jobs, JetStream, Redis, OpenTelemetry, generation and SaaS. Add glue only for missing guarantees.
 
 * **Layer 1** isolates TLS, timeouts, admission, probes, auth, telemetry, redaction, drain, commit classification, durable delivery and SaaS in independent fail-closed packages.
-* **Layer 2** composes API, worker, relay, subscriber and migration lifecycles, receipt idempotency, route policies and typed handlers consistently.
+* **Layer 2** composes those components into workflows for recoverable writes, messaging and route policies, and into runners for APIs, workers, relays, subscribers and migrations.
 
-Both expose ordinary HTTP handlers, multiplexers, middleware and clients, structured loggers, contexts, native pools, transactions and gRPC servers. Bypass Layer 2 for distinct semantics. Generate external HTTP bindings from OpenAPI and unary RPCs and versioned events from Protobuf. Products own assembly and business logic ([ADR 003](003-distribution.md), [ADR 004](004-contracts.md)).
+Both expose ordinary HTTP handlers, multiplexers, middleware and clients, structured loggers, contexts, native pools, transactions and gRPC servers. Generate external HTTP bindings from OpenAPI and unary RPCs and versioned events from Protobuf. Products own assembly and business logic ([ADR 003](003-distribution.md), [ADR 004](004-contracts.md)).
+
+## Framework independence
+
+Design the call to the [product operation](../architecture/README.md#shared-vocabulary) first. Put reusable methods in a package that a direct caller can import without starting a server. Pass verified identity and typed product data explicitly. Keep framework contexts, generated request types and response writers at the transport edge. A change of router should leave persistence, authorization rules and recovery intact.
+
+An operation can be callable outside HTTP while its saved success status still forms part of the receipt contract. Preserve that evidence on replay, including when a portal translates an RPC result. Changing the storage format requires a [release plan](007-release.md).
+
+Use the same implementation for a workflow called by an existing host and by a nilshift runner. A host may use a component directly when it already owns the transaction or needs distinct semantics. The host takes responsibility for the [runtime behavior](012-runtime.md#host-ownership) it supplies.
 
 ## Package boundaries
 
@@ -15,9 +23,9 @@ Process registration belongs to Layer 2. Transports, drivers and transactional p
 
 ## Rejected alternatives
 
-* The former `go-zero` foundation and similar frameworks imposed routing, middleware, logging, signal, configuration and RPC defaults conflicting with security, reliability and Go conventions. Workarounds outweighed savings in code, dependencies and agent effort.
+* Making `go-zero` the platform foundation imposed routing, middleware, logging, signal, configuration and RPC defaults on every service. Workarounds outweighed the savings. An application can still choose its own framework and call an operation through ordinary Go.
 * Custom routers, ORMs, DI, full-API wrappers and mandatory hooks increase learning costs, omissions and upgrade work.
-* Per-service wiring invites drift in middleware order, auth readiness, timeouts, idempotency and shutdown.
+* Repeating the same coordination in every service invites drift in middleware order, auth readiness, timeouts, idempotency and shutdown. An adapter for every framework would multiply the places to keep those rules in sync.
 
 ## Trade-offs and reversal triggers
 

@@ -1,11 +1,11 @@
 # What does nilshift handle for you?
 
-Run from the module root. Start with the problem you want to solve.
+Run from the module root. Each example shows one product decision and the guarantee it gets from the platform. For a new service or an existing host, start with the [service guide](../docs/building-a-service.md).
 
 | Question | Open | Local dependencies |
 | --- | --- | --- |
 | How little code does a public endpoint need? | [Shipping quote](#quote-shipping) | Go |
-| Can a retry send a second invitation? | [Team invitations](#retry-an-invitation) | Go and Docker |
+| Can I recover a lost HTTP reply from Go without queuing a second email? | [Team invitations](#retry-an-invitation) | Go and Docker |
 | What if the broker misses an acknowledgement? | [Order audit](#receive-an-event-twice) | Go, Docker and nats-server |
 
 ## Quote shipping
@@ -32,14 +32,18 @@ The platform handles request limits, JSON decoding, errors and process lifetime.
 go test -count=1 -v -tags=integration ./examples/invitations/integration
 ```
 
-The client loses the reply after commit. Reusing the request key returns the saved ID.
-PostgreSQL holds one invitation, one receipt, one delivery and one queued email job.
+Create an invitation over HTTP and lose the reply after commit. A direct Go call can recover the saved ID.
+The reverse works too. Create directly and repeat over HTTP. The compact API marks the replay in its response.
+For each key PostgreSQL holds one invitation, one receipt, one delivery and one queued email job.
 Changing the address yields 422 while authorized. Revocation yields 403.
 A failed enqueue rolls back the whole operation.
 
 The service chooses who may invite colleagues at example.test, what counts as the same request
-and who can retrieve a result. The platform elects a single writer and commits the work together.
+and who can retrieve a result. The receipt command elects a single writer and commits the work together.
 The exercise uses a temporary issuer and database. It stops at durable enqueue. No mail is sent.
+
+The [full invitation service](../docs/roadmap.md#what-works-today) also supports reading the invitation and deliberately sending it again.
+That [new action](../docs/building-a-service.md#distinguish-replay-repair-and-a-new-request) requires its own permission check, key and quota.
 
 ## Receive an event twice
 

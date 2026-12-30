@@ -20,6 +20,8 @@ Give each stateful service a database. Isolate roles by process.
 
 ## Runtime storage checks
 
+When an existing host supplies the pool, verify the same session, schema, role and access requirements. Give each transaction one owner. A receipt command manages lookup, commit and rollback. A producer joining a supplied transaction records its work there and returns control to the caller. The caller must handle conflicts and failures before committing and owns recovery of the complete operation.
+
 Check session profile on connection and plan writes and structural checks at startup. Readiness pairs primary or writable status with current access through the working pool. Each component verifies its required operations. Receipt writers check recording and recovery. Outage replay may require only lookup and authorization. Projection readers verify restricted grants and usable queries. Products supply projections, locks and permissions.
 
 Probe column access including filters and joins. Prefer the actual read with a zero-row limit to avoid depending on user data. Otherwise check required columns explicitly. Keep other columns private and verify write and lock rights separately. Requests still authorize callers and handle later failures.

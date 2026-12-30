@@ -2,13 +2,16 @@
 
 [Product vision](vision.md) · [Architecture](architecture/README.md) · [Pattern studies](patterns/README.md) · [Technology stack](technology.md) · [Decisions](decisions/README.md)
 
-Give your coding agent this guide, the platform and one user action. Specify permissions, atomic changes and lost-reply recovery. Examples verify these guarantees.
+Give your coding agent this guide, the platform and one user action. Specify permissions, atomic changes and lost-reply recovery. Include what the user must be able to do after success. Examples verify specific uses.
 
-Start with one product method and the Layer 2 workflow it needs. A direct caller, an [existing server](#use-an-existing-server) and a nilshift runner can all use the same method. Use Layer 1 for distinct semantics such as business-key uniqueness or custom shutdown.
+Start with one product method. A direct caller, an existing server and a nilshift runner can all use the same method.
+
+* **New service.** Select the [capabilities](#2-select-capabilities-by-topology) you need and start with the smallest Layer 2 runner and workflows that fit.
+* **Existing application.** [Keep your server](#use-an-existing-server) and reuse a workflow. Use a Layer 1 component directly for a transaction you already control or for distinct semantics such as business-key uniqueness.
 
 ## Define the operation first
 
-1. **Identify the caller.** Resolve a verified issuer and subject to a local account and tenant. Pass the resulting product member explicitly. Keep its fields private when callers must obtain it from the service. Reject empty grants and grants issued by another service. Recheck current rights on the object inside the operation.
+1. **Identify the caller.** The trusted caller verifies credentials and required scopes, including for direct calls. Resolve the verified identity to a local account and tenant. Pass the resulting product member explicitly. When only the service can issue a membership grant, keep its fields private and reject empty grants and grants from another service. Recheck current rights on the object inside the operation.
 2. **Separate intent from identity.** Give a write its own request key and a typed input. Put the target ID in the input so callers cannot swap two positional strings. Keep generated wire types, token checks and response headers in the transport.
 3. **Choose one transaction owner.** Inside an existing transaction, use components that take that transaction. Otherwise let the [keyed command](#recover-a-write-by-key) or a product [write](#choose-the-transaction-boundary) own the entire decision. Enforce business uniqueness separately when two different keys compete for the same resource.
 4. **Return a decision.** After success, keep the confirmed ID. To open its details, check access again and read by ID. If that read fails, recover the read. A deliberate second action, such as a resend, has its own key and quota. A lost reply to either action uses that action's original key.
@@ -17,7 +20,7 @@ Put the methods in an importable product package. Check its imports before wirin
 
 ## 1. Start from one shared platform copy per product
 
-At the product root, copy the platform, parameterized build and deployment/observability templates once. Set your module path ([ADR 003](decisions/003-distribution.md)). Share the source across services. Unused packages may stay or go. Unused components add no binary size, infrastructure, migrations or credentials.
+At the product root, copy the platform once and use the product's module path. Share that copy across services. Include only needed build, deployment and observability templates. For a smaller dependency set, copy selected packages with their dependencies and tests ([ADR 003](decisions/003-distribution.md)). Unused components add no binary size, infrastructure, migrations or credentials.
 
 When moving a service, update configuration paths, Go imports, OpenAPI mappings and Protobuf package/output settings. Resolve copied generator templates relative to contracts. Regenerate bindings from scratch twice and compare. Verify outside the workspace without local replacements. Inspect dependencies and start each binary with role-specific credentials alone.
 
@@ -84,7 +87,7 @@ Workers retain finalized jobs. Keep publication originals and acknowledgements. 
 1. **Contracts.** Define OpenAPI for external HTTP clients and servers and Protobuf for RPCs and events ([ADR 004](decisions/004-contracts.md)). Version events. Generate standard bindings and never hand-edit them.
 2. **Storage.** Own the schema, expand first and grant least privilege ([ADR 011](decisions/011-postgres.md)). Use the matching mail profile for application or subscriber delivery creation.
 3. **Process.** Choose the smallest runner below for strict configuration, redacted diagnostics and signal handling ([ADR 012](decisions/012-runtime.md)). For custom lifecycles use the server, process and configuration packages directly.
-4. **Operations.** Bind generated routes to policy. For protected JSON, authorize before parameter binding. The typed adapter uses the verified caller, normalizes keys and strictly decodes within route and server limits. Supply the operation and success writer. Write one response.
+4. **Operations.** Bind generated routes to policy. For protected JSON, authorize before parameter binding. The typed adapter uses the verified caller, normalizes keys and strictly decodes within route and server limits. Pass typed input to the product operation and map its result or error to one response.
 
 | Executable | Runner | Product supplies |
 | --- | --- | --- |
@@ -107,12 +110,14 @@ Runners stop admission, drain handlers and await autonomous work before closing 
 
 ### Use an existing server
 
-Keep the host in charge of trust, listeners, admission, timeouts, logging and the pool. Set a finite socket read deadline. An early HTTP/1 refusal can request connection closure while the server is still waiting for unread body bytes. Reuse the product's assembly and method. Keep the host framework in the consuming module. For a direct Go caller omit routing entirely.
+Keep the [host in charge](decisions/012-runtime.md#host-ownership) of trust, listeners, admission, timeouts, logging and the pool. Set a finite socket read deadline. An early HTTP/1 refusal can request connection closure while the server is still waiting for unread body bytes. Reuse the product's assembly and method. Keep the host framework in the consuming module. For a direct Go caller omit routing entirely.
 
 1. **Connect.** Configure verified TLS, SCRAM and finite waits. Chain the PostgreSQL application session check after host setup on every new physical connection. Use the service database and its application login. One successful ping says nothing about the next connection.
 2. **Open.** Give process assembly a startup deadline and a separate cleanup budget. Borrow the pool. Bind the write budget, validate command formats and attach producers once. Register cleanup immediately for owned resources. Run the combined product and receipt schema checks once and register access checks with the resource scope. Opening verifies registered checks before returning the service. On failure report both setup and cleanup errors.
 3. **Serve.** Wrap the whole protected branch, including authentication, in the API response handler. Managed servers already finalize responses. Authenticate before routing, including redirects and errors. A single unambiguous Bearer credential still needs token verification. Check scopes and membership before binding. Either forward the whole branch to the protected mux or bind once in the host route. Check the path, query, key and body contract, call the method and write one response. If the host cancels a child context while the outer request remains live, the host must finish that response.
-4. **Probe and stop.** Readiness combines open admission with the registered checks under a fresh deadline. Withdraw readiness, close admission, signal stopping and wait for handlers. Close owned resources under a separate deadline. The pool owner releases it only after all users have stopped. If drain cannot be confirmed, keep dependencies alive until process exit.
+4. **Probe and stop.** Readiness combines open admission with the registered checks under a fresh deadline. Withdraw readiness, close admission, signal stopping and wait for handlers and probes. Close owned resources under a separate deadline. The pool owner releases it only after all users have stopped. If drain cannot be confirmed, keep dependencies alive until process exit.
+
+When replacing a server, [recover a write](#verify-a-write-and-its-recovery) from the previous entry point on the same database. Check the original ID, the published response headers and the identity of pending work. Confirm the host can still use its pool after closing the embedded service.
 
 ### Build the first HTTP operation
 
@@ -314,6 +319,7 @@ Before rollout verify clocks, trailers and intermediary retries. Correlate trace
 | Need | Path |
 | --- | --- |
 | One current query | Use a bounded read on the supplied pool. Cap acquisition separately from query time, including on direct calls and membership checks |
+| Required work in an existing transaction | Pass the transaction to the [producer](#send-transactional-email). The caller handles conflicts, commit or rollback and recovery of the whole change |
 | Atomic work with caller deadline | Transaction helper with session or longer write limits |
 | Commit on success, roll back on error | Bind budget to request timeout and pool at assembly. Use update callback |
 | Predetermined response | Receipt command with winning change and replay check |
@@ -404,7 +410,9 @@ go doc -all ./internal/platform/web/webtest
 2. **Disconnect.** The loopback helper captures a fresh protected request's reply, waits for one normal handler return and requires disconnect. Relative targets use HTTP. Use HTTPS to prove TLS beyond direct calls. For a custom host, count requests at the server. A client that can recreate a keyed request body may retry transparently and hide the lost reply. Verify one completed attempt before explicitly retrying.
 3. **Replay.** Compare status and resource ID with a consistent control snapshot. Count rows before checking links. Expect one invitation, receipt, pending delivery and available job targeting it. Repeat within retention and compare response and full snapshot including job IDs.
 4. **Contend.** Give the HTTP helper a deadline, pool, control connection, table, handler and two fresh requests sharing a new key. Observe both sessions blocked before releasing the table barrier. Check replies in order and committed effects. Outside HTTP use the barrier directly. Test row guarantees separately by locking the row and observing blockers.
-5. **Revoke.** Retry with a valid token. Verify refusal without disclosure or change.
+5. **Revoke.** Retry with a valid token and both matching and changed input. Verify refusal without disclosure or change.
+
+When checking a second transport, repeat the same decision through both entry points. Compare the promised response fields as well as the durable result. Inspect committed effects even on a timeout or unexpected response. Check the user's next action separately, such as reading a booking after signing in again.
 
 HTTP reply loss preserves database acknowledgement. For uncertain commits pause replies on a dedicated proxied database connection. Withheld bytes or missing rows during execution prove no outcome. Confirm commit independently before disconnect. Resume for reuse or shut down to close and join all sessions. Reconcile on lost access or uncertain windows.
 
@@ -563,6 +571,8 @@ Before sending, persist caller, tenant, intent, key, first attempt time and orig
 Products own secure storage, authentication and wait budgets. Match verified identity and token to one login and API origin to tenant. Exclude credentials and payment tokens from logs and persisted state. Generated types check only at compile time. Reject money outside JavaScript’s safe integer range or use exact representations throughout.
 
 ## 4. Morning handoff checklist
+
+Demonstrate the user journey, including recovery. Say what the product reused, which rules it supplied, what the host still owns and which boundaries remain unverified.
 
 Before declaring a backend ready for frontend integration and deployment ([ADR 007](decisions/007-release.md)), deliver:
 

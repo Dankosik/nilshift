@@ -6,7 +6,8 @@ Examples use synthetic identities and data. Supply production identity providers
 
 ## Before accepting real traffic
 
-* Validate issuer, audience, token profile, expiry and key rotation. Verify service identity separately. Authorize every action and replay against current policy before reading protected bodies.
+* Validate issuer, audience, token profile, expiry and key rotation. Verify service identity separately. Enforce route permissions before reading protected HTTP bodies. Recheck current access to the object on reads, writes and replay before disclosing results or conflicts.
+* For [direct calls and embedded services](docs/building-a-service.md#define-the-operation-first), the trusted caller must verify identity and required scopes. Never derive authority from client-supplied account or tenant IDs alone.
 * Require verified TLS and mTLS outside isolated loopback development. Pin private roots where appropriate. Separate provisioning, migration, serving, worker and operator privileges. Forbid cross-service table access.
 * Supply secrets and certificates at deployment. Exclude secrets, credentials, access-bearing URLs and sensitive payloads from source, images, logs, traces, metrics, errors and CI artifacts.
 * Bound bodies, deadlines, outbound targets, pools, concurrency, retries and queues. Review proxy trust, CORS and browser credentials for client origins.
