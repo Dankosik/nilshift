@@ -82,6 +82,15 @@ func TestStripeWorkerKeyDiagnostics(t *testing.T) {
 				!errors.Is(missing, jobs.ErrAccess) || missing.Error() != jobs.ErrAccess.Error() {
 				t.Errorf("missing settlement table lost its access classification or SQLSTATE: %v", missing)
 			}
+			if worker.field == "ReadKeyFile" {
+				_, err = f.db.Exec(ctx, "GRANT UPDATE(intent_id) ON app.stripe_intents TO paystripe_worker")
+				check(t, err)
+				if err := worker.start(path, deny); !errors.Is(err, jobs.ErrAccess) {
+					t.Errorf("expected immutable stripe binding rejection, got %v", err)
+				}
+				_, err = f.db.Exec(ctx, "REVOKE UPDATE(intent_id) ON app.stripe_intents FROM paystripe_worker")
+				check(t, err)
+			}
 			allow := stripeTransport(t, func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodGet || r.URL.Path != "/v1/account" || r.Header.Get("Authorization") != "Bearer rk_test_key_config" {
 					t.Error("unexpected Stripe account lookup")
@@ -93,27 +102,4 @@ func TestStripeWorkerKeyDiagnostics(t *testing.T) {
 			check(t, worker.start(path, allow))
 		})
 	}
-}
-
-func TestStripeInquiryRequiresImmutableBinding(t *testing.T) {
-	f := stripeWebhook(t, false)
-	ctx := t.Context()
-	cfg := stripepay.ReconcileConfig{AccountID: f.source.AccountID, ReadKeyFile: f.readKey}
-	transport := inquiryTransport(t, func(http.ResponseWriter, *http.Request) {
-		t.Error("startup attempted to read a payment")
-	})
-	for _, invalid := range []string{
-		"REVOKE SELECT ON app.stripe_intents FROM paystripe_worker",
-		"GRANT UPDATE(intent_id) ON app.stripe_intents TO paystripe_worker",
-	} {
-		_, err := f.db.Exec(ctx, invalid)
-		check(t, err)
-		if _, err := assembleStripe(t, f.worker, cfg, stripepay.ReconcileCommand(payworker.LocalSettlement(), transport)); err == nil {
-			t.Errorf("inquiry admitted after %s", invalid)
-		}
-		_, err = f.db.Exec(ctx, "GRANT SELECT ON app.stripe_intents TO paystripe_worker; REVOKE UPDATE(intent_id) ON app.stripe_intents FROM paystripe_worker")
-		check(t, err)
-	}
-	_, err := assembleStripe(t, f.worker, cfg, stripepay.ReconcileCommand(payworker.LocalSettlement(), transport))
-	check(t, err)
 }

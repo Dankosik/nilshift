@@ -1,6 +1,6 @@
 //go:build integration
 
-package adoption_test
+package integration_test
 
 import (
 	"context"
@@ -49,8 +49,15 @@ func (rentalGateway) Status(context.Context, payworker.Inquiry) (payworker.Charg
 }
 
 func TestRentalLateDispatch(t *testing.T) {
-	t.Run("local", func(t *testing.T) { exerciseRental(t, false) })
-	t.Run("events", func(t *testing.T) { exerciseRental(t, true) })
+	t.Parallel()
+	t.Run("local", func(t *testing.T) {
+		t.Parallel()
+		exerciseRental(t, false)
+	})
+	t.Run("events", func(t *testing.T) {
+		t.Parallel()
+		exerciseRental(t, true)
+	})
 }
 
 func exerciseRental(t *testing.T, events bool) {
@@ -66,13 +73,9 @@ func exerciseRental(t *testing.T, events bool) {
 	opts.Config = c.Config("payments_migrator")
 	_, err := migrate.Run(ctx, opts)
 	check(t, err)
-	db := adoptionAdmin(t, c, "payments")
-	api, err := postgres.NewPool(ctx, "payments", c.Config("payments_app"))
-	check(t, err)
-	defer api.Close()
-	worker, err := postgres.NewWorkerPool(ctx, "payments", c.Config("payments_worker"))
-	check(t, err)
-	defer worker.Close()
+	db := connectAdmin(t, ctx, c.AdminDSN("payments"))
+	api := openPool(t, "payments", c.Config("payments_app"))
+	worker := openWorkerPool(t, "payments", c.Config("payments_worker"))
 	client, err := enqueue.NewInserter()
 	check(t, err)
 	order := payenqueue.Spec{
