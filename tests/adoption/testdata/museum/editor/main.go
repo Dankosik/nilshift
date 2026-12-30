@@ -69,8 +69,6 @@ var problem = pghttp.Problems(func(w http.ResponseWriter, err error) {
 		web.Problem(w, http.StatusForbidden)
 	case errors.Is(err, stale):
 		web.VersionConflict(w)
-	case errors.Is(err, command.ErrEffectFailed):
-		web.DependencyUnavailable(w)
 	default:
 		web.Error(w, err)
 	}
