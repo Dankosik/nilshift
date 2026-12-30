@@ -65,14 +65,14 @@ func mount(profile svc.Profile, registerResend func(*handler.ServiceContext) web
 		if err != nil {
 			return bearerapi.API{}, configerr.ErrAssembly
 		}
-		checks := bearerapi.API{Routes: []web.Routes{handler.Routes(service)}, Checks: inv.Checks()}
-		if registerResend != nil {
-			checks.Schema = inv.CheckSchemaWithResend
-			if err := extra.Require(inv.CheckResendAccess); err != nil {
-				return bearerapi.API{}, err
-			}
-			checks.Routes = append(checks.Routes, registerResend(service))
+		checks, err := inv.ProfileChecks(extra, registerResend != nil)
+		if err != nil {
+			return bearerapi.API{}, err
 		}
-		return checks, nil
+		api := bearerapi.API{Routes: []web.Routes{handler.Routes(service)}, Checks: checks}
+		if registerResend != nil {
+			api.Routes = append(api.Routes, registerResend(service))
+		}
+		return api, nil
 	}
 }

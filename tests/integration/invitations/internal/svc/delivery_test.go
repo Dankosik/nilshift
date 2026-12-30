@@ -4,85 +4,35 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/tests/integration/invitations/internal/svc"
 )
 
-func TestOpenedInvitationsLifecycle(t *testing.T) {
-	cfg, err := pgxpool.ParseConfig("postgres://127.0.0.1:1/invitations")
-	if err != nil {
-		t.Fatal(err)
-	}
-	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-
-	attachFailed := errors.New("delivery attachment failed")
-	for _, tc := range []struct {
-		name string
-		err  error
-	}{
-		{name: "opened"},
-		{name: "attachment_failure", err: attachFailed},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			released := 0
-			profile := svc.WithDelivery(func(scope *proc.Scope, _ *pgxpool.Pool) (svc.EnqueueTx, error) {
-				if err := scope.OnClose(func(context.Context) error { released++; return nil }); err != nil {
-					return nil, err
-				}
-				return func(context.Context, pgx.Tx, string) error { return nil }, tc.err
-			})
-			opened, err := profile.Open(pool)
-			if !errors.Is(err, tc.err) {
-				t.Fatalf("Open returned %v, want %v", err, tc.err)
+func TestProfileOpenRequiresCompleteService(t *testing.T) {
+	startup, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	pool := postgrestest.UnreachablePool(t)
+	failed := errors.New("delivery attachment failed")
+	for _, cause := range []error{failed, nil} {
+		released := 0
+		profile := svc.Profile(func(life *proc.Scope, _ *pgxpool.Pool) (svc.Invitations, error) {
+			if err := life.OwnClose(func() { released++ }); err != nil {
+				return svc.Invitations{}, err
 			}
-			if tc.err == nil {
-				if released != 0 {
-					t.Fatalf("Open released resources on success: %d", released)
-				}
-				if err := opened.Close(t.Context()); err != nil {
-					t.Error(err)
-				}
-				if err := opened.Close(t.Context()); err != nil {
-					t.Error(err)
-				}
-			}
-			if released != 1 {
-				t.Fatalf("released %d times, want 1", released)
-			}
+			return svc.Invitations{}, cause
 		})
-	}
-
-	opened, err := svc.Profile(svc.NoDelivery).Open(pool)
-	if err != nil || opened.Service().DB != pool {
-		t.Fatalf("opening without delivery returned %v", err)
-	}
-	defer func() {
-		if err := opened.Close(t.Context()); err != nil {
-			t.Error(err)
+		inv, resources, err := profile.Open(startup, pool)
+		want := cause
+		if want == nil {
+			want = proc.ErrRegistration
 		}
-	}()
-
-	released := false
-	incomplete := svc.Profile(func(scope *proc.Scope, _ *pgxpool.Pool) (svc.Invitations, error) {
-		return svc.Invitations{}, scope.OnClose(func(context.Context) error { released = true; return nil })
-	})
-	if opened, err := incomplete.Open(pool); opened != nil || !errors.Is(err, proc.ErrRegistration) || !released {
-		t.Fatalf("incomplete Open returned %v, %v, released=%t", opened, err, released)
-	}
-	for _, unopened := range []*svc.OpenedInvitations{nil, {}} {
-		if err := unopened.CheckStartup(t.Context()); !errors.Is(err, proc.ErrRegistration) || unopened.Ready(t.Context()) {
-			t.Fatalf("unopened profile returned %v or reported ready", err)
-		}
-		if err := unopened.Close(t.Context()); err != nil {
-			t.Error(err)
+		if inv.DB != nil || resources != nil || !errors.Is(err, want) || released != 1 {
+			t.Fatalf("Open = %v, %v, %v, releases = %d, want %v and one release", inv.DB, resources, err, released, want)
 		}
 	}
 }

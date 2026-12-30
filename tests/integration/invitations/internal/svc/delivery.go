@@ -2,7 +2,6 @@ package svc
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -60,58 +59,34 @@ func withProducer[T any](
 	}
 }
 
-type OpenedInvitations struct {
-	service   Invitations
-	checks    postgres.Checks
-	resources *proc.Resources
+func (inv Invitations) ProfileChecks(life *proc.Scope, resend bool) (postgres.Checks, error) {
+	checks := inv.Checks()
+	if !resend {
+		return checks, nil
+	}
+	checks.Schema = inv.CheckSchemaWithResend
+	return checks, life.Require(inv.CheckResendAccess)
 }
 
-func (p Profile) Open(pool *pgxpool.Pool) (*OpenedInvitations, error) {
+func (p Profile) Open(startup context.Context, pool *pgxpool.Pool) (Invitations, *proc.Resources, error) {
 	if p == nil || pool == nil {
-		return nil, proc.ErrRegistration
+		return Invitations{}, nil, proc.ErrRegistration
 	}
-	var inv Invitations
-	resources, err := proc.Assemble(func(extra *proc.Scope) error {
-		var err error
-		inv, err = p(extra, pool)
-		if err == nil && inv.DB == nil {
-			return proc.ErrRegistration
+	return proc.Open(startup, time.Second, func(ctx context.Context, life *proc.Scope) (Invitations, error) {
+		inv, err := p(life, pool)
+		if err != nil {
+			return Invitations{}, err
 		}
-		return err
+		if inv.DB == nil {
+			return Invitations{}, proc.ErrRegistration
+		}
+		checks, err := inv.ProfileChecks(life, inv.enqueueMailTx != nil)
+		if err != nil {
+			return Invitations{}, err
+		}
+		if err := checks.Schema(ctx); err != nil {
+			return Invitations{}, err
+		}
+		return inv, life.Require(checks.Access)
 	})
-	if err != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		return nil, errors.Join(err, resources.Close(ctx))
-	}
-	return &OpenedInvitations{service: inv, checks: inv.Checks(), resources: resources}, nil
-}
-
-func (opened *OpenedInvitations) Service() Invitations {
-	if opened == nil {
-		return Invitations{}
-	}
-	return opened.service
-}
-
-func (opened *OpenedInvitations) CheckStartup(ctx context.Context) error {
-	if opened == nil || opened.resources == nil {
-		return proc.ErrRegistration
-	}
-	if err := opened.checks.Startup(ctx); err != nil {
-		return err
-	}
-	return opened.resources.CheckAccess(ctx)
-}
-
-func (opened *OpenedInvitations) Ready(ctx context.Context) bool {
-	return opened != nil && opened.resources != nil &&
-		opened.checks.Ready(ctx) && opened.resources.CheckAccess(ctx) == nil
-}
-
-func (opened *OpenedInvitations) Close(ctx context.Context) error {
-	if opened != nil && opened.resources != nil {
-		return opened.resources.Close(ctx)
-	}
-	return nil
 }

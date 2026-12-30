@@ -114,13 +114,11 @@ func newEventMailSuite(t *testing.T) *eventMailSuite {
 	check(t, err)
 	t.Cleanup(trust.Close)
 
-	opened, err := svc.WithDelivery(producer.Attach).Open(invAppPool)
+	inv, resources := openProfile(t, invAppPool, svc.WithDelivery(producer.Attach))
+	serviceCtx, err := newServiceContext(4096, trust, identity.Profile{ClientID: "team-web", Audience: "team-api"}, teamID, inv)
 	check(t, err)
-	cleanupResources(t, opened.Close)
-	check(t, opened.CheckStartup(t.Context()))
-	serviceCtx, err := newServiceContext(4096, trust, identity.Profile{ClientID: "team-web", Audience: "team-api"}, teamID, opened.Service())
-	check(t, err)
-	apiServer := mountInvitations(t, serviceCtx, opened.Ready, new(atomic.Int32))
+	ready := func(ctx context.Context) bool { return resources.CheckAccess(ctx) == nil }
+	apiServer := mountInvitations(t, serviceCtx, ready, new(atomic.Int32))
 	adminToken := issuer.Access(t, "admin", "s1", "team-api")
 
 	certDir := t.TempDir()

@@ -103,7 +103,17 @@ func seedSite(t *testing.T, db *testDB) *invitationSite {
 	return site
 }
 
-func openInvitations(t *testing.T, pool *pgxpool.Pool, mail bool, hook svc.EnqueueTx) *svc.OpenedInvitations {
+func openProfile(t *testing.T, pool *pgxpool.Pool, profile svc.Profile) (svc.Invitations, *proc.Resources) {
+	t.Helper()
+	startup, cancel := context.WithTimeout(t.Context(), app.Options().StartupTimeout)
+	defer cancel()
+	inv, resources, err := profile.Open(startup, pool)
+	check(t, err)
+	cleanupResources(t, resources.Close)
+	return inv, resources
+}
+
+func openInvitations(t *testing.T, pool *pgxpool.Pool, mail bool, hook svc.EnqueueTx) (svc.Invitations, *proc.Resources) {
 	t.Helper()
 	profile := svc.WithDelivery(func(*proc.Scope, *pgxpool.Pool) (svc.EnqueueTx, error) {
 		return hook, nil
@@ -122,10 +132,7 @@ func openInvitations(t *testing.T, pool *pgxpool.Pool, mail bool, hook svc.Enque
 			}, nil
 		})
 	}
-	opened, err := profile.Open(pool)
-	check(t, err)
-	cleanupResources(t, opened.Close)
-	return opened
+	return openProfile(t, pool, profile)
 }
 
 type replica struct {
@@ -146,14 +153,14 @@ func (site *invitationSite) mount(t *testing.T, pool *pgxpool.Pool, team string)
 	}
 	t.Cleanup(trust.Close)
 	api := new(replica)
-	opened := openInvitations(t, pool, site.mail, func(context.Context, pgx.Tx, string) error {
+	inv, resources := openInvitations(t, pool, site.mail, func(context.Context, pgx.Tx, string) error {
 		api.writes.Add(1)
 		if api.beforeCommit != nil {
 			return api.beforeCommit()
 		}
 		return nil
 	})
-	svcCtx, err := newServiceContext(4096, trust, identity.Profile{ClientID: "team-web", Audience: "team-api"}, team, opened.Service())
+	svcCtx, err := newServiceContext(4096, trust, identity.Profile{ClientID: "team-web", Audience: "team-api"}, team, inv)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,11 +173,8 @@ func (site *invitationSite) mount(t *testing.T, pool *pgxpool.Pool, team string)
 		}
 		return result, outcome, err
 	}
-	if err := opened.CheckStartup(t.Context()); err != nil {
-		t.Fatal(err)
-	}
 	ready := func(ctx context.Context) bool {
-		return trust.Ready(ctx) == nil && opened.Ready(ctx)
+		return trust.Ready(ctx) == nil && resources.CheckAccess(ctx) == nil
 	}
 	api.Server = mountInvitations(t, svcCtx, ready, &api.reads)
 	return api
@@ -667,7 +671,7 @@ func testInvitationRollback(t *testing.T, site *invitationSite) {
 	failed.beforeCommit = func() error { return cause }
 	send(t, failed.Server, site.post(t, failed, payload), 503, "dependency_unavailable").hides(t, cause.Error())
 	site.count(t, 0)
-	inv := openInvitations(t, site.App, true, func(context.Context, pgx.Tx, string) error { return cause }).Service()
+	inv, _ := openInvitations(t, site.App, true, func(context.Context, pgx.Tx, string) error { return cause })
 	actor := svc.Actor{TenantID: site.team, PrincipalID: site.account}
 	got, outcome, err := inv.Create(t.Context(), actor, strings.Trim(key, `"`), svc.Invite{Email: email})
 	if !errors.Is(err, cause) || !errors.Is(err, command.ErrEffectFailed) || got.ID != "" || outcome != "" {
@@ -678,6 +682,7 @@ func testInvitationRollback(t *testing.T, site *invitationSite) {
 	second := site.mount(t, site.App, site.team)
 	reader := oteltest.RecordMetrics(t)
 	site.exec(t, "REVOKE INSERT (args) ON app.river_job FROM invitations_app")
+	send(t, first.Server, request(t, first.Server, http.MethodGet, "/readyz", ""), 503, "unavailable")
 	got, outcome, err = inv.Create(t.Context(), actor, strings.Trim(key, `"`), svc.Invite{Email: email})
 	if !postgres.IsInsufficientPrivilege(err) || !errors.Is(err, command.ErrEffectFailed) || got.ID != "" || outcome != "" {
 		t.Fatalf("enqueue privilege failure lost its cause or published a result: %+v %q %v", got, outcome, err)
@@ -688,6 +693,7 @@ func testInvitationRollback(t *testing.T, site *invitationSite) {
 	}
 	site.count(t, 0)
 	site.exec(t, "GRANT INSERT (args) ON app.river_job TO invitations_app")
+	send(t, first.Server, request(t, first.Server, http.MethodGet, "/readyz", ""), 200, "")
 	id := create(t, second.Server, site.post(t, second, payload))
 	if got := create(t, first.Server, site.post(t, first, payload)); got != id {
 		t.Fatal("retry after rollback did not recover the replacement decision")

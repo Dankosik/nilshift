@@ -6,8 +6,6 @@ import (
 	"testing"
 	"uuid"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/postgres/migrate"
 	delivery "example.com/backend/internal/platform/resenddelivery"
@@ -25,7 +23,7 @@ func TestMailIndependentRestore(t *testing.T) {
 	s.exec(t, `INSERT INTO app.team_members (team_id,account_id,active,can_invite,can_read_invitations)
 		VALUES ($1,$2,true,true,true)`, actor.TenantID, actor.PrincipalID)
 	before := s.cluster.Snapshot(t, "invitations")
-	service := resendService(t, s.app)
+	service, resources := openProfile(t, s.app, svc.WithMail(producer.Attach))
 	createKey, resendKey := uuid.New().String(), uuid.New().String()
 	invite, _, err := service.Create(ctx, actor, createKey, svc.Invite{Email: trackedRecipient})
 	check(t, err)
@@ -46,6 +44,10 @@ func TestMailIndependentRestore(t *testing.T) {
 		}
 	}
 	after := s.cluster.Snapshot(t, "invitations")
+	cleanup, cancel := cleanupCtx(t)
+	check(t, resources.Close(cleanup))
+	cancel()
+	check(t, s.app.Ping(ctx))
 	s.pool.Close()
 	s.app.Close()
 	check(t, s.admin.Close(ctx))
@@ -86,7 +88,7 @@ func TestMailIndependentRestore(t *testing.T) {
 			t.Fatal("replay repeated the send")
 		}
 	}
-	service = resendService(t, openPool(t, "invitations", s.cluster.Config("invitations_app")))
+	service, _ = openProfile(t, openPool(t, "invitations", s.cluster.Config("invitations_app")), svc.WithMail(producer.Attach))
 	if got, status, err := service.Create(ctx, actor, createKey, svc.Invite{Email: trackedRecipient}); err != nil || status != idempotency.OutcomeReplayed || got != invite {
 		t.Fatalf("lost initial receipt: %s %v", status, err)
 	}
@@ -96,13 +98,4 @@ func TestMailIndependentRestore(t *testing.T) {
 	expect(t, db, `SELECT (SELECT count(*)=2 FROM app.mail_deliveries)
 		AND (SELECT count(*)=2 AND bool_and(state='completed') FROM app.river_job)
 		AND count(*)=2 AND count(delivered_at)=2 FROM app.mail_delivered`)
-}
-
-func resendService(t *testing.T, pool *pgxpool.Pool) svc.Invitations {
-	t.Helper()
-	opened, err := svc.WithMail(producer.Attach).Open(pool)
-	check(t, err)
-	cleanupResources(t, opened.Close)
-	check(t, pool.Ping(t.Context()))
-	return opened.Service()
 }
