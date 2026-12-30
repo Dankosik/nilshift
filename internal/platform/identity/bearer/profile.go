@@ -64,12 +64,9 @@ type Access struct {
 func (Access) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 func ValidScope(scope string) bool {
-	for _, ch := range scope {
-		if ch < '!' || ch > '~' || ch == '"' || ch == '\\' {
-			return false
-		}
-	}
-	return scope != ""
+	return scope != "" && !strings.ContainsFunc(scope, func(ch rune) bool {
+		return ch < '!' || ch > '~' || ch == '"' || ch == '\\'
+	})
 }
 
 func (a Access) HasScope(scope string) bool {

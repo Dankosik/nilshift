@@ -51,12 +51,12 @@ type options struct {
 type Option func(*options)
 
 func PrepareTLS(files TLS) (Option, error) {
-	cert, err := loadServerCert(files)
+	cert, err := tlskeypair.Load(files.CertFile, files.KeyFile, x509.ExtKeyUsageServerAuth, ErrConfig)
 	if err != nil {
 		return nil, err
 	}
 	return func(o *options) {
-		o.identity = cert
+		o.identity = &cert
 	}, nil
 }
 
@@ -194,12 +194,4 @@ func finishServer(cfg service.Server, handler http.Handler, o options) *Server {
 		otelhttp.WithTracerProvider(o.tracerProvider),
 	)
 	return s
-}
-
-func loadServerCert(files TLS) (*tls.Certificate, error) {
-	cert, err := tlskeypair.Load(files.CertFile, files.KeyFile, x509.ExtKeyUsageServerAuth, ErrConfig)
-	if err != nil {
-		return nil, err
-	}
-	return &cert, nil
 }
