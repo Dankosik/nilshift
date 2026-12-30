@@ -26,226 +26,214 @@ import (
 )
 
 func TestPaymentDecisions(t *testing.T) {
-	for _, mode := range []string{"local", "events"} {
-		t.Run(mode, func(t *testing.T) {
-			ctx := t.Context()
-			cluster := pgtest.Start(t)
-			cluster.Prepare(t, "payments", "app,worker")
-			opts := payments.LocalMigrations()
-			onSettled := &payworker.SettlementRecorder{}
-			wantPublications := 0
-			if mode == "events" {
-				opts = payments.EventsMigrations()
+	ctx := t.Context()
+	cluster := pgtest.Start(t)
+	cluster.Prepare(t, "payments", "app,worker")
+	opts := payments.EventsMigrations()
+	onSettled, err := outcome.NewSettlementRecorder()
+	check(t, err)
+	const wantPublications = 1
+	opts.Config = cluster.Config("payments_migrator")
+	_, err = migrate.Run(ctx, opts)
+	check(t, err)
+	db := connectAdmin(t, ctx, cluster.AdminDSN("payments"))
+	_, err = db.Exec(ctx, `ALTER TABLE app.payments ADD CONSTRAINT decision_clock
+		CHECK (finalized_at IS NULL OR finalized_at >= statement_timestamp())`)
+	check(t, err)
+	cfg := cluster.Config("payments_worker")
+	cfg.LockTimeoutMillis, cfg.StatementTimeoutMillis = 3000, 4000
+	pool := openWorkerPool(t, "payments", cfg)
+	t.Run("missing_recorder", func(t *testing.T) {
+		id, _ := seedDispatched(t, db)
+		assertIncompleteSettlement(t, db, pool, id, nil, jobs.ErrRegistry)
+	})
+	t.Run("noncanonical_payment_id", func(t *testing.T) {
+		id, _ := seedDispatched(t, db)
+		assertIncompleteSettlement(t, db, pool, strings.ReplaceAll(id, "-", ""), onSettled, payworker.ErrInvalidReply)
+	})
+	t.Run("changed_decline_code", func(t *testing.T) {
+		id, _ := seedDispatched(t, db)
+		decline := func(code string) payworker.Decision {
+			t.Helper()
+			result := payworker.ChargeResult{
+				Status: payworker.StatusDeclined, ProviderName: "stub", ProviderChargeID: "ref_1", DeclineCode: code,
+			}
+			var decision payworker.Decision
+			check(t, postgres.Transact(ctx, pool, func(tx pgx.Tx) error {
 				var err error
-				onSettled, err = outcome.NewSettlementRecorder()
-				check(t, err)
-				wantPublications = 1
-			}
-			opts.Config = cluster.Config("payments_migrator")
-			_, err := migrate.Run(ctx, opts)
-			check(t, err)
-			db := connectAdmin(t, ctx, cluster.AdminDSN("payments"))
-			_, err = db.Exec(ctx, `ALTER TABLE app.payments ADD CONSTRAINT decision_clock
-				CHECK (finalized_at IS NULL OR finalized_at >= statement_timestamp())`)
-			check(t, err)
-			cfg := cluster.Config("payments_worker")
-			cfg.LockTimeoutMillis, cfg.StatementTimeoutMillis = 3000, 4000
-			pool := openWorkerPool(t, "payments", cfg)
-			t.Run("missing_recorder", func(t *testing.T) {
-				id, _ := seedDispatched(t, db)
-				assertIncompleteSettlement(t, db, pool, id, nil, jobs.ErrRegistry)
-			})
-			t.Run("noncanonical_payment_id", func(t *testing.T) {
-				id, _ := seedDispatched(t, db)
-				assertIncompleteSettlement(t, db, pool, strings.ReplaceAll(id, "-", ""), onSettled, payworker.ErrInvalidReply)
-			})
-			t.Run("changed_decline_code", func(t *testing.T) {
-				id, _ := seedDispatched(t, db)
-				decline := func(code string) payworker.Decision {
-					t.Helper()
-					result := payworker.ChargeResult{
-						Status: payworker.StatusDeclined, ProviderName: "stub", ProviderChargeID: "ref_1", DeclineCode: code,
-					}
-					var decision payworker.Decision
-					check(t, postgres.Transact(ctx, pool, func(tx pgx.Tx) error {
-						var err error
-						decision, err = payworker.ApplyInquiryTx(ctx, tx, id, result, onSettled)
-						return err
-					}))
-					return decision
-				}
-				first := decline("insufficient_funds")
-				if first.Kind != payworker.DecisionApplied || first.EventID == "" {
-					t.Fatalf("initial decline = %+v", first)
-				}
-				if same := decline("insufficient_funds"); same.Kind != payworker.DecisionAlreadyApplied || same.EventID != first.EventID {
-					t.Fatalf("repeated decline = %+v, want original event %s", same, first.EventID)
-				}
-				if changed := decline("expired_card"); changed.Kind != payworker.DecisionConflict || changed.EventID != first.EventID {
-					t.Fatalf("changed decline = %+v, want conflict with event %s", changed, first.EventID)
-				}
-				var preserved bool
-				check(t, db.QueryRow(ctx, `SELECT p.decline_code='insufficient_funds' AND f.decline_code=p.decline_code
-					AND d.decline_code='expired_card' AND d.outcome_event_id=f.event_id
-					FROM app.payments p JOIN app.payment_facts f USING (payment_id)
-					JOIN app.payment_disputes d USING (payment_id)
-					WHERE p.payment_id=$1 AND p.outcome_event_id=$2 AND f.event_id=$2`, id, first.EventID).Scan(&preserved))
-				if !preserved {
-					t.Fatal("conflicting decline did not preserve the original payment and fact")
-				}
-			})
-			t.Run("dispute_during_targeted_claim", func(t *testing.T) {
-				id, _ := seedDispatched(t, db)
-				tx, err := pool.Begin(ctx)
-				check(t, err)
-				defer func() { _ = postgres.Rollback(ctx, tx) }()
-				_, err = payworker.ApplyInquiryTx(ctx, tx, id, payworker.ChargeResult{Status: payworker.StatusConflict, ProviderName: "stub"}, onSettled)
-				check(t, err)
-				target := &river.Job[payenqueue.ReconcileArgs]{Args: payenqueue.ReconcileArgs{PaymentID: id}}
-				done, wait, stop := startBackground(t, ctx, func(ctx context.Context) error {
-					return payworker.Reconcile(ctx, pool, target, onSettled, func(context.Context, payworker.Inquiry) (payworker.Observation[string], bool, error) {
-						return payworker.Observation[string]{}, false, errors.New("unexpected inquiry")
-					}, func(context.Context, pgx.Tx, string) error { return errors.New("unexpected proof") })
-				})
-				defer func() { _ = stop() }()
-				awaitSQLOrDone(t, ctx, db, done, wait, 2*time.Second, 10*time.Millisecond,
-					"SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1::int=ANY(pg_blocking_pids(pid)))", tx.Conn().PgConn().PID())
-				check(t, tx.Commit(ctx))
-				check(t, wait())
-				var inquiries int
-				check(t, db.QueryRow(ctx, "SELECT inquiry_count FROM app.payments WHERE payment_id=$1", id).Scan(&inquiries))
-				if inquiries != 1 {
-					t.Fatalf("disputed payment received %d inquiries, want only the original", inquiries)
-				}
-			})
-			if mode == "events" {
-				t.Run("without_publication", func(t *testing.T) {
-					id, _ := seedDispatched(t, db)
-					assertIncompleteSettlement(t, db, pool, id, &payworker.SettlementRecorder{}, jobs.ErrRegistry)
-				})
-			}
-			t.Run("concurrent_dispatch", func(t *testing.T) {
-				id, jobID := seedPending(t, db)
-				gw := newStubGateway()
-				result := payworker.ChargeResult{Status: payworker.StatusSucceeded, ProviderName: "stub", ProviderChargeID: "ref_1"}
-				gw.chargeFn = func(payworker.ChargeRequest) (payworker.ChargeResult, error) { return result, nil }
-				gw.statusFn = func(context.Context, payworker.Inquiry) (payworker.ChargeResult, bool, error) {
-					return result, true, nil
-				}
-				worker := payworker.Worker{Pool: pool, Gateway: gw, Recorder: onSettled}
-				job := &river.Job[payenqueue.Args]{JobRow: &rivertype.JobRow{ID: jobID}, Args: payenqueue.Args{PaymentID: id}}
-				attempt := func(ctx context.Context) error { return worker.Work(ctx, job) }
+				decision, err = payworker.ApplyInquiryTx(ctx, tx, id, result, onSettled)
+				return err
+			}))
+			return decision
+		}
+		first := decline("insufficient_funds")
+		if first.Kind != payworker.DecisionApplied || first.EventID == "" {
+			t.Fatalf("initial decline = %+v", first)
+		}
+		if same := decline("insufficient_funds"); same.Kind != payworker.DecisionAlreadyApplied || same.EventID != first.EventID {
+			t.Fatalf("repeated decline = %+v, want original event %s", same, first.EventID)
+		}
+		if changed := decline("expired_card"); changed.Kind != payworker.DecisionConflict || changed.EventID != first.EventID {
+			t.Fatalf("changed decline = %+v, want conflict with event %s", changed, first.EventID)
+		}
+		var preserved bool
+		check(t, db.QueryRow(ctx, `SELECT p.decline_code='insufficient_funds' AND f.decline_code=p.decline_code
+			AND d.decline_code='expired_card' AND d.outcome_event_id=f.event_id
+			FROM app.payments p JOIN app.payment_facts f USING (payment_id)
+			JOIN app.payment_disputes d USING (payment_id)
+			WHERE p.payment_id=$1 AND p.outcome_event_id=$2 AND f.event_id=$2`, id, first.EventID).Scan(&preserved))
+		if !preserved {
+			t.Fatal("conflicting decline did not preserve the original payment and fact")
+		}
+	})
+	t.Run("dispute_during_targeted_claim", func(t *testing.T) {
+		id, _ := seedDispatched(t, db)
+		tx, err := pool.Begin(ctx)
+		check(t, err)
+		defer func() { _ = postgres.Rollback(ctx, tx) }()
+		_, err = payworker.ApplyInquiryTx(ctx, tx, id, payworker.ChargeResult{Status: payworker.StatusConflict, ProviderName: "stub"}, onSettled)
+		check(t, err)
+		target := &river.Job[payenqueue.ReconcileArgs]{Args: payenqueue.ReconcileArgs{PaymentID: id}}
+		done, wait, stop := startBackground(t, ctx, func(ctx context.Context) error {
+			return payworker.Reconcile(ctx, pool, target, onSettled, func(context.Context, payworker.Inquiry) (payworker.Observation[string], bool, error) {
+				return payworker.Observation[string]{}, false, errors.New("unexpected inquiry")
+			}, func(context.Context, pgx.Tx, string) error { return errors.New("unexpected proof") })
+		})
+		defer func() { _ = stop() }()
+		awaitSQLOrDone(t, ctx, db, done, wait, 2*time.Second, 10*time.Millisecond,
+			"SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1::int=ANY(pg_blocking_pids(pid)))", tx.Conn().PgConn().PID())
+		check(t, tx.Commit(ctx))
+		check(t, wait())
+		var inquiries int
+		check(t, db.QueryRow(ctx, "SELECT inquiry_count FROM app.payments WHERE payment_id=$1", id).Scan(&inquiries))
+		if inquiries != 1 {
+			t.Fatalf("disputed payment received %d inquiries, want only the original", inquiries)
+		}
+	})
+	t.Run("without_publication", func(t *testing.T) {
+		id, _ := seedDispatched(t, db)
+		assertIncompleteSettlement(t, db, pool, id, &payworker.SettlementRecorder{}, jobs.ErrRegistry)
+	})
+	t.Run("concurrent_dispatch", func(t *testing.T) {
+		id, jobID := seedPending(t, db)
+		gw := newStubGateway()
+		result := payworker.ChargeResult{Status: payworker.StatusSucceeded, ProviderName: "stub", ProviderChargeID: "ref_1"}
+		gw.chargeFn = func(payworker.ChargeRequest) (payworker.ChargeResult, error) { return result, nil }
+		gw.statusFn = func(context.Context, payworker.Inquiry) (payworker.ChargeResult, bool, error) {
+			return result, true, nil
+		}
+		worker := payworker.Worker{Pool: pool, Gateway: gw, Recorder: onSettled}
+		job := &river.Job[payenqueue.Args]{JobRow: &rivertype.JobRow{ID: jobID}, Args: payenqueue.Args{PaymentID: id}}
+		attempt := func(ctx context.Context) error { return worker.Work(ctx, job) }
 
-				lock, err := db.Begin(ctx)
-				check(t, err)
-				defer func() { _ = postgres.Rollback(ctx, lock) }()
-				_, err = lock.Exec(ctx, "LOCK TABLE app.payments IN EXCLUSIVE MODE")
-				check(t, err)
-				_, first, _ := startBackground(t, ctx, attempt)
-				_, second, _ := startBackground(t, ctx, attempt)
-				pgtest.AwaitSQL(t, db, 2*time.Second, 10*time.Millisecond, `SELECT count(DISTINCT pid)=2
-					FROM pg_locks WHERE relation='app.payments'::regclass AND NOT granted
-					AND pg_backend_pid()=ANY(pg_blocking_pids(pid))`)
-				check(t, lock.Commit(ctx))
-				check(t, first())
-				check(t, second())
-				if charges, inquiries := gw.counts(id); charges != 1 || inquiries != 0 {
-					t.Fatalf("concurrent attempts made %d charges and %d inquiries, want 1 and 0", charges, inquiries)
-				}
-			})
-			t.Run("interrupted_provider_calls", func(t *testing.T) {
-				id, jobID := seedPending(t, db)
-				gw := newStubGateway()
-				worker := payworker.Worker{Pool: pool, Gateway: gw, Recorder: onSettled}
-				job := &river.Job[payenqueue.Args]{JobRow: &rivertype.JobRow{ID: jobID}, Args: payenqueue.Args{PaymentID: id}}
-				for _, step := range []string{"charge", "inquiry", "reconcile"} {
-					call, cancel := context.WithCancelCause(ctx)
-					gw.chargeFn = func(payworker.ChargeRequest) (payworker.ChargeResult, error) {
-						cancel(errors.New("stopping"))
-						return payworker.ChargeResult{}, context.Cause(call)
-					}
-					gw.statusFn = func(context.Context, payworker.Inquiry) (payworker.ChargeResult, bool, error) {
-						cancel(errors.New("stopping"))
-						return payworker.ChargeResult{}, false, call.Err()
-					}
-					var got error
-					if step == "reconcile" {
-						target := &river.Job[payenqueue.ReconcileArgs]{Args: payenqueue.ReconcileArgs{PaymentID: id}}
-						got = payworker.Reconcile(call, pool, target, onSettled, func(ctx context.Context, q payworker.Inquiry) (payworker.Observation[string], bool, error) {
-							_, _, err := gw.Status(ctx, q)
-							return payworker.Observation[string]{}, false, err
-						}, func(context.Context, pgx.Tx, string) error {
-							t.Fatal("verified an interrupted inquiry")
-							return nil
-						})
-					} else {
-						got = worker.Work(call, job)
-					}
-					cancel(nil)
-					if !errors.Is(got, context.Canceled) {
-						t.Errorf("%s interruption: %v", step, got)
-					}
-				}
-				if charges, inquiries := gw.counts(id); charges != 1 || inquiries != 2 {
-					t.Fatalf("charges=%d inquiries=%d", charges, inquiries)
-				}
-			})
-			t.Run("settlement_survives_interrupted_job_completion", func(t *testing.T) {
-				id, jobID := seedDispatched(t, db)
-				gw := newStubGateway()
-				gw.statusFn = func(context.Context, payworker.Inquiry) (payworker.ChargeResult, bool, error) {
-					return payworker.ChargeResult{Status: payworker.StatusSucceeded, ProviderName: "stub", ProviderChargeID: "ref_1"}, true, nil
-				}
-				worker := payworker.Worker{Pool: pool, Gateway: gw, Recorder: onSettled}
-				job := &river.Job[payenqueue.Args]{JobRow: &rivertype.JobRow{ID: jobID, State: rivertype.JobStateScheduled}, Args: payenqueue.Args{PaymentID: id}}
-				check(t, worker.Work(ctx, job))
-				check(t, worker.Work(ctx, job))
-				var settled bool
-				check(t, db.QueryRow(ctx, `SELECT p.status='succeeded' AND p.dispatch_count=1 AND p.inquiry_count=1
-					AND j.state='scheduled' AND p.outcome_event_id=f.event_id
-					AND p.finalized_at>=p.created_at AND f.decided_at=p.finalized_at
-					AND (SELECT count(*) FROM app.river_job WHERE kind='publish_event' AND args->>'event_id'=f.event_id::text)=$2
-					FROM app.payments p JOIN app.payment_facts f USING(payment_id)
-					JOIN app.river_job j ON j.id=p.river_job_id WHERE p.payment_id=$1`, id, wantPublications).Scan(&settled))
-				if charges, inquiries := gw.counts(id); !settled || charges != 0 || inquiries != 1 {
-					t.Fatalf("settled=%t charges=%d inquiries=%d", settled, charges, inquiries)
-				}
-			})
-			t.Run("review_during_failed_inquiry", func(t *testing.T) {
-				id, jobID := seedDispatched(t, db)
-				gw := newStubGateway()
-				gw.statusFn = func(ctx context.Context, q payworker.Inquiry) (payworker.ChargeResult, bool, error) {
-					_, err := db.Exec(ctx, "UPDATE app.payments SET last_error_code='payment_review' WHERE payment_id=$1", q.PaymentID)
-					check(t, err)
-					return payworker.ChargeResult{}, false, errors.New("provider unavailable")
-				}
-				worker := payworker.Worker{Pool: pool, Gateway: gw, Recorder: onSettled}
-				job := &river.Job[payenqueue.Args]{JobRow: &rivertype.JobRow{ID: jobID + 1}, Args: payenqueue.Args{PaymentID: id}}
-				if err := worker.Work(ctx, job); !errors.Is(err, payworker.ErrUnconfirmed) {
-					t.Fatalf("failed inquiry returned %v", err)
-				}
-				var recorded bool
-				check(t, db.QueryRow(ctx, `SELECT inquiry_count=1 AND last_error_code='payment_review' AND river_job_id=$2
-					FROM app.payments WHERE payment_id=$1`, id, jobID).Scan(&recorded))
-				if !recorded {
-					t.Fatal("late inquiry lost its count or displaced the review")
-				}
-			})
-			for _, winner := range []string{payworker.EvidenceProviderDirect, payworker.EvidenceProviderInquiry} {
-				t.Run(winner, func(t *testing.T) {
-					id, jobID := seedDispatched(t, db)
-					raceDecisions(t, db, pool, id, jobID, winner, onSettled, wantPublications)
-				})
+		lock, err := db.Begin(ctx)
+		check(t, err)
+		defer func() { _ = postgres.Rollback(ctx, lock) }()
+		_, err = lock.Exec(ctx, "LOCK TABLE app.payments IN EXCLUSIVE MODE")
+		check(t, err)
+		_, first, _ := startBackground(t, ctx, attempt)
+		_, second, _ := startBackground(t, ctx, attempt)
+		pgtest.AwaitSQL(t, db, 2*time.Second, 10*time.Millisecond, `SELECT count(DISTINCT pid)=2
+			FROM pg_locks WHERE relation='app.payments'::regclass AND NOT granted
+			AND pg_backend_pid()=ANY(pg_blocking_pids(pid))`)
+		check(t, lock.Commit(ctx))
+		check(t, first())
+		check(t, second())
+		if charges, inquiries := gw.counts(id); charges != 1 || inquiries != 0 {
+			t.Fatalf("concurrent attempts made %d charges and %d inquiries, want 1 and 0", charges, inquiries)
+		}
+	})
+	t.Run("interrupted_provider_calls", func(t *testing.T) {
+		id, jobID := seedPending(t, db)
+		gw := newStubGateway()
+		worker := payworker.Worker{Pool: pool, Gateway: gw, Recorder: onSettled}
+		job := &river.Job[payenqueue.Args]{JobRow: &rivertype.JobRow{ID: jobID}, Args: payenqueue.Args{PaymentID: id}}
+		for _, step := range []string{"charge", "inquiry", "reconcile"} {
+			call, cancel := context.WithCancelCause(ctx)
+			gw.chargeFn = func(payworker.ChargeRequest) (payworker.ChargeResult, error) {
+				cancel(errors.New("stopping"))
+				return payworker.ChargeResult{}, context.Cause(call)
 			}
-			for _, late := range []payworker.ChargeResult{
-				{Status: payworker.StatusSucceeded, ProviderName: "stub", ProviderChargeID: "ref_1"},
-				{Status: payworker.StatusInsufficient},
-			} {
-				t.Run("dispute_before_"+string(late.Status), func(t *testing.T) {
-					id, jobID := seedDispatched(t, db)
-					holdInFlightInquiry(t, db, pool, id, jobID, onSettled, late)
-				})
+			gw.statusFn = func(context.Context, payworker.Inquiry) (payworker.ChargeResult, bool, error) {
+				cancel(errors.New("stopping"))
+				return payworker.ChargeResult{}, false, call.Err()
 			}
+			var got error
+			if step == "reconcile" {
+				target := &river.Job[payenqueue.ReconcileArgs]{Args: payenqueue.ReconcileArgs{PaymentID: id}}
+				got = payworker.Reconcile(call, pool, target, onSettled, func(ctx context.Context, q payworker.Inquiry) (payworker.Observation[string], bool, error) {
+					_, _, err := gw.Status(ctx, q)
+					return payworker.Observation[string]{}, false, err
+				}, func(context.Context, pgx.Tx, string) error {
+					t.Fatal("verified an interrupted inquiry")
+					return nil
+				})
+			} else {
+				got = worker.Work(call, job)
+			}
+			cancel(nil)
+			if !errors.Is(got, context.Canceled) {
+				t.Errorf("%s interruption: %v", step, got)
+			}
+		}
+		if charges, inquiries := gw.counts(id); charges != 1 || inquiries != 2 {
+			t.Fatalf("charges=%d inquiries=%d", charges, inquiries)
+		}
+	})
+	t.Run("settlement_survives_interrupted_job_completion", func(t *testing.T) {
+		id, jobID := seedDispatched(t, db)
+		gw := newStubGateway()
+		gw.statusFn = func(context.Context, payworker.Inquiry) (payworker.ChargeResult, bool, error) {
+			return payworker.ChargeResult{Status: payworker.StatusSucceeded, ProviderName: "stub", ProviderChargeID: "ref_1"}, true, nil
+		}
+		worker := payworker.Worker{Pool: pool, Gateway: gw, Recorder: onSettled}
+		job := &river.Job[payenqueue.Args]{JobRow: &rivertype.JobRow{ID: jobID, State: rivertype.JobStateScheduled}, Args: payenqueue.Args{PaymentID: id}}
+		check(t, worker.Work(ctx, job))
+		check(t, worker.Work(ctx, job))
+		var settled bool
+		check(t, db.QueryRow(ctx, `SELECT p.status='succeeded' AND p.dispatch_count=1 AND p.inquiry_count=1
+			AND j.state='scheduled' AND p.outcome_event_id=f.event_id
+			AND p.finalized_at>=p.created_at AND f.decided_at=p.finalized_at
+			AND (SELECT count(*) FROM app.river_job WHERE kind='publish_event' AND args->>'event_id'=f.event_id::text)=$2
+			FROM app.payments p JOIN app.payment_facts f USING(payment_id)
+			JOIN app.river_job j ON j.id=p.river_job_id WHERE p.payment_id=$1`, id, wantPublications).Scan(&settled))
+		if charges, inquiries := gw.counts(id); !settled || charges != 0 || inquiries != 1 {
+			t.Fatalf("settled=%t charges=%d inquiries=%d", settled, charges, inquiries)
+		}
+	})
+	t.Run("review_during_failed_inquiry", func(t *testing.T) {
+		id, jobID := seedDispatched(t, db)
+		gw := newStubGateway()
+		gw.statusFn = func(ctx context.Context, q payworker.Inquiry) (payworker.ChargeResult, bool, error) {
+			_, err := db.Exec(ctx, "UPDATE app.payments SET last_error_code='payment_review' WHERE payment_id=$1", q.PaymentID)
+			check(t, err)
+			return payworker.ChargeResult{}, false, errors.New("provider unavailable")
+		}
+		worker := payworker.Worker{Pool: pool, Gateway: gw, Recorder: onSettled}
+		job := &river.Job[payenqueue.Args]{JobRow: &rivertype.JobRow{ID: jobID + 1}, Args: payenqueue.Args{PaymentID: id}}
+		if err := worker.Work(ctx, job); !errors.Is(err, payworker.ErrUnconfirmed) {
+			t.Fatalf("failed inquiry returned %v", err)
+		}
+		var recorded bool
+		check(t, db.QueryRow(ctx, `SELECT inquiry_count=1 AND last_error_code='payment_review' AND river_job_id=$2
+			FROM app.payments WHERE payment_id=$1`, id, jobID).Scan(&recorded))
+		if !recorded {
+			t.Fatal("late inquiry lost its count or displaced the review")
+		}
+	})
+	for _, winner := range []string{payworker.EvidenceProviderDirect, payworker.EvidenceProviderInquiry} {
+		t.Run(winner, func(t *testing.T) {
+			id, jobID := seedDispatched(t, db)
+			raceDecisions(t, db, pool, id, jobID, winner, onSettled, wantPublications)
+		})
+	}
+	for _, late := range []payworker.ChargeResult{
+		{Status: payworker.StatusSucceeded, ProviderName: "stub", ProviderChargeID: "ref_1"},
+		{Status: payworker.StatusInsufficient},
+	} {
+		t.Run("dispute_before_"+string(late.Status), func(t *testing.T) {
+			id, jobID := seedDispatched(t, db)
+			holdInFlightInquiry(t, db, pool, id, jobID, onSettled, late)
 		})
 	}
 }

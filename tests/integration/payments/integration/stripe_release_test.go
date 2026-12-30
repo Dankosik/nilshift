@@ -48,8 +48,15 @@ import (
 )
 
 func TestStripeRelease(t *testing.T) {
-	t.Run("direct_local", func(t *testing.T) { exerciseStripeRelease(t, false) })
-	t.Run("lost_confirmation_events", func(t *testing.T) { exerciseStripeRelease(t, true) })
+	t.Parallel()
+	t.Run("direct_local", func(t *testing.T) {
+		t.Parallel()
+		exerciseStripeRelease(t, false)
+	})
+	t.Run("lost_confirmation_events", func(t *testing.T) {
+		t.Parallel()
+		exerciseStripeRelease(t, true)
+	})
 }
 
 func exerciseStripeRelease(t *testing.T, events bool) {

@@ -67,26 +67,27 @@ func (site *invitationSite) serveMail(t *testing.T) *httptest.Server {
 }
 
 func TestResendRequiresLocalMail(t *testing.T) {
-	for _, profile := range []string{"base", "events"} {
-		t.Run(profile, func(t *testing.T) {
-			var site *invitationSite
-			mount := app.Mount(svc.NoDelivery)
-			if profile == "events" {
-				cluster := pgtest.Start(t)
-				provisionDelivery(t, cluster, "../events")
-				site = seedSite(t, openDB(t, cluster))
-				mount = app.Mount(svc.WithDelivery(producer.Attach))
-			} else {
-				site = newSite(t)
-			}
-			api := site.serveProfile(t, mount)
+	cluster := pgtest.Start(t)
+	provisionDelivery(t, cluster, "../events")
+	site := seedSite(t, openDB(t, cluster))
+	for _, tc := range []struct {
+		name   string
+		mount  bearerapi.Mount[app.Config]
+		events bool
+	}{
+		{"base", app.Mount(svc.NoDelivery), false},
+		{"events", app.Mount(svc.WithDelivery(producer.Attach)), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			site.exec(t, "TRUNCATE app.invitations, app.request_receipt, app.river_job RESTART IDENTITY CASCADE")
+			api := site.serveProfile(t, tc.mount)
 			send(t, api, request(t, api, http.MethodGet, "/readyz", ""), 200, "")
 			id := create(t, api, site.signed(t, post(t, api, payload), "admin"))
 			send(t, api, site.signed(t, request(t, api, http.MethodGet, collection+"/"+id, ""), "admin"), 200, "")
 			r := request(t, api, http.MethodPost, collection+"/"+id+"/resends", "")
 			send(t, api, site.signed(t, r, "admin"), 404, "not_found")
 			site.count(t, 1)
-			if profile == "events" {
+			if tc.events {
 				site.exec(t, "REVOKE INSERT (args) ON app.river_job FROM invitations_app")
 				if got := probe.Get(t.Context(), api.URL+"/readyz", 4096); got.Status != 503 {
 					t.Fatalf("events readiness without job insert: %d %v", got.Status, got.Err)
@@ -154,6 +155,7 @@ func TestResendReadiness(t *testing.T) {
 	if accept(fresh, newKey) != requestID {
 		t.Fatal("recovered resend did not replay")
 	}
+	resend(fresh, uuid.New().String(), 429, "rate_limited")
 	expect(t, db, `SELECT count(*)=1 AND (SELECT count(*) FROM app.mail_deliveries WHERE source_id=$1)=2
 		FROM app.mail_deliveries d JOIN app.river_job j ON j.args->>'delivery_id'=d.delivery_id::text
 		JOIN app.invitation_resends r ON r.invitation_id=d.source_id

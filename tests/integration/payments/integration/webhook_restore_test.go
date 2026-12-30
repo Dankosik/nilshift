@@ -32,6 +32,7 @@ import (
 )
 
 func TestStripeIndependentRestore(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	f := stripeWebhook(t, true)
 	service, err := svc.NewStripe(f.app, f.source.AccountID)

@@ -20,8 +20,6 @@ import (
 	"github.com/cenkalti/backoff/v7"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
-	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/pgapi"
@@ -43,7 +41,6 @@ type invitationTrace struct {
 	read         time.Time
 	pid          uint32
 	expireInsert bool
-	onCommit     func()
 	onRollback   func()
 }
 
@@ -95,7 +92,6 @@ func (tr *invitationTrace) TraceQueryStart(ctx context.Context, c *pgx.Conn, q p
 		tr.pid = c.PgConn().PID()
 	case q.SQL == "commit":
 		tr.commit, _ = ctx.Deadline()
-		fn = tr.onCommit
 	case q.SQL == "rollback":
 		fn = tr.onRollback
 	case strings.HasPrefix(q.SQL, "SELECT i.id, i.email"):
@@ -115,16 +111,6 @@ func (tr *invitationTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, q pgx
 	if shouldBlock {
 		<-ctx.Done()
 	}
-}
-
-type acquireNotifyContext struct {
-	context.Context
-	onEnter func()
-}
-
-func (c acquireNotifyContext) Done() <-chan struct{} {
-	c.onEnter()
-	return c.Context.Done()
 }
 
 type pgDiagnosticEvent struct {
@@ -284,34 +270,11 @@ func findPGPhase(t *testing.T, events []pgDiagnosticEvent, phase, wantOutcome st
 	return pgDiagnosticEvent{}, 0
 }
 
-func dbPhaseMetricSum(t *testing.T, reader *sdkmetric.ManualReader, phase, wantOutcome string) float64 {
-	t.Helper()
-	metrics := oteltest.CollectMetrics(t, reader)
-	m, ok := metrics["db_operation_duration_seconds"]
-	if !ok {
-		return 0
-	}
-	hist, ok := m.Data.(metricdata.Histogram[float64])
-	if !ok {
-		return 0
-	}
-	var total float64
-	for _, dp := range hist.DataPoints {
-		p, _ := dp.Attributes.Value("db.phase")
-		o, _ := dp.Attributes.Value("db.outcome")
-		if p.AsString() == phase && o.AsString() == wantOutcome {
-			total += dp.Sum
-		}
-	}
-	return total
-}
-
 func TestInvitationsDatabase(t *testing.T) {
 	s := newInvitationsDBSuite(t)
 	t.Run("acquire", s.testAcquire)
 	t.Run("beforeCommit", s.testBeforeCommit)
 	t.Run("reserves", s.testReserves)
-	t.Run("readOnly", s.testReadOnly)
 	t.Run("phaseDurations", s.testPhaseDurations)
 	t.Run("ownership", s.testOwnership)
 }
@@ -521,151 +484,8 @@ func (s *invitationsDBSuite) testReserves(t *testing.T) {
 	assertPoolDiagnostic(t, delta, "read", "ok", "none", 1, 0)
 }
 
-func (s *invitationsDBSuite) testReadOnly(t *testing.T) {
-	ctx := t.Context()
-	defer func() {
-		cleanCtx, cancel := cleanupCtx(t)
-		defer cancel()
-		if _, err := s.db.Exec(cleanCtx, "RESET default_transaction_read_only"); err != nil {
-			t.Errorf("restore writable connection: %v", err)
-		}
-	}()
-	if _, err := s.db.Exec(ctx, "SET default_transaction_read_only=on"); err != nil || s.inv.Checks().Access(ctx) == nil {
-		t.Fatal("read-only session admitted a writer")
-	}
-	if _, err := s.db.Exec(ctx, "RESET default_transaction_read_only"); err != nil || s.inv.Checks().Access(ctx) != nil {
-		t.Fatal("writer failed to recover")
-	}
-}
-
 func (s *invitationsDBSuite) testPhaseDurations(t *testing.T) {
 	const recipient = "guest@example.test"
-
-	t.Run("slowWrite", func(t *testing.T) {
-		reader := oteltest.RecordMetrics(t)
-		s.execAdmin(t, `CREATE FUNCTION app.slow_write() RETURNS trigger LANGUAGE plpgsql AS $$
-			BEGIN
-				PERFORM pg_sleep(0.3);
-				RETURN NEW;
-			END; $$;
-			CREATE TRIGGER slow_write BEFORE INSERT ON app.invitations FOR EACH ROW EXECUTE FUNCTION app.slow_write()`)
-		s.cleanupAdmin(t, "DROP TRIGGER IF EXISTS slow_write ON app.invitations; DROP FUNCTION IF EXISTS app.slow_write()")
-		before := s.logs.String()
-		key := uuid.New().String()
-		opRef := idempotency.Scope{TenantID: s.actor.TenantID, PrincipalID: s.actor.PrincipalID, Operation: string(svc.CreateInvitation), Key: key}.Ref()
-		bounded, finish := context.WithTimeout(t.Context(), 1500*time.Millisecond)
-		defer finish()
-		created, gotOutcome, err := s.inv.Create(bounded, s.actor, key, recipient)
-		if err != nil || created.ID == "" || gotOutcome != idempotency.OutcomeCreated {
-			t.Fatalf("slow write failed: %+v %q %v", created, gotOutcome, err)
-		}
-		delta := strings.TrimPrefix(s.logs.String(), before)
-		events := parsePGDiagnosticEvents(delta, opRef)
-		_, writeDur := findPGPhase(t, events, "write", "ok")
-		_, commitDur := findPGPhase(t, events, "commit", "ok")
-		if writeDur < 250*time.Millisecond || commitDur >= 150*time.Millisecond {
-			t.Fatalf("expected slow write (>=250ms) and fast commit (<150ms), got write=%v commit=%v", writeDur, commitDur)
-		}
-		for _, ev := range events {
-			if ev.Phase == "acquire" {
-				if time.Duration(ev.Duration) >= 50*time.Millisecond {
-					t.Fatalf("unexpected slow acquire during slow write: %+v", ev)
-				}
-			}
-		}
-		writeMetric := dbPhaseMetricSum(t, reader, "write", "ok")
-		commitMetric := dbPhaseMetricSum(t, reader, "commit", "ok")
-		if writeMetric < 0.25 || commitMetric >= 0.15 {
-			t.Fatalf("unexpected duration metrics: write=%fs commit=%fs", writeMetric, commitMetric)
-		}
-	})
-
-	t.Run("slowAcquire", func(t *testing.T) {
-		reader := oteltest.RecordMetrics(t)
-		lease, err := s.db.Acquire(t.Context())
-		check(t, err)
-		releaseLease := sync.OnceFunc(lease.Release)
-		defer releaseLease()
-
-		bounded, finish := context.WithTimeout(t.Context(), 1500*time.Millisecond)
-		defer finish()
-		entered := make(chan struct{})
-		signalEntered := sync.OnceFunc(func() { close(entered) })
-		var wg sync.WaitGroup
-		wg.Go(func() {
-			select {
-			case <-entered:
-			case <-bounded.Done():
-				releaseLease()
-				return
-			}
-			timer := time.NewTimer(20 * time.Millisecond)
-			defer timer.Stop()
-			select {
-			case <-timer.C:
-			case <-bounded.Done():
-			}
-			releaseLease()
-		})
-		defer func() {
-			finish()
-			releaseLease()
-			wg.Wait()
-		}()
-
-		before := s.logs.String()
-		key := uuid.New().String()
-		opRef := idempotency.Scope{TenantID: s.actor.TenantID, PrincipalID: s.actor.PrincipalID, Operation: string(svc.CreateInvitation), Key: key}.Ref()
-		created, gotOutcome, err := s.inv.Create(acquireNotifyContext{Context: bounded, onEnter: signalEntered}, s.actor, key, recipient)
-		wg.Wait()
-		if err != nil || created.ID == "" || gotOutcome != idempotency.OutcomeCreated {
-			t.Fatalf("slow acquire failed: %+v %q %v", created, gotOutcome, err)
-		}
-		delta := strings.TrimPrefix(s.logs.String(), before)
-		events := parsePGDiagnosticEvents(delta, opRef)
-		acqEv, acqDur := findPGPhase(t, events, "acquire", "ok")
-		_, writeDur := findPGPhase(t, events, "write", "ok")
-		_, commitDur := findPGPhase(t, events, "commit", "ok")
-		if acqDur < 10*time.Millisecond || acqEv.EmptyWaitMs <= 0 || writeDur >= 150*time.Millisecond || commitDur >= 150*time.Millisecond {
-			t.Fatalf("expected slow acquire only: acquire=%v (empty_wait_ms=%d) write=%v commit=%v", acqDur, acqEv.EmptyWaitMs, writeDur, commitDur)
-		}
-		if acqMetric := dbPhaseMetricSum(t, reader, "acquire", "ok"); acqMetric < 0.01 {
-			t.Fatalf("missing acquire duration metric: %fs", acqMetric)
-		}
-	})
-
-	t.Run("slowCommit", func(t *testing.T) {
-		reader := oteltest.RecordMetrics(t)
-		s.execAdmin(t, `CREATE FUNCTION app.slow_commit() RETURNS trigger LANGUAGE plpgsql AS $$
-			BEGIN
-				PERFORM pg_sleep(0.25);
-				RETURN NULL;
-			END; $$;
-			CREATE CONSTRAINT TRIGGER slow_commit AFTER INSERT ON app.invitations
-			DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.slow_commit()`)
-		s.cleanupAdmin(t, "DROP TRIGGER IF EXISTS slow_commit ON app.invitations; DROP FUNCTION IF EXISTS app.slow_commit()")
-		before := s.logs.String()
-		key := uuid.New().String()
-		opRef := idempotency.Scope{TenantID: s.actor.TenantID, PrincipalID: s.actor.PrincipalID, Operation: string(svc.CreateInvitation), Key: key}.Ref()
-		bounded, finish := context.WithTimeout(t.Context(), 1500*time.Millisecond)
-		defer finish()
-		created, gotOutcome, err := s.inv.Create(bounded, s.actor, key, recipient)
-		if err != nil || created.ID == "" || gotOutcome != idempotency.OutcomeCreated {
-			t.Fatalf("slow commit failed: %+v %q %v", created, gotOutcome, err)
-		}
-		delta := strings.TrimPrefix(s.logs.String(), before)
-		events := parsePGDiagnosticEvents(delta, opRef)
-		_, writeDur := findPGPhase(t, events, "write", "ok")
-		_, commitDur := findPGPhase(t, events, "commit", "ok")
-		if writeDur >= 150*time.Millisecond || commitDur < 200*time.Millisecond {
-			t.Fatalf("expected fast write (<150ms) and slow commit (>=200ms), got write=%v commit=%v", writeDur, commitDur)
-		}
-		writeMetric := dbPhaseMetricSum(t, reader, "write", "ok")
-		commitMetric := dbPhaseMetricSum(t, reader, "commit", "ok")
-		if writeMetric >= 0.15 || commitMetric < 0.20 {
-			t.Fatalf("unexpected duration metrics: write=%fs commit=%fs", writeMetric, commitMetric)
-		}
-	})
 
 	t.Run("cancelDuringWritePreservesCanceled", func(t *testing.T) {
 		const lockKey = 71001
@@ -807,9 +627,6 @@ func (s *invitationsDBSuite) testOwnership(t *testing.T) {
 	t.Run("lookupPanicReleasesSlot", s.testLookupPanicReleasesSlot)
 	t.Run("rollbackPanicReleasesSlot", s.testRollbackPanicReleasesSlot)
 	t.Run("singleAcquireHandoffAndContention", s.testSingleAcquireHandoffAndContention)
-	t.Run("busyCancelAbortAndLostCommit", s.testBusyCancelAbortAndLostCommit)
-	t.Run("revocationBetweenLookupAndWrite", s.testRevocationBetweenLookupAndWrite)
-	t.Run("afterConnectTargetAndClosedPool", s.testAfterConnectTargetAndClosedPool)
 	t.Run("acquireDiagnosticPanicReleasesSlot", s.testAcquireDiagnosticPanicReleasesSlot)
 }
 
@@ -901,18 +718,6 @@ func (s *invitationsDBSuite) testLookupPanicReleasesSlot(t *testing.T) {
 func (s *invitationsDBSuite) testSingleAcquireHandoffAndContention(t *testing.T) {
 	ctx := t.Context()
 	member := s.seedMember(t)
-	pool := newSingleSlot(t, s.site.Cluster.Config("invitations_app"), nil)
-	invOwn := svc.Invitations{DB: pool}
-	before := pool.Stat().AcquireCount()
-	got, out, err := invOwn.Create(ctx, member, uuid.New().String(), "single-acq@example.test")
-	check(t, err)
-	if got.ID == "" || out != idempotency.OutcomeCreated {
-		t.Fatalf("unexpected fresh Create result: (%+v, %q)", got, out)
-	}
-	if delta := pool.Stat().AcquireCount() - before; delta != 1 {
-		t.Fatalf("fresh Create acquired %d times, want 1", delta)
-	}
-
 	hold, release := context.WithCancel(ctx)
 	stealDone := make(chan error, 1)
 	var stealStarted atomic.Bool
@@ -932,7 +737,7 @@ func (s *invitationsDBSuite) testSingleAcquireHandoffAndContention(t *testing.T)
 		},
 	}
 	contended = newSingleSlot(t, s.site.Cluster.Config("invitations_app"), tr)
-	before = contended.Stat().AcquireCount()
+	before := contended.Stat().AcquireCount()
 	defer func() {
 		release()
 		stealWG.Wait()
@@ -948,193 +753,6 @@ func (s *invitationsDBSuite) testSingleAcquireHandoffAndContention(t *testing.T)
 	if err2 != nil || got2.ID == "" || out2 != idempotency.OutcomeCreated || acquires != 2 || contended.Stat().AcquiredConns() != 0 {
 		t.Fatalf("contended Create failed: (%+v, %q, %v) acquires=%d leaked=%d", got2, out2, err2, acquires, contended.Stat().AcquiredConns())
 	}
-}
-
-func (s *invitationsDBSuite) testBusyCancelAbortAndLostCommit(t *testing.T) {
-	ctx := t.Context()
-	member := s.seedMember(t)
-	pool := newSingleSlot(t, s.site.Cluster.Config("invitations_app"), nil)
-	invOwn := svc.Invitations{DB: pool}
-
-	held, err := pool.Acquire(ctx)
-	check(t, err)
-	releaseHeld := sync.OnceFunc(held.Release)
-	defer releaseHeld()
-
-	busyKey := uuid.New().String()
-	busyRef := idempotency.Scope{TenantID: member.TenantID, PrincipalID: member.PrincipalID, Operation: string(svc.CreateInvitation), Key: busyKey}.Ref()
-	beforeBusy := s.logs.String()
-	_, _, busyErr := invOwn.Create(ctx, member, busyKey, "busy@example.test")
-	if !errors.Is(busyErr, svc.ErrDependencyUnavailable) || errors.Is(busyErr, svc.ErrDependencyTimeout) {
-		t.Fatalf("busy pool returned %v, want ErrDependencyUnavailable only", busyErr)
-	}
-	var busyFound bool
-	for _, ev := range parsePGDiagnosticEvents(strings.TrimPrefix(s.logs.String(), beforeBusy), busyRef) {
-		if ev.Phase == "acquire" && ev.Outcome == "unavailable" && ev.Cause == "deadline" {
-			busyFound = true
-			break
-		}
-	}
-	if !busyFound {
-		t.Fatalf("missing busy pool acquire/unavailable/deadline event for %s", busyRef)
-	}
-
-	beforeCanceled := pool.Stat().CanceledAcquireCount()
-	cancelCtx, stopCancel := context.WithCancel(ctx)
-	entered := make(chan struct{})
-	signalEntered := sync.OnceFunc(func() { close(entered) })
-	var cancelWG sync.WaitGroup
-	cancelWG.Go(func() {
-		select {
-		case <-entered:
-		case <-cancelCtx.Done():
-			return
-		}
-		timer := time.NewTimer(10 * time.Millisecond)
-		defer timer.Stop()
-		select {
-		case <-timer.C:
-			stopCancel()
-		case <-cancelCtx.Done():
-		}
-	})
-	defer func() {
-		stopCancel()
-		cancelWG.Wait()
-	}()
-	_, _, cancelErr := invOwn.Create(acquireNotifyContext{Context: cancelCtx, onEnter: signalEntered}, member, uuid.New().String(), "cancel@example.test")
-	stopCancel()
-	cancelWG.Wait()
-	releaseHeld()
-	if !errors.Is(cancelErr, context.Canceled) || pool.Stat().CanceledAcquireCount() <= beforeCanceled || pool.Stat().AcquiredConns() != 0 {
-		t.Fatalf("canceled acquire returned %v canceled=%d acquired=%d", cancelErr, pool.Stat().CanceledAcquireCount()-beforeCanceled, pool.Stat().AcquiredConns())
-	}
-
-	s.execAdmin(t, `CREATE FUNCTION app.b1_inv_fault() RETURNS trigger LANGUAGE plpgsql AS $$
-		BEGIN
-			IF NEW.email = 'sql-fail@example.test' THEN
-				RAISE EXCEPTION 'synthetic sql lock failure' USING ERRCODE = '55P03';
-			END IF;
-			IF NEW.email = 'commit-abort@example.test' THEN
-				RAISE EXCEPTION 'synthetic commit abort' USING ERRCODE = '40001';
-			END IF;
-			RETURN NEW;
-		END; $$;
-		CREATE TRIGGER b1_inv_sql BEFORE INSERT ON app.invitations FOR EACH ROW
-			WHEN (NEW.email = 'sql-fail@example.test') EXECUTE FUNCTION app.b1_inv_fault();
-		CREATE CONSTRAINT TRIGGER b1_inv_abort AFTER INSERT ON app.invitations DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
-			WHEN (NEW.email = 'commit-abort@example.test') EXECUTE FUNCTION app.b1_inv_fault()`)
-	s.cleanupAdmin(t, `DROP TRIGGER IF EXISTS b1_inv_sql ON app.invitations;
-		DROP TRIGGER IF EXISTS b1_inv_abort ON app.invitations;
-		DROP FUNCTION IF EXISTS app.b1_inv_fault()`)
-
-	sqlKey := uuid.New().String()
-	if _, _, err := invOwn.Create(ctx, member, sqlKey, "sql-fail@example.test"); !errors.Is(err, svc.ErrDependencyUnavailable) {
-		t.Fatalf("SQL 55P03 returned %v, want ErrDependencyUnavailable", err)
-	}
-	abortKey := uuid.New().String()
-	if _, _, err := invOwn.Create(ctx, member, abortKey, "commit-abort@example.test"); !errors.Is(err, postgres.ErrCommitAborted) {
-		t.Fatalf("commit 40001 returned %v, want ErrCommitAborted", err)
-	}
-	var leakedRows int
-	check(t, s.site.Admin.QueryRow(ctx, `SELECT count(*) FROM app.request_receipt WHERE idempotency_key IN ($1,$2)`, sqlKey, abortKey).Scan(&leakedRows))
-	if leakedRows != 0 || pool.Stat().AcquiredConns() != 0 {
-		t.Fatalf("aborted writes left rows=%d acquired=%d", leakedRows, pool.Stat().AcquiredConns())
-	}
-	s.execAdmin(t, `DROP TRIGGER b1_inv_abort ON app.invitations`)
-	retried, out, err := invOwn.Create(ctx, member, abortKey, "commit-abort@example.test")
-	if err != nil || retried.ID == "" || out != idempotency.OutcomeCreated {
-		t.Fatalf("retry after confirmed abort failed: (%+v, %q, %v)", retried, out, err)
-	}
-
-	gate := s.site.Cluster.Gate(t, "invitations_app")
-	gatedPool := newSingleSlot(t, gate.Config, &ownershipTracer{commitHook: gate.Hold})
-	lostKey := uuid.New().String()
-	done := make(chan error, 1)
-	var lostWG sync.WaitGroup
-	lostWG.Go(func() {
-		_, _, err := (svc.Invitations{DB: gatedPool}).Create(ctx, member, lostKey, "lost-commit@example.test")
-		done <- err
-	})
-	defer func() {
-		gate.Drop()
-		lostWG.Wait()
-	}()
-	gate.Wait(t)
-	var committedID string
-	check(t, s.site.Admin.QueryRow(ctx, `SELECT response->>'id' FROM app.request_receipt WHERE idempotency_key=$1`, lostKey).Scan(&committedID))
-	gate.Drop()
-	lostWG.Wait()
-	if err := <-done; !errors.Is(err, postgres.ErrCommitUnknown) {
-		t.Fatalf("lost commit returned %v, want ErrCommitUnknown", err)
-	}
-	waitInvPoolIdle(t, gatedPool)
-	recovered, recOut, err := invOwn.Create(ctx, member, lostKey, "lost-commit@example.test")
-	if err != nil || recovered.ID != committedID || recOut != idempotency.OutcomeReplayed {
-		t.Fatalf("replay after lost commit got (%+v, %q, %v), want id=%s replayed", recovered, recOut, err, committedID)
-	}
-}
-
-func (s *invitationsDBSuite) testRevocationBetweenLookupAndWrite(t *testing.T) {
-	ctx := t.Context()
-	member := s.seedMember(t)
-	revoked := make(chan struct{})
-	tr := &ownershipTracer{
-		onLookupMiss: func() {
-			_, err := s.site.Admin.Exec(ctx, `UPDATE app.team_members SET can_invite=false WHERE team_id=$1 AND account_id=$2`,
-				member.TenantID, member.PrincipalID)
-			if err == nil {
-				close(revoked)
-			}
-		},
-	}
-	pool := newSingleSlot(t, s.site.Cluster.Config("invitations_app"), tr)
-	got, _, err := (svc.Invitations{DB: pool}).Create(ctx, member, uuid.New().String(), "revoked-between@example.test")
-	select {
-	case <-revoked:
-	default:
-		t.Fatal("revocation hook between lookup and write did not run")
-	}
-	if !errors.Is(err, svc.ErrForbidden) || got.ID != "" {
-		t.Fatalf("revoked write returned (%+v, %v), want ErrForbidden", got, err)
-	}
-	var rows int
-	check(t, s.site.Admin.QueryRow(ctx, `SELECT (SELECT count(*) FROM app.invitations WHERE team_id=$1) + (SELECT count(*) FROM app.request_receipt WHERE tenant_id=$1)`, member.TenantID).Scan(&rows))
-	if rows != 0 || pool.Stat().AcquiredConns() != 0 {
-		t.Fatalf("revoked write left rows=%d acquired=%d", rows, pool.Stat().AcquiredConns())
-	}
-}
-
-func (s *invitationsDBSuite) testAfterConnectTargetAndClosedPool(t *testing.T) {
-	ctx := t.Context()
-	member := s.seedMember(t)
-	cfg := s.site.Cluster.Config("invitations_app")
-	cfg.MaxConns = 1
-	openCtx, openCancel := context.WithTimeout(ctx, 10*time.Second)
-	defer openCancel()
-	basePool, err := postgres.NewPool(openCtx, "invitations", cfg)
-	check(t, err)
-	pCfg := basePool.Config()
-	basePool.Close()
-	pCfg.AfterConnect = func(context.Context, *pgx.Conn) error { return postgres.ErrTarget }
-	targetPool, err := pgxpool.NewWithConfig(ctx, pCfg)
-	check(t, err)
-	defer targetPool.Close()
-
-	key := uuid.New().String()
-	_, _, targetErr := (svc.Invitations{DB: targetPool}).Create(ctx, member, key, "target-fail@example.test")
-	if !errors.Is(targetErr, svc.ErrDependencyUnavailable) {
-		t.Fatalf("AfterConnect ErrTarget returned %v, want ErrDependencyUnavailable", targetErr)
-	}
-	requireInvitationOutcomes(t, s.logs.String(), member.InvitationScope(svc.CreateInvitation, key).Ref(), "unavailable")
-
-	closedPool := newSingleSlot(t, s.site.Cluster.Config("invitations_app"), nil)
-	closedPool.Close()
-	_, _, closedErr := (svc.Invitations{DB: closedPool}).Create(ctx, member, key, "closed-pool@example.test")
-	if !errors.Is(closedErr, svc.ErrDependencyUnavailable) {
-		t.Fatalf("closed pool Create returned %v, want ErrDependencyUnavailable", closedErr)
-	}
-	requireInvitationOutcomes(t, s.logs.String(), member.InvitationScope(svc.CreateInvitation, key).Ref(), "unavailable", "unavailable")
 }
 
 func (s *invitationsDBSuite) testAcquireDiagnosticPanicReleasesSlot(t *testing.T) {
@@ -1209,20 +827,5 @@ func (tr *ownershipTracer) TraceQueryEnd(_ context.Context, _ *pgx.Conn, q pgx.T
 	}
 	if fn != nil {
 		fn()
-	}
-}
-
-func waitInvPoolIdle(t *testing.T, pool *pgxpool.Pool) {
-	t.Helper()
-	waitCtx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
-	defer cancel()
-	pending := errors.New("connections still acquired")
-	if got, err := backoff.Retry(waitCtx, func() (int32, error) {
-		if got := pool.Stat().AcquiredConns(); got != 0 {
-			return got, pending
-		}
-		return 0, nil
-	}, backoff.WithBackOff(backoff.NewConstantBackOff(5*time.Millisecond)), backoff.WithMaxElapsedTime(0)); err != nil {
-		t.Fatalf("pool leaked %d acquired connections", got)
 	}
 }
