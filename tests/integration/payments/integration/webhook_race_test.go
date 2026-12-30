@@ -90,11 +90,11 @@ func (f *webhookFlow) reset(t *testing.T) {
 	check(t, err)
 }
 
-func TestStripeReconciliationRechecksBinding(t *testing.T) {
-	f := stripeWebhook(t, false)
+func (f *webhookFlow) rechecksBinding(t *testing.T) {
+	f.reset(t)
 	ctx := t.Context()
 	transport, started, resume := heldInquiry(t)
-	f.reconcile(t, payworker.LocalSettlement(), transport)
+	f.reconcile(t, outcome.Settlement(), transport)
 	id := f.payment(t, "pi_order")
 	var jobID int64
 	check(t, postgres.Transact(ctx, f.worker, func(tx pgx.Tx) error {
@@ -124,7 +124,7 @@ func (f *webhookFlow) changedAmountDuringInquiry(t *testing.T) {
 	ctx := t.Context()
 	id := f.payment(t, "pi_order")
 	transport, started, resume := heldInquiry(t)
-	f.serve(t, payworker.LocalSettlement(), transport)
+	f.serve(t, outcome.Settlement(), transport)
 	f.post(t, stripeBody("evt_price", "succeeded", "pi_order"))
 	started()
 
@@ -151,80 +151,74 @@ func (f *webhookFlow) changedAmountDuringInquiry(t *testing.T) {
 }
 
 func TestStripeNoticeSettlement(t *testing.T) {
-	for mode, publish := range map[string]payworker.SettlementPlan{"local": payworker.LocalSettlement(), "events": outcome.Settlement()} {
-		t.Run(mode, func(t *testing.T) {
-			events := mode == "events"
-			f := stripeWebhook(t, events)
-			if !events {
-				t.Run("changed_amount_during_inquiry", f.changedAmountDuringInquiry)
-				t.Run("conflict_during_inquiry", f.conflictDuringInquiry)
-				t.Run("conflict_after_settlement", f.conflictAfterSettlement)
-				t.Run("exhausted", f.exhausted)
-			} else {
-				t.Run("recover_pending", f.recoverPending)
+	publish := outcome.Settlement()
+	f := stripeWebhook(t, true)
+	t.Run("rechecks_binding", f.rechecksBinding)
+	t.Run("changed_amount_during_inquiry", f.changedAmountDuringInquiry)
+	t.Run("conflict_during_inquiry", f.conflictDuringInquiry)
+	t.Run("conflict_after_settlement", f.conflictAfterSettlement)
+	t.Run("exhausted", f.exhausted)
+	t.Run("recover_pending", f.recoverPending)
+	for _, winner := range []string{"notice", "reconcile"} {
+		t.Run(winner, func(t *testing.T) {
+			ctx := t.Context()
+			f.reset(t)
+			incoming, started, release := heldInquiry(t)
+			background, checking, finish := heldInquiry(t)
+			_, err := f.db.Exec(ctx, `CREATE TABLE IF NOT EXISTS app.pickups (
+				event_id uuid PRIMARY KEY REFERENCES app.payment_facts(event_id), reservation_id uuid NOT NULL);
+				GRANT INSERT ON app.pickups TO paystripe_worker`)
+			check(t, err)
+			plan := publish
+			plan.AfterSettlementRecordedTx = func(ctx context.Context, tx pgx.Tx, o payworker.Outcome) error {
+				_, err := tx.Exec(ctx, "INSERT INTO app.pickups VALUES ($1,$2)", o.EventID, o.ReservationID)
+				return err
 			}
-			for _, winner := range []string{"notice", "reconcile"} {
-				t.Run(winner, func(t *testing.T) {
-					ctx := t.Context()
-					f.reset(t)
-					incoming, started, release := heldInquiry(t)
-					background, checking, finish := heldInquiry(t)
-					_, err := f.db.Exec(ctx, `CREATE TABLE IF NOT EXISTS app.pickups (
-						event_id uuid PRIMARY KEY REFERENCES app.payment_facts(event_id), reservation_id uuid NOT NULL);
-						GRANT INSERT ON app.pickups TO paystripe_worker`)
-					check(t, err)
-					plan := publish
-					plan.AfterSettlementRecordedTx = func(ctx context.Context, tx pgx.Tx, o payworker.Outcome) error {
-						_, err := tx.Exec(ctx, "INSERT INTO app.pickups VALUES ($1,$2)", o.EventID, o.ReservationID)
-						return err
-					}
-					f.serve(t, plan, incoming)
-					f.reconcile(t, plan, background)
-					id := f.payment(t, "pi_order")
-					_, err = f.db.Exec(ctx, `UPDATE app.payments SET status='processing',provider_name='stripe',provider_charge_id='ch_full',
-						poll_until=now()+interval '1 minute' WHERE payment_id=$1`, id)
-					check(t, err)
-					body := stripeBody("evt_initial", "succeeded", "pi_order")
-					f.loseReply(t, body)
-					var jobID, reconcileID int64
-					check(t, f.db.QueryRow(ctx, `SELECT j.id FROM app.webhook_events e JOIN app.river_job j ON j.id=e.river_job_id
-						WHERE e.state='pending' AND j.kind='webhook_v1' AND j.attempt<=1`).Scan(&jobID))
-					check(t, postgres.Transact(ctx, f.worker, func(tx pgx.Tx) error {
-						var err error
-						reconcileID, err = payenqueue.RequestReconciliationTx(ctx, tx, id)
-						return err
-					}))
-					started()
-					checking()
-					f.post(t, body)
-					expected := "applied"
-					if winner == "notice" {
-						release()
-					} else {
-						expected = "already_applied"
-						finish()
-					}
-					pgtest.AwaitSQL(t, f.db, 10*time.Second, 10*time.Millisecond, "SELECT EXISTS(SELECT FROM app.payment_facts WHERE payment_id=$1)", id)
-					release()
-					finish()
-					pgtest.AwaitSQL(t, f.db, 10*time.Second, 10*time.Millisecond, `SELECT EXISTS(SELECT FROM app.river_job WHERE id=$1 AND attempt=1 AND state='completed')
-						AND EXISTS(SELECT FROM app.river_job WHERE id=$2 AND kind='payment_reconcile_v1' AND state='completed')`, jobID, reconcileID)
-					f.post(t, stripeBody("evt_late", "processing", "pi_order"))
-					pgtest.AwaitSQL(t, f.db, 10*time.Second, 10*time.Millisecond, `SELECT EXISTS (SELECT FROM app.webhook_events WHERE provider_event_id='evt_late' AND outcome='stale')`)
-					var valid bool
-					check(t, f.db.QueryRow(ctx, `SELECT (SELECT count(*)=2 AND bool_and(e.state='completed' AND j.state='completed'
-						AND e.reference=fact.event_id::text AND (j.id<>$2 OR e.outcome=$3))
-						FROM app.webhook_events e JOIN app.river_job j ON j.id=e.river_job_id)
-						AND (SELECT count(*)=2 FROM app.river_job WHERE kind='webhook_v1')
-						AND (SELECT count(*)=$4 FROM app.river_job WHERE queue='publish')
-						AND EXISTS(SELECT FROM app.pickups WHERE event_id=fact.event_id AND reservation_id=p.reservation_id)
-						AND (SELECT count(*)=1 FROM app.payment_facts) AND p.dispatch_count=1 AND p.river_job_id=12345
-						AND p.status='succeeded' AND fact.evidence_source='provider_inquiry' AND fact.provider_charge_id='ch_full'
-						FROM app.payments p JOIN app.payment_facts fact USING(payment_id) WHERE p.payment_id=$1`, id, jobID, expected, map[bool]int{false: 0, true: 1}[events]).Scan(&valid))
-					if !valid {
-						t.Fatal("replay, reconciliation and late processing did not converge on the first settlement")
-					}
-				})
+			f.serve(t, plan, incoming)
+			f.reconcile(t, plan, background)
+			id := f.payment(t, "pi_order")
+			_, err = f.db.Exec(ctx, `UPDATE app.payments SET status='processing',provider_name='stripe',provider_charge_id='ch_full',
+				poll_until=now()+interval '1 minute' WHERE payment_id=$1`, id)
+			check(t, err)
+			body := stripeBody("evt_initial", "succeeded", "pi_order")
+			f.loseReply(t, body)
+			var jobID, reconcileID int64
+			check(t, f.db.QueryRow(ctx, `SELECT j.id FROM app.webhook_events e JOIN app.river_job j ON j.id=e.river_job_id
+				WHERE e.state='pending' AND j.kind='webhook_v1' AND j.attempt<=1`).Scan(&jobID))
+			check(t, postgres.Transact(ctx, f.worker, func(tx pgx.Tx) error {
+				var err error
+				reconcileID, err = payenqueue.RequestReconciliationTx(ctx, tx, id)
+				return err
+			}))
+			started()
+			checking()
+			f.post(t, body)
+			expected := "applied"
+			if winner == "notice" {
+				release()
+			} else {
+				expected = "already_applied"
+				finish()
+			}
+			pgtest.AwaitSQL(t, f.db, 10*time.Second, 10*time.Millisecond, "SELECT EXISTS(SELECT FROM app.payment_facts WHERE payment_id=$1)", id)
+			release()
+			finish()
+			pgtest.AwaitSQL(t, f.db, 10*time.Second, 10*time.Millisecond, `SELECT EXISTS(SELECT FROM app.river_job WHERE id=$1 AND attempt=1 AND state='completed')
+				AND EXISTS(SELECT FROM app.river_job WHERE id=$2 AND kind='payment_reconcile_v1' AND state='completed')`, jobID, reconcileID)
+			f.post(t, stripeBody("evt_late", "processing", "pi_order"))
+			pgtest.AwaitSQL(t, f.db, 10*time.Second, 10*time.Millisecond, `SELECT EXISTS (SELECT FROM app.webhook_events WHERE provider_event_id='evt_late' AND outcome='stale')`)
+			var valid bool
+			check(t, f.db.QueryRow(ctx, `SELECT (SELECT count(*)=2 AND bool_and(e.state='completed' AND j.state='completed'
+				AND e.reference=fact.event_id::text AND (j.id<>$2 OR e.outcome=$3))
+				FROM app.webhook_events e JOIN app.river_job j ON j.id=e.river_job_id)
+				AND (SELECT count(*)=2 FROM app.river_job WHERE kind='webhook_v1')
+				AND (SELECT count(*)=1 FROM app.river_job WHERE queue='publish')
+				AND EXISTS(SELECT FROM app.pickups WHERE event_id=fact.event_id AND reservation_id=p.reservation_id)
+				AND (SELECT count(*)=1 FROM app.payment_facts) AND p.dispatch_count=1 AND p.river_job_id=12345
+				AND p.status='succeeded' AND fact.evidence_source='provider_inquiry' AND fact.provider_charge_id='ch_full'
+				FROM app.payments p JOIN app.payment_facts fact USING(payment_id) WHERE p.payment_id=$1`, id, jobID, expected).Scan(&valid))
+			if !valid {
+				t.Fatal("replay, reconciliation and late processing did not converge on the first settlement")
 			}
 		})
 	}

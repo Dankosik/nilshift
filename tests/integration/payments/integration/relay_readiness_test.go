@@ -25,6 +25,7 @@ import (
 )
 
 func TestPaymentsRelayReadiness(t *testing.T) {
+	t.Parallel()
 	c := pgtest.Start(t)
 	c.Prepare(t, "payments", "app,worker")
 	opts := payments.EventsMigrations()
