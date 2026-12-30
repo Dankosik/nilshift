@@ -295,6 +295,16 @@ func ValidOwner(owner string) bool {
 	return ownerName.MatchString(owner)
 }
 
+func CheckAppSession(ctx context.Context, conn *pgx.Conn, owner string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if conn == nil || !ValidOwner(owner) || conn.PgConn().TxStatus() != 'I' {
+		return ErrTarget
+	}
+	return checkTarget(owner, owner+"_app", writePrimary)(ctx, conn)
+}
+
 func connectionConfig(ctx context.Context, owner, user string, cfg Config) (*pgxpool.Config, error) {
 	connectMs, ok := resolveMillis(cfg.ConnectTimeoutMillis, defaultConnectTimeoutMillis, maxConnectTimeoutMillis)
 	if !ok {
