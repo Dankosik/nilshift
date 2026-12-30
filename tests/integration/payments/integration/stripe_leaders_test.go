@@ -10,15 +10,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
+	js "github.com/nats-io/nats.go/jetstream"
 	"github.com/riverqueue/river"
 
-	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/jobs"
 	payenqueue "example.com/backend/internal/platform/paymentjob"
 	"example.com/backend/internal/platform/stripenotice"
 	"example.com/backend/internal/platform/stripepay"
 	"example.com/backend/internal/platform/striperelay"
-	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/integration/payments/events/outcome"
 )
 
@@ -33,11 +33,11 @@ func TestStripeMaintenanceLeaders(t *testing.T) {
 	check(t, err)
 	notices, err := assembleStripe(t, f.worker, reader, stripenotice.Command(outcome.Settlement(), transport))
 	check(t, err)
-	publisher, err := jetstream.Open(ctx, broker.StartPayments(t).Config(broker.Publisher))
-	check(t, err)
-	t.Cleanup(publisher.Conn.Close)
 	runner := striperelay.Runner(outcome.Publication())
-	relaying := runner.Registry(f.worker, publisher.Publish)
+	relaying := runner.Registry(f.worker, func(context.Context, string, *nats.Msg) (*js.PubAck, error) {
+		t.Error("unexpected publish")
+		return nil, js.ErrNoStreamResponse
+	})
 	direct, _, err := stripepay.Settlement(ctx, f.worker, f.source.AccountID, outcome.Settlement(), nil)
 	check(t, err)
 	jobs.RegisterWorker(direct, 1, river.WorkFunc(func(context.Context, *river.Job[payenqueue.StripeArgs]) error {

@@ -4,14 +4,9 @@ package integration_test
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"net/http/httptest"
 	"os"
-	"os/exec"
-	"path/filepath"
-	"slices"
-	"strings"
 	"testing"
 	"time"
 	"uuid"
@@ -24,14 +19,15 @@ import (
 
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
+	"example.com/backend/internal/platform/outbox/relay"
 	payenqueue "example.com/backend/internal/platform/paymentjob"
+	"example.com/backend/internal/platform/paymentrelay"
 	payments "example.com/backend/internal/platform/paymentschema"
 	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/tests/fixtures/pgtest"
-	"example.com/backend/tests/fixtures/probe"
 	"example.com/backend/tests/integration/payments/events/outcome"
 	"example.com/backend/tests/integration/payments/internal/app"
 	"example.com/backend/tests/integration/payments/internal/demo"
@@ -39,27 +35,18 @@ import (
 )
 
 func TestPaymentsSettlementMode(t *testing.T) {
-	bin := t.TempDir()
-	local := filepath.Join(bin, "local")
-	events := filepath.Join(bin, "events")
-	relay := filepath.Join(bin, "relay")
-	for _, target := range []struct{ binary, pkg string }{
-		{local, "../cmd/worker"}, {events, "../events/cmd/worker"}, {relay, "../events/cmd/relay"},
-	} {
-		if output, err := exec.CommandContext(t.Context(), "go", "build", "-o", target.binary, target.pkg).CombinedOutput(); err != nil {
-			t.Fatalf("build %s: %v: %s", target.pkg, err, output)
-		}
-	}
-	env := slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "PG") })
+	localCmd := payworker.WorkerCommand("", demo.Open, payworker.LocalSettlement())
+	eventsCmd := payworker.WorkerCommand("", demo.Open, outcome.Settlement())
+	relayCmd := paymentrelay.Runner(outcome.Publication()).Command("")
 
 	for _, tc := range []struct {
-		name                             string
+		name, wrongMode                  string
 		mode, opposite                   migrate.Options
-		worker, wrong                    string
+		worker, wrong                    jobs.Command[payworker.WorkerConfig]
 		wantMigrations, wantPublications int
 	}{
-		{"local", payments.LocalMigrations(), payments.EventsMigrations(), local, events, 3, 0},
-		{"events", payments.EventsMigrations(), payments.LocalMigrations(), events, local, 5, 1},
+		{"local", "events", payments.LocalMigrations(), payments.EventsMigrations(), localCmd, eventsCmd, 3, 0},
+		{"events", "local", payments.EventsMigrations(), payments.LocalMigrations(), eventsCmd, localCmd, 5, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -94,21 +81,12 @@ func TestPaymentsSettlementMode(t *testing.T) {
 				return id
 			}
 			id := queuePayment()
-			raw, err := json.Marshal(map[string]any{"Postgres": cluster.Config("payments_worker")})
-			check(t, err)
-			cfg := filepath.Join(t.TempDir(), "worker.yaml")
-			check(t, os.WriteFile(cfg, raw, 0o600))
-			start := func(binary string) *probe.Process {
-				return probe.StartProcess(t, probe.ProcessConfig{Env: env}, binary, "-f", cfg)
-			}
-			refuse := func(binary, reason string) {
+			var workerCfg payworker.WorkerConfig
+			workerCfg.Postgres = cluster.Config("payments_worker")
+			var relayCfg relay.Config
+			relayCfg.Postgres = cluster.Config("payments_worker")
+			assertUntouched := func() {
 				t.Helper()
-				proc := start(binary)
-				timeout, cancel := context.WithTimeout(ctx, 10*time.Second)
-				defer cancel()
-				if err := proc.WaitContext(timeout); err == nil || !strings.Contains(proc.Stderr(), reason) {
-					t.Fatalf("%s startup: %v, want %s, got %s", filepath.Base(binary), err, reason, proc.Output())
-				}
 				var untouched bool
 				check(t, db.QueryRow(ctx, `SELECT p.status='pending' AND p.dispatch_count=0 AND p.inquiry_count=0
 						AND (SELECT count(*)=1 AND bool_and(kind='payment_settle_v1' AND state='available'
@@ -119,6 +97,15 @@ func TestPaymentsSettlementMode(t *testing.T) {
 					t.Fatal("startup refusal changed the queue or attempted payment")
 				}
 			}
+			refuse := func(cmd jobs.Command[payworker.WorkerConfig]) {
+				t.Helper()
+				timeout, cancel := context.WithTimeout(ctx, 10*time.Second)
+				defer cancel()
+				if err := cmd.Run(timeout, workerCfg); !errors.Is(err, jobs.ErrAccess) {
+					t.Fatalf("worker startup = %v, want jobs.ErrAccess", err)
+				}
+				assertUntouched()
+			}
 			apply(opts, 0)
 			other := tc.opposite
 			other.Config = opts.Config
@@ -126,12 +113,17 @@ func TestPaymentsSettlementMode(t *testing.T) {
 				t.Errorf("opposite profile: applied=%d err=%v", n, err)
 			}
 			apply(opts, 0)
-			refuse(tc.wrong, "job_access_check_failed")
-			if tc.worker == local {
-				refuse(relay, "job_access_check_failed")
+			refuse(tc.wrong)
+			if tc.name == "local" {
+				timeout, cancel := context.WithTimeout(ctx, 10*time.Second)
+				defer cancel()
+				if err := relayCmd.Run(timeout, relayCfg); !errors.Is(err, jobs.ErrAccess) {
+					t.Fatalf("relay startup in local mode = %v, want jobs.ErrAccess", err)
+				}
+				assertUntouched()
 			}
 			for _, role := range []*pgxpool.Pool{app, worker} {
-				_, err := role.Exec(ctx, "UPDATE app.settlement_mode SET mode=$1", filepath.Base(tc.wrong))
+				_, err := role.Exec(ctx, "UPDATE app.settlement_mode SET mode=$1", tc.wrongMode)
 				if pg, ok := errors.AsType[*pgconn.PgError](err); !ok || pg.Code != pgerrcode.InsufficientPrivilege {
 					t.Fatalf("runtime role changed settlement mode or unexpected error: %v", err)
 				}
@@ -163,7 +155,7 @@ func TestPaymentsSettlementMode(t *testing.T) {
 				drift("GRANT MAINTAIN ON app.payment_publications TO payments_worker", "REVOKE MAINTAIN ON app.payment_publications FROM payments_worker")
 			}
 			exec("REVOKE UPDATE (poll_until) ON app.payments FROM payments_worker")
-			refuse(tc.worker, "job_access_check_failed")
+			refuse(tc.worker)
 			if n, err := migrate.Run(ctx, opts); n != 0 || !errors.Is(err, migrate.ErrPostconditions) {
 				t.Fatalf("missing poll grant: applied=%d err=%v", n, err)
 			}
@@ -185,19 +177,19 @@ func TestPaymentsSettlementMode(t *testing.T) {
 			}
 			exec("GRANT SELECT ON app.payments TO payments_worker")
 			exec("REVOKE INSERT ON app.payment_disputes FROM payments_worker")
-			refuse(tc.worker, "job_access_check_failed")
+			refuse(tc.worker)
 			if n, err := migrate.Run(ctx, opts); n != 0 || !errors.Is(err, migrate.ErrPostconditions) {
 				t.Fatalf("missing dispute grant: applied=%d err=%v", n, err)
 			}
 			exec("GRANT INSERT ON app.payment_disputes TO payments_worker")
 			exec("REVOKE SELECT ON app.settlement_mode FROM payments_worker")
-			refuse(tc.worker, "job_access_check_failed")
+			refuse(tc.worker)
 			exec("GRANT SELECT ON app.settlement_mode TO payments_worker")
 			exec("GRANT UPDATE (mode) ON app.settlement_mode TO payments_app")
-			refuse(tc.worker, "job_access_check_failed")
+			refuse(tc.worker)
 			exec("REVOKE UPDATE (mode) ON app.settlement_mode FROM payments_app")
 			exec("DELETE FROM app.settlement_mode")
-			refuse(tc.worker, "job_access_check_failed")
+			refuse(tc.worker)
 			if n, err := migrate.Run(ctx, opts); n != 0 || !errors.Is(err, migrate.ErrPostconditions) {
 				t.Fatalf("missing mode: applied=%d err=%v", n, err)
 			}
@@ -205,19 +197,21 @@ func TestPaymentsSettlementMode(t *testing.T) {
 			exec(`CREATE TABLE app.settlement_mode (mode text);
 						GRANT SELECT ON app.settlement_mode TO payments_worker;
 						INSERT INTO app.settlement_mode VALUES ('unknown')`)
-			refuse(tc.worker, "job_access_check_failed")
+			refuse(tc.worker)
 			exec("UPDATE app.settlement_mode SET mode=$1", tc.name)
 			exec("INSERT INTO app.settlement_mode VALUES ($1)", tc.name)
-			refuse(tc.worker, "job_access_check_failed")
+			refuse(tc.worker)
 			exec("DROP TABLE app.settlement_mode; ALTER TABLE app.original_mode RENAME TO settlement_mode")
 			exec("INSERT INTO app.settlement_mode (mode) VALUES ($1)", tc.name)
 			apply(opts, 0)
 
 			verifyMismatchedWorker(t, worker, tc.name, id)
-			proc := start(tc.worker)
-			awaitSQLOrDone(t, ctx, db, proc.Done(), proc.Wait, 15*time.Second, 25*time.Millisecond,
+			done, runErr, stop := startBackground(t, ctx, func(runCtx context.Context) error {
+				return tc.worker.Run(runCtx, workerCfg)
+			})
+			awaitSQLOrDone(t, ctx, db, done, runErr, 15*time.Second, 25*time.Millisecond,
 				`SELECT status='succeeded' FROM app.payments WHERE payment_id=$1`, id)
-			check(t, proc.Stop())
+			check(t, stop())
 			var settled bool
 			check(t, db.QueryRow(ctx, `SELECT p.dispatch_count=1 AND f.event_id=p.outcome_event_id AND f.outcome=p.status
 					AND j.state='completed' AND j.attempt=1

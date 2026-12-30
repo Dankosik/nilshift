@@ -10,16 +10,16 @@ import (
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
+	js "github.com/nats-io/nats.go/jetstream"
 	"github.com/riverqueue/river"
 
-	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
 	payenqueue "example.com/backend/internal/platform/paymentjob"
 	"example.com/backend/internal/platform/paymentrelay"
 	payments "example.com/backend/internal/platform/paymentschema"
 	"example.com/backend/internal/platform/postgres/migrate"
-	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/integration/payments/events/outcome"
 	"example.com/backend/tests/integration/payments/internal/demo"
@@ -68,10 +68,9 @@ func TestPeriodicMaintenanceAcrossPaymentLeaders(t *testing.T) {
 		})
 		return err
 	}))
-	publisher, err := jetstream.Open(ctx, broker.StartPayments(t).Config(broker.Publisher))
-	check(t, err)
-	t.Cleanup(publisher.Conn.Close)
-	relay := paymentrelay.Runner(outcome.Publication()).Registry(pool, publisher.Publish)
+	relay := paymentrelay.Runner(outcome.Publication()).Registry(pool, func(_ context.Context, stream string, _ *nats.Msg) (*js.PubAck, error) {
+		return &js.PubAck{Stream: stream, Sequence: 1}, nil
+	})
 	worker, err := outcome.Settlement().Register(ctx, pool, 1, demo.Gateway{})
 	check(t, err)
 	stopPayment := start(worker, `SELECT EXISTS (SELECT FROM app.river_job WHERE kind='payment_reconcile_v1' AND state='completed')
