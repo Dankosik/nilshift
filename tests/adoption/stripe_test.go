@@ -8,22 +8,24 @@ import (
 	"testing"
 
 	"example.com/backend/tests/fixtures/adoptiontest"
+	"example.com/backend/tests/fixtures/pgtest"
 )
 
 func TestStripeRentalAdoption(t *testing.T) {
-	root, err := filepath.Abs("../..")
-	check(t, err)
-	dir := t.TempDir()
-	for _, file := range []string{"LICENSE", "go.mod", "go.sum", "deploy/postgres.sql"} {
-		write(t, filepath.Join(dir, file), read(t, filepath.Join(root, file)))
-	}
-	for _, rel := range []string{"internal/platform", "tests/fixtures/probe", "tests/fixtures/pgtest"} {
-		adoptiontest.CopyTreeSkipTests(t, filepath.Join(root, rel), filepath.Join(dir, rel), map[string]bool{"testdata": true})
-	}
-	adoptiontest.CopyTreeSkip(t, "testdata/striperental", filepath.Join(dir, "rental"), nil)
-	rewriteProduct(t, dir)
+	_, dir := prepareProduct(t, productSpec{
+		files: []string{"deploy/postgres.sql"},
+		src:   "testdata/striperental",
+		dst:   "rental",
+	})
 	deps := strings.Fields(run(t, dir, "go", "list", "-mod=readonly", "-deps", "./internal/platform/stripepay/receiver"))
 	adoptiontest.Paths(deps).Reject(t, "github.com/nats-io/", "example.org/acme/internal/platform/stripeclient", "example.org/acme/internal/platform/paymentworker", "example.org/acme/internal/platform/paymentschema")
+	for _, mode := range []string{"local", "events"} {
+		cluster := pgtest.StartFrom(t, dir)
+		cluster.Prepare(t, "paystripe", "app,worker,webhook")
+		out := filepath.Join(dir, "rental", mode)
+		writeRoleConfigs(t, cluster, "paystripe", out, "migrator", "app", "worker", "webhook")
+		write(t, filepath.Join(out, "admin.dsn"), []byte(cluster.AdminDSN("paystripe")))
+	}
 	adoptiontest.RunGoTest(t, dir, []string{"-mod=readonly", "-race", "-count=1", "-tags=integration", "./rental"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/rental", Test: "TestRental/before_network"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/rental", Test: "TestRental/lost_reply"})

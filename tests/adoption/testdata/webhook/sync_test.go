@@ -4,11 +4,14 @@ package sync_test
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json/v2"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -20,21 +23,25 @@ import (
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/internal/platform/webhook/svix"
 	"example.com/backend/internal/platform/webhook/svix/svixtest"
-	"example.com/backend/tests/fixtures/pgtest"
-	"example.com/backend/tests/fixtures/probe"
 )
 
 func TestLocalEffect(t *testing.T) {
 	ctx := t.Context()
-	cluster := pgtest.Start(t)
-	cluster.Prepare(t, "counter", "app")
 	check := func(err error) {
 		t.Helper()
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	cfg := cluster.Config("counter_migrator")
+	roleConfig := func(role string) postgres.Config {
+		t.Helper()
+		raw, err := os.ReadFile(role + ".json")
+		check(err)
+		var cfg postgres.Config
+		check(json.Unmarshal(raw, &cfg))
+		return cfg
+	}
+	cfg := roleConfig("migrator")
 	cfg.MaxConns = 1
 	startup, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -46,10 +53,12 @@ func TestLocalEffect(t *testing.T) {
 		INSERT INTO app.counter VALUES (0);
 		GRANT INSERT ON app.receipts TO counter_app`)
 	check(err)
-	pool, err := postgres.NewPool(startup, "counter", cluster.Config("counter_app"))
+	pool, err := postgres.NewPool(startup, "counter", roleConfig("app"))
 	check(err)
 	defer pool.Close()
-	secret := probe.Password()
+	secret := make([]byte, 32)
+	_, err = rand.Read(secret)
+	check(err)
 	key := "whsec_" + base64.StdEncoding.EncodeToString(secret)
 	verifier, err := svix.New("counter:test", key)
 	check(err)
@@ -64,10 +73,13 @@ func TestLocalEffect(t *testing.T) {
 			req.Header = svixtest.Headers(secret, "msg_visit", time.Now(), []byte(body))
 		}
 		req.Header.Set("Content-Type", "application/json")
-		resp := probe.Send(req, 1024)
-		check(resp.Err)
-		if resp.Status != want {
-			t.Fatalf("POST returned %d, want %d", resp.Status, want)
+		resp, err := server.Client().Do(req)
+		check(err)
+		defer func() { check(resp.Body.Close()) }()
+		_, err = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
+		check(err)
+		if resp.StatusCode != want {
+			t.Fatalf("POST returned %d, want %d", resp.StatusCode, want)
 		}
 	}
 	assertCount := func(want int) {

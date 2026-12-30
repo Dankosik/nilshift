@@ -4,6 +4,7 @@ package rental_test
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net"
@@ -17,6 +18,7 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/cenkalti/backoff/v7"
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 	sdk "github.com/stripe/stripe-go/v87"
@@ -34,7 +36,6 @@ import (
 	"example.com/backend/internal/platform/stripepay"
 	"example.com/backend/internal/platform/stripepay/receiver"
 	"example.com/backend/internal/platform/webhook/stripe"
-	"example.com/backend/tests/fixtures/pgtest"
 )
 
 func settlement() worker.SettlementPlan {
@@ -74,18 +75,28 @@ func TestRental(t *testing.T) {
 func exercise(t *testing.T, events bool) {
 	ctx, finish := context.WithTimeout(t.Context(), 60*time.Second)
 	defer finish()
-	cluster := pgtest.Start(t)
-	cluster.Prepare(t, "paystripe", "app,worker,webhook")
+	mode := "local"
 	plan := schema.StripeLocalMigrations()
 	var publish worker.SettlementPlan
 	if events {
+		mode = "events"
 		plan = schema.StripeEventsMigrations()
 		publish = settlement()
 	}
-	plan.Config = cluster.Config("paystripe_migrator")
+	roleConfig := func(role string) postgres.Config {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join(mode, role+".json"))
+		check(t, err)
+		var cfg postgres.Config
+		check(t, json.Unmarshal(raw, &cfg))
+		return cfg
+	}
+	plan.Config = roleConfig("migrator")
 	_, err := migrate.Run(ctx, plan)
 	check(t, err)
-	db, err := pgx.Connect(ctx, cluster.AdminDSN("paystripe"))
+	adminDSN, err := os.ReadFile(filepath.Join(mode, "admin.dsn"))
+	check(t, err)
+	db, err := pgx.Connect(ctx, string(adminDSN))
 	check(t, err)
 	defer func() { check(t, db.Close(ctx)) }()
 	const account = "acct_rental"
@@ -102,10 +113,10 @@ func exercise(t *testing.T, events bool) {
 		_, err := tx.Exec(ctx, "INSERT INTO app.confirmed_rentals VALUES ($1,$2)", o.ReservationID, o.EventID)
 		return err
 	}
-	app, err := postgres.NewPool(ctx, "paystripe", cluster.Config("paystripe_app"))
+	app, err := postgres.NewPool(ctx, "paystripe", roleConfig("app"))
 	check(t, err)
 	defer app.Close()
-	pool, err := postgres.NewWorkerPool(ctx, "paystripe", cluster.Config("paystripe_worker"))
+	pool, err := postgres.NewWorkerPool(ctx, "paystripe", roleConfig("worker"))
 	check(t, err)
 	defer pool.Close()
 	producer, err := payment.NewStripeProducer(account)
@@ -179,7 +190,23 @@ func exercise(t *testing.T, events bool) {
 		return func() { cancel(); check(t, <-done) }
 	}
 	defer start(execute)()
-	wait := func(sql string) { t.Helper(); pgtest.AwaitSQL(t, db, 15*time.Second, 20*time.Millisecond, sql) }
+	wait := func(sql string) {
+		t.Helper()
+		waitCtx, stopWait := context.WithTimeout(ctx, 15*time.Second)
+		defer stopWait()
+		pending := errors.New("condition is still false")
+		_, err := backoff.Retry(waitCtx, func() (struct{}, error) {
+			var ok bool
+			if err := db.QueryRow(waitCtx, sql).Scan(&ok); err != nil {
+				return struct{}{}, backoff.Permanent(err)
+			}
+			if !ok {
+				return struct{}{}, pending
+			}
+			return struct{}{}, nil
+		}, backoff.WithBackOff(backoff.NewConstantBackOff(20*time.Millisecond)), backoff.WithMaxElapsedTime(0))
+		check(t, err)
+	}
 	wait(`SELECT EXISTS(SELECT FROM app.stripe_dispatch d JOIN app.payments p USING(payment_id)
 		JOIN app.river_job j ON j.id=p.river_job_id WHERE d.confirm_authorized_at IS NOT NULL AND p.dispatch_count=1 AND p.status='uncertain' AND j.state='discarded')`)
 	if !events {
@@ -199,7 +226,7 @@ func exercise(t *testing.T, events bool) {
 	const secret = "whsec_rental"
 	v, err := receiver.Prepare(stripe.Config{Source: stripe.Source{AccountID: account}, SecretFiles: []string{key(secret)}})
 	check(t, err)
-	intake, err := postgres.NewWebhookPool(ctx, "paystripe", cluster.Config("paystripe_webhook"))
+	intake, err := postgres.NewWebhookPool(ctx, "paystripe", roleConfig("webhook"))
 	check(t, err)
 	defer intake.Close()
 	h, err := receiver.Endpoint(ctx, intake, v, 4096, postgres.DefaultWriteBudget().CommitReserve)

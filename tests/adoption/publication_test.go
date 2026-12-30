@@ -15,10 +15,61 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"example.com/backend/internal/platform/jetstream"
+	"example.com/backend/tests/fixtures/adoptiontest"
 	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 )
+
+type productSpec struct {
+	module        string
+	files         []string
+	src           string
+	dst           string
+	beforeRewrite func(root, dir string)
+	afterRewrite  func(root, dir string)
+}
+
+func prepareProduct(t *testing.T, spec productSpec) (string, string) {
+	t.Helper()
+	root, err := filepath.Abs("../..")
+	check(t, err)
+	dir := t.TempDir()
+	for _, file := range append([]string{"LICENSE", "go.mod", "go.sum"}, spec.files...) {
+		write(t, filepath.Join(dir, file), read(t, filepath.Join(root, file)))
+	}
+	adoptiontest.CopyTreeSkipTests(t, filepath.Join(root, "internal", "platform"), filepath.Join(dir, "internal", "platform"), map[string]bool{"testdata": true})
+	if spec.src != "" {
+		dst := dir
+		if spec.dst != "" {
+			dst = filepath.Join(dir, spec.dst)
+		}
+		adoptiontest.CopyTreeSkip(t, spec.src, dst, nil)
+	}
+	if spec.beforeRewrite != nil {
+		spec.beforeRewrite(root, dir)
+	}
+	module := spec.module
+	if module == "" {
+		module = "example.org/acme"
+	}
+	rewriteProductModule(t, dir, module)
+	if spec.afterRewrite != nil {
+		spec.afterRewrite(root, dir)
+	}
+	assertNoTemplateReferences(t, dir)
+	adoptiontest.Product(t, dir)
+	return root, dir
+}
+
+func writeRoleConfigs(t *testing.T, cluster *pgtest.Cluster, owner, dir string, roles ...string) {
+	t.Helper()
+	for _, role := range roles {
+		raw, err := json.Marshal(cluster.Config(owner + "_" + role))
+		check(t, err)
+		write(t, filepath.Join(dir, role+".json"), raw)
+	}
+}
 
 func adoptionAdmin(t *testing.T, cluster *pgtest.Cluster, owner string) *pgx.Conn {
 	t.Helper()

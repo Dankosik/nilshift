@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"go.yaml.in/yaml/v4"
 
 	"example.com/backend/internal/platform/browserapi"
@@ -23,22 +22,19 @@ import (
 	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
-	"example.com/backend/tests/fixtures/adoptiontest"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 )
 
 func TestStaffSiteAdoption(t *testing.T) {
-	dir, bin := t.TempDir(), t.TempDir()
-	for _, file := range []string{"go.mod", "go.sum", "deploy/postgres.sql"} {
-		write(t, dir+"/"+file, read(t, "../../"+file))
-	}
-	adoptiontest.CopyTreeSkipTests(t, "../../internal/platform", dir+"/internal/platform", map[string]bool{"testdata": true})
-	check(t, os.CopyFS(dir, os.DirFS("testdata/staff")))
-	write(t, dir+"/dev/migrations.sh", read(t, "../../dev/migrations.sh"))
-	run(t, dir, "bash", "dev/migrations.sh", "add", "cmd/migrate/migrations", "sessions")
-	rewriteProduct(t, dir)
-	assertNoTemplateReferences(t, dir)
+	_, dir := prepareProduct(t, productSpec{
+		files: []string{"deploy/postgres.sql", "dev/migrations.sh"},
+		src:   "testdata/staff",
+		beforeRewrite: func(_, dir string) {
+			run(t, dir, "bash", "dev/migrations.sh", "add", "cmd/migrate/migrations", "sessions")
+		},
+	})
+	bin := t.TempDir()
 	verifyAdoptedCommands(t, dir, bin, []adoptedCommandSpec{
 		{name: "staff", pkg: "./cmd/api", forbidMods: []string{"github.com/pressly/goose/v3", "github.com/riverqueue/", "github.com/nats-io/"}},
 		{name: "migrate", pkg: "./cmd/migrate", forbidMods: []string{"golang.org/x/oauth2"}},
@@ -48,11 +44,9 @@ func TestStaffSiteAdoption(t *testing.T) {
 	runAdoptedMigrate(t, bin+"/migrate", dir, cluster.Config("staff_migrator"), "applied=3")
 	provider := identitytest.New(t, "staff-site", "staff-api", "badge.read")
 	ctx := t.Context()
-	admin, err := pgx.Connect(ctx, cluster.AdminDSN("staff"))
-	check(t, err)
-	defer func() { check(t, admin.Close(ctx)) }()
+	admin := adoptionAdmin(t, cluster, "staff")
 	const id = "452e01e7-5e86-4885-876b-ba0617802e87"
-	_, err = admin.Exec(ctx, "INSERT INTO app.staff VALUES ($1,$2,'employee',true)", id, provider.Issuer)
+	_, err := admin.Exec(ctx, "INSERT INTO app.staff VALUES ($1,$2,'employee',true)", id, provider.Issuer)
 	check(t, err)
 
 	var c browserapi.Config

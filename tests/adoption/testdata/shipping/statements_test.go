@@ -5,14 +5,17 @@ package shipping
 import (
 	"context"
 	"embed"
+	"encoding/json/v2"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 	"time"
 	"uuid"
 
+	"github.com/cenkalti/backoff/v7"
 	"github.com/jackc/pgx/v5"
 
 	"example.com/backend/internal/platform/exportjob"
@@ -24,8 +27,6 @@ import (
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/tests/fixtures/pgtest"
-	"example.com/backend/tests/fixtures/probe"
 )
 
 //go:embed migrations/*.sql
@@ -46,13 +47,21 @@ func TestStatements(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cluster := pgtest.Start(t)
-	cluster.Prepare(t, "shipping", "app,worker")
+	roleConfig := func(role string) postgres.Config {
+		t.Helper()
+		raw, err := os.ReadFile(role + ".json")
+		check(err)
+		var cfg postgres.Config
+		check(json.Unmarshal(raw, &cfg))
+		return cfg
+	}
 	opts := exportmigrate.CommandProducer("shipping", migrate.Input{FS: migrations})
-	opts.Config = cluster.Config("shipping_migrator")
+	opts.Config = roleConfig("migrator")
 	_, err := migrate.Run(ctx, opts)
 	check(err)
-	admin, err := pgx.Connect(ctx, cluster.AdminDSN("shipping"))
+	adminDSN, err := os.ReadFile("admin.dsn")
+	check(err)
+	admin, err := pgx.Connect(ctx, string(adminDSN))
 	check(err)
 	defer admin.Close(ctx)
 	exec := func(sql string, args ...any) { t.Helper(); _, err := admin.Exec(ctx, sql, args...); check(err) }
@@ -87,7 +96,7 @@ func TestStatements(t *testing.T) {
 	actor := exportjob.Actor{TenantID: uuid.NewV7().String(), UserID: uuid.NewV7().String()}
 	exec("INSERT INTO app.warehouse_access(tenant_id,user_id,warehouse,download) VALUES ($1,$2,'north',true)", actor.TenantID, actor.UserID)
 	exec(`INSERT INTO app.shipments VALUES ($1,'north','2026-03-01',2),($1,'north','2026-03-02',4),($1,'south','2026-03-01',8)`, actor.TenantID)
-	appConfig := cluster.Config("shipping_app")
+	appConfig := roleConfig("app")
 	appConfig.MaxConns = 1
 	app, err := postgres.NewPool(ctx, "shipping", appConfig)
 	check(err)
@@ -179,7 +188,7 @@ func TestStatements(t *testing.T) {
 	if _, err := exportjob.Open(app, statements, nil); err == nil {
 		t.Fatal("reader without policy")
 	}
-	work, err := postgres.NewWorkerPool(ctx, "shipping", cluster.Config("shipping_worker"))
+	work, err := postgres.NewWorkerPool(ctx, "shipping", roleConfig("worker"))
 	check(err)
 	t.Cleanup(work.Close)
 	var handler http.Handler
@@ -208,12 +217,15 @@ func TestStatements(t *testing.T) {
 		if method == http.MethodPost {
 			req.Header.Set("Idempotency-Key", `"`+key+`"`)
 		}
-		res := probe.Send(req, 1024)
-		check(res.Err)
-		if res.Status != status {
-			t.Fatalf("%s %s: %d want %d", method, path, res.Status, status)
+		res, err := server.Client().Do(req)
+		check(err)
+		defer func() { check(res.Body.Close()) }()
+		body, err := io.ReadAll(io.LimitReader(res.Body, 1024))
+		check(err)
+		if res.StatusCode != status {
+			t.Fatalf("%s %s: %d want %d", method, path, res.StatusCode, status)
 		}
-		return string(res.Body)
+		return string(body)
 	}
 	const path = "/statements/north/2026-03-01"
 	id := request("POST", path, 202)
@@ -223,7 +235,23 @@ func TestStatements(t *testing.T) {
 		t.Fatal("missing pending statement")
 	}
 	request("GET", status+"/file", 409)
-	await := func(query string) { t.Helper(); pgtest.AwaitSQL(t, admin, 12*time.Second, 20*time.Millisecond, query) }
+	await := func(query string) {
+		t.Helper()
+		waitCtx, stopWait := context.WithTimeout(ctx, 12*time.Second)
+		defer stopWait()
+		pending := errors.New("condition is still false")
+		_, err := backoff.Retry(waitCtx, func() (struct{}, error) {
+			var ok bool
+			if err := admin.QueryRow(waitCtx, query).Scan(&ok); err != nil {
+				return struct{}{}, backoff.Permanent(err)
+			}
+			if !ok {
+				return struct{}{}, pending
+			}
+			return struct{}{}, nil
+		}, backoff.WithBackOff(backoff.NewConstantBackOff(20*time.Millisecond)), backoff.WithMaxElapsedTime(0))
+		check(err)
+	}
 	await(`SELECT count(*)=1 AND bool_and(r.intent_version=7 AND j.args=jsonb_build_object('export_id',r.export_id))
  FROM app.export_runs r JOIN app.river_job j ON r.river_job_id=j.id JOIN app.request_receipt c
  ON c.response=jsonb_build_object('export_id',r.export_id)
