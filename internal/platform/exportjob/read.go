@@ -68,22 +68,22 @@ func (p Profile[T]) CheckSubmittedFilter(ctx context.Context, q idempotency.RowQ
 	if !p.Valid() || q == nil || matches == nil {
 		return idempotency.ErrUnresolved
 	}
-	return p.verify(ctx, q, actor, id, func(in input[T]) bool {
-		return in.Request == nil && matches(in.Filter)
-	})
-}
-
-func (p Profile[T]) verify(ctx context.Context, q idempotency.RowQuerier, actor Actor, id string, matches func(input[T]) bool) error {
-	in, err := p.load(ctx, q, actor, id)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows), errors.Is(err, postgres.ErrTarget):
-		return idempotency.ErrUnresolved
-	case err != nil:
+	in, err := p.replayInput(ctx, q, actor, id)
+	if err != nil {
 		return err
-	case !matches(in):
+	}
+	if in.Request != nil || !matches(in.Filter) {
 		return idempotency.ErrUnresolved
 	}
 	return nil
+}
+
+func (p Profile[T]) replayInput(ctx context.Context, q idempotency.RowQuerier, actor Actor, id string) (input[T], error) {
+	in, err := p.load(ctx, q, actor, id)
+	if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, postgres.ErrTarget) {
+		return input[T]{}, idempotency.ErrUnresolved
+	}
+	return in, err
 }
 
 func (r *Runs[T]) read(ctx context.Context, actor Actor, id string, query func(pgx.Tx, Access) error) error {

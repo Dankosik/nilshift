@@ -15,7 +15,6 @@ import (
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/service/strict"
 )
 
 const AcceptedStatus = http.StatusAccepted
@@ -25,7 +24,7 @@ type Command[T any] struct {
 	Operation       string
 	Equal           func(T, T) bool
 	LockAccess      func(context.Context, pgx.Tx, Actor, T) error
-	AuthorizeReplay func(context.Context, idempotency.RowQuerier, Actor, T) error
+	AuthorizeReplay func(ctx context.Context, q idempotency.RowQuerier, actor Actor, runFilter T) error
 	Admit           func(context.Context, pgx.Tx, Actor, T) error
 	EnqueueRelated  func(ctx context.Context, tx pgx.Tx, exportID string) error
 	Observation     command.Observation
@@ -79,12 +78,19 @@ func AttachCommand[T any](life *proc.Scope, db postgres.Operation, c Command[T])
 				if err != nil {
 					return acceptance{}, err
 				}
-				original, err := format.DecodeIntent(saved)
+				in, err := c.Profile.replayInput(ctx, q, actor, reply.ID)
 				if err != nil {
 					return acceptance{}, err
 				}
-				if err := s.verifyReplay(ctx, q, original, reply); err != nil {
+				if in.Request == nil || *in.Request != s.binding {
+					return acceptance{}, idempotency.ErrUnresolved
+				}
+				if err := c.AuthorizeReplay(ctx, q, actor, in.Filter); err != nil {
 					return acceptance{}, err
+				}
+				original, err := format.DecodeIntent(saved)
+				if err != nil || !c.Profile.Validate(original) || !c.Equal(in.Filter, original) {
+					return acceptance{}, idempotency.ErrUnresolved
 				}
 				if !c.Equal(original, filter) {
 					return acceptance{}, idempotency.ErrMismatch
@@ -121,19 +127,6 @@ func (s *submission[T]) applyWinner(ctx context.Context, tx pgx.Tx, result accep
 		return c.EnqueueRelated(ctx, tx, result.ID)
 	}
 	return nil
-}
-
-func (s *submission[T]) verifyReplay(ctx context.Context, q idempotency.RowQuerier, original T, result acceptance) error {
-	c := s.command
-	if !strict.ValidUUID(result.ID) || !c.Profile.Validate(original) {
-		return idempotency.ErrUnresolved
-	}
-	if err := c.AuthorizeReplay(ctx, q, s.actor, original); err != nil {
-		return err
-	}
-	return c.Profile.verify(ctx, q, s.actor, result.ID, func(in input[T]) bool {
-		return in.Request != nil && *in.Request == s.binding && c.Equal(in.Filter, original)
-	})
 }
 
 func requireReceipts(life *proc.Scope, pool *pgxpool.Pool) error {

@@ -38,7 +38,7 @@ type server struct {
 }
 
 func Mount(pool *pgxpool.Pool, cfg Config, life *proc.Scope) (bearerapi.API, error) {
-	service, err := svc.Attach(life, pool, cfg.Accepting)
+	service, err := svc.Attach(life, pool, svc.Intake{Open: cfg.Accepting, Closed: cfg.Accepting})
 	if err != nil {
 		return bearerapi.API{}, err
 	}

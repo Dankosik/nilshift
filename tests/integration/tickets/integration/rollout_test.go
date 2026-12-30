@@ -43,6 +43,15 @@ func testTicketExportRollout(t *testing.T, db *pgtest.Cluster) {
 		return apiReceipt(t, apiSend(t, site, req, http.StatusAccepted, ""))
 	}
 	ready := post(old, readyKey)
+	jobID := func() int64 {
+		t.Helper()
+		var id int64
+		tickettest.Check(t, admin.QueryRow(t.Context(), `SELECT j.id
+			FROM app.export_runs e JOIN app.river_job j ON j.id=e.river_job_id
+			WHERE e.export_id=$1 AND j.args=jsonb_build_object('export_id',e.export_id)`, ready).Scan(&id))
+		return id
+	}
+	originalJob := jobID()
 	waitPublished(t, admin, worker, ready)
 	if err := worker.Stop(); err != nil {
 		t.Fatal(err)
@@ -90,8 +99,8 @@ func testTicketExportRollout(t *testing.T, db *pgtest.Cluster) {
 	tickettest.Expire(t, admin, ready)
 	pgtest.AwaitSQLWhileRunning(t, admin, worker, 30*time.Second, 50*time.Millisecond,
 		"SELECT result_bytes IS NULL AND status = 'succeeded' FROM app.export_runs WHERE export_id = $1", ready)
-	if post(closed, readyKey) != ready {
-		t.Fatal("replay after cleanup changed export")
+	if post(closed, readyKey) != ready || jobID() != originalJob {
+		t.Fatal("replay after cleanup changed export or job")
 	}
 	apiSend(t, site, apiRequest(t, closed+"/v1/ticket-exports/"+ready+"/file", token, ""), http.StatusGone, "gone")
 	checkObligations(t, admin, 3)
@@ -122,7 +131,7 @@ func checkObligations(t *testing.T, conn *pgx.Conn, n int) {
 			AND count(*)=$1
 		FROM app.export_runs e JOIN app.river_job j ON j.id=e.river_job_id
 			JOIN app.request_receipt r ON r.response->>'export_id'=e.export_id::text
-		WHERE j.kind=$2 AND j.args->>'export_id'=e.export_id::text`, n, exportjob.GenerateArgs{}.Kind()).Scan(&ok)
+		WHERE j.kind=$2 AND j.args=jsonb_build_object('export_id',e.export_id)`, n, exportjob.GenerateArgs{}.Kind()).Scan(&ok)
 	if err != nil || !ok {
 		t.Fatalf("want exactly %d linked obligations: %v", n, err)
 	}

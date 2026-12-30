@@ -78,7 +78,7 @@ func checkStarts(t *testing.T, admin *pgx.Conn, want int) {
 	}
 }
 
-func startService(t *testing.T, cfg postgres.Config, accepting bool) svc.Service {
+func startService(t *testing.T, cfg postgres.Config, intake svc.Intake) svc.Service {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
@@ -89,7 +89,7 @@ func startService(t *testing.T, cfg postgres.Config, accepting bool) svc.Service
 	var s svc.Service
 	resources, err := proc.Assemble(func(life *proc.Scope) error {
 		var err error
-		s, err = svc.Attach(life, pool, accepting)
+		s, err = svc.Attach(life, pool, intake)
 		return err
 	})
 	tickettest.Check(t, err)
@@ -100,8 +100,9 @@ func startService(t *testing.T, cfg postgres.Config, accepting bool) svc.Service
 func testStartExport(t *testing.T, cluster *pgtest.Cluster) {
 	t.Helper()
 	admin := tickettest.Connect(t, cluster.AdminDSN("tickets"))
-	open := startService(t, cluster.Config("tickets_app"), true)
-	closed := startService(t, cluster.Config("tickets_app"), false)
+	all := svc.Intake{Open: true, Closed: true}
+	open := startService(t, cluster.Config("tickets_app"), all)
+	closed := startService(t, cluster.Config("tickets_app"), svc.Intake{})
 	caller := func(t *testing.T) svc.Actor {
 		t.Helper()
 		id, err := export.Resolve(t.Context(), open.Pool, tickettest.Issuer, tickettest.Subject)
@@ -122,7 +123,7 @@ func testStartExport(t *testing.T, cluster *pgtest.Cluster) {
 		ctx := t.Context()
 		reader := oteltest.RecordMetrics(t)
 		resources, err := proc.Assemble(func(life *proc.Scope) error {
-			_, err := svc.Attach(life, open.Pool, true)
+			_, err := svc.Attach(life, open.Pool, all)
 			return err
 		})
 		tickettest.Check(t, err)
@@ -204,6 +205,25 @@ func testStartExport(t *testing.T, cluster *pgtest.Cluster) {
 		checkStarts(t, admin, 2)
 	})
 
+	t.Run("pause_open_exports", func(t *testing.T) {
+		reset(t)
+		ctx := t.Context()
+		pending := first
+		pending.request.Filters.Status = api.Open
+		id := pending.run(ctx, open).accepted(t, idempotency.OutcomeCreated)
+		onlyClosed := startService(t, cluster.Config("tickets_app"), svc.Intake{Closed: true})
+		if pending.run(ctx, onlyClosed).accepted(t, idempotency.OutcomeReplayed) != id {
+			t.Fatal("pausing open tickets lost an accepted export")
+		}
+		first.run(ctx, onlyClosed).refused(t, idempotency.ErrMismatch)
+		fresh := first
+		fresh.key = uuid.NewV7().String()
+		pending.key = fresh.key
+		pending.run(ctx, onlyClosed).refused(t, svc.ErrAdmissionClosed)
+		fresh.run(ctx, onlyClosed).accepted(t, idempotency.OutcomeCreated)
+		checkStarts(t, admin, 2)
+	})
+
 	t.Run("scope_and_revocation", func(t *testing.T) {
 		reset(t)
 		ctx := t.Context()
@@ -247,7 +267,7 @@ func testStartExport(t *testing.T, cluster *pgtest.Cluster) {
 		}
 		blockingCfg := cluster.Config("tickets_app")
 		blockingCfg.WriteLockTimeoutMillis = 1500
-		blocking := startService(t, blockingCfg, true)
+		blocking := startService(t, blockingCfg, all)
 		fresh := first
 		fresh.key = uuid.NewV7().String()
 		blocked := make(chan startResult, 1)
@@ -273,6 +293,61 @@ func testStartExport(t *testing.T, cluster *pgtest.Cluster) {
 		}
 	})
 
+	t.Run("unknown_intent", func(t *testing.T) {
+		reset(t)
+		ctx := t.Context()
+		id := first.run(ctx, open).accepted(t, idempotency.OutcomeCreated)
+		changed := first
+		changed.request.Filters.Status = api.Open
+		scope := idempotency.Scope{
+			TenantID: first.actor.TenantID, PrincipalID: first.actor.UserID, Key: first.key, Operation: "tickets.export.start",
+		}
+		_, err := admin.Exec(ctx, "UPDATE app.request_receipt SET comparison_version=2")
+		tickettest.Check(t, err)
+		changed.run(ctx, closed).refused(t, idempotency.ErrUnresolved)
+		_, err = admin.Exec(ctx, "UPDATE app.ticket_members SET can_export=false WHERE tenant_id=$1 AND user_id=$2",
+			scope.TenantID, scope.PrincipalID)
+		tickettest.Check(t, err)
+		t.Run("revoked_match", func(t *testing.T) {
+			first.run(ctx, open).refused(t, svc.ErrForbidden)
+		})
+		t.Run("revoked_changed", func(t *testing.T) {
+			changed.run(ctx, closed).refused(t, svc.ErrForbidden)
+		})
+		t.Run("revoked_lost_election", func(t *testing.T) {
+			saved, err := idempotency.Lookup(ctx, admin, scope)
+			tickettest.Check(t, err)
+			_, err = admin.Exec(ctx, "DELETE FROM app.request_receipt")
+			tickettest.Check(t, err)
+			tx, err := admin.Begin(ctx)
+			tickettest.Check(t, err)
+			var wg sync.WaitGroup
+			defer wg.Wait()
+			defer func() { _ = postgres.Rollback(ctx, tx) }()
+			_, inserted, err := idempotency.SaveTx(ctx, tx, scope, saved)
+			tickettest.Check(t, err)
+			if !inserted {
+				t.Fatal("expected an uncommitted winner")
+			}
+			waiter := make(chan startResult, 1)
+			wg.Go(func() { waiter <- changed.run(ctx, closed) })
+			pgtest.AwaitSQL(t, admin, time.Second, 5*time.Millisecond, `SELECT EXISTS (
+				SELECT FROM pg_locks WHERE locktype='transactionid' AND NOT granted
+				AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))`)
+			tickettest.Check(t, tx.Commit(ctx))
+			(<-waiter).refused(t, svc.ErrForbidden)
+		})
+		_, err = admin.Exec(ctx, "UPDATE app.ticket_members SET can_export=true WHERE tenant_id=$1 AND user_id=$2",
+			scope.TenantID, scope.PrincipalID)
+		tickettest.Check(t, err)
+		_, err = admin.Exec(ctx, "UPDATE app.request_receipt SET comparison_version=1")
+		tickettest.Check(t, err)
+		if first.run(ctx, closed).accepted(t, idempotency.OutcomeReplayed) != id {
+			t.Fatal("restoring access and receipt version lost the original export")
+		}
+		checkStarts(t, admin, 1)
+	})
+
 	for _, tc := range []struct {
 		name                           string
 		closed, abort, timeout, cancel bool
@@ -290,7 +365,7 @@ func testStartExport(t *testing.T, cluster *pgtest.Cluster) {
 			if tc.timeout {
 				cfg.WriteLockTimeoutMillis = 150
 			}
-			retry := startService(t, cfg, !tc.closed)
+			retry := startService(t, cfg, svc.Intake{Open: !tc.closed, Closed: !tc.closed})
 			var wg sync.WaitGroup
 			defer wg.Wait()
 			lock, winner := holdStart(t, admin, &wg, first, open, tc.abort)
@@ -332,7 +407,7 @@ func testStartExport(t *testing.T, cluster *pgtest.Cluster) {
 		ctx := t.Context()
 		gate := cluster.Gate(t, "tickets_app")
 		gate.Config.MaxConns = 1
-		gated := startService(t, gate.Config, true)
+		gated := startService(t, gate.Config, all)
 		var wg sync.WaitGroup
 		defer wg.Wait()
 		defer gate.Drop()
