@@ -110,7 +110,7 @@ type submission[T any] struct {
 	binding request
 }
 
-func (s *submission[T]) applyWinner(ctx context.Context, tx pgx.Tx, result acceptance) error {
+func (s *submission[T]) applyWinner(ctx context.Context, tx pgx.Tx, result acceptance, _ time.Time) error {
 	c := s.command
 	if err := c.LockAccess(ctx, tx, s.actor, s.filter); err != nil {
 		return err

@@ -42,7 +42,7 @@ func (inv Invitations) Resend(ctx context.Context, actor Actor, key string, req 
 		TenantID: actor.TenantID, PrincipalID: actor.PrincipalID, Key: key,
 		Intent:    req.InvitationID,
 		Candidate: ResendAccepted{InvitationID: req.InvitationID, RequestID: uuid.New().String()},
-		ApplyTx: func(ctx context.Context, tx pgx.Tx, id string, accepted ResendAccepted) error {
+		ApplyTx: func(ctx context.Context, tx pgx.Tx, id string, accepted ResendAccepted, _ time.Time) error {
 			if err := authorizeResend(ctx, tx, actor, id); err != nil {
 				return err
 			}

@@ -334,7 +334,7 @@ func testReceiptReplay(t *testing.T, pg *pgtest.Cluster) {
 		tx, err := writer.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 		check(t, err)
 		t.Cleanup(func() { _ = postgres.Rollback(ctx, tx) })
-		_, inserted, err := idempotency.SaveTx(ctx, tx, scope, candidate)
+		_, inserted, _, err := idempotency.SaveTx(ctx, tx, scope, candidate)
 		check(t, err)
 		if !inserted {
 			t.Fatal("fresh reservation lost the election")
@@ -375,7 +375,7 @@ func testReceiptReplay(t *testing.T, pg *pgtest.Cluster) {
 				return
 			}
 			defer func() { _ = postgres.Rollback(runCtx, tx) }()
-			saved, inserted, err := idempotency.SaveTx(runCtx, tx, scope, attempt)
+			saved, inserted, _, err := idempotency.SaveTx(runCtx, tx, scope, attempt)
 			done <- result{saved, inserted, err}
 		})
 		return done
@@ -464,14 +464,16 @@ func testReceiptReplay(t *testing.T, pg *pgtest.Cluster) {
 			}
 			var saved idempotency.Receipt
 			var inserted bool
+			var acceptedAt time.Time
 			check(t, pgx.BeginFunc(subCtx, conn, func(tx pgx.Tx) error {
 				var err error
-				saved, inserted, err = idempotency.SaveTx(subCtx, tx, modeScope, want)
+				saved, inserted, acceptedAt, err = idempotency.SaveTx(subCtx, tx, modeScope, want)
 				return err
 			}))
 			if !inserted || saved.HTTPStatus != 201 {
 				t.Fatalf("SaveTx got inserted=%t receipt=%+v", inserted, saved)
 			}
+			assertSQL(t, subCtx, observer, "SELECT accepted_at=$1 FROM app.request_receipt WHERE idempotency_key=$2", acceptedAt, modeScope.Key)
 			expectAccepted := func(r idempotency.Receipt) {
 				t.Helper()
 				original, err := format.DecodeIntent(r)
@@ -493,11 +495,11 @@ func testReceiptReplay(t *testing.T, pg *pgtest.Cluster) {
 			var replayed idempotency.Receipt
 			check(t, pgx.BeginFunc(subCtx, conn, func(tx pgx.Tx) error {
 				var err error
-				replayed, inserted, err = idempotency.SaveTx(subCtx, tx, modeScope, attempt)
+				replayed, inserted, acceptedAt, err = idempotency.SaveTx(subCtx, tx, modeScope, attempt)
 				return err
 			}))
-			if inserted {
-				t.Fatal("duplicate SaveTx unexpectedly inserted")
+			if inserted || !acceptedAt.IsZero() {
+				t.Fatalf("duplicate SaveTx got inserted=%t acceptedAt=%v", inserted, acceptedAt)
 			}
 			expectAccepted(replayed)
 		})

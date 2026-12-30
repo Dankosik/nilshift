@@ -3,6 +3,7 @@ package owner
 import (
 	"context"
 	"errors"
+	"time"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
@@ -117,7 +118,7 @@ func Create(ctx context.Context, pool *pgxpool.Pool, access identity.Access, key
 		return "", command.ErrInvalid
 	}
 	db := postgres.DefaultWriteBudget().Operation(postgres.Observer{Pool: pool})
-	apply := func(ctx context.Context, tx pgx.Tx, intent, id string) error {
+	apply := func(ctx context.Context, tx pgx.Tx, intent, id string, _ time.Time) error {
 		tag, err := tx.Exec(ctx, `INSERT INTO app.shipments(id,dispatcher,description)
 			SELECT $4,id,$5 `+sameDispatcher+` FOR SHARE`, access.Issuer, access.Subject, user, id, intent)
 		if err == nil && tag.RowsAffected() != 1 {

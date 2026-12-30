@@ -108,7 +108,7 @@ func (s *server) create(parent context.Context, caller identity.Access, a author
 			receipt, err := uploadReceipt.Encode(req, result)
 			return result, receipt, err
 		},
-		ApplyWinnerTx: func(ctx context.Context, tx pgx.Tx, created api.Created) error {
+		ApplyWinnerTx: func(ctx context.Context, tx pgx.Tx, created api.Created, _ time.Time) error {
 			if !s.acceptUploads {
 				return web.StatusError(http.StatusServiceUnavailable)
 			}

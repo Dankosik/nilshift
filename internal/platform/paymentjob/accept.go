@@ -79,7 +79,7 @@ func (p *Producer) Accept(ctx context.Context, db postgres.Operation, start Star
 			return nil
 		},
 		PrepareCandidateTx: intent.prepare,
-		ApplyWinnerTx: func(ctx context.Context, tx pgx.Tx, a Accepted) error {
+		ApplyWinnerTx: func(ctx context.Context, tx pgx.Tx, a Accepted, _ time.Time) error {
 			deadline, err := start.AuthorizeTx(ctx, tx)
 			if err != nil {
 				return err

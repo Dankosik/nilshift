@@ -23,7 +23,7 @@ type Op[T any] struct {
 	Observation        Observation
 	CheckBeforeLookup  func() error
 	PrepareCandidateTx func(context.Context, pgx.Tx) (T, idempotency.Receipt, error)
-	ApplyWinnerTx      func(context.Context, pgx.Tx, T) error
+	ApplyWinnerTx      func(ctx context.Context, tx pgx.Tx, candidate T, acceptedAt time.Time) error
 	Replay             func(context.Context, idempotency.RowQuerier, idempotency.Receipt) (T, error)
 }
 
@@ -74,12 +74,12 @@ func (op Op[T]) execute(ctx context.Context, db postgres.Operation) (T, idempote
 		if err != nil {
 			return result{}, 0, err
 		}
-		saved, inserted, err := idempotency.SaveTx(ctx, tx, op.Scope, receipt)
+		saved, inserted, acceptedAt, err := idempotency.SaveTx(ctx, tx, op.Scope, receipt)
 		if err != nil {
 			return result{}, 0, err
 		}
 		if inserted {
-			if err := op.ApplyWinnerTx(ctx, tx, candidate); err != nil {
+			if err := op.ApplyWinnerTx(ctx, tx, candidate, acceptedAt); err != nil {
 				effectFailed = errors.Is(err, ErrEffectFailed)
 				return result{}, 0, err
 			}

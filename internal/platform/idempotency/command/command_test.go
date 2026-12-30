@@ -116,7 +116,7 @@ func TestRunRequiresCanonicalReceiptScope(t *testing.T) {
 	op := command.Op[int]{
 		CheckBeforeLookup:  func() error { return nil },
 		PrepareCandidateTx: func(context.Context, pgx.Tx) (int, idempotency.Receipt, error) { return 7, idempotency.Receipt{}, nil },
-		ApplyWinnerTx:      func(context.Context, pgx.Tx, int) error { return nil },
+		ApplyWinnerTx:      func(context.Context, pgx.Tx, int, time.Time) error { return nil },
 		Replay:             func(context.Context, idempotency.RowQuerier, idempotency.Receipt) (int, error) { return 7, nil },
 	}
 	for _, tc := range []struct {
@@ -155,7 +155,7 @@ func TestJSONRequiresExplicitComparisonAndCompleteCallbacks(t *testing.T) {
 		Key:                  "30000000-0000-4000-8000-000000000001",
 		Intent:               3,
 		Candidate:            7,
-		ApplyTx:              func(context.Context, pgx.Tx, int, int) error { return nil },
+		ApplyTx:              func(context.Context, pgx.Tx, int, int, time.Time) error { return nil },
 		LoadAuthorizedIntent: func(context.Context, idempotency.RowQuerier, int) (int, error) { return 3, nil },
 	}
 	for _, missing := range []string{"apply", "load", "pool"} {

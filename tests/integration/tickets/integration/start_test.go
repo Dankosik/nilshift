@@ -324,7 +324,7 @@ func testStartExport(t *testing.T, cluster *pgtest.Cluster) {
 			var wg sync.WaitGroup
 			defer wg.Wait()
 			defer func() { _ = postgres.Rollback(ctx, tx) }()
-			_, inserted, err := idempotency.SaveTx(ctx, tx, scope, saved)
+			_, inserted, _, err := idempotency.SaveTx(ctx, tx, scope, saved)
 			tickettest.Check(t, err)
 			if !inserted {
 				t.Fatal("expected an uncommitted winner")
