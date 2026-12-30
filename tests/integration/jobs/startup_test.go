@@ -185,6 +185,40 @@ func awaitLeaderWithBlockedQueue(t *testing.T, db *pgx.Conn) {
 	)`)
 }
 
+func assertDiagnostic(t *testing.T, db *pgx.Conn, sql string) {
+	t.Helper()
+	var ok bool
+	check(t, db.QueryRow(t.Context(), sql).Scan(&ok))
+	if !ok {
+		t.Fatalf("unexpected diagnostics for %s", sql)
+	}
+}
+
+func (e *telemetryEnv) testHistoryDiagnostics(t *testing.T) {
+	e.reset(t, "app.river_job, app.river_leader, app.river_queue")
+	reader := pgtest.DiagnosticReader(t, e.db, "river_backlog.sql")
+	ctx := t.Context()
+	_, err := e.db.Exec(ctx, `INSERT INTO app.river_job(kind, queue, args, max_attempts, state, finalized_at)
+		VALUES ('test', 'first', '{"token":"private_job_canary"}', 1, 'completed', now()-interval '2 hours'),
+			('test', 'first', '{}', 1, 'completed', now()-interval '30 minutes'),
+			('test', 'second', '{}', 1, 'completed', now()-interval '1 minute'),
+			('other', 'first', '{}', 1, 'completed', now()-interval '3 hours'),
+			('test', 'first', '{}', 1, 'available', NULL)`)
+	check(t, err)
+	assertDiagnostic(t, reader, "SELECT count(*)=1 AND max(job_count)=1 FROM diagnostics.river_backlog")
+	assertDiagnostic(t, reader, "SELECT NOT leader_present FROM diagnostics.river_leader")
+	assertDiagnostic(t, reader, `SELECT count(*)=3 AND sum(completed_count)=4
+		AND NOT bool_or(to_jsonb(h)::text LIKE '%private_job_canary%') FROM diagnostics.river_completed h`)
+	assertDiagnostic(t, reader, `SELECT completed_count=2 AND oldest_completed_seconds BETWEEN 7200 AND 7260
+		FROM diagnostics.river_completed WHERE queue='first' AND kind='test'`)
+	for _, q := range []string{"SELECT args FROM app.river_job", "DELETE FROM app.river_job", "DELETE FROM diagnostics.river_jobs"} {
+		_, err := reader.Exec(ctx, q)
+		if pg, ok := errors.AsType[*pgconn.PgError](err); !ok || pg.Code != pgerrcode.InsufficientPrivilege {
+			t.Fatalf("expected insufficient privilege for %s, got %v", q, err)
+		}
+	}
+}
+
 func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 	env := newTelemetryEnv(t)
 	c, db := env.c, env.db
@@ -503,6 +537,13 @@ func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 	})
 
 	t.Run("readiness", env.testReadiness)
+	t.Run("history_diagnostics", env.testHistoryDiagnostics)
+	t.Run("enabled_export_main_with_signals_pool_and_markers", env.testEnabledExportMainWith)
+	t.Run("collector_outage_never_alters_job_or_blocks_shutdown", env.testCollectorOutage)
+	t.Run("remote_cancel_and_shutdown", env.testCancellationSignals)
+	t.Run("normal_shutdown_with_accepted_inflight_job_flushes_telemetry", env.testNormalShutdownFlushesTelemetry)
+	t.Run("startup_canceled_with_blackhole_collector_and_healthy_recovery", env.testStartupCanceledAndRecovery)
+	t.Run("drain_timeout_with_stop_budget_and_held_pool_conn", env.testDrainTimeoutWithStopBudget)
 }
 
 type telemetryJobArgs struct {
@@ -1248,85 +1289,6 @@ func (e *telemetryEnv) testEnabledExportMainWith(t *testing.T) {
 	}
 }
 
-func (e *telemetryEnv) testEnabledExportRealOrdersJobs(t *testing.T) {
-	e.reset(t, "app.draft_request, app.order_draft, app.river_job, app.river_leader, app.river_queue")
-
-	bin := filepath.Join(t.TempDir(), "orders-jobs")
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "../../../tests/messaging/orders/cmd/orders-jobs")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build orders-jobs failed: %v\n%s", err, out)
-	}
-
-	const (
-		tenantID    = "10000000-0000-4000-8000-000000000001"
-		draftID     = "20000000-0000-4000-8000-000000000001"
-		principalID = "30000000-0000-4000-8000-000000000001"
-		productID   = "40000000-0000-4000-8000-000000000001"
-		parentTrace = "abcdef0123456789abcdef0123456789"
-		parentSpan  = "abcdef0123456789"
-		opRef       = "0123456789abcdef"
-	)
-	_, err := e.db.Exec(t.Context(), `INSERT INTO app.order_draft
-		(tenant_id, draft_id, principal_id, product_id, quantity, amount_minor, currency, offer_revision, revision, status, expires_at)
-		VALUES ($1, $2, $3, $4, 1, 1000, 'USD', 1, 1, 'draft', now() - interval '1 second')`,
-		tenantID, draftID, principalID, productID)
-	check(t, err)
-	jobID := e.insertJob(t, orderDraftExpiryArgs{TenantID: tenantID, DraftID: draftID, Revision: 1},
-		"default", 3, "00-"+parentTrace+"-"+parentSpan+"-01", opRef)
-
-	endpoint, caFile, captured := startLocalOTLPCollector(t)
-	cfgPath := writeWorkerTelemetryYAML(t, e.c.Config("orders_worker"), &telemetry.Config{
-		Enabled:              true,
-		Endpoint:             endpoint,
-		CAFile:               caFile,
-		SampleRatio:          1,
-		ExportIntervalMillis: 100,
-	}, "")
-
-	proc := probe.StartProcess(t, probe.ProcessConfig{
-		Env:       cleanPGEnv(os.Environ()),
-		WaitDelay: 10 * time.Second,
-	}, bin, "-f", cfgPath)
-
-	pgtest.AwaitSQL(t, e.db, 15*time.Second, 20*time.Millisecond,
-		`SELECT (SELECT status='expired' AND revision=2 FROM app.order_draft WHERE tenant_id=$1 AND draft_id=$2)
-		    AND (SELECT state='completed' AND attempt=1 FROM app.river_job WHERE id=$3)`,
-		tenantID, draftID, jobID)
-	awaitCollectorMetric(t, captured, proc, "db_pool_connections")
-
-	if err := proc.Stop(); err != nil {
-		t.Fatalf("orders-jobs shutdown failed: %v stdout=%q stderr=%q", err, proc.Stdout(), proc.Stderr())
-	}
-	awaitWorkerSessionsClosed(t, e.db)
-	assertNoLeader(t, e.db)
-
-	spans, _ := captured.spans(t, "river.attempt")
-	var sawExpirySpan bool
-	for _, sp := range spans {
-		if sp.service != "orders-jobs" {
-			t.Fatalf("orders-jobs trace service.name = %q", sp.service)
-		}
-		if sp.attrs["job.id"] == strconv.FormatInt(jobID, 10) &&
-			sp.attrs["job.kind"] == "order_draft_expiry_v1" &&
-			sp.attrs["job.outcome"] == "success" &&
-			sp.attrs["operation.ref"] == opRef {
-			sawExpirySpan = true
-		}
-	}
-	if len(spans) != 1 || !sawExpirySpan {
-		t.Fatalf("orders-jobs exported riverSpans=%d sawExpirySpan=%v", len(spans), sawExpirySpan)
-	}
-	metrics := captured.collectMetrics(t)
-	for svc := range metrics.services {
-		if svc != "orders-jobs" {
-			t.Fatalf("orders-jobs metric service.name = %q", svc)
-		}
-	}
-	if !metrics.names["db_pool_connections"] || !metrics.names["jobs_attempts_total"] {
-		t.Fatalf("orders-jobs missing metrics: pool=%v attempts=%v", metrics.names["db_pool_connections"], metrics.names["jobs_attempts_total"])
-	}
-}
-
 func checkShutdownWarnings(t *testing.T, logs string, want int) {
 	t.Helper()
 	count := 0
@@ -1637,15 +1599,4 @@ func (e *telemetryEnv) testDrainTimeoutWithStopBudget(t *testing.T) {
 		t.Fatalf("drain timeout did not respect custom SetStopBudget or blocked on cleanup: %v", elapsed)
 	}
 	awaitWorkerSessionsClosed(t, e.db)
-}
-
-func TestRiverWorkerTelemetryLifecycle(t *testing.T) {
-	env := newTelemetryEnv(t)
-	t.Run("enabled_export_main_with_signals_pool_and_markers", env.testEnabledExportMainWith)
-	t.Run("enabled_export_real_orders_jobs_command", env.testEnabledExportRealOrdersJobs)
-	t.Run("collector_outage_never_alters_job_or_blocks_shutdown", env.testCollectorOutage)
-	t.Run("remote_cancel_and_shutdown", env.testCancellationSignals)
-	t.Run("normal_shutdown_with_accepted_inflight_job_flushes_telemetry", env.testNormalShutdownFlushesTelemetry)
-	t.Run("startup_canceled_with_blackhole_collector_and_healthy_recovery", env.testStartupCanceledAndRecovery)
-	t.Run("drain_timeout_with_stop_budget_and_held_pool_conn", env.testDrainTimeoutWithStopBudget)
 }

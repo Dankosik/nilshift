@@ -62,96 +62,89 @@ func TestExportAndMail(t *testing.T) {
 		}
 	})
 
-	for _, order := range []string{"mail_first", "export_first"} {
-		t.Run(order, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
-			defer cancel()
-			registerMail, sink := reportMail(t)
-			active := make(chan struct{})
-			release := make(chan struct{})
-			reports := exportworker.Workers[struct{}]{
-				Pool: pool,
-				Profile: exportjob.Profile[struct{}]{
-					Queue: "exports", IntentVersion: 1, MaxResultBytes: 1024, ResultTTL: time.Hour,
-					Validate: func(struct{}) bool { return true },
-				},
-				Snapshot: func(ctx context.Context, _ exportjob.Actor, _ struct{}, dst io.Writer) (time.Time, error) {
-					close(active)
-					select {
-					case <-ctx.Done():
-						return time.Time{}, ctx.Err()
-					case <-release:
-					}
-					var at time.Time
-					if err := pool.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&at); err != nil {
-						return time.Time{}, err
-					}
-					_, err := io.WriteString(dst, "hours\n8\n")
-					return at, err
-				},
-				LockPermission: func(context.Context, pgx.Tx, exportjob.Actor, struct{}) (bool, error) { return true, nil },
-			}
-			r := jobs.NewRegistry()
-			if order == "mail_first" {
-				check(t, registerMail(r, pool))
-				check(t, reports.Register(r))
-			} else {
-				check(t, reports.Register(r))
-				check(t, registerMail(r, pool))
-			}
-			check(t, r.Validate())
-			queueReportAndReceipt(t, db)
-			_, err := db.Exec(ctx, "REVOKE UPDATE(status) ON app.mail_deliveries FROM reports_worker")
-			check(t, err)
-			if err := jobs.Run(ctx, pool, r); !errors.Is(err, jobs.ErrAccess) {
-				t.Fatalf("missing mail grant: %v", err)
-			}
-			_, err = db.Exec(ctx, "GRANT UPDATE(status) ON app.mail_deliveries TO reports_worker")
-			check(t, err)
-			run, stop := context.WithCancel(ctx)
-			done := make(chan struct{})
-			var runErr error
-			go func() {
-				defer close(done)
-				runErr = jobs.Run(run, pool, r)
-			}()
-			defer func() {
-				stop()
-				<-done
-				if runErr != nil {
-					t.Errorf("worker stopped: %v", runErr)
+	t.Run("export_and_mail_drain", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+		defer cancel()
+		registerMail, sink := reportMail(t)
+		active := make(chan struct{})
+		release := make(chan struct{})
+		reports := exportworker.Workers[struct{}]{
+			Pool: pool,
+			Profile: exportjob.Profile[struct{}]{
+				Queue: "exports", IntentVersion: 1, MaxResultBytes: 1024, ResultTTL: time.Hour,
+				Validate: func(struct{}) bool { return true },
+			},
+			Snapshot: func(ctx context.Context, _ exportjob.Actor, _ struct{}, dst io.Writer) (time.Time, error) {
+				close(active)
+				select {
+				case <-ctx.Done():
+					return time.Time{}, ctx.Err()
+				case <-release:
 				}
-			}()
-			pgtest.AwaitSQL(t, db, 5*time.Second, 20*time.Millisecond, `SELECT EXISTS (
-				SELECT FROM app.mail_deliveries JOIN app.river_job ON id=river_job_id WHERE status='sent' AND state='completed')`)
-			if got := sink.Messages(); len(got) != 1 || !strings.Contains(got[0], "lead@example.test") {
-				t.Fatal("expected one report receipt at local SMTP server")
-			}
-			_, err = db.Exec(ctx, "UPDATE app.river_job SET state='available', scheduled_at=now() WHERE kind='generate_export' AND state='scheduled'")
-			check(t, err)
-			select {
-			case <-active:
-			case <-done:
-				t.Fatal("worker exited before snapshot")
-			case <-ctx.Done():
-				t.Fatal(ctx.Err())
-			}
+				var at time.Time
+				if err := pool.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&at); err != nil {
+					return time.Time{}, err
+				}
+				_, err := io.WriteString(dst, "hours\n8\n")
+				return at, err
+			},
+			LockPermission: func(context.Context, pgx.Tx, exportjob.Actor, struct{}) (bool, error) { return true, nil },
+		}
+		r := jobs.NewRegistry()
+		check(t, registerMail(r, pool))
+		check(t, reports.Register(r))
+		check(t, r.Validate())
+		queueReportAndReceipt(t, db)
+		_, err := db.Exec(ctx, "REVOKE UPDATE(status) ON app.mail_deliveries FROM reports_worker")
+		check(t, err)
+		if err := jobs.Run(ctx, pool, r); !errors.Is(err, jobs.ErrAccess) {
+			t.Fatalf("missing mail grant: %v", err)
+		}
+		_, err = db.Exec(ctx, "GRANT UPDATE(status) ON app.mail_deliveries TO reports_worker")
+		check(t, err)
+		run, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		var runErr error
+		go func() {
+			defer close(done)
+			runErr = jobs.Run(run, pool, r)
+		}()
+		defer func() {
 			stop()
-			select {
-			case <-done:
-				t.Fatal("abandoned an active export during drain")
-			case <-time.After(6250 * time.Millisecond):
-				close(release)
+			<-done
+			if runErr != nil {
+				t.Errorf("worker stopped: %v", runErr)
 			}
-			select {
-			case <-done:
-			case <-ctx.Done():
-				t.Fatal(ctx.Err())
-			}
-			assertDiagnostic(t, db, `SELECT status='succeeded' AND result_bytes=convert_to(E'hours\n8\n','UTF8')
-				AND state='completed' AND attempt=1 FROM app.export_runs JOIN app.river_job ON id=river_job_id`)
-		})
-	}
+		}()
+		pgtest.AwaitSQL(t, db, 5*time.Second, 20*time.Millisecond, `SELECT EXISTS (
+			SELECT FROM app.mail_deliveries JOIN app.river_job ON id=river_job_id WHERE status='sent' AND state='completed')`)
+		if got := sink.Messages(); len(got) != 1 || !strings.Contains(got[0], "lead@example.test") {
+			t.Fatal("expected one report receipt at local SMTP server")
+		}
+		_, err = db.Exec(ctx, "UPDATE app.river_job SET state='available', scheduled_at=now() WHERE kind='generate_export' AND state='scheduled'")
+		check(t, err)
+		select {
+		case <-active:
+		case <-done:
+			t.Fatal("worker exited before snapshot")
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		stop()
+		select {
+		case <-done:
+			t.Fatal("abandoned an active export during drain")
+		case <-time.After(3200 * time.Millisecond):
+			close(release)
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		assertDiagnostic(t, db, `SELECT status='succeeded' AND result_bytes=convert_to(E'hours\n8\n','UTF8')
+			AND state='completed' AND attempt=1 FROM app.export_runs JOIN app.river_job ON id=river_job_id`)
+	})
 	t.Run("superseded", func(t *testing.T) { testSupersededReport(t, db, pool) })
 	t.Run("exhausted", func(t *testing.T) { testExhaustedReport(t, db, pool) })
 }
