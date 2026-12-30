@@ -324,9 +324,9 @@ func testStartExport(t *testing.T, cluster *pgtest.Cluster) {
 			var wg sync.WaitGroup
 			defer wg.Wait()
 			defer func() { _ = postgres.Rollback(ctx, tx) }()
-			_, inserted, err := idempotency.SaveTx(ctx, tx, scope, saved)
+			winner, err := idempotency.SaveTx(ctx, tx, scope, saved)
 			tickettest.Check(t, err)
-			if !inserted {
+			if !winner.Inserted {
 				t.Fatal("expected an uncommitted winner")
 			}
 			waiter := make(chan startResult, 1)

@@ -9,7 +9,6 @@ import (
 
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/service/strict"
 )
 
@@ -73,9 +72,7 @@ func (inv Invitations) Get(parent context.Context, actor Actor, id string) (Invi
 	if !strict.ValidUUID(id) {
 		return Invitation{}, ErrNotFound
 	}
-	ctx, cancel := budget.OperationContext(parent, readTimeout)
-	defer cancel()
-	rec, err := inv.db().Read(ctx, "read", func(conn *pgx.Conn) (invitationRecord, error) {
+	rec, err := inv.db().Read(parent, "read", readTimeout, func(ctx context.Context, conn *pgx.Conn) (invitationRecord, error) {
 		rec, err := invitation(ctx, conn, actor, id)
 		if err != nil && !errors.Is(err, ErrNotFound) {
 			return invitationRecord{}, sourceError(ctx, err)
@@ -99,9 +96,7 @@ func (inv Invitations) MailSource(parent context.Context, id string) (MailSource
 	if !strict.ValidUUID(id) {
 		return MailSource{}, ErrNotFound
 	}
-	ctx, cancel := budget.OperationContext(parent, readTimeout)
-	defer cancel()
-	return inv.db().Read(ctx, "read", func(conn *pgx.Conn) (MailSource, error) {
+	return inv.db().Read(parent, "read", readTimeout, func(ctx context.Context, conn *pgx.Conn) (MailSource, error) {
 		var src MailSource
 		err := conn.QueryRow(ctx, mailSourceSQL, id).Scan(&src.ID, &src.Email, &src.AccessRevoked)
 		return src, err

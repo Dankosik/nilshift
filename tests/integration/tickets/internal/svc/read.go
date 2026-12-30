@@ -86,9 +86,7 @@ type ExportStatus struct {
 }
 
 func (s Service) GetExport(parent context.Context, actor Actor, id string) (ExportStatus, error) {
-	ctx, cancel := budget.OperationContext(parent, readTimeout)
-	defer cancel()
-	return s.db().Read(ctx, "status", func(conn *pgx.Conn) (ExportStatus, error) {
+	return s.db().Read(parent, "status", readTimeout, func(ctx context.Context, conn *pgx.Conn) (ExportStatus, error) {
 		var status ExportStatus
 		err := conn.QueryRow(ctx, metadataSQL, actor.TenantID, actor.UserID, id).Scan(
 			&status.State, &status.FailureCode, &status.SnapshotAt, &status.FinalizedAt, &status.ExpiresAt, &status.Availability)
@@ -107,14 +105,12 @@ func visibilityError(state string, err error) error {
 }
 
 func (s Service) File(parent context.Context, actor Actor, id string) ([]byte, error) {
-	ctx, cancel := budget.OperationContext(parent, readTimeout)
-	defer cancel()
 	type file struct {
 		state   string
 		expired bool
 		data    []byte
 	}
-	f, err := s.db().Read(ctx, "file", func(conn *pgx.Conn) (file, error) {
+	f, err := s.db().Read(parent, "file", readTimeout, func(ctx context.Context, conn *pgx.Conn) (file, error) {
 		var f file
 		err := conn.QueryRow(ctx, fileSQL, actor.TenantID, actor.UserID, id).Scan(&f.state, &f.expired, &f.data)
 		return f, visibilityError(f.state, err)

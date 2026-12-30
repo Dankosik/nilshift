@@ -429,7 +429,7 @@ func testOperationSingleConnection(t *testing.T, c *pgtest.Cluster) {
 		oteltest.SetLogOutput(t, cancelOnAcquireLog(cancel))
 		reader := db
 		reader.Message = "read"
-		_, err := reader.Read(call, "read", func(*pgx.Conn) (int, error) {
+		_, err := reader.Read(call, "read", time.Second, func(context.Context, *pgx.Conn) (int, error) {
 			t.Fatal("canceled read reached the query")
 			return 0, nil
 		})

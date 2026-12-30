@@ -2,11 +2,8 @@ package svc
 
 import (
 	"context"
-	"errors"
 
 	"github.com/jackc/pgx/v5"
-
-	"example.com/backend/internal/platform/service/budget"
 )
 
 type Actor struct {
@@ -40,18 +37,9 @@ func (inv Invitations) Authorize(ctx context.Context, teamID string, subject Sub
 }
 
 func (inv Invitations) resolveAccount(parent context.Context, subject Subject) (string, error) {
-	ctx, cancel := budget.OperationContext(parent, readTimeout)
-	defer cancel()
-	accountID, err := inv.db().Read(ctx, "account", func(conn *pgx.Conn) (string, error) {
+	return inv.accessDB().Read(parent, "account", readTimeout, func(ctx context.Context, conn *pgx.Conn) (string, error) {
 		var id string
 		err := conn.QueryRow(ctx, accountSQL, subject.Issuer, subject.Name).Scan(&id)
 		return id, err
 	})
-	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return "", ErrForbidden
-		}
-		return "", sourceError(ctx, err)
-	}
-	return accountID, nil
 }

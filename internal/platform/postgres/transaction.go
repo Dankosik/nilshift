@@ -9,6 +9,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"example.com/backend/internal/platform/service/budget"
 )
 
 var (
@@ -51,7 +53,11 @@ type Operation struct {
 	WriteBudget
 }
 
-func (db Operation) Read[T any](ctx context.Context, phase string, query func(*pgx.Conn) (T, error)) (T, error) {
+func (db Operation) Read[T any](parent context.Context, phase string, limit time.Duration,
+	query func(context.Context, *pgx.Conn) (T, error),
+) (T, error) {
+	ctx, cancel := budget.OperationContext(parent, limit)
+	defer cancel()
 	var zero T
 	conn, err := db.Acquire(ctx, db.AcquireTimeout, db.SlowAcquireThreshold)
 	if err != nil {
@@ -64,7 +70,7 @@ func (db Operation) Read[T any](ctx context.Context, phase string, query func(*p
 			phase = "before_" + phase
 			return zero, err
 		}
-		return query(conn.Conn())
+		return query(ctx, conn.Conn())
 	}()
 	if err := db.Observe(ctx, phase, start, err); err != nil {
 		return zero, err

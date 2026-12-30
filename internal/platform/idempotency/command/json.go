@@ -3,6 +3,7 @@ package command
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -21,7 +22,7 @@ type Attempt[I, T any] struct {
 	TenantID, PrincipalID, Key string
 	Intent                     I
 	Candidate                  T
-	ApplyTx                    func(context.Context, pgx.Tx, I, T) error
+	ApplyTx                    func(ctx context.Context, tx pgx.Tx, intent I, candidate T, acceptedAt time.Time) error
 	LoadAuthorizedIntent       func(context.Context, idempotency.RowQuerier, T) (I, error)
 }
 
@@ -64,8 +65,8 @@ func (j JSON[I, T]) Do(ctx context.Context, db postgres.Operation, a Attempt[I, 
 			receipt, err := j.Format.Encode(a.Intent, a.Candidate)
 			return a.Candidate, receipt, err
 		},
-		ApplyWinnerTx: func(ctx context.Context, tx pgx.Tx, candidate T) error {
-			return a.ApplyTx(ctx, tx, a.Intent, candidate)
+		ApplyWinnerTx: func(ctx context.Context, tx pgx.Tx, candidate T, acceptedAt time.Time) error {
+			return a.ApplyTx(ctx, tx, a.Intent, candidate, acceptedAt)
 		},
 		Replay: func(ctx context.Context, q idempotency.RowQuerier, saved idempotency.Receipt) (T, error) {
 			var zero T

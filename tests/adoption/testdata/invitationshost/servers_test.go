@@ -161,6 +161,13 @@ func startHosts(t *testing.T, ctx context.Context, db postgres.Config, issuer *b
 			}),
 			khttp.NotFoundHandler(http.NotFoundHandler()))
 		s.ReadTimeout, s.WriteTimeout = 2*time.Second, 3*time.Second
+		s.Handle("/host", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if err := pool.Ping(r.Context()); err != nil {
+				web.Problem(w, http.StatusServiceUnavailable)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}))
 		register(s)
 		protected, err := web.APIHandler(external(s.Handler))
 		check(t, err)

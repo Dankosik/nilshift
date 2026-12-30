@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
@@ -60,7 +61,7 @@ func (s *Service) Create(ctx context.Context, member Member, key string, invite 
 		Key:         key,
 		Intent:      email,
 		Candidate:   Created{ID: uuid.New().String()},
-		ApplyTx: func(ctx context.Context, tx pgx.Tx, address string, inv Created) error {
+		ApplyTx: func(ctx context.Context, tx pgx.Tx, address string, inv Created, _ time.Time) error {
 			return s.insertInvitation(ctx, tx, member.account, address, inv.ID)
 		},
 		LoadAuthorizedIntent: func(ctx context.Context, q idempotency.RowQuerier, inv Created) (string, error) {
@@ -88,8 +89,5 @@ func (s *Service) insertInvitation(ctx context.Context, tx pgx.Tx, account, emai
 	if tag.RowsAffected() != 1 {
 		return postgres.ErrTarget
 	}
-	if err := s.enqueue(ctx, tx, id); err != nil {
-		return errors.Join(command.ErrEffectFailed, err)
-	}
-	return nil
+	return command.Required(s.enqueue(ctx, tx, id))
 }

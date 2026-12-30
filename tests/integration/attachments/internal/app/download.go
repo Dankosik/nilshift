@@ -11,7 +11,6 @@ import (
 	"example.com/backend/internal/platform/fileflow"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/s3store"
-	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/integration/attachments/internal/api"
@@ -54,9 +53,7 @@ func fileProblem(ctx context.Context, w http.ResponseWriter, err error) {
 }
 
 func (s *server) staffAttachment(parent context.Context, caller identity.Access, ticketID, id string) (s3store.Object, error) {
-	ctx, cancel := budget.OperationContext(parent, readTimeout)
-	defer cancel()
-	return s.db.Read(ctx, "download", func(conn *pgx.Conn) (s3store.Object, error) {
+	return s.db.Read(parent, "download", readTimeout, func(ctx context.Context, conn *pgx.Conn) (s3store.Object, error) {
 		var object s3store.Object
 		var digest []byte
 		err := conn.QueryRow(ctx, `SELECT u.object_key,u.expected_size,u.expected_sha256

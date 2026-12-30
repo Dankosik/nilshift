@@ -2,7 +2,7 @@ package svc
 
 import (
 	"context"
-	"errors"
+	"time"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
@@ -46,7 +46,7 @@ func (inv Invitations) Create(parent context.Context, actor Actor, key string, r
 			candidateReceipt, err := createReceipt.Encode(email, created)
 			return created, candidateReceipt, err
 		},
-		ApplyWinnerTx: func(ctx context.Context, tx pgx.Tx, created Created) error {
+		ApplyWinnerTx: func(ctx context.Context, tx pgx.Tx, created Created, _ time.Time) error {
 			return inv.insert(ctx, tx, actor, created.ID, email)
 		},
 		Replay: func(ctx context.Context, db idempotency.RowQuerier, saved idempotency.Receipt) (Created, error) {
@@ -65,9 +65,7 @@ func (inv Invitations) insert(ctx context.Context, tx pgx.Tx, actor Actor, id, e
 		return postgres.ErrTarget
 	}
 	if inv.enqueueDeliveryTx != nil {
-		if err := inv.enqueueDeliveryTx(ctx, tx, id); err != nil {
-			return errors.Join(command.ErrEffectFailed, err)
-		}
+		return command.Required(inv.enqueueDeliveryTx(ctx, tx, id))
 	}
 	return nil
 }

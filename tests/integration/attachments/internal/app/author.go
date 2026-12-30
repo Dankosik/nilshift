@@ -9,7 +9,6 @@ import (
 
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/identity/bearer"
-	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/integration/attachments/internal/api"
 )
@@ -34,9 +33,7 @@ func conceal(err error) error {
 }
 
 func (s *server) ticketAuthor(parent context.Context, caller identity.Access, ticket string) (author, error) {
-	ctx, cancel := budget.OperationContext(parent, readTimeout)
-	defer cancel()
-	return s.db.Read(ctx, "ticket", func(conn *pgx.Conn) (author, error) {
+	return s.db.Read(parent, "ticket", readTimeout, func(ctx context.Context, conn *pgx.Conn) (author, error) {
 		var a author
 		err := conn.QueryRow(ctx, ticketSQL, caller.Issuer, caller.Subject, ticket).Scan(&a.tenant, &a.account)
 		return a, conceal(err)
@@ -55,13 +52,11 @@ func (s *server) GetUpload(w http.ResponseWriter, r *http.Request, id api.Identi
 	if !ok || !requireBodylessTarget(w, r, id) {
 		return
 	}
-	ctx, cancel := budget.OperationContext(r.Context(), readTimeout)
-	defer cancel()
-	upload, err := s.db.Read(ctx, "status", func(conn *pgx.Conn) (api.UploadStatus, error) {
+	upload, err := s.db.Read(r.Context(), "status", readTimeout, func(ctx context.Context, conn *pgx.Conn) (api.UploadStatus, error) {
 		return status(ctx, conn, caller, id)
 	})
 	if err != nil {
-		problem(ctx, w, err)
+		problem(r.Context(), w, err)
 		return
 	}
 	web.JSON(w, http.StatusOK, upload)

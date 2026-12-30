@@ -7,6 +7,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -67,26 +68,34 @@ const saveSQL = `INSERT INTO app.request_receipt
 		(tenant_id, principal_id, operation, idempotency_key, comparison_version,
 		 intent, response_version, http_status, response)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-		ON CONFLICT (tenant_id, principal_id, operation, idempotency_key) DO NOTHING`
+		ON CONFLICT (tenant_id, principal_id, operation, idempotency_key) DO NOTHING
+		RETURNING accepted_at`
 
 func CheckSaveSchema(ctx context.Context, pool *pgxpool.Pool) error {
 	_, err := pool.Exec(ctx, "EXPLAIN "+saveSQL, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	return err
 }
 
-func SaveTx(ctx context.Context, tx pgx.Tx, scope Scope, candidate Receipt) (receipt Receipt, inserted bool, err error) {
-	tag, err := tx.Exec(ctx, saveSQL,
+type SaveResult struct {
+	Receipt    Receipt
+	Inserted   bool
+	AcceptedAt time.Time
+}
+
+func SaveTx(ctx context.Context, tx pgx.Tx, scope Scope, candidate Receipt) (SaveResult, error) {
+	var acceptedAt time.Time
+	err := tx.QueryRow(ctx, saveSQL,
 		scope.TenantID, scope.PrincipalID, scope.Operation, scope.Key, candidate.ComparisonVersion,
-		candidate.Intent, candidate.ResponseVersion, candidate.HTTPStatus, candidate.Response)
-	if err != nil {
-		return Receipt{}, false, err
+		candidate.Intent, candidate.ResponseVersion, candidate.HTTPStatus, candidate.Response).Scan(&acceptedAt)
+	if err == nil {
+		return SaveResult{Receipt: candidate, Inserted: true, AcceptedAt: acceptedAt}, nil
 	}
-	if tag.RowsAffected() == 1 {
-		return candidate, true, nil
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return SaveResult{}, err
 	}
 	saved, err := Lookup(ctx, tx, scope)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Receipt{}, false, ErrUnresolved
+		return SaveResult{}, ErrUnresolved
 	}
-	return saved, false, err
+	return SaveResult{Receipt: saved}, err
 }

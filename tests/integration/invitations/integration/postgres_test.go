@@ -273,6 +273,7 @@ func findPGPhase(t *testing.T, events []pgDiagnosticEvent, phase, wantOutcome st
 func TestInvitationsDatabase(t *testing.T) {
 	s := newInvitationsDBSuite(t)
 	t.Run("acquire", s.testAcquire)
+	t.Run("readMembership", s.testReadMembership)
 	t.Run("beforeCommit", s.testBeforeCommit)
 	t.Run("reserves", s.testReserves)
 	t.Run("phaseDurations", s.testPhaseDurations)
@@ -435,6 +436,60 @@ func (s *invitationsDBSuite) testAcquire(t *testing.T) {
 		t.Fatal("expected blocked acquisition without SQL")
 	}
 	assertPoolDiagnostic(t, strings.TrimPrefix(s.logs.String(), beforeLogs), "acquire", "timeout", "deadline", 1, 1)
+}
+
+func (s *invitationsDBSuite) testReadMembership(t *testing.T) {
+	cfg := s.site.Cluster.Config("invitations_app")
+	cfg.LockTimeoutMillis = 2000
+	cfg.StatementTimeoutMillis = 3000
+	pool := newSingleSlot(t, cfg, nil)
+	inv := svc.Invitations{DB: pool}
+	ctx := t.Context()
+	read := func() {
+		t.Helper()
+		m, err := inv.ReadMembership(ctx, s.actor)
+		if err != nil || !m.Allows(svc.CreateInvitation) || pool.Stat().AcquiredConns() != 0 {
+			t.Fatalf("read membership: %+v, %v, held: %d", m, err, pool.Stat().AcquiredConns())
+		}
+	}
+
+	before := s.logs.String()
+	lease, err := pool.Acquire(ctx)
+	check(t, err)
+	m, err := inv.ReadMembership(ctx, s.actor)
+	lease.Release()
+	if m != (svc.Membership{}) || !errors.Is(err, svc.ErrSourceUnavailable) || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("occupied pool: %+v, %v", m, err)
+	}
+	assertPoolDiagnostic(t, strings.TrimPrefix(s.logs.String(), before), "acquire", "unavailable", "deadline", 1, 1)
+	read()
+
+	before = s.logs.String()
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	m, err = inv.ReadMembership(canceled, s.actor)
+	if m != (svc.Membership{}) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled membership: %+v, %v", m, err)
+	}
+	assertPoolDiagnostic(t, strings.TrimPrefix(s.logs.String(), before), "acquire", "canceled", "canceled", 1, 0)
+	read()
+
+	before = s.logs.String()
+	tx, err := s.site.Admin.Begin(ctx)
+	check(t, err)
+	_, err = tx.Exec(ctx, "LOCK TABLE app.team_members IN ACCESS EXCLUSIVE MODE")
+	check(t, err)
+	m, err = inv.ReadMembership(ctx, s.actor)
+	check(t, postgres.Rollback(ctx, tx))
+	if m != (svc.Membership{}) || !errors.Is(err, svc.ErrSourceTimeout) || !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+		t.Fatalf("blocked membership: %+v, source timeout: %t, deadline exceeded: %t, parent: %v",
+			m, errors.Is(err, svc.ErrSourceTimeout), errors.Is(err, context.DeadlineExceeded), ctx.Err())
+	}
+	events := parsePGDiagnosticEvents(strings.TrimPrefix(s.logs.String(), before), "")
+	if ev, _ := findPGPhase(t, events, "membership", "timeout"); ev.Cause != "deadline" {
+		t.Fatalf("blocked membership cause: %s", ev.Cause)
+	}
+	read()
 }
 
 func (s *invitationsDBSuite) testBeforeCommit(t *testing.T) {

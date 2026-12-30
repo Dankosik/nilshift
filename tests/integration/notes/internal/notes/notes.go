@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service/budget"
 )
 
 const readBudget = 450 * time.Millisecond
@@ -50,9 +49,7 @@ func (n Notes) Check(ctx context.Context) error {
 }
 
 func (n Notes) Get(parent context.Context, who Identity, id int64) (Note, error) {
-	ctx, cancel := budget.OperationContext(parent, readBudget)
-	defer cancel()
-	return n.db().Read(ctx, "get", func(conn *pgx.Conn) (Note, error) {
+	return n.db().Read(parent, "get", readBudget, func(ctx context.Context, conn *pgx.Conn) (Note, error) {
 		var note Note
 		err := note.scan(conn.QueryRow(ctx, `SELECT `+projection+` FROM app.note n
 			RIGHT JOIN (`+readableMember+`) m ON n.space_id = m.space_id AND n.id = $3`,

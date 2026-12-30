@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"time"
 	"uuid"
 
 	"example.org/museum/internal/catalog"
@@ -59,7 +60,7 @@ func (h *editor) rename(ctx context.Context, actor identity.Access, key string, 
 	}
 
 	candidate := saved{Change: uuid.NewV7().String(), Revision: i.Reviewed + 1}
-	apply := func(ctx context.Context, tx pgx.Tx, s saved) error {
+	apply := func(ctx context.Context, tx pgx.Tx, s saved, _ time.Time) error {
 		var allowed bool
 		if err := tx.QueryRow(ctx, "SELECT app.lock_editor($1,$2,$3,$4)", op.TenantID, op.PrincipalID, actor.Issuer, actor.Subject).Scan(&allowed); err != nil {
 			return err
@@ -75,10 +76,7 @@ func (h *editor) rename(ctx context.Context, actor identity.Access, key string, 
 		if tag.RowsAffected() != 1 {
 			return stale
 		}
-		if err := h.notify(ctx, tx, notice{i.Exhibition, s.Change}); err != nil {
-			return errors.Join(command.ErrEffectFailed, err)
-		}
-		return nil
+		return command.Required(h.notify(ctx, tx, notice{i.Exhibition, s.Change}))
 	}
 	replay := func(ctx context.Context, q idempotency.RowQuerier, receipt idempotency.Receipt) (saved, error) {
 		s, err := rename.Format.DecodeResponse(receipt)

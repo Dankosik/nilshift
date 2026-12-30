@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"time"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
@@ -108,7 +109,7 @@ func (s Store) Cancel(parent context.Context, req CancelRequest) (CancelResponse
 	return response, outcome, draftWriteError(err)
 }
 
-func (req CancelRequest) cancelTx(ctx context.Context, tx pgx.Tx, candResp CancelResponse) error {
+func (req CancelRequest) cancelTx(ctx context.Context, tx pgx.Tx, candResp CancelResponse, _ time.Time) error {
 	var productID uuid.UUID
 	var status string
 	var revision int64

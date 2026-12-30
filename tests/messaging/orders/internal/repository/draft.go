@@ -15,7 +15,6 @@ import (
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/tests/messaging/orders/internal/expiry"
 	"example.com/backend/tests/messaging/orders/internal/obligation"
@@ -109,13 +108,11 @@ func draftWriteError(err error) error {
 }
 
 func (s Store) Lookup(ctx context.Context, req Request) (Response, bool, error) {
-	readCtx, cancel := budget.OperationContext(ctx, draftReadTimeout)
-	defer cancel()
 	type lookupResult struct {
 		response Response
 		found    bool
 	}
-	result, err := s.draftDB().Read(readCtx, "lookup", func(conn *pgx.Conn) (lookupResult, error) {
+	result, err := s.draftDB().Read(ctx, "lookup", draftReadTimeout, func(readCtx context.Context, conn *pgx.Conn) (lookupResult, error) {
 		saved, err := lookup(readCtx, conn, req)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return lookupResult{}, nil

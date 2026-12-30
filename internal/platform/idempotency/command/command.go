@@ -18,12 +18,19 @@ var (
 	ErrEffectFailed = errors.New("mandatory command effect failed")
 )
 
+func Required(err error) error {
+	if err == nil {
+		return nil
+	}
+	return errors.Join(ErrEffectFailed, err)
+}
+
 type Op[T any] struct {
 	Scope              idempotency.Scope
 	Observation        Observation
 	CheckBeforeLookup  func() error
 	PrepareCandidateTx func(context.Context, pgx.Tx) (T, idempotency.Receipt, error)
-	ApplyWinnerTx      func(context.Context, pgx.Tx, T) error
+	ApplyWinnerTx      func(ctx context.Context, tx pgx.Tx, candidate T, acceptedAt time.Time) error
 	Replay             func(context.Context, idempotency.RowQuerier, idempotency.Receipt) (T, error)
 }
 
@@ -74,12 +81,12 @@ func (op Op[T]) execute(ctx context.Context, db postgres.Operation) (T, idempote
 		if err != nil {
 			return result{}, 0, err
 		}
-		saved, inserted, err := idempotency.SaveTx(ctx, tx, op.Scope, receipt)
+		saved, err := idempotency.SaveTx(ctx, tx, op.Scope, receipt)
 		if err != nil {
 			return result{}, 0, err
 		}
-		if inserted {
-			if err := op.ApplyWinnerTx(ctx, tx, candidate); err != nil {
+		if saved.Inserted {
+			if err := op.ApplyWinnerTx(ctx, tx, candidate, saved.AcceptedAt); err != nil {
 				effectFailed = errors.Is(err, ErrEffectFailed)
 				return result{}, 0, err
 			}
@@ -87,7 +94,7 @@ func (op Op[T]) execute(ctx context.Context, db postgres.Operation) (T, idempote
 		}
 
 		start := time.Now()
-		winner, err := op.Replay(ctx, tx, saved)
+		winner, err := op.Replay(ctx, tx, saved.Receipt)
 		if err != nil {
 			return result{}, 0, err
 		}

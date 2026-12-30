@@ -33,7 +33,7 @@ func TestCommandReplyAfterCommit(t *testing.T) {
 	pg.Prepare(t, "calc", "app")
 	admin := connect(t, pg.AdminDSN("calc"))
 	sql(t, admin, platformSchema(t, "idempotency", "schema.sql"))
-	sql(t, admin, `CREATE TABLE app.effects (id uuid PRIMARY KEY, quantity int NOT NULL);
+	sql(t, admin, `CREATE TABLE app.effects (id uuid PRIMARY KEY, quantity int NOT NULL, accepted_at timestamptz NOT NULL);
 		GRANT SELECT, INSERT ON app.effects TO calc_app`)
 	gate := pg.Gate(t, "calc_app")
 	parent, stop := context.WithTimeout(t.Context(), 30*time.Second)
@@ -54,8 +54,8 @@ func TestCommandReplyAfterCommit(t *testing.T) {
 	attempt := command.Attempt[int, *reply]{
 		TenantID: uuid.New().String(), PrincipalID: uuid.New().String(), Key: uuid.New().String(),
 		Intent: 7, Candidate: &reply{ID: uuid.New().String()},
-		ApplyTx: func(ctx context.Context, tx pgx.Tx, quantity int, saved *reply) error {
-			_, err := tx.Exec(ctx, "INSERT INTO app.effects VALUES ($1,$2)", saved.ID, quantity)
+		ApplyTx: func(ctx context.Context, tx pgx.Tx, quantity int, saved *reply, acceptedAt time.Time) error {
+			_, err := tx.Exec(ctx, "INSERT INTO app.effects VALUES ($1,$2,$3)", saved.ID, quantity, acceptedAt)
 			if err == nil {
 				gate.Hold()
 			}
@@ -80,7 +80,8 @@ func TestCommandReplyAfterCommit(t *testing.T) {
 	}()
 	gate.Wait(t)
 	assertSQL(t, parent, admin, `SELECT count(*)=1 FROM app.effects e JOIN app.request_receipt r
-		ON r.response->>'id'=e.id::text WHERE e.id=$1 AND e.quantity=7 AND r.idempotency_key=$2`, attempt.Candidate.ID, attempt.Key)
+		ON r.response->>'id'=e.id::text AND r.accepted_at=e.accepted_at
+		WHERE e.id=$1 AND e.quantity=7 AND r.idempotency_key=$2`, attempt.Candidate.ID, attempt.Key)
 	cancel()
 	gate.Drop()
 	pending.Wait()
