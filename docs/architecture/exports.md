@@ -15,10 +15,12 @@ Report when the publishing attempt read the snapshot, between run creation and p
 1. Migrate and verify receipts, River, application enqueue grants and exports in sequence under one command profile per schema.
 2. Choose queue, byte bound, lifetime and structured filter. Preserve original lifetimes. Validate stored shape separately from admission. Migrate incompatible retained inputs before reader or worker changes, accounting for restores.
 3. Configure operation, filter equality, permission lock and replay check. Pass authenticated owner, key and filter. Only winners check admission and quota, lock grants and bind operation and key privately to the new run ID. After inserting the export, enqueue any required product job and payload with that ID in the supplied transaction. Failure rolls back both jobs, run and receipt. Replay never enqueues again. Workers handle external delivery.
-4. On lookup hits or lost races authorize original filter read-only on the supplied connection. Verify ownership and binding even under closure. Reconcile inconsistencies. Custom transactions or receipts require the transaction-bound producer and equivalent evidence. For an unbound run the product can check the stored filter for the caller, but must independently verify access and the receipt's link to that run. Command-bound runs require the full replay check.
+4. On a hit or lost race, recover the run ID from the saved response. Load the owner's run and verify the operation and key. Authorize the run's filter on the supplied connection before decoding receipt intent. Revocation hides both success and conflict even with an unreadable intent. Require the stored intent to agree with the run before comparing the new filter. Reconcile missing or inconsistent evidence.
 5. Register matching worker profile, snapshot writer and grant lock. Check row iteration and errors. Use buffered CSV or flush other encoders before return. Separate revocation from temporary failures. Relock through publication.
 6. Default generation, reconciliation and bounded cleanup share maintenance declarations across all River leaders. Size concurrency for pools and tune batches and cadence to measured backlog.
 7. For status and download check current access under grant locks or stronger visibility. Link only authorized available files. Expiry ends access before cleanup. Preserve success and receipt.
+
+Custom transactions use the transaction-bound producer. For unbound runs the product must verify access and the receipt link independently. A filter match alone cannot establish either. Command-bound runs require the full replay check.
 
 ## Release and recovery
 
