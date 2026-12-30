@@ -21,15 +21,6 @@ func instance(t *testing.T, id string) string {
 	return state
 }
 
-func (l *lab) exerciseRestart(t *testing.T) {
-	t.Helper()
-	check(t, probe.StopPostgres(l.pg))
-	l.probe(t, "TestEngineOffline")
-	docker(t, "start", l.pg)
-	probe.WaitPostgres(t, l.pg)
-	l.probe(t, "TestEngineRestored")
-}
-
 func (l *lab) rotate(t *testing.T, cache string) {
 	t.Helper()
 	old := l.serve(t)

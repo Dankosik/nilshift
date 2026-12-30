@@ -164,30 +164,14 @@ func stop(t *testing.T, id string) string {
 }
 
 type probeSpec struct {
-	binary       string
-	mounts       []string
-	skipProbeDir bool
-	timeout      time.Duration
-	subtests     []string
+	mounts []string
 }
 
 type probeOption func(*lab, *probeSpec)
 
-func withRepoBinary() probeOption {
-	return func(l *lab, s *probeSpec) {
-		s.binary = l.scratch + "/repository"
-	}
-}
-
 func withHosts() probeOption {
 	return func(l *lab, s *probeSpec) {
 		s.mounts = append(s.mounts, "--mount", bind(l.scratch+"/hosts", "/etc/hosts"))
-	}
-}
-
-func withAccessGrant() probeOption {
-	return func(l *lab, s *probeSpec) {
-		s.mounts = append(s.mounts, "--mount", "type=bind,src="+l.scratch+"/notes_app/access,dst=/grant")
 	}
 }
 
@@ -197,35 +181,8 @@ func withPID() probeOption {
 	}
 }
 
-func withSubtests(names ...string) probeOption {
-	return func(_ *lab, s *probeSpec) {
-		s.subtests = append(s.subtests, names...)
-	}
-}
-
-func withTimeout(d time.Duration) probeOption {
-	return func(_ *lab, s *probeSpec) {
-		s.timeout = d
-	}
-}
-
-func withExtraMounts(mounts ...string) probeOption {
-	return func(_ *lab, s *probeSpec) {
-		s.mounts = append(s.mounts, mounts...)
-	}
-}
-
-func withoutProbeMount() probeOption {
-	return func(_ *lab, s *probeSpec) {
-		s.skipProbeDir = true
-	}
-}
-
 func (l *lab) buildProbeSpec(opts ...probeOption) probeSpec {
-	spec := probeSpec{
-		binary:  l.scratch + "/case",
-		timeout: 45 * time.Second,
-	}
+	var spec probeSpec
 	for _, opt := range opts {
 		opt(l, &spec)
 	}
@@ -234,10 +191,9 @@ func (l *lab) buildProbeSpec(opts ...probeOption) probeSpec {
 
 func (l *lab) probe(t *testing.T, name string, opts ...probeOption) string {
 	t.Helper()
-	spec := l.buildProbeSpec(opts...)
-	id := l.createProbe(t, name, spec)
+	id := l.createProbe(t, name, l.buildProbeSpec(opts...))
 	docker(t, "start", id)
-	return result(t, id, name, spec.subtests...)
+	return result(t, id, name)
 }
 
 func (l *lab) startProbe(t *testing.T, name string, opts ...probeOption) string {
@@ -249,22 +205,17 @@ func (l *lab) startProbe(t *testing.T, name string, opts ...probeOption) string 
 
 func (l *lab) prepareProbe(t *testing.T, name string, opts ...probeOption) string {
 	t.Helper()
-	spec := l.buildProbeSpec(opts...)
-	if len(spec.subtests) > 0 {
-		t.Fatal("withSubtests is only supported by probe()")
-	}
-	return l.createProbe(t, name, spec)
+	return l.createProbe(t, name, l.buildProbeSpec(opts...))
 }
 
 func (l *lab) createProbe(t *testing.T, name string, spec probeSpec) string {
 	t.Helper()
-	mounts := []string{"--mount", bind(spec.binary, "/case")}
-	if !spec.skipProbeDir {
-		mounts = append(mounts, "--mount", bind(l.scratch+"/probe", "/run/probe"))
-	}
-	mounts = append(mounts, spec.mounts...)
+	mounts := append([]string{
+		"--mount", bind(l.scratch+"/case", "/case"),
+		"--mount", bind(l.scratch+"/probe", "/run/probe"),
+	}, spec.mounts...)
 	return l.create(t, "65532:65532", "/case", mounts, l.runtime,
-		"-test.v=test2json", "-test.timeout="+spec.timeout.String(), "-test.run=^"+name+"$")
+		"-test.v=test2json", "-test.timeout=45s", "-test.run=^"+name+"$")
 }
 
 func result(t *testing.T, id, name string, subtests ...string) string {
