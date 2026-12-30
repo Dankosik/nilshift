@@ -7,7 +7,6 @@ import (
 	"crypto/tls"
 	"encoding/json/v2"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,8 +16,6 @@ import (
 	"testing"
 	"time"
 	"uuid"
-
-	"github.com/cenkalti/backoff/v7"
 
 	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/tlsroots"
@@ -152,31 +149,13 @@ func TestInvitationTrustConfigAndLifecycle(t *testing.T) {
 	defer client.CloseIdleConnections()
 
 	apiBase := "https://" + apiAddr
-	readyCtx, stopReady := context.WithTimeout(ctx, 10*time.Second)
-	_, err = backoff.Retry(readyCtx, func() (struct{}, error) {
-		select {
-		case <-apiProc.Done():
-			return struct{}{}, backoff.Permanent(fmt.Errorf("API exited early: %w", apiProc.Wait()))
-		default:
-		}
-		req, err := http.NewRequestWithContext(readyCtx, http.MethodGet, apiBase+"/readyz", http.NoBody)
+	awaitCondOrDone(t, ctx, "API readiness", apiProc.Done(), apiProc.Wait, func() bool {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiBase+"/readyz", http.NoBody)
 		if err != nil {
-			return struct{}{}, backoff.Permanent(err)
+			return false
 		}
-		resp, err := client.Do(req)
-		if err != nil {
-			return struct{}{}, err
-		}
-		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return struct{}{}, errors.New("not ready")
-		}
-		return struct{}{}, nil
-	}, backoff.WithBackOff(backoff.NewConstantBackOff(25*time.Millisecond)), backoff.WithMaxElapsedTime(0))
-	stopReady()
-	if err != nil {
-		t.Fatalf("API never became ready: %v\n%s", err, apiProc.Output())
-	}
+		return probe.SendWith(client, req, 4096).Status == http.StatusOK
+	})
 
 	verifyStatus := func(method, path string, want int) {
 		t.Helper()

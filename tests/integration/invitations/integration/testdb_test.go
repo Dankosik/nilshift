@@ -133,14 +133,56 @@ func writeJSONFile(t *testing.T, dir, name string, value any) string {
 	return path
 }
 
-func buildBinary(t *testing.T, dir, name, pkg string) string {
-	t.Helper()
-	outPath := filepath.Join(dir, name)
-	cmd := exec.CommandContext(t.Context(), "go", "build", "-mod=readonly", "-o", outPath, pkg)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build %s: %v\n%s", pkg, err, out)
+var (
+	binaryCacheMu  sync.Mutex
+	binaryCacheDir string
+	binaryCache    = make(map[string]*cachedBinary)
+)
+
+type cachedBinary struct {
+	once sync.Once
+	path string
+	err  error
+}
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "invitations-integration-bins-*")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "create binary cache dir: %v\n", err)
+		os.Exit(1)
 	}
-	return outPath
+	binaryCacheDir = dir
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+func buildBinary(t *testing.T, _, name, pkg string) string {
+	t.Helper()
+	binaryCacheMu.Lock()
+	entry, ok := binaryCache[pkg]
+	if !ok {
+		entry = &cachedBinary{}
+		binaryCache[pkg] = entry
+	}
+	dir := binaryCacheDir
+	binaryCacheMu.Unlock()
+
+	entry.once.Do(func() {
+		outPath := filepath.Join(dir, fmt.Sprintf("%s-%d", name, time.Now().UnixNano()))
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "go", "build", "-mod=readonly", "-o", outPath, pkg)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			entry.err = fmt.Errorf("build %s: %w\n%s", pkg, err, out)
+			return
+		}
+		entry.path = outPath
+	})
+	if entry.err != nil {
+		t.Fatal(entry.err)
+	}
+	return entry.path
 }
 
 func startBackground(t *testing.T, ctx context.Context, fn func(context.Context) error) (<-chan struct{}, func() error, func() error) {
@@ -305,10 +347,6 @@ type sentMail struct {
 	Text    string            `json:"text"`
 	HTML    string            `json:"html"`
 	Headers map[string]string `json:"headers"`
-	Tags    []struct {
-		Name  string `json:"name"`
-		Value string `json:"value"`
-	} `json:"tags"`
 }
 
 type stubMailAction struct {

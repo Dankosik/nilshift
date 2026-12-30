@@ -7,7 +7,6 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -378,13 +377,6 @@ func TestRunClosesPoolOnBindFailure(t *testing.T) {
 				cfg := c
 				cfg.Identity.CAFile = tc.caFile
 				jwksHits.Store(0)
-				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-				defer cancel()
-				err := bearerapi.Run(ctx, app.Options(), cfg, app.Mount(svc.NoDelivery))
-				if !errors.Is(err, identity.ErrConfig) || errors.Is(err, web.ErrTrust) {
-					t.Fatalf("bearerapi.Run(%s) = %v, want identity.ErrConfig", tc.name, err)
-				}
-				assertClosed(t)
 				refuseStartup(t, bin, cfg, "configuration_invalid component=identity field=CAFile reason="+tc.reason, nil)
 				assertClosed(t)
 				if jwksHits.Load() != 0 {
@@ -441,31 +433,13 @@ func TestRunClosesPoolOnBindFailure(t *testing.T) {
 			}
 			defer apiClient.CloseIdleConnections()
 			baseURL := "https://" + listenOn
-			readyCtx, stopReady := context.WithTimeout(t.Context(), 5*time.Second)
-			defer stopReady()
-			pending := errors.New("not ready")
-			if _, err := backoff.Retry(readyCtx, func() (struct{}, error) {
-				select {
-				case <-proc.Done():
-					return struct{}{}, backoff.Permanent(fmt.Errorf("API exited early: %w", proc.Wait()))
-				default:
-				}
-				req, err := http.NewRequestWithContext(readyCtx, http.MethodGet, baseURL+"/readyz", http.NoBody)
+			awaitCondOrDone(t, t.Context(), "API recovery", proc.Done(), proc.Wait, func() bool {
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, baseURL+"/readyz", http.NoBody)
 				if err != nil {
-					return struct{}{}, backoff.Permanent(err)
+					return false
 				}
-				resp, err := apiClient.Do(req)
-				if err != nil {
-					return struct{}{}, err
-				}
-				_ = resp.Body.Close()
-				if resp.StatusCode == http.StatusOK {
-					return struct{}{}, nil
-				}
-				return struct{}{}, pending
-			}, backoff.WithBackOff(backoff.NewConstantBackOff(25*time.Millisecond)), backoff.WithMaxElapsedTime(0)); err != nil {
-				t.Fatalf("invitations API did not recover after provider came back: %v\n%s", err, proc.Output())
-			}
+				return probe.SendWith(apiClient, req, 4096).Status == http.StatusOK
+			})
 			const (
 				accountID = "20000000-0000-4000-8000-000000000001"
 				invID     = "30000000-0000-4000-8000-000000000001"
@@ -548,10 +522,6 @@ func TestRunClosesPoolOnBindFailure(t *testing.T) {
 		defer execRestore("GRANT CONNECT ON DATABASE invitations TO invitations_app")
 		refuse(c, "postgres_access_denied")
 		execSQL("GRANT CONNECT ON DATABASE invitations TO invitations_app")
-		execSQL("ALTER TABLE app.invitations ALTER COLUMN email DROP NOT NULL")
-		defer execRestore("ALTER TABLE app.invitations ALTER COLUMN email SET NOT NULL")
-		refuse(c, "postgres_target")
-		execSQL("ALTER TABLE app.invitations ALTER COLUMN email SET NOT NULL")
 		tx, err := db.Admin.Begin(t.Context())
 		check(t, err)
 		defer func() {

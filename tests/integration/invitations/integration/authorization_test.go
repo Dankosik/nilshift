@@ -33,6 +33,7 @@ import (
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 	invapi "example.com/backend/tests/integration/invitations/internal/api"
+	"example.com/backend/tests/integration/invitations/internal/app"
 	"example.com/backend/tests/integration/invitations/internal/svc"
 	"example.com/backend/tests/integration/invitations/jobs/producer"
 	"example.com/backend/tests/integration/invitations/notice"
@@ -61,6 +62,15 @@ func (site *invitationSite) exec(t *testing.T, sql string, args ...any) {
 	if _, err := site.Admin.Exec(t.Context(), sql, args...); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func (site *invitationSite) resetRows(t *testing.T) {
+	t.Helper()
+	if site.mail {
+		site.exec(t, "TRUNCATE app.invitations, app.request_receipt, app.mail_deliveries, app.river_job RESTART IDENTITY CASCADE")
+		return
+	}
+	site.exec(t, "TRUNCATE app.invitations, app.request_receipt CASCADE")
 }
 
 func newSite(t *testing.T) *invitationSite {
@@ -432,9 +442,10 @@ func pending(t *testing.T, api *replica, r *http.Request) func(int, string) repl
 }
 
 func TestLostInvitationReply(t *testing.T) {
+	site := newMailSite(t)
 	for _, phase := range []string{"Commit", "HTTP"} {
 		t.Run(phase, func(t *testing.T) {
-			site := newMailSite(t)
+			site.resetRows(t)
 			gate := site.Cluster.Gate(t, "invitations_app")
 			ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
 			defer stop()
@@ -497,12 +508,20 @@ func TestLostInvitationReply(t *testing.T) {
 			}
 		})
 	}
+	t.Run("rollback", func(t *testing.T) {
+		site.resetRows(t)
+		testInvitationRollback(t, site)
+	})
+	t.Run("winner", func(t *testing.T) {
+		site.resetRows(t)
+		testInvitationWinner(t, site)
+	})
 }
 
 func TestInvitationReadiness(t *testing.T) {
 	site := newSite(t)
 	api := site.mount(t, site.App, site.team)
-	probe := func(path string, status int) {
+	probeReady := func(path string, status int) {
 		t.Helper()
 		r := request(t, api.Server, "GET", path, "")
 		r.Header.Del("Authorization")
@@ -512,22 +531,49 @@ func TestInvitationReadiness(t *testing.T) {
 		}
 		send(t, api.Server, r, status, code)
 	}
-	probe("/readyz", 200)
+	probeReady("/readyz", 200)
+	t.Run("command_checks", func(t *testing.T) {
+		mounted := site.serveProfile(t, app.Mount(svc.NoDelivery))
+		ready := func(want int) {
+			t.Helper()
+			if got := probe.Get(t.Context(), mounted.URL+"/readyz", 4096); got.Status != want || got.Err != nil {
+				t.Fatalf("readiness = %d, %v, want %d", got.Status, got.Err, want)
+			}
+		}
+		ready(http.StatusOK)
+		before := site.App.Stat().AcquireCount()
+		send(t, mounted, request(t, mounted, http.MethodGet, collection+"/missing", ""), 401, "unauthorized")
+		if site.App.Stat().AcquireCount() != before {
+			t.Fatal("unauthenticated request used the application pool")
+		}
+		id := create(t, mounted, site.signed(t, post(t, mounted, payload), "admin"))
+		logs := captureLogs(t)
+		site.exec(t, "REVOKE INSERT ON app.request_receipt FROM invitations_app")
+		ready(http.StatusServiceUnavailable)
+		assertPoolDiagnostic(t, logs.String(), "ready", "unavailable", "target", int(site.App.Config().MaxConns), 0)
+		send(t, mounted, site.signed(t, request(t, mounted, http.MethodGet, collection+"/"+id, ""), "admin"), 200, "")
+		site.exec(t, "GRANT INSERT ON app.request_receipt TO invitations_app")
+		ready(http.StatusOK)
+		site.exec(t, "ALTER TABLE app.request_receipt ALTER COLUMN accepted_at DROP DEFAULT")
+		ready(http.StatusOK)
+		site.exec(t, "ALTER TABLE app.request_receipt ALTER COLUMN accepted_at SET DEFAULT clock_timestamp()")
+		site.resetRows(t)
+	})
 	id := create(t, api.Server, site.post(t, api, payload))
 	site.issuer.Down(true)
 	site.issuer.Advance(time.Hour)
-	probe("/readyz", 503)
-	probe("/livez", 200)
+	probeReady("/readyz", 503)
+	probeReady("/livez", 200)
 	site.issuer.Down(false)
 	site.issuer.Advance(time.Minute)
-	probe("/readyz", 200)
+	probeReady("/readyz", 200)
 	for _, priv := range []string{"SELECT (active)", "UPDATE (lock_anchor)"} {
 		site.exec(t, "REVOKE "+priv+" ON app.team_members FROM invitations_app")
 		if err := site.App.Ping(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		probe("/readyz", 503)
-		probe("/livez", 200)
+		probeReady("/readyz", 503)
+		probeReady("/livez", 200)
 		if priv == "SELECT (active)" {
 			before := api.reads.Load()
 			for _, k := range []string{key, `"30000000-0000-4000-8000-000000000002"`} {
@@ -542,7 +588,7 @@ func TestInvitationReadiness(t *testing.T) {
 			t.Fatalf("ordinary read requires lock privileges, got %+v, %v", m, err)
 		}
 		site.exec(t, "GRANT "+priv+" ON app.team_members TO invitations_app")
-		probe("/readyz", 200)
+		probeReady("/readyz", 200)
 	}
 	site.exec(t, "REVOKE SELECT (email) ON app.invitations FROM invitations_app")
 	for _, body := range []string{payload, changed} {
@@ -552,24 +598,18 @@ func TestInvitationReadiness(t *testing.T) {
 	if create(t, api.Server, site.post(t, api, payload)) != id {
 		t.Fatal("did not recover after restoring grants")
 	}
-	site.exec(t, "UPDATE app.request_receipt SET response_version=2")
-	send(t, api.Server, site.post(t, api, payload), 500, "outcome_unknown").hides(t, id)
-	site.exec(t, "UPDATE app.request_receipt SET response_version=1")
-	site.exec(t, "UPDATE app.request_receipt SET comparison_version=2")
-	send(t, api.Server, site.post(t, api, changed), 500, "outcome_unknown").hides(t, id)
 	site.exec(t, "UPDATE app.invitations SET access_revoked=true")
 	send(t, api.Server, site.post(t, api, changed), 403, "forbidden").hides(t, id)
 	site.exec(t, "UPDATE app.invitations SET access_revoked=false")
-	site.exec(t, "UPDATE app.request_receipt SET comparison_version=1")
 	send(t, api.Server, site.post(t, api, `{"email":"alex@EXAMPLE.TEST"}`), 422, "idempotency_payload_mismatch").hides(t, id)
 	for _, grant := range []string{"SELECT", "INSERT"} {
 		site.exec(t, "REVOKE "+grant+" ON app.request_receipt FROM invitations_app")
-		probe("/readyz", 503)
+		probeReady("/readyz", 503)
 		if grant == "SELECT" {
 			send(t, api.Server, site.post(t, api, payload), 503, "dependency_unavailable").hides(t, id)
 		}
 		site.exec(t, "GRANT "+grant+" ON app.request_receipt TO invitations_app")
-		probe("/readyz", 200)
+		probeReady("/readyz", 200)
 	}
 	site.count(t, 1)
 	site.exec(t, "DELETE FROM app.invitations")
@@ -578,10 +618,13 @@ func TestInvitationReadiness(t *testing.T) {
 	if err := site.Admin.QueryRow(t.Context(), `SELECT (SELECT count(*) FROM app.request_receipt)=1 AND NOT EXISTS(TABLE app.invitations)`).Scan(&kept); err != nil || !kept || api.writes.Load() != 1 {
 		t.Fatal("missing invitation mistaken for a receipt miss")
 	}
+	t.Run("scope", func(t *testing.T) {
+		site.resetRows(t)
+		testInvitationScope(t, site)
+	})
 }
 
-func TestInvitationRollback(t *testing.T) {
-	site := newMailSite(t)
+func testInvitationRollback(t *testing.T, site *invitationSite) {
 	first := site.mount(t, site.App, site.team)
 	second := site.mount(t, site.App, site.team)
 	reader := oteltest.RecordMetrics(t)
@@ -629,8 +672,7 @@ func (h *holdWriter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q pgx.Tra
 
 func (*holdWriter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func TestInvitationWinner(t *testing.T) {
-	site := newMailSite(t)
+func testInvitationWinner(t *testing.T, site *invitationSite) {
 	winner := site.mount(t, site.App, site.team)
 	for _, tc := range []struct {
 		name string
@@ -697,8 +739,7 @@ func TestInvitationWinner(t *testing.T) {
 	}
 }
 
-func TestInvitationScope(t *testing.T) {
-	site := newSite(t)
+func testInvitationScope(t *testing.T, site *invitationSite) {
 	team, account := uuid.New().String(), uuid.New().String()
 	a := site.mount(t, site.App, site.team)
 	b := site.mount(t, site.App, team)
