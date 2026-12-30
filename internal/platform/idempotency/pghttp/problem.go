@@ -7,6 +7,7 @@ import (
 
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/command"
+	"example.com/backend/internal/platform/idempotency/httpcommand"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/web"
 )
@@ -38,9 +39,12 @@ func Handle(ctx context.Context, w http.ResponseWriter, err error) bool {
 		web.IdempotencyInProgress(w)
 	case errors.Is(ctx.Err(), context.Canceled):
 		return true
+	case errors.Is(err, httpcommand.ErrKey):
+		web.Problem(w, http.StatusBadRequest)
 	case kind == postgres.Timeout:
 		web.Problem(w, http.StatusGatewayTimeout)
-	case kind == postgres.Unavailable, kind == postgres.Target, errors.Is(err, postgres.ErrCommitAborted):
+	case kind == postgres.Unavailable, kind == postgres.Target,
+		errors.Is(err, postgres.ErrCommitAborted), errors.Is(err, command.ErrEffectFailed):
 		web.DependencyUnavailable(w)
 	default:
 		return false

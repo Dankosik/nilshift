@@ -12,6 +12,17 @@ import (
 	"example.com/backend/internal/platform/web"
 )
 
+func TestWriteJSONRejectsUnconfirmedResult(t *testing.T) {
+	w := httptest.NewRecorder()
+	w.Header().Set("Location", "/items/1")
+	w.Header().Set("Idempotency-Replayed", "false")
+	pghttp.WriteJSON(w, command.Result[int]{})
+	h := w.Result().Header
+	if w.Code != 500 || h.Get("Content-Type") != "application/problem+json" || h.Get("Location") != "" || h.Get("Idempotency-Replayed") != "" {
+		t.Fatalf("unconfirmed result: %d %v %s", w.Code, h, w.Body)
+	}
+}
+
 func TestJSONRejectsInvalidCallsAndUnconfirmedResults(t *testing.T) {
 	type input struct {
 		Name string `json:"name"`

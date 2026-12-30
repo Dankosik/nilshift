@@ -10,6 +10,7 @@ import (
 
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/command"
+	"example.com/backend/internal/platform/idempotency/httpcommand"
 	"example.com/backend/internal/platform/idempotency/pghttp"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/web"
@@ -47,11 +48,16 @@ func TestCommandProblems(t *testing.T) {
 		{errors.Join(postgres.ErrCommitUnknown, context.DeadlineExceeded), 500, "outcome_unknown", false},
 		{errors.Join(idempotency.ErrUnresolved, web.StatusError(403)), 500, "outcome_unknown", false},
 		{errors.Join(idempotency.ErrUnresolved, command.ErrDenied), 500, "outcome_unknown", false},
+		{errors.Join(postgres.ErrCommitUnknown, command.ErrEffectFailed), 500, "outcome_unknown", false},
 		{errors.Join(command.ErrDenied, idempotency.ErrMismatch), 403, "forbidden", false},
 		{errors.Join(command.ErrDenied, context.DeadlineExceeded), 403, "forbidden", false},
+		{errors.Join(command.ErrEffectFailed, command.ErrDenied), 403, "forbidden", false},
 		{idempotency.ErrMismatch, 422, "idempotency_payload_mismatch", false},
 		{idempotency.ErrInProgress, 409, "idempotency_in_progress", false},
+		{httpcommand.ErrKey, 400, "invalid_request", false},
 		{context.DeadlineExceeded, 504, "timeout", false},
+		{errors.Join(command.ErrEffectFailed, context.DeadlineExceeded), 504, "timeout", false},
+		{errors.Join(command.ErrEffectFailed, custom), 503, "dependency_unavailable", false},
 		{postgres.ErrCommitAborted, 503, "dependency_unavailable", false},
 		{custom, 409, "conflict", true},
 		{web.StatusError(403), 403, "forbidden", true},
@@ -95,6 +101,9 @@ func TestCanceledCaller(t *testing.T) {
 	}
 	if !pghttp.Handle(ctx, w, context.Canceled) || w.Body.Len() != 0 {
 		t.Fatal("canceled caller should stop the handler without another write")
+	}
+	if !pghttp.Handle(ctx, w, errors.Join(command.ErrEffectFailed, context.Canceled)) || w.Body.Len() != 0 {
+		t.Fatal("effect failure wrote to a disconnected caller")
 	}
 	for _, cause := range []error{postgres.ErrCommitUnknown, idempotency.ErrUnresolved} {
 		w := httptest.NewRecorder()
