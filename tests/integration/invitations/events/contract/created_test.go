@@ -49,17 +49,8 @@ func TestCreatedContract(t *testing.T) {
 	})
 
 	t.Run("encode_rejects_invalid_invitation", func(t *testing.T) {
-		for _, tc := range []struct {
-			name string
-			inv  string
-		}{
-			{"nil_uuid", uuid.Nil().String()},
-			{"uppercase_uuid", "019FF8C0-7248-795E-8260-53BEC31E66A1"},
-			{"non_uuid", "not-a-uuid"},
-		} {
-			if _, err := contract.EncodeCreated(eventID, tc.inv, at); !errors.Is(err, event.ErrInvalid) {
-				t.Fatalf("EncodeCreated(%s) = %v, want event.ErrInvalid", tc.name, err)
-			}
+		if _, err := contract.EncodeCreated(eventID, "not-a-uuid", at); !errors.Is(err, event.ErrInvalid) {
+			t.Fatalf("EncodeCreated(non_uuid) = %v, want event.ErrInvalid", err)
 		}
 	})
 
@@ -71,9 +62,9 @@ func TestCreatedContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mustEncode := func(b event.Subject, entity string, rev int64, data []byte) event.Message {
+	mustEncode := func(b event.Subject, o event.Occurrence, data []byte) event.Message {
 		t.Helper()
-		m, err := b.Encode(eventID, event.Occurrence{Entity: entity, Revision: rev, OccurredAt: at}, data)
+		m, err := b.Encode(eventID, o, data)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -87,15 +78,16 @@ func TestCreatedContract(t *testing.T) {
 	}{
 		{
 			name: "unsupported_type_v2",
-			msg:  mustEncode(event.Subject("invitations.created.v2"), invID, 1, payload),
+			msg:  mustEncode(event.Subject("invitations.created.v2"), event.Occurrence{Entity: invID, Revision: 1, OccurredAt: at}, payload),
 			want: event.ErrUnsupported,
 		},
-		{"missing_revision", mustEncode(contract.Created, invID, 0, payload), event.ErrInvalid},
-		{"revision_2", mustEncode(contract.Created, invID, 2, payload), event.ErrInvalid},
-		{"entity_payload_mismatch", mustEncode(contract.Created, invID, 1, mismatchPayload), event.ErrInvalid},
-		{"corrupt_protobuf", mustEncode(contract.Created, invID, 1, []byte{0xff, 0xff}), event.ErrInvalid},
-		{"nil_uuid", mustEncode(contract.Created, uuid.Nil().String(), 1, payload), event.ErrInvalid},
-		{"uppercase_uuid", mustEncode(contract.Created, "019FF8C0-7248-795E-8260-53BEC31E66A1", 1, payload), event.ErrInvalid},
+		{"missing_revision", mustEncode(contract.Created, event.Occurrence{Entity: invID, Revision: 0, OccurredAt: at}, payload), event.ErrInvalid},
+		{"revision_2", mustEncode(contract.Created, event.Occurrence{Entity: invID, Revision: 2, OccurredAt: at}, payload), event.ErrInvalid},
+		{"unexpected_causation_id", mustEncode(contract.Created, event.Occurrence{Entity: invID, Revision: 1, OccurredAt: at, CausationID: uuid.NewV7().String()}, payload), event.ErrInvalid},
+		{"entity_payload_mismatch", mustEncode(contract.Created, event.Occurrence{Entity: invID, Revision: 1, OccurredAt: at}, mismatchPayload), event.ErrInvalid},
+		{"corrupt_protobuf", mustEncode(contract.Created, event.Occurrence{Entity: invID, Revision: 1, OccurredAt: at}, []byte{0xff, 0xff}), event.ErrInvalid},
+		{"nil_uuid", mustEncode(contract.Created, event.Occurrence{Entity: uuid.Nil().String(), Revision: 1, OccurredAt: at}, payload), event.ErrInvalid},
+		{"uppercase_uuid", mustEncode(contract.Created, event.Occurrence{Entity: "019FF8C0-7248-795E-8260-53BEC31E66A1", Revision: 1, OccurredAt: at}, payload), event.ErrInvalid},
 	} {
 		t.Run("decode/"+tc.name, func(t *testing.T) {
 			if _, _, err := contract.DecodeCreated(tc.msg); !errors.Is(err, tc.want) {

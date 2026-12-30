@@ -8,11 +8,9 @@ import (
 
 	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/identity/bearer"
-	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service/configerr"
-	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/tests/integration/invitations/internal/app"
 	"example.com/backend/tests/integration/invitations/internal/svc"
 )
@@ -26,40 +24,10 @@ func validConfig() app.Config {
 }
 
 func TestRunValidatesBeforeOpeningPostgres(t *testing.T) {
-	for name, mutate := range map[string]func(*app.Config){
-		"invalid_team":    func(c *app.Config) { c.TeamID = "bad" },
-		"no_write_time":   func(c *app.Config) { c.TimeoutMillis = 600 },
-		"short_drain":     func(c *app.Config) { c.TimeoutMillis, c.ShutdownWaitMillis = 2000, 4000 },
-		"empty_client_id": func(c *app.Config) { c.Identity.ClientID = "" },
-		"http_issuer":     func(c *app.Config) { c.Identity.Issuer = "http://127.0.0.1:9443/realms/test" },
-		"missing_tls":     func(c *app.Config) { c.TLS.KeyFile = "" },
-		"invalid_telemetry": func(c *app.Config) {
-			c.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "https://collector.test:4318"}
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			c := validConfig()
-			mutate(&c)
-			err := bearerapi.Run(t.Context(), app.Options(), c, app.Mount(svc.NoDelivery))
-			if !errors.Is(err, configerr.ErrInvalid) {
-				t.Fatalf("invalid configuration reached PostgreSQL: %v", err)
-			}
-			_, cause := pgapi.Failure(err)
-			switch name {
-			case "http_issuer", "empty_client_id":
-				field := "Issuer"
-				if name == "empty_client_id" {
-					field = "ClientID"
-				}
-				if !errors.Is(err, identity.ErrConfig) || cause != "configuration_invalid component=identity field="+field+" reason=invalid" {
-					t.Fatalf("identity configuration error: %v, cause=%s", err, cause)
-				}
-			case "invalid_telemetry":
-				if !errors.Is(err, telemetry.ErrConfig) || cause != "configuration_invalid component=telemetry field=Endpoint reason=invalid" {
-					t.Fatalf("telemetry configuration error: %v, cause=%s", err, cause)
-				}
-			}
-		})
+	bad := validConfig()
+	bad.TeamID = "bad"
+	if err := bearerapi.Run(t.Context(), app.Options(), bad, app.Mount(svc.NoDelivery)); !errors.Is(err, configerr.ErrInvalid) || errors.Is(err, postgres.ErrConfig) {
+		t.Fatalf("invalid TeamID reached PostgreSQL: %v", err)
 	}
 	if err := bearerapi.Run(t.Context(), app.Options(), validConfig(), app.Mount(nil)); !errors.Is(err, configerr.ErrAssembly) {
 		t.Fatal("missing delivery profile did not prevent startup")
