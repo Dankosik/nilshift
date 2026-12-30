@@ -3,6 +3,7 @@ package host_test
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"maps"
 	"net/http"
 	"strconv"
@@ -21,6 +22,7 @@ import (
 	"example.com/backend/internal/platform/web/webtest"
 	"example.com/backend/tests/integration/invitations/internal/api"
 	"example.com/backend/tests/integration/invitations/internal/svc"
+	"example.com/backend/tests/integration/invitations/jobs/producer"
 )
 
 func check(t *testing.T, err error) {
@@ -114,6 +116,15 @@ func TestHostChange(t *testing.T) {
 			}
 			standard.call(t, ctx, ready, "", 503)
 			kratos.refuse(t, ctx, next, token, 503, "dependency_unavailable")
+			if full {
+				inv, resources, err := svc.WithMail(producer.Attach).Open(ctx, host.pool)
+				if err == nil || resources != nil || inv.DB != nil {
+					t.Fatal("opened a mail service without permission to enqueue")
+				}
+			}
+			for _, e := range entries[1:] {
+				e.call(t, ctx, bearertest.Write{Method: "GET", Target: "/host"}, token, http.StatusNoContent)
+			}
 			checkCounts(t, ctx, control, 1, 0)
 			_, err = control.Exec(ctx, "GRANT INSERT (args) ON app.river_job TO invitations_app")
 			check(t, err)
@@ -132,6 +143,13 @@ func TestHostChange(t *testing.T) {
 				subject := svc.Subject{Issuer: issuer.URL, Name: "admin"}
 				actor, err := host.full.Authorize(ctx, team, subject, svc.GetInvitation)
 				check(t, err)
+				_, err = control.Exec(ctx, "REVOKE SELECT (email) ON app.invitations FROM invitations_app")
+				check(t, err)
+				if card, err := host.full.Get(ctx, actor, id); !errors.Is(err, svc.ErrSourceUnavailable) || card != (svc.Invitation{}) {
+					t.Fatalf("read without access returned %+v, %v", card, err)
+				}
+				_, err = control.Exec(ctx, "GRANT SELECT (email) ON app.invitations TO invitations_app")
+				check(t, err)
 				card, err := host.full.Get(ctx, actor, id)
 				check(t, err)
 				if card.ID != id || card.Email != "alex@example.test" {
@@ -148,6 +166,8 @@ func TestHostChange(t *testing.T) {
 					t.Fatal("resend did not accept a new request for the original invitation")
 				}
 				mail := pending(t, ctx, control, resend.Key, id, sent.RequestID)
+				later := resend
+				later.Key = uuid.New().String()
 				var slot time.Time
 				check(t, control.QueryRow(ctx, "SELECT requested_at FROM app.invitation_resends WHERE invitation_id=$1", id).Scan(&slot))
 				for _, e := range entries {
@@ -170,19 +190,39 @@ func TestHostChange(t *testing.T) {
 					bad = resend
 					bad.Target = path + "/" + second + "/resends"
 					e.refuse(t, ctx, bad, token, 422, "idempotency_payload_mismatch")
-					bad = resend
-					bad.Key = uuid.New().String()
-					e.refuse(t, ctx, bad, token, 429, "rate_limited")
+					e.refuse(t, ctx, later, token, 429, "rate_limited")
 				}
 				var unchanged bool
 				check(t, control.QueryRow(ctx, "SELECT count(*)=1 AND bool_and(invitation_id=$1 AND requested_at=$2) FROM app.invitation_resends", id, slot).Scan(&unchanged))
 				if !unchanged || pending(t, ctx, control, resend.Key, id, sent.RequestID) != mail {
 					t.Fatal("replay changed the resend slot or obligation")
 				}
-				commands = append(commands, resend)
+				checkCounts(t, ctx, control, 2, 1)
+				_, err = control.Exec(ctx, "UPDATE app.invitation_resends SET requested_at=requested_at-interval '1 minute' WHERE invitation_id=$1", id)
+				check(t, err)
+				dropped := later
+				dropped.Target = kratos.url + later.Target
+				reply, err := webtest.LoseReply(kratos.handler, dropped.Request(ctx, token))
+				check(t, err)
+				var lost svc.ResendAccepted
+				check(t, json.Unmarshal(reply.Body, &lost, json.RejectUnknownMembers(true)))
+				if reply.StatusCode != 202 || reply.Header.Get("Location") != read.Target || reply.Header.Get("Idempotency-Replayed") != "" ||
+					lost.InvitationID != id || !strict.ValidUUID(lost.RequestID) || lost.RequestID == sent.RequestID {
+					t.Fatalf("unexpected second acceptance: %d %v %+v", reply.StatusCode, reply.Header, lost)
+				}
+				before := pending(t, ctx, control, later.Key, id, lost.RequestID)
+				var nextSlot time.Time
+				check(t, control.QueryRow(ctx, "SELECT requested_at FROM app.invitation_resends WHERE invitation_id=$1", id).Scan(&nextSlot))
+				recovered, err := host.full.Resend(ctx, actor, later.Key, svc.ResendRequest{InvitationID: id})
+				check(t, err)
+				check(t, control.QueryRow(ctx, "SELECT requested_at=$2 FROM app.invitation_resends WHERE invitation_id=$1", id, nextSlot).Scan(&unchanged))
+				if !nextSlot.After(slot) || !recovered.Replayed() || recovered.Body() != lost || !unchanged || pending(t, ctx, control, later.Key, id, lost.RequestID) != before {
+					t.Fatal("recovery after disconnect changed the acceptance, slot or job")
+				}
+				commands = append(commands, resend, later)
 			}
 
-			checkRevocation(t, ctx, control, entries, commands, token, id)
+			checkRevocation(t, ctx, control, entries, commands, token, id, second)
 			checkCounts(t, ctx, control, 2, len(commands)-1)
 			if pending(t, ctx, control, next.Key, second, "") != another {
 				t.Fatal("a later request changed the winner's delivery")
@@ -249,7 +289,7 @@ func raceCreate(t *testing.T, ctx context.Context, control *pgx.Conn, entries []
 	return id
 }
 
-func checkRevocation(t *testing.T, ctx context.Context, control *pgx.Conn, entries []endpoint, commands []bearertest.Write, token, id string) {
+func checkRevocation(t *testing.T, ctx context.Context, control *pgx.Conn, entries []endpoint, commands []bearertest.Write, token, id, second string) {
 	t.Helper()
 	_, err := control.Exec(ctx, "UPDATE app.invitations SET access_revoked=true WHERE id=$1", id)
 	check(t, err)
@@ -263,6 +303,9 @@ func checkRevocation(t *testing.T, ctx context.Context, control *pgx.Conn, entri
 		changed.JSON = `{"email":"bob@example.test"}`
 		e.refuse(t, ctx, changed, token, 403, "forbidden")
 		if len(commands) > 1 {
+			changed = commands[1]
+			changed.Target = path + "/" + second + "/resends"
+			e.refuse(t, ctx, changed, token, 403, "forbidden")
 			e.refuse(t, ctx, bearertest.Write{Method: "GET", Target: path + "/" + id}, token, 404, "not_found")
 		}
 	}
