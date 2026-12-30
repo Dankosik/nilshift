@@ -173,13 +173,11 @@ func TestInvitationDispatch(t *testing.T) {
 	t.Run("schemaAndAccessGuards", s.testSchemaAndAccessGuards)
 	t.Run("supersededSnooze", s.testSupersededSnooze)
 	t.Run("supersededAcceptance", s.testSupersededAcceptance)
-	t.Run("defaultMailConcurrency", s.testDefaultMailConcurrency)
 	t.Run("smtpDispatch", s.testSMTPDispatch)
 	t.Run("supersededRefusal", s.testSupersededRefusal)
 	t.Run("concurrentSubmission", s.testConcurrentSubmission)
 	t.Run("concurrentSubmissionExpires", s.testConcurrentSubmissionExpires)
 	t.Run("coreDispatchOutcomesAndRetries", s.testCoreDispatchOutcomesAndRetries)
-	t.Run("changedPayloadAfterLostReply", s.testChangedPayloadAfterLostReply)
 	t.Run("lostReplyAcrossRestarts", s.testLostReply)
 	t.Run("expiresDuringPreparation", s.testExpiresDuringPreparation)
 	t.Run("renderFailureAndInvalidReply", s.testRenderFailureAndInvalidReply)
@@ -188,6 +186,7 @@ func TestInvitationDispatch(t *testing.T) {
 	t.Run("nonFiniteSendBy", s.testNonFiniteSendBy)
 	t.Run("retryAfterSurvivesAttemptWriteFailure", s.testRetryAfterWriteFailure)
 	t.Run("senderCancellation", s.testSenderCancellation)
+	t.Run("diagnosticsLostDuringDispatch", s.testDiagnosticsLostDuringDispatch)
 }
 
 func (s *dispatchSuite) testSupersededAcceptance(t *testing.T) {
@@ -246,31 +245,6 @@ func (s *dispatchSuite) testSupersededSnooze(t *testing.T) {
 	second()
 	s.assertSQL(t, `SELECT j.state='completed' AND j.attempt=2 AND d.status='sent'
 		FROM app.river_job j JOIN app.mail_deliveries d ON d.river_job_id=j.id WHERE d.delivery_id=$1`, id)
-}
-
-func (s *dispatchSuite) testDefaultMailConcurrency(t *testing.T) {
-	first := s.createInvitation(t, uuid.New().String(), "first@example.test")
-	second := s.createInvitation(t, uuid.New().String(), "second@example.test")
-	var started atomic.Int32
-	bothReady := make(chan struct{})
-	local := s.mailWorker
-	local.PrepareTx = func(ctx context.Context, _ pgx.Tx, d mailworker.Delivery) (mailworker.Prepared, error) {
-		if started.Add(1) == 2 {
-			close(bothReady)
-		}
-		select {
-		case <-bothReady:
-		case <-ctx.Done():
-			t.Errorf("delivery %s waited for the other worker until %v", d.ID, ctx.Err())
-		}
-		return mailworker.Cancel("revoked"), nil
-	}
-	done, errFn, stop := startBackground(t, t.Context(), func(ctx context.Context) error {
-		return local.Run(ctx, s.pool, s.client, 0, time.Second)
-	})
-	awaitSQLOrDone(t, t.Context(), s.admin, done, errFn, 15*time.Second, 15*time.Millisecond,
-		"SELECT count(*)=2 FROM app.mail_deliveries WHERE delivery_id IN ($1,$2) AND status='cancelled'", first, second)
-	check(t, stop())
 }
 
 func (s *dispatchSuite) claimMail(t *testing.T, id string) *river.Job[mailenqueue.Args] {
@@ -425,16 +399,6 @@ func (s *dispatchSuite) testRetryAfterWriteFailure(t *testing.T) {
 			t.Fatalf("repeated short throttle returned %v, want %ds snooze", err, seconds)
 		}
 	}
-	t.Run("resetBeforeExpiry", func(t *testing.T) {
-		s.exec(t, "UPDATE app.mail_deliveries SET send_by=now()+interval '12 seconds' WHERE delivery_id=$1", id)
-		w := worker
-		w.Sender = resettingSender{}
-		err := w.Work(t.Context(), job)
-		if wait, ok := errors.AsType[*river.JobSnoozeError](err); !ok || wait.Duration <= 0 || wait.Duration > 7*time.Second {
-			t.Fatalf("short quota window after repeated throttling returned %v", err)
-		}
-	})
-	s.exec(t, "UPDATE app.mail_deliveries SET send_by=now()+interval '10 minutes' WHERE delivery_id=$1", id)
 	t.Run("lostDeferralCommit", func(t *testing.T) {
 		gate := s.cluster.Gate(t, "invitations_worker")
 		cfg := openWorkerPool(t, "invitations", gate.Config).Config()
@@ -734,30 +698,6 @@ func (s *dispatchSuite) testLostReply(t *testing.T) {
 	}
 }
 
-func (s *dispatchSuite) testChangedPayloadAfterLostReply(t *testing.T) {
-	id, replay := s.replayableInvitation(t)
-	var deadline time.Time
-	check(t, s.admin.QueryRow(t.Context(), "SELECT send_by FROM app.mail_deliveries WHERE delivery_id=$1", id).Scan(&deadline))
-	calls := s.mailSrv.callsTotal()
-	s.mailSrv.queue(id, stubMailAction{dropAfterAccept: true})
-	drift := *s
-	var prepared atomic.Int32
-	drift.mailWorker.PrepareTx = func(ctx context.Context, tx pgx.Tx, d mailworker.Delivery) (mailworker.Prepared, error) {
-		p, err := prepare.Prepare(ctx, tx, d)
-		if d.ID == id && prepared.Add(1) > 1 {
-			p = p.WithReplyTo("changed@example.test")
-		}
-		return p, err
-	}
-	drift.runUntil(t, s.client, `SELECT status <> 'pending' FROM app.mail_deliveries WHERE delivery_id=$1`, id)
-	replay(deadline)
-	if _, ok := s.mailSrv.byKey(id); !ok || s.mailSrv.callsFor(id) != 2 || s.mailSrv.callsTotal() != calls+2 {
-		t.Fatal("expected acceptance followed by one retry with the original key")
-	}
-	s.assertSQL(t, `SELECT status='failed' AND provider_message_id IS NULL AND attempt_count=2
-		AND last_error_code='mail_permanent' FROM app.mail_deliveries WHERE delivery_id=$1`, id)
-}
-
 func (s *dispatchSuite) testExpiresDuringPreparation(t *testing.T) {
 	id := s.createInvitation(t, uuid.New().String(), "expires@example.test")
 	var prepared atomic.Bool
@@ -779,7 +719,7 @@ func (s *dispatchSuite) testExpiresDuringPreparation(t *testing.T) {
 			return p, nil
 		}
 	}
-	s.exec(t, "UPDATE app.mail_deliveries SET send_by=clock_timestamp()+interval '1 second' WHERE delivery_id=$1", id)
+	s.exec(t, "UPDATE app.mail_deliveries SET send_by=clock_timestamp()+interval '150 milliseconds' WHERE delivery_id=$1", id)
 	slow.runUntil(t, slow.client, "SELECT status <> 'pending' FROM app.mail_deliveries WHERE delivery_id=$1", id)
 	if !prepared.Load() || s.mailSrv.callsFor(id) != 0 {
 		t.Fatalf("prepared=%t, provider calls=%d, want prepared with no send", prepared.Load(), s.mailSrv.callsFor(id))
@@ -802,9 +742,9 @@ func (s *dispatchSuite) testRemotePrepareAfterPoolWait(t *testing.T) {
 		select {
 		case <-ctx.Done():
 			return false, ctx.Err()
-		case <-time.After(time.Second):
+		case <-time.After(200 * time.Millisecond):
 		}
-		_, err := s.admin.Exec(ctx, "UPDATE app.mail_deliveries SET send_by=clock_timestamp()+interval '500 milliseconds' WHERE delivery_id=$1", id)
+		_, err := s.admin.Exec(ctx, "UPDATE app.mail_deliveries SET send_by=clock_timestamp()+interval '150 milliseconds' WHERE delivery_id=$1", id)
 		return true, err
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)

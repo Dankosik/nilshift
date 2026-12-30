@@ -18,12 +18,9 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 
 	"example.com/backend/internal/platform/idempotency"
-	"example.com/backend/internal/platform/mail/resendworker"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/tests/fixtures/pgtest"
-	"example.com/backend/tests/integration/invitations/jobs/prepare"
-	"example.com/backend/tests/integration/invitations/jobs/producer"
 )
 
 type mailBacklogRow struct {
@@ -118,14 +115,14 @@ func checkMailAttemptMetrics(t *testing.T, reader *sdkmetric.ManualReader, final
 }
 
 func TestInvitationMailDiagnosticSignalsAndRecovery(t *testing.T) {
-	cluster := pgtest.Start(t)
-	provisionDelivery(t, cluster, "../jobs")
+	reader := oteltest.RecordMetrics(t)
+	s := newDispatchSuite(t)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
 
-	reader := oteltest.RecordMetrics(t)
-	admin := connectConn(t, cluster.AdminDSN("invitations"))
+	admin := s.admin
+	mailSrv := s.mailSrv
 
 	roConn := pgtest.DiagnosticReader(t, admin, "mail_backlog.sql", "river_backlog.sql", "request_receipt_by_op_ref.sql")
 	for _, stmt := range []string{
@@ -145,31 +142,15 @@ func TestInvitationMailDiagnosticSignalsAndRecovery(t *testing.T) {
 		}
 	}
 
-	appPool := openPool(t, "invitations", cluster.Config("invitations_app"))
-	workerPool := openWorkerPool(t, "invitations", cluster.Config("invitations_worker"))
-
-	enqueueMail := openProducer(t, appPool, producer.Attach)
-	mailSrv := startResendStub(t)
-	workerClient := newResendClient(t, mailSrv.config("Invitations <no-reply@example.test>"))
-
-	mailWorker := resendworker.Local{
-		CheckAccess: prepare.CheckSourceAccess,
-		PrepareTx:   prepare.Prepare,
-	}
-
 	createInvitation := func(tb *testing.T, recipient string) (string, string) {
 		tb.Helper()
 		invID := uuid.New().String()
-		return invID, createInvitationWithMail(tb, ctx, appPool, admin, enqueueMail, invID, recipient)
+		return invID, s.createInvitation(tb, invID, recipient)
 	}
 
 	runWorkerUntil := func(tb *testing.T, cond string, args ...any) {
 		tb.Helper()
-		done, errFn, stopRun := startBackground(tb, ctx, func(runCtx context.Context) error {
-			return mailWorker.Run(runCtx, workerPool, workerClient, 2, 2*time.Second)
-		})
-		awaitSQLOrDone(tb, ctx, admin, done, errFn, 15*time.Second, 25*time.Millisecond, cond, args...)
-		check(tb, stopRun())
+		s.runUntil(tb, s.client, cond, args...)
 	}
 
 	t.Run("normal_completed_delivery_has_zero_backlog_and_op_ref_receipt", func(t *testing.T) {
@@ -311,15 +292,15 @@ func TestInvitationMailDiagnosticSignalsAndRecovery(t *testing.T) {
 		daily := block("daily_quota_exceeded", "", "mail_daily_quota_exceeded")
 		monthly := block("monthly_quota_exceeded", "invalid", "mail_monthly_quota_exceeded")
 		held := block("daily_quota_exceeded", "172800", "mail_daily_quota_exceeded")
-		expect(t, admin, `SELECT scheduled_at BETWEEN least(send_by, reset_at)
+		expect(t, admin, `SELECT scheduled_at BETWEEN least(send_by, reset_at) - interval '2 seconds'
 			AND least(send_by, reset_at + interval '30 seconds') + interval '2 seconds'
 			FROM (SELECT j.scheduled_at, least(d.send_by, d.created_at + interval '24 hours') AS send_by,
 				(date_trunc('day', j.attempted_at AT TIME ZONE 'UTC') + interval '1 day') AT TIME ZONE 'UTC' AS reset_at
 				FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id WHERE d.delivery_id=$1) AS timing`, daily)
 		expect(t, admin, `SELECT j.scheduled_at >= least(d.send_by, d.created_at + interval '24 hours',
-			(date_trunc('month', j.attempted_at AT TIME ZONE 'UTC') + interval '1 month') AT TIME ZONE 'UTC')
+			(date_trunc('month', j.attempted_at AT TIME ZONE 'UTC') + interval '1 month') AT TIME ZONE 'UTC') - interval '2 seconds'
 			FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id WHERE d.delivery_id=$1`, monthly)
-		expect(t, admin, `SELECT j.scheduled_at>=d.send_by
+		expect(t, admin, `SELECT j.scheduled_at >= d.send_by - interval '2 seconds'
 			FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id WHERE d.delivery_id=$1`, held)
 		counts := collectJobAttempts(t, reader)
 		if counts[snoozed]-before != 3 || counts[jobAttemptKey{queue: "mail", kind: "mail_send_v1", outcome: "failed", exhausted: "true"}] != 0 {

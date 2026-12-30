@@ -46,12 +46,12 @@ func (s heldSend) Send(ctx context.Context, m mail.Message) (mail.Receipt, error
 	}
 }
 
-func TestMailDiagnosticsLostDuringDispatch(t *testing.T) {
-	s := newDispatchSuite(t)
+func (s *dispatchSuite) testDiagnosticsLostDuringDispatch(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	life, fail := context.WithCancelCause(ctx)
 	defer fail(nil)
+	pool := openWorkerPool(t, "invitations", s.cluster.Config("invitations_worker"))
 	addr := freeAddress(t)
 	cfg := service.LocalConfig{Profile: "local", ListenOn: addr, MaxConcurrent: 4, TimeoutMillis: 500, MaxBytes: 4096}
 	active := s.createInvitation(t, uuid.New().String(), "drain@example.test")
@@ -73,16 +73,16 @@ func TestMailDiagnosticsLostDuringDispatch(t *testing.T) {
 		listener, serveDone, err = server.Start(life, startup, fail)
 		return err
 	}
-	local.CheckAccess = func(probeCtx context.Context, pool *pgxpool.Pool) error {
+	local.CheckAccess = func(probeCtx context.Context, p *pgxpool.Pool) error {
 		if !stopping.Load() {
-			return s.mailWorker.CheckAccess(probeCtx, pool)
+			return s.mailWorker.CheckAccess(probeCtx, p)
 		}
 		waiting <- struct{}{}
 		<-probeCtx.Done()
 		return nil
 	}
 	runDone := make(chan error, 1)
-	go func() { runDone <- local.Run(life, s.pool, sender, 1, 5*time.Second) }()
+	go func() { runDone <- local.Run(life, pool, sender, 1, 5*time.Second) }()
 	select {
 	case <-sender.started:
 	case err := <-runDone:
@@ -139,7 +139,8 @@ func TestMailDiagnosticsLostDuringDispatch(t *testing.T) {
 	s.assertSQL(t, `SELECT d.status='sent' AND j.state='completed' FROM app.mail_deliveries d
 		JOIN app.river_job j ON j.id=d.river_job_id WHERE d.delivery_id=$1`, active)
 	s.assertSQL(t, "SELECT state='available' AND attempt=0 FROM app.river_job WHERE args->>'delivery_id'=$1", queued)
-	s.pool.Close()
+	s.exec(t, "DELETE FROM app.river_job WHERE args->>'delivery_id'=$1", queued)
+	pool.Close()
 	if ready(ctx) || len(waiting) > 0 {
 		t.Fatal("probe touched stopped resources")
 	}
