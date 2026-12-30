@@ -89,10 +89,111 @@ func TestInvitationRelayRunnerLifecycle(t *testing.T) {
 		check(t, stopRun())
 	}
 
+	t.Run("readiness", func(t *testing.T) {
+		cfg := baseCfg
+		proxy := probe.StartCountingProxy(t, strings.TrimPrefix(cfg.JetStream.URL, "tls://"))
+		cfg.JetStream.URL = "tls://" + proxy.Addr()
+		r := relayworker.Relay().Command("")
+		prepared := make(chan func(context.Context) bool, 1)
+		r.BeforeIntake = func(startup context.Context, ready func(context.Context) bool) error {
+			if ready(startup) {
+				return errors.New("relay ready before River start")
+			}
+			prepared <- ready
+			return nil
+		}
+		done, runErr, stop := startBackground(t, ctx, func(runCtx context.Context) error { return r.Run(runCtx, cfg) })
+		var ready func(context.Context) bool
+		select {
+		case ready = <-prepared:
+		case <-done:
+			t.Fatal(runErr())
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		connected := func() bool { return ready(ctx) }
+		awaitCondOrDone(t, ctx, "relay startup", done, runErr, connected)
+		for range 3 {
+			if !ready(ctx) {
+				t.Fatal("idle relay is not ready")
+			}
+		}
+		expect(t, invAdmin, "SELECT NOT EXISTS(TABLE app.river_job)")
+		stream, err := connect(t, brokerSrv, broker.Recovery).JS.Stream(ctx, contract.Stream)
+		check(t, err)
+		if stream.CachedInfo().State.Msgs != 0 {
+			t.Fatal("readiness published an invitation")
+		}
+		_, err = invAdmin.Exec(ctx, "REVOKE USAGE ON SEQUENCE app.river_job_id_seq FROM invitations_worker")
+		check(t, err)
+		defer func() {
+			cleanCtx, cleanCancel := cleanupCtx(t)
+			defer cleanCancel()
+			_, _ = invAdmin.Exec(cleanCtx, "GRANT USAGE ON SEQUENCE app.river_job_id_seq TO invitations_worker")
+		}()
+		if !ready(ctx) {
+			t.Fatal("nonperiodic relay required enqueue access")
+		}
+		_, err = invAdmin.Exec(ctx, "GRANT USAGE ON SEQUENCE app.river_job_id_seq TO invitations_worker")
+		check(t, err)
+		_, err = invAdmin.Exec(ctx, "REVOKE SELECT ON app.river_queue FROM invitations_worker")
+		check(t, err)
+		if ready(ctx) {
+			t.Fatal("relay ready without queue access")
+		}
+		_, err = invAdmin.Exec(ctx, "GRANT SELECT ON app.river_queue TO invitations_worker")
+		check(t, err)
+		awaitCondOrDone(t, ctx, "queue grant restored", done, runErr, connected)
+
+		brokerSrv.Stop(t)
+		awaitCondOrDone(t, ctx, "broker disconnect", done, runErr, func() bool { return !ready(ctx) })
+		brokerSrv.Restart(t)
+		awaitCondOrDone(t, ctx, "publisher reconnect", done, runErr, connected)
+		if active, total := proxy.Stats(); active != 1 || total < 2 {
+			t.Fatalf("publisher connections active=%d total=%d, want one live after reconnect", active, total)
+		}
+
+		_, eventID, _ := enqueueInvitation(t)
+		awaitSQLOrDone(t, ctx, invAdmin, done, runErr, 15*time.Second, 25*time.Millisecond,
+			`SELECT state='completed' AND metadata->'publication'->>'stream'='INVITATIONS'
+				FROM app.river_job WHERE queue='publish' AND args->>'event_id'=$1`, eventID)
+		check(t, stop())
+		if ready(ctx) {
+			t.Fatal("relay ready after stop")
+		}
+		awaitCondOrDone(t, ctx, "publisher closed", nil, nil, func() bool {
+			active, _ := proxy.Stats()
+			return active == 0
+		})
+		stream, err = connect(t, brokerSrv, broker.Recovery).JS.Stream(ctx, contract.Stream)
+		check(t, err)
+		if stream.CachedInfo().State.Msgs != 1 {
+			t.Fatal("expected one invitation after reconnect")
+		}
+
+		cfg.JetStream = brokerSrv.Config(broker.Recovery)
+		done, runErr, stop = startBackground(t, ctx, func(runCtx context.Context) error { return r.Run(runCtx, cfg) })
+		select {
+		case ready = <-prepared:
+		case <-done:
+			t.Fatal(runErr())
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		awaitCondOrDone(t, ctx, "relay startup with read-only broker role", done, runErr, connected)
+		_, _, deniedJobID := enqueueInvitation(t)
+		awaitCondOrDone(t, ctx, "withdrawal after denied publish", done, runErr, func() bool { return !ready(ctx) })
+		check(t, stop())
+		_, err = invAdmin.Exec(ctx, "DELETE FROM app.river_job WHERE id=$1", deniedJobID)
+		check(t, err)
+	})
+
 	t.Run("revoked_worker_grant_and_audit_delivery", func(t *testing.T) {
 		invID, eventID, jobID := enqueueInvitation(t)
 		recovery := connect(t, brokerSrv, broker.Recovery)
 		stream, err := recovery.JS.Stream(ctx, contract.Stream)
+		check(t, err)
+		beforeInfo, err := stream.Info(ctx)
 		check(t, err)
 
 		ln, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -139,8 +240,8 @@ func TestInvitationRelayRunnerLifecycle(t *testing.T) {
 		deliverAndStop(t, baseCfg, jobID)
 		info, err := stream.Info(ctx)
 		check(t, err)
-		if info.State.Msgs != 1 {
-			t.Fatalf("after delivering invitation got %d messages, want 1", info.State.Msgs)
+		if info.State.Msgs != beforeInfo.State.Msgs+1 {
+			t.Fatalf("after delivering invitation got %d messages, want %d", info.State.Msgs, beforeInfo.State.Msgs+1)
 		}
 
 		auditSub := runner.Subscriber{

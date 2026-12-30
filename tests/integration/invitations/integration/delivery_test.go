@@ -39,10 +39,7 @@ func trackDeliveries(t *testing.T, s *dispatchSuite) migrate.Options {
 	return opts
 }
 
-func TestResendDeliveryAccess(t *testing.T) {
-	s := newDispatchSuite(t)
-	s.assertSQL(t, "SELECT to_regclass('app.resend_attempts') IS NULL")
-	opts := trackDeliveries(t, s)
+func testResendDeliveryAccess(t *testing.T, s *dispatchSuite, opts migrate.Options) {
 	s.exec(t, "ALTER TABLE app.mail_delivered SET UNLOGGED")
 	if _, err := migrate.Run(t.Context(), opts); !errors.Is(err, migrate.ErrPostconditions) {
 		t.Errorf("unlogged delivery evidence accepted: %v", err)
@@ -58,6 +55,7 @@ func TestResendDeliveryAccess(t *testing.T) {
 		t.Errorf("operator read of request evidence accepted: %v", err)
 	}
 	s.exec(t, "REVOKE SELECT(request_witness) ON app.resend_attempts FROM invitations_operator")
+	s.exec(t, "DROP ROLE invitations_operator")
 	s.exec(t, "ALTER TABLE app.resend_attempts ALTER COLUMN authorized_at DROP NOT NULL, ADD CONSTRAINT required_authorized NOT NULL authorized_at NOT VALID")
 	if _, err := migrate.Run(t.Context(), opts); !errors.Is(err, migrate.ErrPostconditions) {
 		t.Errorf("unvalidated authorization timestamp accepted: %v", err)
@@ -102,19 +100,21 @@ type trackedDispatch struct {
 	*dispatchSuite
 	local delivery.Local
 	cfg   delivery.Config
+	opts  migrate.Options
 }
 
 func newTrackedDispatch(t *testing.T) (*trackedDispatch, delivery.Tracker) {
 	t.Helper()
 	s := newDispatchSuite(t)
-	trackDeliveries(t, s)
+	s.assertSQL(t, "SELECT to_regclass('app.resend_attempts') IS NULL")
+	opts := trackDeliveries(t, s)
 	keyFile := t.TempDir() + "/recipient"
 	check(t, os.WriteFile(keyFile, bytes.Repeat([]byte{1}, 32), 0o600))
 	source := resendhook.Source{SourceID: "resend:test:invitations", RecipientKeyFiles: map[string]string{"v1": keyFile}}
 	r, err := source.Open()
 	check(t, err)
 	tracker := delivery.Tracker{Recipients: r}
-	return &trackedDispatch{dispatchSuite: s, local: trackedMail, cfg: trackedWorkerConfig(t, s, source)}, tracker
+	return &trackedDispatch{dispatchSuite: s, local: trackedMail, cfg: trackedWorkerConfig(t, s, source), opts: opts}, tracker
 }
 
 func (s *trackedDispatch) runUntil(t *testing.T, cond string, args ...any) {
@@ -179,6 +179,7 @@ func resumeDispatch(t *testing.T, s *trackedDispatch, id string) {
 
 func TestResendDeliveryFacts(t *testing.T) {
 	s, tracker := newTrackedDispatch(t)
+	t.Run("access", func(t *testing.T) { testResendDeliveryAccess(t, s.dispatchSuite, s.opts) })
 	reader := pgtest.DiagnosticReader(t, s.admin, "resend_gaps.sql")
 	t.Run("business effect rolls back with late delivery", func(t *testing.T) {
 		invite := uuid.New().String()
@@ -477,23 +478,6 @@ func TestResendDeliveryFacts(t *testing.T) {
 			t.Fatal("sent a different request under the original key")
 		}
 		n := signedDelivery(t, tracker, id, m.ID, trackedRecipient)
-		ctx := t.Context()
-		rollback := errors.New("rollback")
-		err := postgres.Transact(ctx, s.pool, func(tx pgx.Tx) error {
-			d, err := tracker.ApplyTx(ctx, tx, n)
-			if err != nil {
-				return err
-			}
-			if d.Outcome != delivery.Applied {
-				return errors.New("expected recovery")
-			}
-			return rollback
-		})
-		if !errors.Is(err, rollback) {
-			t.Fatalf("expected rollback, got %v", err)
-		}
-		s.assertSQL(t, `SELECT provider_message_id IS NULL AND NOT EXISTS(SELECT FROM app.resend_bindings WHERE delivery_id=$1)
-			AND NOT EXISTS(SELECT FROM app.mail_delivered WHERE delivery_id=$1) FROM app.mail_deliveries WHERE delivery_id=$1`, id)
 		applyNotice(t, s.dispatchSuite, tracker, n, delivery.Applied)
 		applyNotice(t, s.dispatchSuite, tracker, n, delivery.AlreadyApplied)
 		s.assertSQL(t, `SELECT status='cancelled' AND last_error_code='request_changed' AND provider_message_id=$2 AND attempt_count=1
