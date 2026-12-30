@@ -14,7 +14,6 @@ import (
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service/budget"
 )
 
 const (
@@ -62,9 +61,7 @@ func mapBookingError(ctx context.Context, err error) postgres.Result {
 }
 
 func queryRow[T any](parent context.Context, pool *pgxpool.Pool, sql string, args ...any) (T, error) {
-	ctx, cancel := budget.OperationContext(parent, readTimeout)
-	defer cancel()
-	return bookingDB(pool).Read(ctx, "read", func(conn *pgx.Conn) (T, error) {
+	return bookingDB(pool).Read(parent, "read", readTimeout, func(ctx context.Context, conn *pgx.Conn) (T, error) {
 		var value T
 		err := conn.QueryRow(ctx, sql, args...).Scan(&value)
 		return value, err
@@ -117,9 +114,7 @@ func (s Reservations) ListReservations(parent context.Context, member Staff, aft
 	}
 	query += " ORDER BY r.reservation_id ASC LIMIT $3"
 
-	ctx, cancel := budget.OperationContext(parent, readTimeout)
-	defer cancel()
-	return bookingDB(s.Pool).Read(ctx, "read", func(conn *pgx.Conn) ([]Reservation, error) {
+	return bookingDB(s.Pool).Read(parent, "read", readTimeout, func(ctx context.Context, conn *pgx.Conn) ([]Reservation, error) {
 		rows, err := conn.Query(ctx, query, args...)
 		if err != nil {
 			return nil, err

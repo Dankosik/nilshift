@@ -10,7 +10,6 @@ import (
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/tests/integration/attachments/internal/api"
 )
 
@@ -23,9 +22,7 @@ func (s *server) PutUploadContent(w http.ResponseWriter, r *http.Request, id api
 }
 
 func (s *server) uploadTarget(parent context.Context, caller identity.Access, id string) (fileflow.Target, error) {
-	ctx, cancel := budget.OperationContext(parent, readTimeout)
-	defer cancel()
-	return s.db.Read(ctx, "upload", func(conn *pgx.Conn) (fileflow.Target, error) {
+	return s.db.Read(parent, "upload", readTimeout, func(ctx context.Context, conn *pgx.Conn) (fileflow.Target, error) {
 		return lockedTarget(ctx, conn, caller, id)
 	})
 }

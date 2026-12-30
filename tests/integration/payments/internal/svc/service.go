@@ -15,7 +15,6 @@ import (
 	payenqueue "example.com/backend/internal/platform/paymentjob"
 	"example.com/backend/internal/platform/paymentstate"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/tests/integration/payments/internal/api"
 )
@@ -173,10 +172,8 @@ func (s *Service) GetPayment(parent context.Context, actor Actor, paymentID stri
 	if s == nil || s.Pool == nil {
 		return PaymentView{}, ErrDependencyUnavailable
 	}
-	ctx, cancel := budget.OperationContext(parent, readTimeout)
-	defer cancel()
 	ref := paymentstate.Reference{PaymentID: paymentID, TenantID: actor.TenantID, PrincipalID: actor.PrincipalID}
-	return s.db().Read(ctx, "read", func(conn *pgx.Conn) (PaymentView, error) {
+	return s.db().Read(parent, "read", readTimeout, func(ctx context.Context, conn *pgx.Conn) (PaymentView, error) {
 		p, err := paymentstate.Current(ctx, conn, ref)
 		if err != nil {
 			return PaymentView{}, err

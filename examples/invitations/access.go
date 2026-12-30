@@ -9,7 +9,6 @@ import (
 
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service/budget"
 )
 
 const (
@@ -38,9 +37,7 @@ func (s *Service) Member(parent context.Context, subject Subject) (Member, error
 	if subject.Issuer == "" || subject.Name == "" {
 		return Member{}, command.ErrDenied
 	}
-	ctx, cancel := budget.OperationContext(parent, 450*time.Millisecond)
-	defer cancel()
-	return s.db.Read(ctx, "authorize", func(conn *pgx.Conn) (Member, error) {
+	return s.db.Read(parent, "authorize", 450*time.Millisecond, func(ctx context.Context, conn *pgx.Conn) (Member, error) {
 		var account string
 		err := conn.QueryRow(ctx, actorSQL, s.team, subject.Issuer, subject.Name).Scan(&account)
 		if errors.Is(err, pgx.ErrNoRows) {

@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service/budget"
 )
 
 const membershipSQL = `SELECT active, can_invite, can_read_invitations
@@ -24,16 +23,24 @@ func CheckMembership(ctx context.Context, db *pgxpool.Pool) error {
 	return nil
 }
 
+func (inv Invitations) accessDB() postgres.Operation {
+	db := inv.db()
+	db.MapError = func(ctx context.Context, err error) postgres.Result {
+		result := mapError(ctx, err)
+		if errors.Is(result.Err, ErrNotFound) {
+			result.Err = ErrForbidden
+		} else {
+			result.Err = membershipReadError(ctx, result.Err)
+		}
+		return result
+	}
+	return db
+}
+
 func (inv Invitations) ReadMembership(parent context.Context, actor Actor) (Membership, error) {
-	ctx, cancel := budget.OperationContext(parent, readTimeout)
-	defer cancel()
-	m, err := inv.db().Read(ctx, "membership", func(conn *pgx.Conn) (Membership, error) {
+	return inv.accessDB().Read(parent, "membership", readTimeout, func(ctx context.Context, conn *pgx.Conn) (Membership, error) {
 		return scanMembership(conn.QueryRow(ctx, membershipSQL, actor.TenantID, actor.PrincipalID))
 	})
-	if err != nil {
-		return Membership{}, membershipReadError(ctx, err)
-	}
-	return m, nil
 }
 
 func RecheckCreateTx(ctx context.Context, tx pgx.Tx, actor Actor) error {
