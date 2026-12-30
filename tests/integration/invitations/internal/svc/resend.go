@@ -49,10 +49,7 @@ func (inv Invitations) Resend(ctx context.Context, actor Actor, key string, req 
 			if err := claimResendSlot(ctx, tx, id); err != nil {
 				return err
 			}
-			if err := inv.enqueueMailTx(ctx, tx, notice.Resend(id, accepted.RequestID)); err != nil {
-				return errors.Join(command.ErrEffectFailed, err)
-			}
-			return nil
+			return command.Required(inv.enqueueMailTx(ctx, tx, notice.Resend(id, accepted.RequestID)))
 		},
 		LoadAuthorizedIntent: func(ctx context.Context, db idempotency.RowQuerier, accepted ResendAccepted) (string, error) {
 			if !strict.ValidUUID(accepted.InvitationID) || !strict.ValidUUID(accepted.RequestID) {

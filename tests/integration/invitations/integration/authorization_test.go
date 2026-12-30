@@ -668,7 +668,7 @@ func testInvitationRollback(t *testing.T, site *invitationSite) {
 	logs := captureLogs(t)
 	failed := site.mount(t, site.App, site.team)
 	cause := errors.New("private delivery failure")
-	failed.beforeCommit = func() error { return cause }
+	failed.beforeCommit = func() error { return errors.Join(cause, pgx.ErrNoRows) }
 	send(t, failed.Server, site.post(t, failed, payload), 503, "dependency_unavailable").hides(t, cause.Error())
 	site.count(t, 0)
 	inv, _ := openInvitations(t, site.App, true, func(context.Context, pgx.Tx, string) error { return cause })

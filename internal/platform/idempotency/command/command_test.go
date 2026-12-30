@@ -97,6 +97,16 @@ func TestObserveErrorOutcome(t *testing.T) {
 	}
 }
 
+func TestRequired(t *testing.T) {
+	if err := command.Required(nil); err != nil {
+		t.Fatalf("successful effect rejected: %v", err)
+	}
+	err := command.Required(pgx.ErrNoRows)
+	if !errors.Is(err, pgx.ErrNoRows) || !errors.Is(err, command.ErrEffectFailed) {
+		t.Fatalf("missing effect row lost its cause or failure marker: %v", err)
+	}
+}
+
 func TestMissingPreflight(t *testing.T) {
 	value, outcome, err := command.Run(t.Context(), postgres.Operation{}, command.Op[int]{})
 	if !errors.Is(err, command.ErrInvalid) || value != 0 || outcome != "" {

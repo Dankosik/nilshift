@@ -2,7 +2,6 @@ package svc
 
 import (
 	"context"
-	"errors"
 	"time"
 	"uuid"
 
@@ -66,9 +65,7 @@ func (inv Invitations) insert(ctx context.Context, tx pgx.Tx, actor Actor, id, e
 		return postgres.ErrTarget
 	}
 	if inv.enqueueDeliveryTx != nil {
-		if err := inv.enqueueDeliveryTx(ctx, tx, id); err != nil {
-			return errors.Join(command.ErrEffectFailed, err)
-		}
+		return command.Required(inv.enqueueDeliveryTx(ctx, tx, id))
 	}
 	return nil
 }

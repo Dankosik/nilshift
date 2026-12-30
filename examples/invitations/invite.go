@@ -89,8 +89,5 @@ func (s *Service) insertInvitation(ctx context.Context, tx pgx.Tx, account, emai
 	if tag.RowsAffected() != 1 {
 		return postgres.ErrTarget
 	}
-	if err := s.enqueue(ctx, tx, id); err != nil {
-		return errors.Join(command.ErrEffectFailed, err)
-	}
-	return nil
+	return command.Required(s.enqueue(ctx, tx, id))
 }

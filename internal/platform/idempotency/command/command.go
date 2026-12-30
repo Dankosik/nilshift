@@ -18,6 +18,13 @@ var (
 	ErrEffectFailed = errors.New("mandatory command effect failed")
 )
 
+func Required(err error) error {
+	if err == nil {
+		return nil
+	}
+	return errors.Join(ErrEffectFailed, err)
+}
+
 type Op[T any] struct {
 	Scope              idempotency.Scope
 	Observation        Observation

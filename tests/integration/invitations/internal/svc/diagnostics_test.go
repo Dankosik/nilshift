@@ -52,7 +52,7 @@ func TestRequiredDeliveryFailure(t *testing.T) {
 		{ErrDependencyTimeout, false},
 		{ErrForbidden, false},
 	} {
-		got := mapError(t.Context(), errors.Join(command.ErrEffectFailed, tc.cause))
+		got := mapError(t.Context(), command.Required(tc.cause))
 		if !errors.Is(got.Err, tc.cause) || errors.Is(got.Err, command.ErrEffectFailed) != tc.effectFailed {
 			t.Errorf("delivery failure with %v returned %v, want effect marker %t", tc.cause, got.Err, tc.effectFailed)
 		}

@@ -76,10 +76,7 @@ func (h *editor) rename(ctx context.Context, actor identity.Access, key string, 
 		if tag.RowsAffected() != 1 {
 			return stale
 		}
-		if err := h.notify(ctx, tx, notice{i.Exhibition, s.Change}); err != nil {
-			return errors.Join(command.ErrEffectFailed, err)
-		}
-		return nil
+		return command.Required(h.notify(ctx, tx, notice{i.Exhibition, s.Change}))
 	}
 	replay := func(ctx context.Context, q idempotency.RowQuerier, receipt idempotency.Receipt) (saved, error) {
 		s, err := rename.Format.DecodeResponse(receipt)
