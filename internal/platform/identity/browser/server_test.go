@@ -168,6 +168,10 @@ func checkInterruptedRequests(t *testing.T, auth *browser.Server, origin string)
 			{"unread_post_canceled", http.MethodPost, "/mutate", "unread", canceled, 499, "request_canceled"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
+				var logBuf bytes.Buffer
+				prev := slog.Default()
+				slog.SetDefault(correlation.NewLogger(&logBuf))
+				t.Cleanup(func() { slog.SetDefault(prev) })
 				r := httptest.NewRequestWithContext(tc.ctx, tc.method, tc.path, strings.NewReader(tc.body))
 				r.AddCookie(&http.Cookie{Name: identity.SessionCookie, Value: "session"})
 				r.Header.Set("Origin", origin)
@@ -179,6 +183,9 @@ func checkInterruptedRequests(t *testing.T, auth *browser.Server, origin string)
 				}
 				if tc.body != "" && w.Header().Get("Connection") != "close" {
 					t.Error("canceled request left the unread body on the connection")
+				}
+				if tc.want == 499 && strings.Contains(logBuf.String(), `"outcome":"unavailable"`) {
+					t.Errorf("canceled request logged unavailable: %s", logBuf.String())
 				}
 			})
 		}
@@ -282,6 +289,21 @@ func checkRoutes(t *testing.T, auth *browser.Server) {
 		}, http.StatusForbidden},
 		{"post_duplicate_origin", http.MethodPost, origin + "/mutate", http.Header{
 			"Cookie": {session}, "Origin": {origin, origin},
+		}, http.StatusForbidden},
+		{"post_null_origin", http.MethodPost, origin + "/mutate", http.Header{
+			"Cookie": {session}, "Origin": {"null"},
+		}, http.StatusForbidden},
+		{"post_duplicate_fetch_site", http.MethodPost, origin + "/mutate", http.Header{
+			"Cookie": {session}, "Origin": {origin}, "Sec-Fetch-Site": {"same-origin", "same-origin"},
+		}, http.StatusForbidden},
+		{"post_none_fetch_site_foreign_origin", http.MethodPost, origin + "/mutate", http.Header{
+			"Cookie": {session}, "Origin": {"https://evil.example"}, "Sec-Fetch-Site": {"none"},
+		}, http.StatusForbidden},
+		{"put_missing_origin_and_fetch_site", http.MethodPut, origin + "/mutate", http.Header{
+			"Cookie": {session},
+		}, http.StatusForbidden},
+		{"delete_cross_origin", http.MethodDelete, origin + "/mutate", http.Header{
+			"Cookie": {session}, "Origin": {"https://evil.example"},
 		}, http.StatusForbidden},
 		{"logout_missing_origin_and_fetch_site", http.MethodPost, origin + "/auth/logout", nil, http.StatusForbidden},
 		{"logout_sso_cross_site", http.MethodPost, origin + "/auth/logout/sso", http.Header{

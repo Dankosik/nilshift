@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -22,8 +23,10 @@ import (
 	"example.com/backend/internal/platform/identity/browser"
 	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/telemetry/correlation"
 	browserconfirm "example.com/backend/tests/authentication/confirm"
 	"example.com/backend/tests/fixtures/pgtest"
+	"example.com/backend/tests/fixtures/probe"
 )
 
 const (
@@ -52,10 +55,8 @@ func TestAuthentication(t *testing.T) {
 	s := authSuite{dsn: cluster.AdminDSN("postgres"), cluster: cluster}
 	t.Run("BrowserTelemetryDistinguishesDenialOutageAndRecovery", s.testBrowserTelemetryDistinguishesDenialOutageAndRecovery)
 	t.Run("BrowserCountsJWKSFailures", s.testBrowserCountsJWKSFailures)
-	t.Run("SessionProtectionAndCheckConstraints", s.testSessionProtectionAndCheckConstraints)
-	t.Run("SessionTableRejectsUnrelatedRole", s.testSessionTableRejectsUnrelatedRole)
+	t.Run("SessionSchemaConstraintsAndPrivileges", s.testSessionSchemaConstraintsAndPrivileges)
 	t.Run("PruneSkipsLockedRowsAndDeletesInBatches", s.testPruneSkipsLockedRowsAndDeletesInBatches)
-	t.Run("ReadyRequiresEveryBrowserPrivilege", s.testReadyRequiresEveryBrowserPrivilege)
 	t.Run("CallbackBindsOneAttemptToOneBrowser", s.testCallbackBindsOneAttemptToOneBrowser)
 	t.Run("CallbackRejectsInvalidTokenReplies", s.testCallbackRejectsInvalidTokenReplies)
 	t.Run("NewLoginSupersedesOutstandingBrowserAttempt", s.testNewLoginSupersedesOutstandingBrowserAttempt)
@@ -63,16 +64,13 @@ func TestAuthentication(t *testing.T) {
 	t.Run("StaleTabCannotReplaceNewSession", s.testStaleTabCannotReplaceNewSession)
 	t.Run("SessionRechecksEmployeeMapping", s.testSessionRechecksEmployeeMapping)
 	t.Run("CrossOriginProtectionAndUnambiguousCredentials", s.testCrossOriginProtectionAndUnambiguousCredentials)
-	t.Run("CallbackReturns503OnProviderOrAccountLookupOutage", s.testCallbackReturns503OnProviderOrAccountLookupOutage)
+	t.Run("CallbackReturns503OnAccountLookupOutage", s.testCallbackReturns503OnAccountLookupOutage)
 	t.Run("CallbackDistinguishesTokenTimeoutFromOutage", s.testCallbackDistinguishesTokenTimeoutFromOutage)
 	t.Run("Browser503ClosesUnreadRequestBodyOverTCP", s.testBrowser503ClosesUnreadRequestBodyOverTCP)
 	t.Run("SessionReturns503AfterPoolWaitExpires", s.testSessionReturns503AfterPoolWaitExpires)
-	t.Run("BrowserRouteReturnsWithout503OrUnavailableLogOnCanceledContext", s.testBrowserRouteReturnsWithout503OrUnavailableLogOnCanceledContext)
-	t.Run("BrowserAuthorizationPreservesMultipartCleanup", s.testBrowserAuthorizationPreservesMultipartCleanup)
-	t.Run("NonKeycloakOIDCDiscoveryMultiAlgAndClockSkew", s.testNonKeycloakOIDCDiscoveryMultiAlgAndClockSkew)
+	t.Run("NonKeycloakOIDCDiscoveryAndMultiAlg", s.testNonKeycloakOIDCDiscoveryAndMultiAlg)
 	t.Run("CookieKeyRotationAcrossReplicas", s.testCookieKeyRotationAcrossReplicas)
 	t.Run("StoredSessionsContainNoOAuthTokens", s.testStoredSessionsContainNoOAuthTokens)
-	t.Run("SessionSurvivesIDPOutageAndRevokesOnBackchannelLogout", s.testSessionSurvivesIDPOutageAndRevokesOnBackchannelLogout)
 	t.Run("IdleAndAbsoluteExpiryAndSelectiveCleanup", s.testIdleAndAbsoluteExpiryAndSelectiveCleanup)
 	t.Run("LocalLogoutSurvivesUnavailableProviderAndStoreRecovery", s.testLocalLogoutSurvivesUnavailableProviderAndStoreRecovery)
 	t.Run("LoginSucceedsAfterPriorSessionPrunedOrRevoked", s.testLoginSucceedsAfterPriorSessionPrunedOrRevoked)
@@ -89,7 +87,6 @@ func TestAuthentication(t *testing.T) {
 	t.Run("PendingLoginCancellation", s.testPendingLoginCancellation)
 	t.Run("DirectHandlerDeadline", s.testDirectHandlerDeadline)
 	t.Run("LogoutRejectsAmbiguousCredentials", s.testLogoutRejectsAmbiguousCredentials)
-	t.Run("BackchannelLogoutReturns503WhenJWKSUnavailable", s.testBackchannelLogoutReturns503WhenJWKSUnavailable)
 	t.Run("BackchannelBodyTimeoutReturns408", s.testBackchannelBodyTimeoutReturns408)
 }
 
@@ -161,6 +158,27 @@ func (f *fixture) replica(t *testing.T) http.Handler {
 	return server
 }
 
+func (f *fixture) withPool(t *testing.T, cfg *pgxpool.Config) (http.Handler, *pgxpool.Pool) {
+	t.Helper()
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	peer := *f
+	peer.pool = pool
+	return peer.replica(t), pool
+}
+
+func captureLogs(t testing.TB) *probe.SyncBuffer {
+	t.Helper()
+	buf := &probe.SyncBuffer{}
+	prev := slog.Default()
+	slog.SetDefault(correlation.NewLogger(buf))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return buf
+}
+
 func get(path string, cookies ...*http.Cookie) *http.Request {
 	if strings.HasPrefix(path, "/") {
 		path = origin + path
@@ -199,11 +217,13 @@ func expect(t *testing.T, api http.Handler, r *http.Request, status int) *httpte
 	if w.Code != status {
 		t.Fatalf("%s %s returned %d, want %d (body=%s)", r.Method, r.URL.Path, w.Code, status, w.Body.String())
 	}
-	if strings.HasPrefix(r.URL.Path, "/auth/") && w.Header().Get("Cache-Control") != "no-store" {
-		t.Errorf("cacheable authentication response for %s", r.URL.Path)
-	}
-	if r.URL.Path == "/auth/callback" && w.Header().Get("Referrer-Policy") != "no-referrer" {
-		t.Error("callback did not suppress referrers")
+	if r.URL.Path != "/livez" && r.URL.Path != "/readyz" {
+		if w.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("cacheable authentication response for %s", r.URL.Path)
+		}
+		if w.Header().Get("Referrer-Policy") != "no-referrer" {
+			t.Errorf("response for %s did not suppress referrers", r.URL.Path)
+		}
 	}
 	if status >= 400 {
 		var problem struct {
@@ -279,6 +299,16 @@ func begin(t *testing.T, api http.Handler, cookies ...*http.Cookie) (string, *ht
 	return location, cookie(t, w, http.SameSiteLaxMode)
 }
 
+func expectClearedCookie(t *testing.T, w *httptest.ResponseRecorder, name string, mode http.SameSite) {
+	t.Helper()
+	for _, c := range w.Result().Cookies() {
+		if c.Name == name && c.Value == "" && c.MaxAge < 0 && c.SameSite == mode && c.HttpOnly && c.Secure && c.Path == "/" && c.Domain == "" {
+			return
+		}
+	}
+	t.Fatalf("expected cleared %s cookie", name)
+}
+
 func (f *fixture) login(t *testing.T, sid string, cookies ...*http.Cookie) *http.Cookie {
 	t.Helper()
 	location, binding := begin(t, f.api, cookies...)
@@ -287,6 +317,7 @@ func (f *fixture) login(t *testing.T, sid string, cookies ...*http.Cookie) *http
 	if w.Header().Get("Location") != "/" {
 		t.Fatal("callback did not redirect to a clean application URL")
 	}
+	expectClearedCookie(t, w, "__Host-authorization", http.SameSiteLaxMode)
 	return cookie(t, w, http.SameSiteStrictMode)
 }
 

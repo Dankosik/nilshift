@@ -1,9 +1,11 @@
 package browserapi_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -13,7 +15,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/browserapi"
+	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/browser"
+	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/regfile"
 	"example.com/backend/internal/platform/service"
@@ -112,5 +116,53 @@ func TestBrowserPreflight(t *testing.T) {
 				t.Fatalf("expected safe preflight failure for %s, got %v", test.field, err)
 			}
 		})
+	}
+}
+
+func TestSiteHome(t *testing.T) {
+	idp := identitytest.New(t, "staff", "staff-api", "staff.read")
+	trust, err := identity.NewTrust(identity.Config{
+		Issuer: idp.Issuer, Roots: idp.Roots, MaxAge: time.Minute,
+		RefreshInterval: time.Second, Timeout: time.Second, MaxBytes: 65536, Now: idp.Now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(trust.Close)
+	site := browserapi.Site{
+		Home: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("home")) }),
+		Accounts: browser.Accounts{Lookup: func(context.Context, *pgxpool.Pool, browser.Identity) (uuid.UUID, error) {
+			return uuid.Nil(), browser.ErrForbidden
+		}},
+		CheckAccess: func(context.Context, *pgxpool.Pool) error { return nil },
+		Mount:       func(*http.ServeMux, *pgxpool.Pool, service.Server) error { return nil },
+	}
+	srv, err := site.Local(
+		service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 4},
+		browser.Config{
+			Origin: "https://staff.example", ClientID: "staff", Audience: "staff-api", Scope: "staff.read",
+			ClientSecret: identitytest.Secret, CookieKey: bytes.Repeat([]byte{1}, 32),
+			AttemptTTL: time.Minute, IdleTTL: time.Hour, AbsoluteTTL: time.Hour,
+		},
+		trust, postgrestest.UnreachablePool(t),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		method, target, body string
+		want                 int
+	}{
+		{http.MethodGet, "https://staff.example/", "", http.StatusOK},
+		{http.MethodHead, "https://staff.example/", "", http.StatusOK},
+		{http.MethodGet, "https://staff.example/", "body", http.StatusBadRequest},
+		{http.MethodPost, "https://staff.example/", "", http.StatusUnauthorized},
+		{http.MethodGet, "https://staff.example/%2F", "", http.StatusUnauthorized},
+	} {
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), tc.method, tc.target, strings.NewReader(tc.body)))
+		if w.Code != tc.want || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Referrer-Policy") != "no-referrer" {
+			t.Fatalf("%s %s (body=%q) = %d %v, want %d with privacy headers", tc.method, tc.target, tc.body, w.Code, w.Header(), tc.want)
+		}
 	}
 }

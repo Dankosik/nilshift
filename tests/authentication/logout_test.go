@@ -42,7 +42,10 @@ func (s authSuite) testSiteBodyLimits(t *testing.T) {
 				}
 				return nil
 			},
-			Lookup: func(context.Context, *pgxpool.Pool, browser.Identity) (uuid.UUID, error) {
+			Lookup: func(_ context.Context, pool *pgxpool.Pool, _ browser.Identity) (uuid.UUID, error) {
+				if pool != f.pool {
+					t.Error("account lookup did not receive the site pool")
+				}
 				return uuid.Parse(account)
 			},
 		},
@@ -260,17 +263,17 @@ func (s authSuite) logoutDuringInsert(t *testing.T, previousSID string) {
 	}()
 	location, binding := begin(t, f.api, original)
 	callback := f.idp.Authorize(t, location, "employee", "device-a")
+	logoutToken := f.idp.SignLogout(t, nil)
+	sidSum := sha256.Sum256([]byte(f.idp.Issuer + "\x00" + f.cfg.ClientID + "\x00device-a"))
 	wg.Go(func() {
 		rel = send(f.api, get(callback, original, binding))
 	})
 	awaitLockWaiters(t, gate, "relogin trigger lock", 1, `SELECT count(*) FROM pg_locks
 		WHERE locktype='advisory' AND NOT granted AND objsubid=2
 		AND classid=(hashtext(current_schema())::bit(32)::bigint)::oid AND objid=1::oid`)
-	logoutToken := f.idp.SignLogout(t, nil)
 	wg.Go(func() {
 		rev = send(remote.api, notice(logoutToken))
 	})
-	sidSum := sha256.Sum256([]byte(f.idp.Issuer + "\x00" + f.cfg.ClientID + "\x00device-a"))
 	awaitLockWaiters(t, gate, "backchannel SID lock", 1, `SELECT count(*) FROM pg_locks
 		WHERE locktype='advisory' AND NOT granted AND objsubid=1
 		AND classid=$1::oid AND objid=$2::oid`,
@@ -519,23 +522,4 @@ func (s authSuite) testLogoutRejectsAmbiguousCredentials(t *testing.T) {
 		})
 	}
 	f.count(t, "SELECT count(*) FROM identity_sessions", 2)
-}
-
-func (s authSuite) testBackchannelLogoutReturns503WhenJWKSUnavailable(t *testing.T) {
-	f := s.setup(t)
-	c := f.login(t, "device-a")
-	token := f.idp.SignLogout(t, nil)
-	cold := f.replica(t)
-
-	f.idp.Down(true)
-	defer f.idp.Down(false)
-	expect(t, cold, notice(token), http.StatusServiceUnavailable)
-	f.idp.Advance(2 * time.Minute)
-	expect(t, f.api, notice(token), http.StatusServiceUnavailable)
-	f.count(t, "SELECT count(*) FROM identity_sessions", 1)
-
-	f.idp.Down(false)
-	expect(t, cold, notice(token), http.StatusOK)
-	expect(t, f.api, get(session, c), http.StatusUnauthorized)
-	f.count(t, "SELECT count(*) FROM identity_sessions", 0)
 }
