@@ -19,7 +19,7 @@ func testTableContract(t *testing.T, c *pgtest.Cluster) {
 	admin := connect(t, c.AdminDSN("meter"))
 	access := postgres.TableAccess{Table: "app.trips", Select: true, Insert: true, Update: []string{"metres"}}
 	summary := postgres.TableAccess{Table: "app.summary", Select: true}
-	opts := migrate.Options{
+	base := migrate.Options{
 		Owner: "meter", Roles: []string{"app", "worker"}, Config: c.Config("meter_migrator"),
 		Base: migrate.Input{FS: fstest.MapFS{"00001_trips.sql": &fstest.MapFile{Data: []byte(`-- +goose Up
  CREATE TABLE app.trips (tenant uuid, trip uuid, metres bigint NOT NULL, PRIMARY KEY (tenant,trip));
@@ -27,13 +27,13 @@ func testTableContract(t *testing.T, c *pgtest.Cluster) {
  GRANT SELECT, INSERT, UPDATE(metres) ON app.trips TO meter_worker;
  GRANT SELECT ON app.summary TO meter_worker;
 `)}}},
-		Checks: []migrate.Check{
-			migrate.TablePrivileges("worker", access),
-			migrate.TablePrivileges("worker", summary),
-			migrate.PrimaryKey("app.trips", "tenant", "trip"),
-			migrate.RequiredColumn("app.trips", "metres", "bigint"),
-		},
 	}
+	opts := base.WithChecks(
+		migrate.TablePrivileges("worker", access),
+		migrate.TablePrivileges("worker", summary),
+		migrate.PrimaryKey("app.trips", "tenant", "trip"),
+		migrate.RequiredColumn("app.trips", "metres", "bigint"),
+	)
 	release := func(applied int, want error) {
 		t.Helper()
 		if n, err := migrate.Run(t.Context(), opts); n != applied || !errors.Is(err, want) {
@@ -41,10 +41,9 @@ func testTableContract(t *testing.T, c *pgtest.Cluster) {
 		}
 	}
 	release(1, nil)
-	badCol := opts
-	badCol.Checks = []migrate.Check{migrate.TablePrivileges("worker", postgres.TableAccess{
+	badCol := base.WithChecks(migrate.TablePrivileges("worker", postgres.TableAccess{
 		Table: "app.trips", Select: true, Insert: true, Update: []string{"metres", "missing"},
-	})}
+	}))
 	if n, err := migrate.Run(t.Context(), badCol); n != 0 || !errors.Is(err, migrate.ErrPostconditions) {
 		t.Fatalf("missing update column got %d %v, want 0 ErrPostconditions", n, err)
 	}

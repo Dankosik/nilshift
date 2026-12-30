@@ -59,12 +59,12 @@ func migrationOptions(expectedMode string) migrate.Options {
 			` AND EXISTS (SELECT FROM pg_class c WHERE c.oid='app.payments'::regclass AND ` + tablecheck.RestrictedSQL + ")",
 	})
 	opts.Extra = []migrate.Input{profile(expectedMode, verifyMode)}
-	opts.Checks = append(opts.Checks,
+	opts = opts.WithChecks(
 		migrate.TablePrivileges("worker", postgres.TableAccess{Table: "app.payment_facts", Select: true, Insert: true}),
 		migrate.TablePrivileges("worker", postgres.TableAccess{Table: "app.payment_disputes", Select: true, Insert: true}),
 		migrate.TablePrivileges("worker", postgres.TableAccess{Table: "app.settlement_mode", Select: true}))
 	if expectedMode == paymentstate.SettlementEvents {
-		opts.Checks = append(opts.Checks, migrate.TablePrivileges("worker", postgres.TableAccess{Table: "app.payment_publications", Select: true, Insert: true}))
+		opts = opts.WithChecks(migrate.TablePrivileges("worker", postgres.TableAccess{Table: "app.payment_publications", Select: true, Insert: true}))
 	}
 	return opts.WithChecks(migrate.Receipts())
 }

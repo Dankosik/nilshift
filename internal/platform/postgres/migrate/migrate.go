@@ -38,7 +38,7 @@ type Options struct {
 	Roles  []string
 	Base   Input
 	Extra  []Input
-	Checks []Check
+	checks []Check
 	Config postgres.Config
 	River  River
 }
@@ -58,7 +58,7 @@ func (o Options) prepare() ([]source, []Check, error) {
 		if privileges.Requires == "" {
 			return nil, nil, fmt.Errorf("missing required role for River privileges: %w", ErrSources)
 		}
-		profile.Checks = slices.Concat([]Check{privileges}, o.Checks)
+		profile.checks = slices.Concat([]Check{privileges}, o.checks)
 	} else if privileges.Name != "" || privileges.SQL != "" || privileges.Requires != "" || len(privileges.args) != 0 {
 		return nil, nil, fmt.Errorf("River privileges without Apply: %w", ErrSources)
 	}

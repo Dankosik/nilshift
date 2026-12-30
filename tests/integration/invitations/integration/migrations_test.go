@@ -103,9 +103,8 @@ func TestPreviousMailSource(t *testing.T) {
 				SQL: "SELECT has_table_privilege('invitations_worker','app.river_job','DELETE')",
 			},
 		},
-		Extra:  []migrate.Input{{FS: fstest.MapFS{river: &fstest.MapFile{Data: data}}}},
-		Checks: []migrate.Check{migrate.Receipts()},
-	})
+		Extra: []migrate.Input{{FS: fstest.MapFS{river: &fstest.MapFile{Data: data}}}},
+	}.WithChecks(migrate.Receipts()))
 	if n != 3 || err != nil {
 		t.Fatalf("previous events: applied=%d err=%v", n, err)
 	}
@@ -137,8 +136,7 @@ func TestInvitationRequiredEmail(t *testing.T) {
 	applied, err := migrate.Run(ctx, migrate.Options{
 		Owner: "invitations", Roles: []string{"app"}, Base: invitations.Migrations(),
 		Config: site.Cluster.Config("invitations_migrator"),
-		Checks: []migrate.Check{migrate.Receipts()},
-	})
+	}.WithChecks(migrate.Receipts()))
 	if applied != 0 || !errors.Is(err, migrate.ErrPostconditions) {
 		t.Errorf("unvalidated email constraint: applied=%d err=%v", applied, err)
 	}

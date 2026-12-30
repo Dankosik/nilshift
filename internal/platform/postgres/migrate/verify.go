@@ -79,7 +79,7 @@ func (o Options) postconditions() []Check {
 	for i, input := range o.Extra {
 		add(fmt.Sprintf("Extra[%d].VerifySQL", i), input.VerifySQL)
 	}
-	return append(checks, o.Checks...)
+	return append(checks, o.checks...)
 }
 
 func verifyPostconditions(ctx context.Context, db *sql.DB, checks []Check) (err error) {

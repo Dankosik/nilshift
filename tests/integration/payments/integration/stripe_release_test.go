@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync/atomic"
 	"testing"
 	"testing/fstest"
@@ -68,7 +67,7 @@ func exerciseStripeRelease(t *testing.T, events bool) {
 		publish = outcome.Settlement()
 		plan = payments.StripeEventsMigrations()
 	}
-	f := stripeBeforeRecovery(t, plan)
+	f := stripeBeforeRecovery(t, events)
 	plan.Config = f.cluster.Config("paystripe_migrator")
 	remaining := 3
 	diagnostics := pgtest.DiagnosticReader(t, f.db, "payments_saga.sql")
@@ -191,8 +190,9 @@ func exerciseStripeRelease(t *testing.T, events bool) {
 	}
 }
 
-func stripeBeforeRecovery(t *testing.T, plan migrate.Options) *webhookFlow {
+func stripeBeforeRecovery(t *testing.T, events bool) *webhookFlow {
 	t.Helper()
+	plan := payments.StripeLocalMigrations()
 	base, err := fs.ReadFile(plan.Base.FS, "migrations/00001_river.sql")
 	check(t, err)
 	plan.Base.FS = fstest.MapFS{"00001_river.sql": {Data: base}}
@@ -207,12 +207,10 @@ func stripeBeforeRecovery(t *testing.T, plan migrate.Options) *webhookFlow {
 	plan.Extra = append(plan.Extra[:last:last], migrate.Input{
 		FS: fstest.MapFS{file: &fstest.MapFile{Data: initial}}, VerifySQL: schema.VerifySQL,
 	})
-	const mode = "00005_events.sql"
-	if data, err := fs.ReadFile(plan.Extra[0].FS, mode); err == nil {
-		plan.Checks = slices.DeleteFunc(slices.Clone(plan.Checks), func(check migrate.Check) bool {
-			return check.Name == "app.payment_publications.worker_privileges"
-		})
-		plan.Extra = append([]migrate.Input(nil), plan.Extra...)
+	if events {
+		const mode = "00005_events.sql"
+		data, err := fs.ReadFile(payments.StripeEventsMigrations().Extra[0].FS, mode)
+		check(t, err)
 		plan.Extra[0] = migrate.Input{FS: fstest.MapFS{mode: &fstest.MapFile{Data: data}}}
 	}
 	return stripeWebhookWithPlan(t, plan)

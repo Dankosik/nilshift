@@ -26,14 +26,14 @@ func Inbox() Check {
 func (o Options) WithChecks(checks ...Check) Options {
 	o.Roles = slices.Clone(o.Roles)
 	o.Extra = slices.Clone(o.Extra)
-	o.Checks = slices.Clone(o.Checks)
+	o.checks = slices.Clone(o.checks)
 	for _, check := range checks {
-		if len(check.args) == 0 && slices.ContainsFunc(o.Checks, func(existing Check) bool {
+		if len(check.args) == 0 && slices.ContainsFunc(o.checks, func(existing Check) bool {
 			return len(existing.args) == 0 && existing.Name == check.Name && existing.Requires == check.Requires && existing.SQL == check.SQL
 		}) {
 			continue
 		}
-		o.Checks = append(o.Checks, check)
+		o.checks = append(o.checks, check)
 	}
 	return o
 }
@@ -46,7 +46,7 @@ func (o Options) validateProfile() error {
 		return err
 	}
 	seen := map[string]bool{indexCheckName: true, roleCheckName: true}
-	for i, check := range o.Checks {
+	for i, check := range o.checks {
 		if !checkName.MatchString(check.Name) || seen[check.Name] || strings.TrimSpace(check.SQL) == "" {
 			return fmt.Errorf("invalid or duplicate check at position %d: %w", i, ErrSources)
 		}

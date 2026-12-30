@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -193,8 +192,7 @@ func testMigrationChecksumsAndPostconditions(t *testing.T, c *pgtest.Cluster) {
 		}
 	}
 
-	initial := opts(baseFS())
-	initial.Checks = []migrate.Check{{Name: "timeouts", SQL: "SELECT current_setting('lock_timeout') = '25ms' AND current_setting('statement_timeout') = '5s'"}}
+	initial := opts(baseFS()).WithChecks(migrate.Check{Name: "timeouts", SQL: "SELECT current_setting('lock_timeout') = '25ms' AND current_setting('statement_timeout') = '5s'"})
 	applied, err := migrate.Run(t.Context(), initial)
 	if applied != 2 || err != nil {
 		t.Fatalf("initial run: applied=%d err=%v, want applied=2 err=nil", applied, err)
@@ -205,9 +203,8 @@ func testMigrationChecksumsAndPostconditions(t *testing.T, c *pgtest.Cluster) {
 	))
 	assert(t, admin, "SELECT count(DISTINCT pid)=1 FROM public.observed")
 
-	custom := opts(baseFS())
+	custom := opts(baseFS()).WithChecks(migrate.Check{Name: "timeouts", SQL: "SELECT current_setting('lock_timeout') = '150ms'"})
 	custom.Config.LockTimeoutMillis = 150
-	custom.Checks = []migrate.Check{{Name: "timeouts", SQL: "SELECT current_setting('lock_timeout') = '150ms'"}}
 	applied, err = migrate.Run(t.Context(), custom)
 	if applied != 0 || err != nil {
 		t.Fatalf("noop run: applied=%d err=%v, want applied=0 err=nil", applied, err)
@@ -222,8 +219,7 @@ func testMigrationChecksumsAndPostconditions(t *testing.T, c *pgtest.Cluster) {
 		t.Fatalf("restored noop run: applied=%d err=%v", applied, err)
 	}
 	const privateTable = "private_postcondition_canary"
-	badCheck := opts(baseFS())
-	badCheck.Checks = []migrate.Check{{Name: "private.query", SQL: "SELECT true FROM app." + privateTable}}
+	badCheck := opts(baseFS()).WithChecks(migrate.Check{Name: "private.query", SQL: "SELECT true FROM app." + privateTable})
 	applied, err = migrate.Run(t.Context(), badCheck)
 	if applied != 0 || !errors.Is(err, migrate.ErrPostconditions) || !strings.Contains(err.Error(), "private.query: query failed") {
 		t.Errorf("second postcondition got applied=%d err=%v, want query failure at private.query", applied, err)
@@ -241,8 +237,8 @@ func testMigrationChecksumsAndPostconditions(t *testing.T, c *pgtest.Cluster) {
 		"SELECT true; SELECT false",
 		"SELECT 1 / i = 1 FROM (VALUES (1), (0)) AS input(i)",
 	} {
-		badCheck.Checks = []migrate.Check{{Name: "invalid", SQL: query}}
-		if n, err := migrate.Run(t.Context(), badCheck); n != 0 || !errors.Is(err, migrate.ErrPostconditions) {
+		invalid := opts(baseFS()).WithChecks(migrate.Check{Name: "invalid", SQL: query})
+		if n, err := migrate.Run(t.Context(), invalid); n != 0 || !errors.Is(err, migrate.ErrPostconditions) {
 			t.Errorf("invalid predicate %q returned (%d, %v), want no changes and ErrPostconditions", query, n, err)
 		}
 	}
@@ -456,7 +452,7 @@ func testWorkerOnlyRiver(t *testing.T, c *pgtest.Cluster) {
 	app := connect(t, c.DSN("workeronly_app"))
 	deny(t, app, "SELECT * FROM app.river_job")
 	admin := connect(t, c.AdminDSN("workeronly"))
-	o.Checks = []migrate.Check{migrate.PrimaryKey("app.river_job", "id")}
+	o = o.WithChecks(migrate.PrimaryKey("app.river_job", "id"))
 	sql(t, admin, "GRANT UPDATE(args) ON app.river_job TO workeronly_worker")
 	if n, err := migrate.Run(t.Context(), o); n != 0 || !errors.Is(err, migrate.ErrPostconditions) || !strings.Contains(err.Error(), "river.worker") {
 		t.Fatalf("extra worker update: applied=%d err=%v", n, err)
@@ -496,12 +492,11 @@ func testPlatformSnapshots(t *testing.T, c *pgtest.Cluster) {
 		"00003_sessions.sql":     snapshot("identity/browser/schema.sql"),
 		"00004_sessions_app.sql": snapshot("identity/browser/grant_app.sql"),
 	}
-	o := migrate.Options{
+	base := migrate.Options{
 		Owner: "service", Roles: []string{"app", "worker"}, Config: c.Config("service_migrator"),
-		Base:   migrate.Input{FS: files},
-		Checks: []migrate.Check{migrate.Receipts(), migrate.Inbox(), migrate.Sessions()},
-	}
-	if n, err := migrate.Run(t.Context(), o); n != 4 || err != nil {
+		Base: migrate.Input{FS: files},
+	}.WithChecks(migrate.Receipts(), migrate.Inbox(), migrate.Sessions())
+	if n, err := migrate.Run(t.Context(), base); n != 4 || err != nil {
 		t.Fatalf("install without River: applied=%d err=%v", n, err)
 	}
 	app := connect(t, c.DSN("service_app"))
@@ -515,17 +510,17 @@ func testPlatformSnapshots(t *testing.T, c *pgtest.Cluster) {
 	deny(t, app, "SELECT * FROM app.inbox")
 	deny(t, app, "DELETE FROM app.request_receipt")
 
-	baseChecks := o.Checks
-	checks := func(mail string) []migrate.Check {
-		return slices.Concat(baseChecks, []migrate.Check{
-			{Name: "mail", SQL: mail},
-			{Name: "mail.schema", SQL: mailmigrate.VerifySchemaSQL},
-		})
+	mailProfile := func(river migrate.River, mail string) migrate.Options {
+		opts := base.WithChecks(
+			migrate.Check{Name: "mail", SQL: mail},
+			migrate.Check{Name: "mail.schema", SQL: mailmigrate.VerifySchemaSQL},
+		)
+		opts.River = river
+		return opts
 	}
 	files["00005_river.sql"] = snapshot("jobs/migrate/schema.sql")
 	files["00006_mail.sql"] = snapshot("mail/enqueue/schema.sql")
-	o.River = jobsmigrate.WorkerOnly()
-	o.Checks = checks(mailmigrate.VerifyMailDeliveryOnlySQL)
+	o := mailProfile(jobsmigrate.WorkerOnly(), mailmigrate.VerifyMailDeliveryOnlySQL)
 	if n, err := migrate.Run(t.Context(), o); n != 2 || err != nil {
 		t.Fatalf("add worker: applied=%d err=%v", n, err)
 	}
@@ -535,8 +530,7 @@ func testPlatformSnapshots(t *testing.T, c *pgtest.Cluster) {
 	sql(t, worker, "SELECT * FROM app.mail_deliveries")
 	files["00007_enqueue_app.sql"] = snapshot("jobs/migrate/enqueue_app.sql")
 	files["00008_mail_app.sql"] = snapshot("mail/enqueue/enqueue_app.sql")
-	o.River = jobsmigrate.AppEnqueue()
-	o.Checks = checks(mailmigrate.VerifyMailWithAppEnqueueSQL)
+	o = mailProfile(jobsmigrate.AppEnqueue(), mailmigrate.VerifyMailWithAppEnqueueSQL)
 	if n, err := migrate.Run(t.Context(), o); n != 2 || err != nil {
 		t.Fatalf("add API producer: applied=%d err=%v", n, err)
 	}
@@ -548,7 +542,7 @@ func testPlatformSnapshots(t *testing.T, c *pgtest.Cluster) {
 	deny(t, app, "SELECT * FROM app.mail_deliveries")
 	deny(t, app, "CREATE TABLE app.unexpected(id integer)")
 	files["00009_mail_worker.sql"] = snapshot("mail/enqueue/enqueue_worker.sql")
-	o.Checks = checks(mailmigrate.VerifyMailWithAppAndWorkerEnqueueSQL)
+	o = mailProfile(jobsmigrate.AppEnqueue(), mailmigrate.VerifyMailWithAppAndWorkerEnqueueSQL)
 	if n, err := migrate.Run(t.Context(), o); n != 1 || err != nil {
 		t.Fatalf("add worker producer: applied=%d err=%v", n, err)
 	}

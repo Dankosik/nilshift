@@ -12,9 +12,9 @@ var files embed.FS
 
 func main() {
 	opts := migrate.Options{Owner: "studio", Roles: []string{"app"}, Base: migrate.Input{FS: files}}
-	opts.Checks = []migrate.Check{
+	opts = opts.WithChecks(
 		migrate.PrimaryKey("devices", "id"),
 		migrate.TablePrivileges("app", postgres.TableAccess{Table: "devices", Select: true, Insert: true}),
-	}
+	)
 	opts.Main()
 }

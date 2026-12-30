@@ -18,7 +18,6 @@ func Options() migrate.Options {
 		AND NOT has_table_privilege('confirmations_app', 'app.confirmations', 'DELETE,TRUNCATE')`
 	return migrate.Options{
 		Owner: "confirmations", Roles: []string{"app"},
-		Base:   migrate.Input{FS: migrations, VerifySQL: existingEmployees},
-		Checks: []migrate.Check{migrate.Sessions()},
-	}
+		Base: migrate.Input{FS: migrations, VerifySQL: existingEmployees},
+	}.WithChecks(migrate.Sessions())
 }

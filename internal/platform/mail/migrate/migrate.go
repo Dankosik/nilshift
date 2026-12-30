@@ -20,9 +20,8 @@ func WorkerProducer(owner string, base migrate.Input) migrate.Options {
 		Roles: []string{"worker"},
 		Base:  base,
 		River: jobsmigrate.WorkerOnly(),
-		Checks: []migrate.Check{
-			{Name: "mail.worker_producer", Requires: "worker", SQL: VerifyMailWithWorkerEnqueueSQL},
-			{Name: "mail.schema", Requires: "worker", SQL: VerifySchemaSQL},
-		},
-	}
+	}.WithChecks(
+		migrate.Check{Name: "mail.worker_producer", Requires: "worker", SQL: VerifyMailWithWorkerEnqueueSQL},
+		migrate.Check{Name: "mail.schema", Requires: "worker", SQL: VerifySchemaSQL},
+	)
 }

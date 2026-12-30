@@ -16,8 +16,10 @@ func stripeMigrations(opts migrate.Options) migrate.Options {
 	opts.Owner = paymentstate.StripeOwner
 	opts.Roles = append(opts.Roles, "webhook")
 	opts.Extra = append(opts.Extra, profile("stripebase", ""), profile("stripe", verifyWebhook))
-	opts.Checks = append(opts.Checks, migrate.TablePrivileges("worker", postgres.TableAccess{Table: "app.stripe_intents", Select: true, Insert: true}), migrate.Check{Name: "stripe", Requires: "app", SQL: verifyStripe})
-	return opts
+	return opts.WithChecks(
+		migrate.TablePrivileges("worker", postgres.TableAccess{Table: "app.stripe_intents", Select: true, Insert: true}),
+		migrate.Check{Name: "stripe", Requires: "app", SQL: verifyStripe},
+	)
 }
 
 const verifyStripe = `WITH rights(login) AS (VALUES ('paystripe_app'::regrole), ('paystripe_worker'::regrole), ('paystripe_webhook'::regrole))
