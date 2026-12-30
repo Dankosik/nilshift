@@ -64,7 +64,7 @@ func TestStripeInquiry(t *testing.T) {
 						t.Error(err)
 					}
 					<-r.Context().Done()
-					return
+					panic(http.ErrAbortHandler)
 				}
 				if result.code == -1 {
 					w.Header().Set("Content-Length", "65536")
