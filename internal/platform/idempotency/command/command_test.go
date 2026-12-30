@@ -205,8 +205,13 @@ func TestRunClassifiesErrorsUsingObservation(t *testing.T) {
 			if !errors.Is(err, command.ErrInvalid) || got != 0 || outcome != "" {
 				t.Fatalf("invalid command returned %d %q %v", got, outcome, err)
 			}
+			typed := command.JSON[int, int]{Operation: op.Scope.Operation, Observation: tc.observation}
+			result, err := typed.Do(t.Context(), postgres.Operation{}, command.Attempt[int, int]{})
+			if !errors.Is(err, command.ErrInvalid) || result != (command.Result[int]{}) {
+				t.Fatalf("invalid JSON command returned %+v %v", result, err)
+			}
 			points := oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, reader), "idempotency_outcomes_total")
-			if len(points) != 1 || points[0].Value != 1 {
+			if len(points) != 1 || points[0].Value != 2 {
 				t.Fatalf("operation outcomes = %v", points)
 			}
 			if out, _ := points[0].Attributes.Value("op_outcome"); out.AsString() != tc.want {

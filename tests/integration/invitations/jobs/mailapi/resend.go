@@ -37,8 +37,8 @@ func (s server) ResendInvitation(w http.ResponseWriter, r *http.Request, id uuid
 		if id == uuid.Nil() || id.String() != rawID {
 			return svc.ResendAccepted{}, web.StatusError(http.StatusBadRequest)
 		}
-		accepted, _, err := s.service.Resend(ctx, actor, key, rawID)
-		return accepted, err
+		accepted, err := s.service.Resend(ctx, actor, key, svc.ResendRequest{InvitationID: rawID})
+		return accepted.Body(), err
 	}, func(w http.ResponseWriter, accepted svc.ResendAccepted) {
 		w.Header().Set("Location", "/v1/invitations/"+accepted.InvitationID)
 		web.JSON(w, svc.ResendStatus, accepted)

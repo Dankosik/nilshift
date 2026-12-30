@@ -11,9 +11,10 @@ import (
 )
 
 type JSON[I, T any] struct {
-	Operation string
-	Format    idempotency.JSON[I, T]
-	Equal     func(I, I) bool
+	Operation   string
+	Format      idempotency.JSON[I, T]
+	Equal       func(I, I) bool
+	Observation Observation
 }
 
 type Attempt[I, T any] struct {
@@ -51,7 +52,8 @@ func (j JSON[I, T]) Validate() error {
 
 func (j JSON[I, T]) Do(ctx context.Context, db postgres.Operation, a Attempt[I, T]) (Result[T], error) {
 	body, outcome, err := Run(ctx, db, Op[T]{
-		Scope: idempotency.Scope{TenantID: a.TenantID, PrincipalID: a.PrincipalID, Key: a.Key, Operation: j.Operation},
+		Scope:       idempotency.Scope{TenantID: a.TenantID, PrincipalID: a.PrincipalID, Key: a.Key, Operation: j.Operation},
+		Observation: j.Observation,
 		CheckBeforeLookup: func() error {
 			if a.ApplyTx == nil || a.LoadAuthorizedIntent == nil {
 				return ErrInvalid

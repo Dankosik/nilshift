@@ -15,52 +15,51 @@ import (
 	"example.com/backend/tests/integration/invitations/notice"
 )
 
+type ResendRequest struct {
+	InvitationID string
+}
+
 type ResendAccepted struct {
 	InvitationID string `json:"invitation_id"`
 	RequestID    string `json:"request_id"`
 }
 
-func (inv Invitations) Resend(parent context.Context, actor Actor, key, invitationID string) (ResendAccepted, idempotency.Outcome, error) {
-	return command.Run(parent, inv.db(), command.Op[ResendAccepted]{
-		Scope:       actor.InvitationScope(ResendInvitation, key),
-		Observation: command.Observation{LogMessage: "resend invitation", Denied: []error{ErrForbidden, ErrResendLimited}, TimedOut: ErrDependencyTimeout, Unavailable: ErrDependencyUnavailable},
-		CheckBeforeLookup: func() error {
-			if inv.enqueueMailTx == nil || !actor.valid() || !strict.ValidUUID(invitationID) {
-				return ErrForbidden
-			}
-			return nil
-		},
-		PrepareCandidateTx: func(context.Context, pgx.Tx) (ResendAccepted, idempotency.Receipt, error) {
-			accepted := ResendAccepted{InvitationID: invitationID, RequestID: uuid.New().String()}
-			candidate, err := resendReceipt.Encode(invitationID, accepted)
-			return accepted, candidate, err
-		},
-		ApplyWinnerTx: func(ctx context.Context, tx pgx.Tx, accepted ResendAccepted) error {
-			id := accepted.InvitationID
+var resend = command.JSON[string, ResendAccepted]{
+	Operation: string(ResendInvitation),
+	Format:    idempotency.JSON[string, ResendAccepted]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: ResendStatus},
+	Equal:     command.EqualValues[string],
+	Observation: command.Observation{
+		LogMessage: "resend invitation", Denied: []error{ErrForbidden, ErrResendLimited},
+		TimedOut: ErrDependencyTimeout, Unavailable: ErrDependencyUnavailable,
+	},
+}
+
+func (inv Invitations) Resend(ctx context.Context, actor Actor, key string, req ResendRequest) (command.Result[ResendAccepted], error) {
+	if inv.enqueueMailTx == nil || !actor.valid() || !strict.ValidUUID(req.InvitationID) {
+		return command.Result[ResendAccepted]{}, ErrForbidden
+	}
+	return resend.Do(ctx, inv.db(), command.Attempt[string, ResendAccepted]{
+		TenantID: actor.TenantID, PrincipalID: actor.PrincipalID, Key: key,
+		Intent:    req.InvitationID,
+		Candidate: ResendAccepted{InvitationID: req.InvitationID, RequestID: uuid.New().String()},
+		ApplyTx: func(ctx context.Context, tx pgx.Tx, id string, accepted ResendAccepted) error {
 			if err := authorizeResend(ctx, tx, actor, id); err != nil {
 				return err
 			}
 			if err := claimResendSlot(ctx, tx, id); err != nil {
 				return err
 			}
-			return inv.enqueueMailTx(ctx, tx, notice.Resend(id, accepted.RequestID))
+			if err := inv.enqueueMailTx(ctx, tx, notice.Resend(id, accepted.RequestID)); err != nil {
+				return errors.Join(command.ErrEffectFailed, err)
+			}
+			return nil
 		},
-		Replay: func(ctx context.Context, db idempotency.RowQuerier, saved idempotency.Receipt) (ResendAccepted, error) {
-			accepted, err := resendReceipt.DecodeResponse(saved)
-			if err != nil || !strict.ValidUUID(accepted.InvitationID) || !strict.ValidUUID(accepted.RequestID) {
-				return ResendAccepted{}, idempotency.ErrUnresolved
+		LoadAuthorizedIntent: func(ctx context.Context, db idempotency.RowQuerier, accepted ResendAccepted) (string, error) {
+			if !strict.ValidUUID(accepted.InvitationID) || !strict.ValidUUID(accepted.RequestID) {
+				return "", idempotency.ErrUnresolved
 			}
-			if _, err := authorizeReplay(ctx, db, actor, ResendInvitation, accepted.InvitationID); err != nil {
-				return ResendAccepted{}, err
-			}
-			original, err := resendReceipt.DecodeIntent(saved)
-			if err != nil || original != accepted.InvitationID {
-				return ResendAccepted{}, idempotency.ErrUnresolved
-			}
-			if original != invitationID {
-				return ResendAccepted{}, idempotency.ErrMismatch
-			}
-			return accepted, nil
+			target, err := authorizeReplay(ctx, db, actor, ResendInvitation, accepted.InvitationID)
+			return target.ID, err
 		},
 	})
 }

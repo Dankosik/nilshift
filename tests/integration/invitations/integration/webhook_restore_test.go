@@ -3,10 +3,13 @@
 package integration_test
 
 import (
+	"errors"
 	"testing"
 	"uuid"
 
 	"example.com/backend/internal/platform/idempotency"
+	"example.com/backend/internal/platform/idempotency/command"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	delivery "example.com/backend/internal/platform/resenddelivery"
 	"example.com/backend/tests/integration/invitations/internal/svc"
@@ -27,11 +30,36 @@ func TestMailIndependentRestore(t *testing.T) {
 	createKey, resendKey := uuid.New().String(), uuid.New().String()
 	invite, _, err := service.Create(ctx, actor, createKey, svc.Invite{Email: trackedRecipient})
 	check(t, err)
-	resend, _, err := service.Resend(ctx, actor, resendKey, invite.ID)
+	req := svc.ResendRequest{InvitationID: invite.ID}
+	for _, invalid := range []struct {
+		service svc.Invitations
+		actor   svc.Actor
+		req     svc.ResendRequest
+	}{
+		{svc.Invitations{DB: s.app}, actor, req},
+		{service, svc.Actor{}, req},
+		{service, actor, svc.ResendRequest{}},
+	} {
+		if got, err := invalid.service.Resend(ctx, invalid.actor, resendKey, invalid.req); !errors.Is(err, svc.ErrForbidden) || got.Status() != 0 {
+			t.Fatalf("invalid resend returned %+v %v", got, err)
+		}
+	}
+	s.exec(t, "REVOKE INSERT (args) ON app.river_job FROM invitations_app")
+	if got, err := service.Resend(ctx, actor, resendKey, req); !errors.Is(err, command.ErrEffectFailed) || !postgres.IsInsufficientPrivilege(err) || got != (command.Result[svc.ResendAccepted]{}) {
+		t.Fatalf("failed resend lost its enqueue error or returned an ID: %+v %v", got, err)
+	}
+	expect(t, s.admin, `SELECT NOT EXISTS(TABLE app.invitation_resends)
+		AND (SELECT count(*) FROM app.request_receipt)=1 AND (SELECT count(*) FROM app.mail_deliveries)=1
+		AND (SELECT count(*) FROM app.river_job)=1`)
+	s.exec(t, "GRANT INSERT (args) ON app.river_job TO invitations_app")
+	resend, err := service.Resend(ctx, actor, resendKey, req)
 	check(t, err)
+	if resend.Replayed() || resend.Status() != 202 || resend.Body().InvitationID != invite.ID {
+		t.Fatal("expected a new acceptance for the original invitation after rollback")
+	}
 	s.runUntil(t, `SELECT (SELECT count(*)=2 AND bool_and(status='sent') FROM app.mail_deliveries)
 		AND count(*)=2 AND bool_and(state='completed') FROM app.river_job`)
-	keys := []string{"invitation:" + invite.ID, "invitation:resend:" + resend.RequestID}
+	keys := []string{"invitation:" + invite.ID, "invitation:resend:" + resend.Body().RequestID}
 	var ids [2]string
 	for i, key := range keys {
 		check(t, s.admin.QueryRow(ctx, "SELECT delivery_id FROM app.mail_deliveries WHERE delivery_key=$1", key).Scan(&ids[i]))
@@ -92,8 +120,8 @@ func TestMailIndependentRestore(t *testing.T) {
 	if got, status, err := service.Create(ctx, actor, createKey, svc.Invite{Email: trackedRecipient}); err != nil || status != idempotency.OutcomeReplayed || got != invite {
 		t.Fatalf("lost initial receipt: %s %v", status, err)
 	}
-	if got, status, err := service.Resend(ctx, actor, resendKey, invite.ID); err != nil || status != idempotency.OutcomeReplayed || got != resend {
-		t.Fatalf("lost resend receipt: %s %v", status, err)
+	if got, err := service.Resend(ctx, actor, resendKey, req); err != nil || !got.Replayed() || got.Status() != 202 || got.Body() != resend.Body() {
+		t.Fatalf("lost resend receipt: %+v %v", got, err)
 	}
 	expect(t, db, `SELECT (SELECT count(*)=2 FROM app.mail_deliveries)
 		AND (SELECT count(*)=2 AND bool_and(state='completed') FROM app.river_job)

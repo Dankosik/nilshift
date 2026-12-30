@@ -42,18 +42,19 @@ func TestReplayDecisionsSurviveContextExpiry(t *testing.T) {
 
 func TestRequiredDeliveryFailure(t *testing.T) {
 	for _, tc := range []struct {
-		cause, want error
+		cause        error
+		effectFailed bool
 	}{
-		{pgx.ErrNoRows, command.ErrEffectFailed},
-		{postgres.ErrTarget, command.ErrEffectFailed},
-		{context.DeadlineExceeded, command.ErrEffectFailed},
-		{ErrSourceTimeout, ErrSourceTimeout},
-		{ErrDependencyTimeout, ErrDependencyTimeout},
-		{ErrForbidden, ErrForbidden},
+		{pgx.ErrNoRows, true},
+		{postgres.ErrTarget, true},
+		{context.DeadlineExceeded, true},
+		{ErrSourceTimeout, false},
+		{ErrDependencyTimeout, false},
+		{ErrForbidden, false},
 	} {
 		got := mapError(t.Context(), errors.Join(command.ErrEffectFailed, tc.cause))
-		if !errors.Is(got.Err, tc.cause) || errors.Is(got.Err, command.ErrEffectFailed) != (tc.want == command.ErrEffectFailed) {
-			t.Errorf("delivery failure with %v returned %v, want %v", tc.cause, got.Err, tc.want)
+		if !errors.Is(got.Err, tc.cause) || errors.Is(got.Err, command.ErrEffectFailed) != tc.effectFailed {
+			t.Errorf("delivery failure with %v returned %v, want effect marker %t", tc.cause, got.Err, tc.effectFailed)
 		}
 	}
 }

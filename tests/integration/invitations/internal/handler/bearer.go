@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"example.com/backend/internal/platform/idempotency"
+	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/web"
@@ -17,7 +18,7 @@ type ServiceContext struct {
 	Auth      func(http.Handler) http.Handler
 	Authorize func(context.Context, svc.Action) (svc.Actor, error)
 	Create    func(context.Context, svc.Actor, string, svc.Invite) (svc.Created, idempotency.Outcome, error)
-	Resend    func(ctx context.Context, actor svc.Actor, key, invitationID string) (svc.ResendAccepted, idempotency.Outcome, error)
+	Resend    func(context.Context, svc.Actor, string, svc.ResendRequest) (command.Result[svc.ResendAccepted], error)
 	Get       func(context.Context, svc.Actor, string) (svc.Invitation, error)
 }
 

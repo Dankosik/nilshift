@@ -14,10 +14,7 @@ const (
 	ResendStatus = http.StatusAccepted
 )
 
-var (
-	createReceipt = idempotency.JSON[string, Created]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: CreateStatus}
-	resendReceipt = idempotency.JSON[string, ResendAccepted]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: ResendStatus}
-)
+var createReceipt = idempotency.JSON[string, Created]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: CreateStatus}
 
 func replay(ctx context.Context, db idempotency.RowQuerier, actor Actor, saved idempotency.Receipt, email string) (Created, error) {
 	created, err := createReceipt.DecodeResponse(saved)
