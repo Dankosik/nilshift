@@ -34,7 +34,7 @@ func TestClassification(t *testing.T) {
 		ignored.SourceID != source || ignored.EventID != "msg_123" || ignored.Delivery.Recipient != nil {
 		t.Fatal("unexpected subscription decision")
 	}
-	for _, invalid := range []string{"{}", delivered + "{}", `{"type":"email.delivered","type":"email.sent"}`, `{"type":"email.sent","data":{"key":1,"key":2}}`} {
+	for _, invalid := range []string{"{}", delivered + "{}", `{"type":" email.sent"}`, `{"type":"email.delivered","type":"email.sent"}`, `{"type":"email.sent","data":{"key":1,"key":2}}`} {
 		n, err := verify(e, invalid)
 		if !errors.Is(err, resendhook.ErrEnvelope) || n.SourceID != "" || n.EventID != "" {
 			t.Fatal("ambiguous envelope")

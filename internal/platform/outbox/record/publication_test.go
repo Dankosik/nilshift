@@ -61,6 +61,9 @@ func TestRouteValidation(t *testing.T) {
 	if !outbox.ValidStream(strings.Repeat("a", 255)) || outbox.ValidStream(strings.Repeat("é", 128)) {
 		t.Fatal("stream name limit must be 255 bytes")
 	}
+	if outbox.ValidStream("order\u00a0events") || outbox.ValidStream("") {
+		t.Fatal("accepted whitespace or an empty stream name")
+	}
 	if (outbox.Route[*wrapperspb.Int64Value]{Stream: "bad.stream", Contract: contract}).Valid() {
 		t.Fatal("accepted invalid stream")
 	}

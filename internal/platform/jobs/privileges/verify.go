@@ -1,5 +1,12 @@
 package privileges
 
+const (
+	JobInsertColumns = `'id','args','created_at','kind','max_attempts','metadata','priority',
+            'queue','scheduled_at','state','tags','unique_key','unique_states'`
+	JobWorkerUpdateColumns = `'attempt','attempted_at','attempted_by','errors','finalized_at','metadata','scheduled_at','state'`
+	LeaderInsertColumns    = `'leader_id','elected_at','expires_at'`
+)
+
 const VerifyRolesSQL = `
 SELECT EXISTS (SELECT FROM pg_catalog.pg_class WHERE oid='app.river_job'::regclass AND relpersistence='p')
 AND bool_and(CASE WHEN login IS NULL THEN NOT enqueue ELSE
@@ -17,15 +24,13 @@ AND bool_and(CASE WHEN login IS NULL THEN NOT enqueue ELSE
         WHEN 'app.river_migration'::regclass THEN false
         ELSE worker END
     AND has_column_privilege(login, attrelid, attnum, 'INSERT') = CASE attrelid
-        WHEN 'app.river_job'::regclass THEN enqueue AND attname IN (
-            'id','args','created_at','kind','max_attempts','metadata','priority','queue','scheduled_at',
-            'state','tags','unique_key','unique_states')
+        WHEN 'app.river_job'::regclass THEN enqueue AND attname IN (` + JobInsertColumns + `)
         WHEN 'app.river_queue'::regclass THEN worker
-        WHEN 'app.river_leader'::regclass THEN worker AND attname IN ('leader_id','elected_at','expires_at')
+        WHEN 'app.river_leader'::regclass THEN worker AND attname IN (` + LeaderInsertColumns + `)
         ELSE false END
     AND has_column_privilege(login, attrelid, attnum, 'UPDATE') = CASE attrelid
         WHEN 'app.river_job'::regclass THEN (enqueue AND attname = 'kind') OR (worker AND attname IN (
-            'attempt','attempted_at','attempted_by','errors','finalized_at','max_attempts','metadata','scheduled_at','state'))
+            ` + JobWorkerUpdateColumns + `,'max_attempts'))
         WHEN 'app.river_queue'::regclass THEN worker AND attname = 'updated_at'
         WHEN 'app.river_leader'::regclass THEN worker AND attname = 'expires_at'
         ELSE false END

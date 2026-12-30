@@ -37,7 +37,5 @@ func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
 		AND NOT has_any_column_privilege('app.payment_disputes', 'UPDATE')
 		AND NOT has_table_privilege('app.payment_disputes', 'DELETE,TRUNCATE')
 		AND (SELECT bool_and(has_column_privilege('app.payments', col, 'UPDATE'))
-			FROM unnest(ARRAY['payment_token','status','dispatch_count','inquiry_count',
-				'uncertain_since','poll_until','provider_name','provider_charge_id','decline_code',
-				'evidence_source','outcome_event_id','last_error_code','river_job_id','finalized_at']) AS col)`)
+			FROM unnest(ARRAY[`+paymentstate.PaymentUpdateColumns+`]) AS col)`)
 }

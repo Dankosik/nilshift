@@ -2,6 +2,7 @@ package mailmigrate
 
 import (
 	"example.com/backend/internal/platform/internal/tablecheck"
+	"example.com/backend/internal/platform/mail/internal/privileges"
 	"example.com/backend/internal/platform/postgres/migrate"
 )
 
@@ -22,10 +23,8 @@ SELECT bool_or(worker) AND bool_or(NOT app_enqueue OR NOT worker)
     AND NOT has_column_privilege(login, attrelid, attnum, 'REFERENCES')
     AND has_column_privilege(login, attrelid, attnum, 'SELECT') = worker
     AND has_column_privilege(login, attrelid, attnum, 'INSERT') =
-        (CASE WHEN worker THEN worker_enqueue ELSE app_enqueue END AND attname IN (
-            'delivery_id','delivery_key','source_kind','source_id','template_name','template_version','send_by'))
+        (CASE WHEN worker THEN worker_enqueue ELSE app_enqueue END AND attname IN (` + privileges.DeliveryInsertColumns + `))
     AND has_column_privilege(login, attrelid, attnum, 'UPDATE') =
-        (worker AND attname IN (
-            'status','provider_name','provider_message_id','attempt_count','last_error_code','river_job_id','finalized_at')))
+        (worker AND attname IN (` + privileges.DeliveryUpdateColumns + `)))
 FROM rights CROSS JOIN producers CROSS JOIN pg_catalog.pg_attribute
 WHERE attrelid = 'app.mail_deliveries'::regclass AND attnum > 0 AND NOT attisdropped`

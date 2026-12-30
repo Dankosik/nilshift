@@ -300,7 +300,7 @@ func isBrick(rel string) bool {
 		return false
 	}
 	switch pkg {
-	case "delegation", "idempotency", "idempotency/schema", "mail", "mail/enqueue", "postgres", "stripeclient", "webhook/resendhook":
+	case "delegation", "idempotency", "idempotency/schema", "jobs/privileges", "mail", "mail/enqueue", "postgres", "stripeclient", "webhook/resendhook":
 		return true
 	}
 	return matchesPrefix(pkg,

@@ -36,7 +36,7 @@ func Enqueue(ctx context.Context, pool *pgxpool.Pool, accountID string, gap inge
 		err = tx.QueryRow(ctx, `SELECT p.payment_id FROM app.payments p
 			JOIN app.stripe_intents i USING(payment_id)
 			WHERE p.payment_id=$1 AND p.stripe_account=$2 AND i.account_id=$2 AND NOT i.live_mode
-			AND p.created_at<$3 AND `+paymentstate.ReconcilableStatusSQL+` AND `+paymentstate.OverdueWithoutActiveJobSQL+`
+			AND p.created_at<$3 AND `+paymentstate.ReconcilableStatusSQL+` AND `+payenqueue.OverdueWithoutActiveJobSQL+`
 			AND `+paymentstate.NoDisputeSQL, paymentID, accountID, gap.End).Scan(&id)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return payworker.ErrRejected

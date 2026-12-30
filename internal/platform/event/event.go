@@ -6,7 +6,6 @@ import (
 	"errors"
 	"strings"
 	"time"
-	"unicode"
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -42,8 +41,7 @@ type Identity struct {
 
 func (s Subject) Valid() bool {
 	v := string(s)
-	return v != "" && strict.CleanText(v) &&
-		!strings.ContainsAny(v, "*>") && !strings.ContainsFunc(v, unicode.IsSpace) &&
+	return strict.CleanToken(v) && !strings.ContainsAny(v, "*>") &&
 		!strings.HasPrefix(v, ".") && !strings.HasSuffix(v, ".") && !strings.Contains(v, "..")
 }
 

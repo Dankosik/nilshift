@@ -181,7 +181,7 @@ func (r Review) checkPriorJob(ctx context.Context, tx pgx.Tx, id int64) (replace
 	if errors.Is(err, pgx.ErrNoRows) {
 		var other bool
 		err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM app.river_job WHERE kind=$1 AND args->>'receipt_id'=$2
-            AND state NOT IN ('cancelled','discarded','completed'))`, Kind, r.ReceiptID).Scan(&other)
+            AND state NOT IN (`+enqueue.TerminalStatesSQL+`))`, Kind, r.ReceiptID).Scan(&other)
 		if other {
 			return 0, ErrActive
 		}

@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"strings"
-	"unicode"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
@@ -48,8 +47,7 @@ type Publication struct {
 }
 
 func ValidStream(name string) bool {
-	return name != "" && len(name) <= 255 && strict.CleanText(name) &&
-		!strings.ContainsAny(name, ".*>/\\") && !strings.ContainsFunc(name, unicode.IsSpace)
+	return len(name) <= 255 && strict.CleanToken(name) && !strings.ContainsAny(name, ".*>/\\")
 }
 
 func (j PublishEvent) Open(jobID int64) (Publication, error) {

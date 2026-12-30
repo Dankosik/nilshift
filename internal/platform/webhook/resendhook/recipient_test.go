@@ -34,6 +34,12 @@ func witness(t *testing.T, r *resendhook.Recipients, addr string) resendhook.Wit
 
 func TestRecipientRotation(t *testing.T) {
 	old, current := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32)
+	if _, err := resendhook.NewRecipients(" "+source, map[string][]byte{"one": old}); err == nil {
+		t.Fatal("accepted leading whitespace in source ID")
+	}
+	if _, err := resendhook.NewRecipients(source, map[string][]byte{"one\u00a0": old}); err == nil {
+		t.Fatal("accepted trailing whitespace in key version")
+	}
 	before := recipients(t, source, map[string][]byte{"one": old})
 	keys := map[string][]byte{"one": old, "two": current}
 	overlap := recipients(t, source, keys)

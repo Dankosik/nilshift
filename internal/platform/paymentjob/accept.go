@@ -136,8 +136,7 @@ func (s Start) replay(ctx context.Context, db idempotency.RowQuerier, saved idem
 		return Accepted{}, idempotency.ErrUnresolved
 	}
 	var payment Intent
-	err = db.QueryRow(ctx, `SELECT reservation_id::text, COALESCE(order_id::text,''), amount_minor, currency
-		FROM app.payments WHERE payment_id=$1 AND tenant_id=$2 AND principal_id=$3`,
+	err = db.QueryRow(ctx, paymentstate.OwnedTermsSQL,
 		accepted.PaymentID, s.Scope.TenantID, s.Scope.PrincipalID).Scan(
 		&payment.ReservationID, &payment.OrderID, &payment.AmountMinor, &payment.Currency)
 	if errors.Is(err, pgx.ErrNoRows) {

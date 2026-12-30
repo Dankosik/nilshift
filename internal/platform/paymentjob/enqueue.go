@@ -23,8 +23,7 @@ const (
 
 	InsertAccessSQL = enqueue.InsertAccess + `
 	AND (SELECT bool_and(has_column_privilege('app.payments', col, 'INSERT'))
-		FROM unnest(ARRAY['payment_id','tenant_id','principal_id','reservation_id','order_id',
-			'amount_minor','currency','payment_token','pay_by']) AS col)`
+		FROM unnest(ARRAY[` + paymentstate.PaymentInsertColumns + `]) AS col)`
 )
 
 var (
@@ -46,6 +45,11 @@ type ReconcileArgs struct {
 	PaymentID   string `json:"payment_id,omitempty"`
 	OverdueOnly bool   `json:"overdue_only,omitempty"`
 }
+
+const UnfinishedJobSQL = `j.state NOT IN (` + enqueue.TerminalStatesSQL + `)`
+
+const OverdueWithoutActiveJobSQL = `COALESCE(p.poll_until,p.pay_by) <= now()
+	AND NOT EXISTS (SELECT FROM app.river_job j WHERE j.id=p.river_job_id AND ` + UnfinishedJobSQL + `)`
 
 func (ReconcileArgs) Kind() string { return "payment_reconcile_v1" }
 

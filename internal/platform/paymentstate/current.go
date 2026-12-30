@@ -10,9 +10,12 @@ import (
 	"example.com/backend/internal/platform/service/strict"
 )
 
-const currentSQL = `SELECT reservation_id::text, COALESCE(order_id::text,''), amount_minor, currency, status,
- last_error_code IS NOT DISTINCT FROM $4, created_at, finalized_at
- FROM app.payments WHERE payment_id=$1 AND tenant_id=$2 AND principal_id=$3`
+const (
+	termsSQL      = `SELECT reservation_id::text, COALESCE(order_id::text,''), amount_minor, currency`
+	ownedSQL      = ` FROM app.payments WHERE payment_id=$1 AND tenant_id=$2 AND principal_id=$3`
+	OwnedTermsSQL = termsSQL + ownedSQL
+	currentSQL    = termsSQL + `, status, last_error_code IS NOT DISTINCT FROM $4, created_at, finalized_at` + ownedSQL
+)
 
 func CheckCurrentAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	_, err := pool.Exec(ctx, currentSQL+" LIMIT 0", nil, nil, nil, nil)

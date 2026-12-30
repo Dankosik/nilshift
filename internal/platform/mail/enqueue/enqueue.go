@@ -11,6 +11,7 @@ import (
 	"github.com/riverqueue/river"
 
 	"example.com/backend/internal/platform/mail"
+	"example.com/backend/internal/platform/mail/internal/privileges"
 	"example.com/backend/internal/platform/service/strict"
 )
 
@@ -19,8 +20,7 @@ const (
 	Queue = "mail"
 
 	DeliveryAccess = `(SELECT bool_and(has_column_privilege('app.mail_deliveries', col, 'INSERT'))
-		FROM unnest(ARRAY['delivery_id','delivery_key','source_kind','source_id',
-			'template_name','template_version','send_by']) AS col)`
+		FROM unnest(ARRAY[` + privileges.DeliveryInsertColumns + `]) AS col)`
 )
 
 var (
