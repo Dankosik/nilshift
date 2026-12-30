@@ -13,6 +13,8 @@ Start with one product method and the Layer 2 workflow it needs. A direct caller
 3. **Choose one transaction owner.** Inside an existing transaction, use components that take that transaction. Otherwise let the [keyed command](#recover-a-write-by-key) or a product [write](#choose-the-transaction-boundary) own the entire decision. Enforce business uniqueness separately when two different keys compete for the same resource.
 4. **Return a decision.** After success, keep the confirmed ID. To open its details, check access again and read by ID. If that read fails, recover the read. A deliberate second action, such as a resend, has its own key and quota. A lost reply to either action uses that action's original key.
 
+Put the methods in an importable product package. Check its imports before wiring the server. An ordinary Go caller should be able to issue the command and read the result without importing a generated API, a Bearer adapter or the web package. Keep HTTP status errors and request decoding in a separate transport package. Share the saved success status through the receipt format.
+
 ## 1. Start from one shared platform copy per product
 
 At the product root, copy the platform, parameterized build and deployment/observability templates once. Set your module path ([ADR 003](decisions/003-distribution.md)). Share the source across services. Unused packages may stay or go. Unused components add no binary size, infrastructure, migrations or credentials.
@@ -311,7 +313,7 @@ Before rollout verify clocks, trailers and intermediary retries. Correlate trace
 
 | Need | Path |
 | --- | --- |
-| One current query | Pool and request context |
+| One current query | Use a bounded read on the supplied pool. Cap acquisition separately from query time, including on direct calls and membership checks |
 | Atomic work with caller deadline | Transaction helper with session or longer write limits |
 | Commit on success, roll back on error | Bind budget to request timeout and pool at assembly. Use update callback |
 | Predetermined response | Receipt command with winning change and replay check |
@@ -399,7 +401,7 @@ go doc -all ./internal/platform/web/webtest
 ```
 
 1. **Authorize.** Match test issuer, client and audience across handler and token. Configure routes, subject, scopes and issuer-specific database grants. Rebuild each request from method, target, unquoted UUID key and optional JSON. Missing credentials and insufficient scopes must leave no effects.
-2. **Disconnect.** Ignoring a successful response misses transport failures. The loopback helper captures a fresh protected request's reply, waits for one normal handler return and requires disconnect. Relative targets use HTTP. Use HTTPS to prove TLS beyond direct calls.
+2. **Disconnect.** The loopback helper captures a fresh protected request's reply, waits for one normal handler return and requires disconnect. Relative targets use HTTP. Use HTTPS to prove TLS beyond direct calls. For a custom host, count requests at the server. A client that can recreate a keyed request body may retry transparently and hide the lost reply. Verify one completed attempt before explicitly retrying.
 3. **Replay.** Compare status and resource ID with a consistent control snapshot. Count rows before checking links. Expect one invitation, receipt, pending delivery and available job targeting it. Repeat within retention and compare response and full snapshot including job IDs.
 4. **Contend.** Give the HTTP helper a deadline, pool, control connection, table, handler and two fresh requests sharing a new key. Observe both sessions blocked before releasing the table barrier. Check replies in order and committed effects. Outside HTTP use the barrier directly. Test row guarantees separately by locking the row and observing blockers.
 5. **Revoke.** Retry with a valid token. Verify refusal without disclosure or change.
@@ -408,7 +410,7 @@ HTTP reply loss preserves database acknowledgement. For uncertain commits pause 
 
 Use workers for execution and real brokers for redelivery. Verify production ingress and providers separately from local simulations.
 
-**Rehearse an upgrade on one database.** From a clean candidate checkout, unpack the previous release into an empty temporary directory (`git archive "$release" | tar -x -C "$previous"`). Keep separate trees because the cluster caches migrators by directory. Append migrations without changing released files.
+**Rehearse an upgrade on one database.** Unpack the previous release from the repository root into an empty temporary directory (`git -C "$root" archive "$release" | tar -x -C "$previous"`). Running the archive from a test package can omit the migrator. Keep separate trees because the cluster caches migrators by directory. Append migrations without changing released files.
 
 1. **Provision once.** With unchanged roles, start the test cluster at the product root and provision the previous service directory containing `cmd/migrate`. The built migrator's offline plan selects the database owner and runtime roles. Check the returned role configurations against the intended deployment.
 2. **Leave work pending.** Run the previous writer from its own tree with the returned application configuration. Save the request, reply, receipt and linked job ID and arguments. SQL fixtures on the old schema establish compatibility only with the supplied data.
