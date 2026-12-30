@@ -37,6 +37,7 @@ func (shipmentNotice) KindAliases() []string        { return []string{"delivery_
 func (shipmentNotice) InsertOpts() river.InsertOpts { return river.InsertOpts{Queue: "courier"} }
 
 func TestWorkerCompatibility(t *testing.T) {
+	t.Parallel()
 	c := pgtest.Start(t)
 	c.Prepare(t, "courier", "app,worker")
 	opts := jobsmigrate.AppProducer("courier", migrate.Input{FS: fstest.MapFS{
