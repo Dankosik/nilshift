@@ -6,13 +6,13 @@ Booking lists employees' own visible reservations. Managers can open others' res
 
 ## Ownership
 
-Keep direct HTTP handlers. Authenticate and apply policy before binding protected inputs once. Generated handlers check canonical bound IDs. Browser handlers parse IDs. Both use the same product read. Share rejection of bodies, queries and idempotency keys where useful. Keep concealment and headers such as polling delays explicit.
+Keep the product read callable directly from Go. For HTTP, authenticate and apply policy before binding protected inputs once. Generated handlers check canonical bound IDs. Browser handlers parse IDs. Both use the same product read. Share rejection of bodies, queries and idempotency keys where useful. Keep concealment and headers such as polling delays explicit.
 
 | Owner | Responsibility |
 | --- | --- |
 | HTTP | Route policy, budget and responses. Reject malformed, unknown, repeated or empty optional single-value query parameters before using bindings |
 | Cursor | Authenticate context, protect position, enforce size at issuance and resume, check token expiry and support key rotation |
-| Paginated read | Validate bound size and token unchanged, open continuation, fetch one extra visible row and prepare next token before success |
+| Paginated read | Validate size and token before loading rows. Distinguish invalid request parameters from an invalid cursor. Leave HTTP error mapping to the handler. Fetch one extra visible row and prepare the next token before success |
 | Product | Visibility, filters, order, typed context, query, position extractor, default and maximum sizes, lifetime, transport limits and recovery |
 
 Configure cursor keys only on protected list APIs. RPC, workers and ordinary reads stay independent. Public lists may accept arbitrary starts with disclosable keys. Read open revisions such as ticket history directly.

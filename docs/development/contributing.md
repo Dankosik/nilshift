@@ -1,6 +1,6 @@
 # Contributing to nilshift
 
-[Building a service](../building-a-service.md) · [Product vision](../vision.md) · [Architecture](../architecture/README.md) · [Decisions](../decisions/README.md)
+[Building a service](../building-a-service.md) · [Product vision](../vision.md) · [Roadmap](../roadmap.md) · [Architecture](../architecture/README.md) · [Decisions](../decisions/README.md)
 
 ## Branches and parallel agents
 
@@ -22,14 +22,16 @@ Report SHA, changed paths, checks and gaps. Push or merge only with explicit aut
 
 ### Design for reuse
 
-One realistic example can justify shared infrastructure. Ask what the next product would rebuild or retest.
+One realistic example can justify shared infrastructure. Start with the [product operation](../architecture/README.md#shared-vocabulary) and the next change a developer will make. Show the current caller from setup through the call, error handling, recovery and cleanup. Identify which decision the next product would have to repeat or which failure it could miss.
 
-* Services own rules, permissions, schemas, queries and failure consequences. Explain which distinct guarantees need direct Layer 1 access.
-* Keep Layer 1 independent of Layer 2 and unrelated capabilities. Assemble repeatable workflows in Layer 2. Products select shareable reads and limits. Loaders enforce limits and track work after disconnect.
+* Services own rules, permissions, schemas, queries and failure consequences. Explain which guarantees come from the component, workflow or host.
+* Keep Layer 1 independent of Layer 2 and unrelated capabilities. Separate reusable workflows from process ownership within Layer 2. Products select shareable reads and limits. Loaders enforce limits and track work after disconnect.
 * Reuse packages, Go primitives or mature libraries. Challenge heavy adapters. Preserve ordinary types and direct access. Avoid custom engines and configuration or callbacks that recreate workflows ([ADR 001](../decisions/001-stdlib-foundation.md)).
 * Separate one-shot migrations from servers. Retire obsolete code, configuration, tests, CI and docs together ([ADR 003](../decisions/003-distribution.md)).
 
-At the call site identify platform guarantees, product decisions and remaining infrastructure gaps. Copied examples verify only that application. Example fixes and verification can stand alone.
+For a proposed API, compare the smallest change in product code with centralizing the repeated work. Include configuration, callbacks and tests in the comparison. Prefer typed Go inputs, results and errors that show what happened and what the caller can safely do next. Keep simple reads simple.
+
+Before claiming that a capability works in an existing host, verify the operation directly and through that host. Check what happens when the original response is lost, permission changes or shutdown starts during work. Name any remaining dependency on host middleware, configuration or lifecycle. Copied examples verify only that application. Example fixes and verification can stand alone.
 
 ### Code, contracts, and documentation rules
 
@@ -37,6 +39,7 @@ At the call site identify platform guarantees, product decisions and remaining i
 * Express invariants through names, types and falsifiable tests. No handwritten source or test comments except required tool directives.
 * Edit OpenAPI and Protobuf sources only. Regenerate cleanly twice and compare. Preserve applied migrations.
 * Define each guarantee once in an ADR or architecture guide. Cover rationale, owner, conditions and recovery. Link there from other guides. Keep variable details in contracts, configuration and tool output. Omit code links, symbols, versions and test inventories. Update guarantees and boundary tests together.
+* Keep lasting principles in the agent instructions, product goals in the vision and open questions in the roadmap. When evidence changes, update the roadmap and describe verified use in the service guide.
 
 ### Credential flow checks
 

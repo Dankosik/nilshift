@@ -4,6 +4,8 @@
 
 Prefer self-hostable open source, Go stdlib and open protocols. Managed services and thin official SDK adapters must preserve failure and operational semantics. Keep versions, pins and advisories in manifests and automated checks.
 
+These are the choices for the complete stack. An [existing application](building-a-service.md#use-an-existing-server) can keep its HTTP framework. Check the dependencies of the capability you adopt. For example, atomic enqueue requires a compatible PostgreSQL transaction even when the host supplies all HTTP handling.
+
 ## Stack summary
 
 | Area | Selection | Why it fits | Reconsider when |

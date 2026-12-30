@@ -4,6 +4,8 @@
 
 Services own OpenAPI for external HTTP and Protobuf for unary gRPC and versioned events. Generate only bindings with standard tools. Keep handlers, logic, settings, assembly and operation tests in the application.
 
+When a host supplies the transport, verify its mounted routes against the same published contract. Preserve the authenticated principal, tenant, operation identity and meaning of each key across equivalent entry points. Translate the confirmed outcome into the promised status, headers and body. Preserve any declared replay indication and recovery links. An ID alone cannot distinguish creation from replay.
+
 * **HTTP.** Share operations, models, RFC 9457 problems, idempotency headers and security schemes across frontend and Go. Mount profile extensions separately alongside common routes.
 * **Responses.** Generate routing and parameters. Typed JSON adapters enforce limits and dispatch success or errors. Direct handlers own checks and responses in the same authorization order. Never overwrite final status, including implicit success on body write. Early hints permit final errors.
 * **Input.** Reject unknown or duplicate keys, invalid UTF-8, trailing documents and ambiguity between missing fields and zero. Validate raw single-value queries before using bindings. Malformed continuations must never restart pagination. Return safe RFC 9457 problems even on binding failures. Protected registration installs this automatically. Public routes must install the same response explicitly. Hide causes and addresses.

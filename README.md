@@ -4,13 +4,16 @@
 
 # Your first commit should be a feature
 
-nilshift is a Go backend framework for developers and coding agents. You own the source and can change any layer.
+**nilshift is a composable backend platform for Go.** Bring your own framework or use the complete stack. You own the source and can change any layer.
 
 [Create a repository](https://github.com/Dankosik/nilshift/generate) · [Build a service](docs/building-a-service.md) · [Explore the architecture](docs/architecture/README.md) · [Read the vision](docs/vision.md)
 
 ## Start with a feature
 
-Give your agent the [assembly guide](docs/building-a-service.md) and describe the first action, permissions and lost-reply recovery. For team invitations, decide who can invite colleagues, when invitations expire and what retries return. nilshift verifies identity and saves invitations with email jobs in one broker-free transaction.
+* **New service.** Give your agent the [service guide](docs/building-a-service.md) and describe one user action, who can perform it and what should happen after a lost reply. Start with the smallest runner that fits.
+* **Existing application.** [Keep your server](docs/building-a-service.md#use-an-existing-server) and add one capability. For example, enqueue a job in your PostgreSQL transaction or let a command coordinate the whole write.
+
+Consider a team invitation. Your service decides who may invite colleagues and who can still see an invitation. The [example](examples/README.md#retry-an-invitation) commits the invitation, a record of the result and an email job together. If the HTTP reply is lost, a direct Go call with the same authorized member, key and input recovers the original ID without scheduling another email.
 
 Keep [one shared copy of the platform](docs/decisions/003-distribution.md) under your Go module path. Import only what each service needs.
 
@@ -21,9 +24,9 @@ Keep [one shared copy of the platform](docs/decisions/003-distribution.md) under
 | Restart-safe work | Jobs committed with business data |
 | Independent services | Authenticated gRPC or [durable events](docs/architecture/messaging.md) via outbox and inbox |
 
-## How the framework fits together
+## How the platform fits together
 
-Start with `internal/platform` assembly for standard workflows, startup, readiness and shutdown. Use components directly for custom endpoints. Both expose Go handlers, contexts, transactions and clients.
+Write the [product operation](docs/building-a-service.md#define-the-operation-first) once. A host can call it from its own route or mount a complete Go handler. Both approaches have been exercised with Kratos. The host owns authentication, admission and shutdown. See [who owns each guarantee](docs/architecture/README.md) and [what we have verified so far](docs/roadmap.md).
 
 [Run three examples](examples/README.md) to quote shipping, retry an invitation after a lost reply and handle redelivery in a separate audit service. `tests` covers cross-service contracts, failure recovery and adoption. `build` and `deploy` cover containers, provisioning, diagnostics and observability.
 

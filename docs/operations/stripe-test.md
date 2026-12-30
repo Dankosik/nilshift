@@ -23,6 +23,8 @@ Configure a [thin event destination](https://docs.stripe.com/webhooks/migrate-sn
 
 Install the signed receiver at the root before routing or path normalization. Reject query strings and escaped or noncanonical paths without redirects.
 
+Check the receiver timeout before rollout. The default [signed intake](../building-a-service.md#receive-signed-notifications) reserves 550 ms for commit and 50 ms for the response. A timeout of 600 ms or less leaves no work time and fails startup. Leave enough additional time for verification and database work.
+
 Provision application, worker and webhook logins per plan. The application creates payments without access to signed receipts. The webhook login reads the fixed account, records receipts and conflicts and accesses only webhook jobs.
 
 For existing databases give `paystripe_webhook` application-equivalent connection, schema usage and search path without memberships or payment grants. Drain public intake before moving receipt rights and narrowing queue access. Preserve work. Verify signed delivery and duplicate under the dedicated intake login. Confirm workers finish the original job. Suspend on failure. Roll back only compatibly. Preserve grants and reconcile gaps before resuming.

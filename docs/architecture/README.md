@@ -2,18 +2,45 @@
 
 [Building a service](../building-a-service.md) · [Product vision](../vision.md) · [Conditional editing](conditional-editing.md) · [Messaging](messaging.md) · [Technology stack](../technology.md) · [Decisions](../decisions/README.md)
 
-Copy once ([ADR 003](../decisions/003-distribution.md)) and import per binary. Start with one database and local jobs or split immediately for ownership, isolation or independent releases.
+Copy once ([ADR 003](../decisions/003-distribution.md)) and import per binary. Choose [how much to adopt](../vision.md#three-ways-to-use-one-platform) independently of how many services you run.
 
-## Four layers of ownership
+## Shared vocabulary
 
-| Layer | Owns | Delegates |
+| Term | Meaning in nilshift |
+| --- | --- |
+| Host | The application that runs the code. It owns process configuration, resource lifetimes and shutdown, directly or through a runner |
+| Transport | The HTTP or RPC boundary that verifies credentials, enforces admission, translates inputs and returns a protocol response |
+| Product operation | A user or system action such as creating an invitation. The product defines the rules and who can perform or observe it |
+| Component | An independently usable capability, such as a producer that records work in a supplied transaction |
+| Workflow | A reusable sequence that enforces a guarantee, such as choosing one writer and recovering its decision on retry |
+| Receipt command | A write workflow that controls lookup, transaction completion and recovery by key. A producer can participate in the write without owning the transaction |
+| Runner | Assembly that manages startup, readiness, serving or processing, and shutdown for an executable |
+| Intent | The meaningful input and preconditions the product compares to decide whether a request repeats the same decision |
+| Receipt and replay | A receipt records a decision under a key scoped to the tenant, principal and operation. Replay recovers that decision after checking current access. An explicit resend is a new action |
+
+## Two platform layers and their owners
+
+| Owner | Owns | Delegates |
 | --- | --- | --- |
-| Service | Use cases, schema, transactions, permissions, OpenAPI/Protobuf, freshness and event meaning | Transport, pools, scheduling and redaction |
-| Layer 2 | API, worker, relay, subscriber and migration runners. Atomic enqueue, receipt election, deduplication, redrive and route guards | Business policy, payloads, custom flows and repairs |
-| Layer 1 | Independent fail-closed HTTP/gRPC, trust, exact-case configuration, OTel, redaction and database/cache/broker/SaaS clients over stdlib and mature libraries | Assembly, policy and credentials |
+| Product | Operations, schema, atomic changes, permissions, OpenAPI/Protobuf, freshness and event meaning | Transport handling, transaction control, scheduling and redaction where the selected components cover them |
+| Layer 2 | Workflows for receipt election, deduplication, redrive and route guards. Runners for APIs, workers, relays, subscribers and migrations | Business policy, payloads, custom flows and repairs |
+| Layer 1 | Independent fail-closed components for HTTP/gRPC, trust, configuration, telemetry, database access, transactional producers and external clients | Assembly, policy and credentials |
 | Backend delivery | Generation, static and boundary checks, tests, build inputs and portable diagnostics | Provisioning, hosting, secrets, backups, rollout and paging |
 
-Layer 2 imports Layer 1, never the reverse. Custom routes may use Layer 1 directly. Stateless HTTP starts without database, cache or broker credentials. Local jobs require no broker.
+Layer 2 imports Layer 1, never the reverse. A host may use a workflow without adopting the entire stack or use a component directly. Stateless HTTP starts without database, cache or broker credentials. Local jobs require no broker.
+
+## One operation in different hosts
+
+An invitation starts with a verified identity. The product resolves the member and decides who may invite and who may read the original invitation. A receipt command manages the transaction. The winning write records the invitation and any required mail job together. The worker handles delivery after commit.
+
+| Entry point | What the caller supplies |
+| --- | --- |
+| Direct Go call | A trusted identity with the required permissions, local membership, a scoped key and typed input. The operation rechecks current rights |
+| Route in an existing server | Host authentication, route policy and a single decoding and response path around the same method |
+| Mounted HTTP branch | The host delegates the branch to the protected Go handler and retains control of admission, deadlines and shutdown |
+| Standard runner | The product supplies its routes, policy and storage checks. The runner manages the process and its dependencies |
+
+Changing the transport must preserve the identity, key scope, meaning of the input and confirmed outcome. Check the [wire contract](../decisions/004-contracts.md) and [host responsibilities](../decisions/012-runtime.md#host-ownership) separately. A successful direct call cannot establish how the mounted service handles a malformed request or shuts down.
 
 ## Conceptual service layout
 
@@ -21,8 +48,8 @@ Separate generated bindings from handwritten code. Inject only required dependen
 
 | Concern | Responsibility |
 | --- | --- |
-| Entry point & configuration | Validate strict exact-case YAML, initialize redacted logging and wire dependencies. Unwind partial startup and shut down cooperatively on signals in LIFO order. |
-| Transport handlers & wire types | Authenticate before parsing protected bodies. Bound and strictly decode payloads. Map outcomes to RFC 9457 problems without leaking internals or scattering telemetry hooks. |
+| Entry point & configuration | Validate settings, initialize redacted logging and wire dependencies. Standard runners use strict exact-case YAML. Unwind partial startup and shut down cooperatively on signals in reverse order of acquisition. |
+| Transport handlers & wire types | Authorize protected HTTP routes before binding parameters or parsing bodies. Bound and strictly decode payloads. Translate failures to RFC 9457 problems or RPC errors without leaking internals. |
 | Use-case logic | Authorize actions and resources. Define transactions, failure policy and partial degradation. |
 | Domain rules | Encapsulate independent or shared invariants. Keep simple single-path rules in use cases. |
 | Storage & migrations | Own tables, constraints and least-privilege queries. Use one transaction handle for atomic writes. Reserve DDL for a separate migrator. |
