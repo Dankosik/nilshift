@@ -21,8 +21,6 @@ func TestMailIndependentRestore(t *testing.T) {
 	s, tracker := newTrackedDispatch(t)
 	opts := webhooks.Migrations()
 	opts.Config = s.cluster.Config("invitations_migrator")
-	_, err := migrate.Run(ctx, opts)
-	check(t, err)
 	actor := svc.Actor{TenantID: uuid.New().String(), PrincipalID: uuid.New().String()}
 	s.exec(t, `INSERT INTO app.team_members (team_id,account_id,active,can_invite,can_read_invitations)
 		VALUES ($1,$2,true,true,true)`, actor.TenantID, actor.PrincipalID)

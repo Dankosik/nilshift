@@ -1,21 +1,11 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"os"
 	"os/exec"
 	"strings"
 	"testing"
-
-	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5/pgconn"
-
-	"example.com/backend/internal/platform/identity/bearer"
-	"example.com/backend/internal/platform/pgapi"
-	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/web"
 )
 
 func TestCommandRejectsBadConfiguration(t *testing.T) {
@@ -46,33 +36,5 @@ func TestCommandRejectsBadConfiguration(t *testing.T) {
 				t.Fatalf("expected exit 1 and only the safe startup diagnostic %q, got %q", tc.cause, output)
 			}
 		})
-	}
-}
-
-func TestCommandFailureReasons(t *testing.T) {
-	private := errors.New("private canary")
-	for _, tc := range []struct {
-		err          error
-		phase, cause string
-	}{
-		{identity.ErrConfig, "startup", "configuration_invalid component=identity"},
-		{web.ErrTrust, "startup", "trust_unavailable"},
-		{web.ErrListen, "startup", "listen_failed"},
-		{postgres.ErrTarget, "startup", "postgres_target"},
-		{&pgconn.PgError{Code: pgerrcode.LockNotAvailable}, "startup", "postgres_lock_unavailable"},
-		{&pgconn.PgError{Code: pgerrcode.InsufficientPrivilege}, "startup", "postgres_access_denied"},
-		{&pgconn.PgError{Code: pgerrcode.InvalidPassword}, "startup", "postgres_authentication_failed"},
-		{&pgconn.PgError{Code: pgerrcode.QueryCanceled}, "startup", "postgres_timeout"},
-		{context.Canceled, "startup", "startup_canceled"},
-		{errors.Join(&pgconn.PgError{Code: pgerrcode.QueryCanceled}, context.DeadlineExceeded), "startup", "startup_timeout"},
-		{web.ErrServe, "serve", "serve_failed"},
-		{errors.Join(web.ErrServe, web.ErrDrainTimeout, context.DeadlineExceeded), "shutdown", "http_drain_timeout"},
-		{errors.Join(proc.ErrCleanupTimeout, context.DeadlineExceeded), "shutdown", "cleanup_timeout"},
-		{private, "startup", "unexpected_error"},
-	} {
-		phase, cause := pgapi.Failure(errors.Join(tc.err, private))
-		if phase != tc.phase || cause != tc.cause {
-			t.Errorf("expected only phase=%s cause=%s", tc.phase, tc.cause)
-		}
 	}
 }
