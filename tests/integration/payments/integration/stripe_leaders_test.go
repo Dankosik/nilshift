@@ -10,12 +10,13 @@ import (
 	"testing"
 	"time"
 
-	"example.com/backend/internal/platform/jetstream"
+	"github.com/nats-io/nats.go"
+	js "github.com/nats-io/nats.go/jetstream"
+
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/stripenotice"
 	"example.com/backend/internal/platform/stripepay"
 	"example.com/backend/internal/platform/striperelay"
-	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/integration/payments/events/outcome"
 )
 
@@ -30,11 +31,11 @@ func TestStripeMaintenanceLeaders(t *testing.T) {
 	check(t, err)
 	notices, err := assembleStripe(t, f.worker, reader, stripenotice.Command(outcome.Settlement(), transport))
 	check(t, err)
-	publisher, err := jetstream.Open(ctx, broker.StartPayments(t).Config(broker.Publisher))
-	check(t, err)
-	t.Cleanup(publisher.Conn.Close)
 	runner := striperelay.Runner(outcome.Publication())
-	relaying := runner.Registry(f.worker, publisher.Publish)
+	relaying := runner.Registry(f.worker, func(context.Context, string, *nats.Msg) (*js.PubAck, error) {
+		t.Error("unexpected publish")
+		return nil, js.ErrNoStreamResponse
+	})
 	for _, leader := range []*jobs.Registry{exec, notices, relaying} {
 		done, wait, stop := startBackground(t, ctx, func(ctx context.Context) error { return jobs.Run(ctx, f.worker, leader) })
 		awaitSQLOrDone(t, ctx, f.db, done, wait, 15*time.Second, 25*time.Millisecond, `SELECT EXISTS(
