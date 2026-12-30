@@ -7,7 +7,11 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
+
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
@@ -34,6 +38,35 @@ func TestMigrationDiagnostics(t *testing.T) {
   AND NOT has_database_privilege('provision_app','provision','CONNECT')
   AND NOT has_database_privilege('provision_worker','provision','CONNECT')
   AND to_regrole('not_valid_app') IS NULL`)
+		c.Prepare(t, "alpha", "app")
+		c.Prepare(t, "neighbor", "app")
+		owner := connect(t, c.DSN("alpha_migrator"))
+		app := connect(t, c.DSN("alpha_app"))
+		sql(t, owner, "CREATE TABLE app.future (id bigint GENERATED ALWAYS AS IDENTITY); CREATE FUNCTION app.future_value() RETURNS int LANGUAGE sql AS 'SELECT 42';")
+		sql(t, owner, "INSERT INTO app.future DEFAULT VALUES")
+		assert(t, owner, "SELECT app.future_value()=42 AND (SELECT id=1 FROM app.future)")
+		for _, stmt := range []string{
+			"SELECT id FROM app.future",
+			"SELECT app.future_value()",
+			"SELECT setval('app.future_id_seq',100)",
+			"SELECT nextval('app.future_id_seq')",
+		} {
+			deny(t, app, stmt)
+		}
+		for _, role := range []string{"alpha_app", "alpha_migrator", "neighbor_app", "neighbor_migrator"} {
+			conn := connect(t, c.DSN(role))
+			for _, stmt := range []string{"CREATE TEMP TABLE extra(i int)", "CREATE SCHEMA extra", "CREATE TABLE public.extra(i int)"} {
+				deny(t, conn, stmt)
+			}
+			db, other := "alpha", "neighbor"
+			if strings.HasPrefix(role, "neighbor_") {
+				db, other = "neighbor", "alpha"
+			}
+			cross := strings.Replace(c.DSN(role), "/"+db+"?", "/"+other+"?", 1)
+			if conn, err := pgx.Connect(t.Context(), cross); conn != nil || state(err) != pgerrcode.InsufficientPrivilege {
+				t.Fatalf("expected cross-database denial for %s, got %s (%v)", role, state(err), err)
+			}
+		}
 	})
 	t.Run("diagnostics", func(t *testing.T) {
 		c.Prepare(t, "studio", "app")

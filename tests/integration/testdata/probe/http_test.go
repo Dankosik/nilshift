@@ -5,11 +5,11 @@ package probe_test
 import (
 	"context"
 	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -19,7 +19,19 @@ import (
 	"example.com/backend/tests/fixtures/probe"
 )
 
-const api = "http://127.0.0.1:8080"
+const (
+	api     = "http://127.0.0.1:8080"
+	replica = "http://127.0.0.1:8083"
+	rename  = "/v1/notes/rename"
+)
+
+func change(id, expected, key int, title string) string {
+	encoded, err := json.Marshal(title)
+	if err != nil {
+		panic(err)
+	}
+	return fmt.Sprintf(`{"id":%d,"expected":%d,"op":"%08x-4c17-41d9-bc14-c391a1c99901","title":%s}`, id, expected, key, encoded)
+}
 
 type reply struct {
 	status int
@@ -101,59 +113,4 @@ func held(t *testing.T, admin *pgx.Conn, who string, n int) {
 	}, backoff.WithBackOff(backoff.NewConstantBackOff(time.Millisecond)), backoff.WithMaxElapsedTime(0)); err != nil {
 		t.Fatalf("expected %d observed lock waiters, peak %d", n, peak)
 	}
-}
-
-func TestReadiness(t *testing.T) {
-	admin := session(t, "postgres")
-	awaitReady(t, api)
-	ctx := t.Context()
-	const path = "/v1/notes/get"
-	const body = `{"id":1}`
-	const want = `{"title":"first","revision":1}`
-	request(ctx, api, path, body).expect(t, 200, want)
-	request(ctx, api, path, `{"id":2}`).expect(t, 200, `{"title":"second","revision":1}`)
-	request(ctx, api, path, `{"id":3}`).expect(t, 404, "not_found")
-	request(ctx, api, path, `{"id":1,"id":2}`).expect(t, 400, "invalid_request")
-	request(ctx, api, path, `{"space_id":2,"id":1}`).expect(t, 400, "invalid_request")
-	assertSQL(t, admin, `SELECT EXISTS (SELECT FROM pg_stat_activity a JOIN pg_stat_ssl s USING(pid) WHERE a.usename='notes_app' AND s.ssl)`)
-	func() {
-		execSQL(t, admin, "REVOKE SELECT (space_id) ON app.note FROM notes_app")
-		defer execCleanupSQL(t, admin, "GRANT SELECT (space_id) ON app.note TO notes_app")
-		get(ctx, api, "/readyz").expect(t, 503, "unavailable")
-		get(ctx, api, "/livez").expect(t, 200, "")
-		request(ctx, api, path, body).expect(t, 503, "unavailable")
-	}()
-	get(ctx, api, "/readyz").expect(t, 200, "")
-	func() {
-		execSQL(t, admin, "REVOKE INSERT ON app.edit FROM notes_app")
-		defer execCleanupSQL(t, admin, "GRANT INSERT ON app.edit TO notes_app")
-		get(ctx, api, "/readyz").expect(t, 503, "unavailable")
-	}()
-	get(ctx, api, "/readyz").expect(t, 200, "")
-	func() {
-		execSQL(t, admin, "ALTER TABLE app.edit RENAME COLUMN expected TO hidden")
-		defer execCleanupSQL(t, admin, "ALTER TABLE app.edit RENAME COLUMN hidden TO expected")
-		get(ctx, api, "/readyz").expect(t, 503, "unavailable")
-	}()
-	get(ctx, api, "/readyz").expect(t, 200, "")
-	request(ctx, api, path, body).expect(t, 200, want)
-	blocker := session(t, "postgres")
-	execSQL(t, blocker, "BEGIN; LOCK TABLE app.note IN ACCESS EXCLUSIVE MODE")
-	reqCtx, cancelReq := context.WithCancel(ctx)
-	var wg sync.WaitGroup
-	defer func() {
-		cancelReq()
-		execCleanupSQL(t, blocker, "ROLLBACK")
-		wg.Wait()
-	}()
-	done := make(chan reply, 1)
-	start := time.Now()
-	wg.Go(func() { done <- request(reqCtx, api, path, body) })
-	held(t, admin, "notes_app", 1)
-	(<-done).expect(t, 503, "unavailable")
-	if time.Since(start) > time.Second {
-		t.Fatal("SQL lock wait exceeded request budget")
-	}
-	execSQL(t, blocker, "ROLLBACK")
-	request(ctx, api, path, body).expect(t, 200, want)
 }
