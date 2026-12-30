@@ -76,19 +76,26 @@ func CheckSaveSchema(ctx context.Context, pool *pgxpool.Pool) error {
 	return err
 }
 
-func SaveTx(ctx context.Context, tx pgx.Tx, scope Scope, candidate Receipt) (receipt Receipt, inserted bool, acceptedAt time.Time, err error) {
-	err = tx.QueryRow(ctx, saveSQL,
+type SaveResult struct {
+	Receipt    Receipt
+	Inserted   bool
+	AcceptedAt time.Time
+}
+
+func SaveTx(ctx context.Context, tx pgx.Tx, scope Scope, candidate Receipt) (SaveResult, error) {
+	var acceptedAt time.Time
+	err := tx.QueryRow(ctx, saveSQL,
 		scope.TenantID, scope.PrincipalID, scope.Operation, scope.Key, candidate.ComparisonVersion,
 		candidate.Intent, candidate.ResponseVersion, candidate.HTTPStatus, candidate.Response).Scan(&acceptedAt)
 	if err == nil {
-		return candidate, true, acceptedAt, nil
+		return SaveResult{Receipt: candidate, Inserted: true, AcceptedAt: acceptedAt}, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
-		return Receipt{}, false, time.Time{}, err
+		return SaveResult{}, err
 	}
 	saved, err := Lookup(ctx, tx, scope)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Receipt{}, false, time.Time{}, ErrUnresolved
+		return SaveResult{}, ErrUnresolved
 	}
-	return saved, false, time.Time{}, err
+	return SaveResult{Receipt: saved}, err
 }

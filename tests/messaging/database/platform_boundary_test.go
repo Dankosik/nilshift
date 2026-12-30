@@ -334,9 +334,9 @@ func testReceiptReplay(t *testing.T, pg *pgtest.Cluster) {
 		tx, err := writer.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 		check(t, err)
 		t.Cleanup(func() { _ = postgres.Rollback(ctx, tx) })
-		_, inserted, _, err := idempotency.SaveTx(ctx, tx, scope, candidate)
+		saved, err := idempotency.SaveTx(ctx, tx, scope, candidate)
 		check(t, err)
-		if !inserted {
+		if !saved.Inserted {
 			t.Fatal("fresh reservation lost the election")
 		}
 		_, err = tx.Exec(ctx, "INSERT INTO app.effects VALUES (1)")
@@ -354,9 +354,8 @@ func testReceiptReplay(t *testing.T, pg *pgtest.Cluster) {
 		t.Fatal("uncommitted receipt visible to another replica")
 	}
 	type result struct {
-		saved    idempotency.Receipt
-		inserted bool
-		err      error
+		saved idempotency.SaveResult
+		err   error
 	}
 	competeCtx, cancelCompete := context.WithCancel(ctx)
 	var competeWG sync.WaitGroup
@@ -375,8 +374,8 @@ func testReceiptReplay(t *testing.T, pg *pgtest.Cluster) {
 				return
 			}
 			defer func() { _ = postgres.Rollback(runCtx, tx) }()
-			saved, inserted, _, err := idempotency.SaveTx(runCtx, tx, scope, attempt)
-			done <- result{saved, inserted, err}
+			saved, err := idempotency.SaveTx(runCtx, tx, scope, attempt)
+			done <- result{saved, err}
 		})
 		return done
 	}
@@ -386,7 +385,7 @@ func testReceiptReplay(t *testing.T, pg *pgtest.Cluster) {
 	pgtest.AwaitSQL(t, observer, 10*time.Second, 10*time.Millisecond,
 		`SELECT count(*)=3 FROM pg_locks WHERE NOT granted AND locktype='transactionid'`)
 	cancel()
-	if got := <-canceled; !errors.Is(got.err, context.Canceled) || got.inserted || got.saved.Response != nil {
+	if got := <-canceled; !errors.Is(got.err, context.Canceled) || got.saved.Inserted || !got.saved.AcceptedAt.IsZero() || got.saved.Receipt.Response != nil {
 		t.Fatalf("canceled waiter got %+v", got)
 	}
 	gate.Hold()
@@ -412,10 +411,10 @@ func testReceiptReplay(t *testing.T, pg *pgtest.Cluster) {
 		original, err := format.DecodeIntent(got)
 		return err == nil && original.Quantity == 1 && got.HTTPStatus == 201 && got.ResponseVersion == 3 && string(got.Response) == `"accepted"`
 	}
-	if got := <-equal; got.err != nil || got.inserted || !accepted(got.saved) {
+	if got := <-equal; got.err != nil || got.saved.Inserted || !accepted(got.saved.Receipt) {
 		t.Fatalf("replay got %+v", got)
 	}
-	if got := <-changed; got.err != nil || got.inserted || !accepted(got.saved) {
+	if got := <-changed; got.err != nil || got.saved.Inserted || !accepted(got.saved.Receipt) {
 		t.Fatalf("conflicting retry got %+v", got)
 	}
 	restarted := openPool(t, pg, "calcreplay_app")
@@ -462,18 +461,16 @@ func testReceiptReplay(t *testing.T, pg *pgtest.Cluster) {
 				ComparisonVersion: 2, Intent: jsontext.Value(`{"quantity":7}`),
 				ResponseVersion: 3, HTTPStatus: 201, Response: jsontext.Value(`{"status":"accepted"}`),
 			}
-			var saved idempotency.Receipt
-			var inserted bool
-			var acceptedAt time.Time
+			var saved idempotency.SaveResult
 			check(t, pgx.BeginFunc(subCtx, conn, func(tx pgx.Tx) error {
 				var err error
-				saved, inserted, acceptedAt, err = idempotency.SaveTx(subCtx, tx, modeScope, want)
+				saved, err = idempotency.SaveTx(subCtx, tx, modeScope, want)
 				return err
 			}))
-			if !inserted || saved.HTTPStatus != 201 {
-				t.Fatalf("SaveTx got inserted=%t receipt=%+v", inserted, saved)
+			if !saved.Inserted || saved.Receipt.HTTPStatus != 201 {
+				t.Fatalf("SaveTx got %+v", saved)
 			}
-			assertSQL(t, subCtx, observer, "SELECT accepted_at=$1 FROM app.request_receipt WHERE idempotency_key=$2", acceptedAt, modeScope.Key)
+			assertSQL(t, subCtx, observer, "SELECT accepted_at=$1 FROM app.request_receipt WHERE idempotency_key=$2", saved.AcceptedAt, modeScope.Key)
 			expectAccepted := func(r idempotency.Receipt) {
 				t.Helper()
 				original, err := format.DecodeIntent(r)
@@ -492,16 +489,16 @@ func testReceiptReplay(t *testing.T, pg *pgtest.Cluster) {
 
 			attempt := want
 			attempt.Response = jsontext.Value(`{"status":"other"}`)
-			var replayed idempotency.Receipt
+			var replayed idempotency.SaveResult
 			check(t, pgx.BeginFunc(subCtx, conn, func(tx pgx.Tx) error {
 				var err error
-				replayed, inserted, acceptedAt, err = idempotency.SaveTx(subCtx, tx, modeScope, attempt)
+				replayed, err = idempotency.SaveTx(subCtx, tx, modeScope, attempt)
 				return err
 			}))
-			if inserted || !acceptedAt.IsZero() {
-				t.Fatalf("duplicate SaveTx got inserted=%t acceptedAt=%v", inserted, acceptedAt)
+			if replayed.Inserted || !replayed.AcceptedAt.IsZero() {
+				t.Fatalf("duplicate SaveTx got %+v", replayed)
 			}
-			expectAccepted(replayed)
+			expectAccepted(replayed.Receipt)
 		})
 	}
 }
