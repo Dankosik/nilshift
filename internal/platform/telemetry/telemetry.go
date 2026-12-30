@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -286,15 +287,8 @@ func (h *Handle) shutdown(parent context.Context, timeout time.Duration) error {
 	return errors.Join(metricErr, traceErr)
 }
 
+var serviceName = regexp.MustCompile(`^[a-z0-9_-]+$`)
+
 func ValidServiceName(name string) bool {
-	if name == "" || len(name) > 64 {
-		return false
-	}
-	for i := range len(name) {
-		c := name[i]
-		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' && c != '_' {
-			return false
-		}
-	}
-	return true
+	return len(name) <= 64 && serviceName.MatchString(name)
 }

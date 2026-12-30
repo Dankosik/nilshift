@@ -166,7 +166,7 @@ func (s Subscriber) serve(runCtx, startup context.Context, pool *pgxpool.Pool, c
 				s.CheckAccess(probe, pool) == nil &&
 				client.Ready()
 		})
-		slog.InfoContext(runCtx, s.readyEvent())
+		slog.InfoContext(runCtx, s.logPrefix()+"_ready")
 		return func() { signal.Close() }, nil
 	}
 	return subscriber.Run(runCtx, consumer, cfg.LogicalConsumer, cfg.Generation, handler)
@@ -245,7 +245,7 @@ func (s Subscriber) execute(ctx context.Context, env execEnv) int {
 	noticeDone := make(chan struct{})
 	stopNotice := context.AfterFunc(ctx, func() {
 		defer close(noticeDone)
-		slog.Info(s.stoppingEvent())
+		slog.Info(s.logPrefix() + "_stopping")
 	})
 	err := s.runCommand(ctx, env)
 	if ctx.Err() != nil || !stopNotice() {
@@ -254,7 +254,7 @@ func (s Subscriber) execute(ctx context.Context, env execEnv) int {
 	if err != nil {
 		return worker.ReportFailure(env.stderr, worker.CommandLabel(s.ServiceName, "subscriber"), err, s.reason)
 	}
-	slog.InfoContext(ctx, s.drainedEvent())
+	slog.InfoContext(ctx, s.logPrefix()+"_drained")
 	return 0
 }
 
@@ -288,7 +288,3 @@ func (s Subscriber) logPrefix() string {
 	}
 	return strings.ReplaceAll(s.ServiceName, "-", "_")
 }
-
-func (s Subscriber) readyEvent() string    { return s.logPrefix() + "_ready" }
-func (s Subscriber) stoppingEvent() string { return s.logPrefix() + "_stopping" }
-func (s Subscriber) drainedEvent() string  { return s.logPrefix() + "_drained" }

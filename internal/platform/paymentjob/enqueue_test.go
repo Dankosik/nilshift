@@ -20,7 +20,7 @@ func TestSpecValidation(t *testing.T) {
 		ReservationID: "10000000-0000-4000-8000-0000000000ab",
 		OrderID:       "10000000-0000-4000-8000-0000000000cd",
 		AmountMinor:   1500,
-		Currency:      "USD",
+		Currency:      "AZN",
 		PaymentToken:  "tok_synth_ok",
 		PayBy:         time.Now().UTC().Add(time.Hour),
 	}

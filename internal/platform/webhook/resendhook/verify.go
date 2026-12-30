@@ -73,7 +73,7 @@ func (e *Endpoint) Verify(headers http.Header, body []byte) (Notice, error) {
 	var envelope struct {
 		Type string `json:"type"`
 	}
-	if json.Unmarshal(body, &envelope) != nil || !validID(envelope.Type) {
+	if json.Unmarshal(body, &envelope) != nil || !strict.CleanTrimmed(envelope.Type) {
 		return Notice{}, ErrEnvelope
 	}
 	n := Notice{SourceID: id.SourceID, EventID: id.EventID, Type: envelope.Type}

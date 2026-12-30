@@ -14,22 +14,8 @@ const traceparentV0Len = 55
 
 type operationRefKey struct{}
 
-func validOperationRef(ref string) bool {
-	return len(ref) == 16 && isLowerHex(ref)
-}
-
-func isLowerHex(s string) bool {
-	for i := range len(s) {
-		c := s[i]
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
-}
-
 func WithOperationRef(ctx context.Context, ref string) context.Context {
-	if !validOperationRef(ref) {
+	if len(ref) != 16 || strings.Trim(ref, "0123456789abcdef") != "" {
 		return ctx
 	}
 	return context.WithValue(ctx, operationRefKey{}, ref)

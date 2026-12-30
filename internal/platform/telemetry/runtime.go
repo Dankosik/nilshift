@@ -305,8 +305,5 @@ func readFloat64(s metrics.Sample) float64 {
 }
 
 func clampInt64(v uint64) int64 {
-	if v > math.MaxInt64 {
-		return math.MaxInt64
-	}
-	return int64(v)
+	return int64(min(v, math.MaxInt64))
 }

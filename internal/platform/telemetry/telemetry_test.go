@@ -179,8 +179,14 @@ func TestConfigValidation(t *testing.T) {
 			t.Errorf("expected safe ErrConfig identifying %s, got %v", tc.field, err)
 		}
 	}
-	if _, err := telemetry.Start(t.Context(), "Bad Service", telemetry.Config{}); !errors.Is(err, telemetry.ErrConfig) {
-		t.Fatal("accepted invalid service name")
+	longest := strings.Repeat("a", 61) + "_-9"
+	if _, err := telemetry.Prepare(longest, telemetry.Config{}); err != nil {
+		t.Fatalf("rejected 64-byte service name: %v", err)
+	}
+	for _, name := range []string{"", longest + "a", "Bad Service", "name\n"} {
+		if _, err := telemetry.Start(t.Context(), name, telemetry.Config{}); !errors.Is(err, telemetry.ErrConfig) {
+			t.Errorf("accepted invalid service name %q: %v", name, err)
+		}
 	}
 	yamlFile := filepath.Join(t.TempDir(), "service.yaml")
 	if err := os.WriteFile(yamlFile, []byte("Telemetry:\n  Enabled: true\n  Endpoint: "+endpoint+"\n  CAFile: "+caFile+"\n  SampleRatio: 1\n"), 0o600); err != nil {

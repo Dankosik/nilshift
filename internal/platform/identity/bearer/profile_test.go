@@ -21,6 +21,17 @@ func TestProfileNames(t *testing.T) {
 	}
 }
 
+func TestScopeTokenAlphabet(t *testing.T) {
+	if !identity.ValidScope("!orders:read~") {
+		t.Fatal("rejected permitted scope punctuation")
+	}
+	for _, scope := range []string{"", "read write", "read\"write", "read\\write", "read\x7f", "read\xff"} {
+		if identity.ValidScope(scope) {
+			t.Errorf("accepted invalid scope token %q", scope)
+		}
+	}
+}
+
 func TestAccessHasAllScopes(t *testing.T) {
 	t.Parallel()
 	access := identity.Access{Scope: "read write audit"}
