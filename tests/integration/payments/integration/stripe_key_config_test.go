@@ -11,6 +11,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"example.com/backend/internal/platform/jobs"
 	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/service/configerr"
@@ -70,6 +73,15 @@ func TestStripeWorkerKeyDiagnostics(t *testing.T) {
 			}
 			_, err = f.db.Exec(ctx, "GRANT SELECT ON app.stripe_intents TO paystripe_worker")
 			check(t, err)
+			_, err = f.db.Exec(ctx, "ALTER TABLE app.stripe_intents RENAME TO missing_intents")
+			check(t, err)
+			missing := worker.start(path, deny)
+			_, err = f.db.Exec(ctx, "ALTER TABLE app.missing_intents RENAME TO stripe_intents")
+			check(t, err)
+			if pg, ok := errors.AsType[*pgconn.PgError](missing); !ok || pg.Code != pgerrcode.UndefinedTable ||
+				!errors.Is(missing, jobs.ErrAccess) || missing.Error() != jobs.ErrAccess.Error() {
+				t.Errorf("missing settlement table lost its access classification or SQLSTATE: %v", missing)
+			}
 			allow := stripeTransport(t, func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodGet || r.URL.Path != "/v1/account" || r.Header.Get("Authorization") != "Bearer rk_test_key_config" {
 					t.Error("unexpected Stripe account lookup")

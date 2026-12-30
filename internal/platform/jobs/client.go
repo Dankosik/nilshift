@@ -42,7 +42,7 @@ func CheckAccess(ctx context.Context, pool *pgxpool.Pool, query string, args ...
 	return CheckAccessFor(ctx, pool, "jobs_access", query, args...)
 }
 
-func mapAccessError(err error) error {
+func RequiredAccessError(err error) error {
 	if !errors.Is(err, ErrAccess) && postgres.IsRequiredAccessFailure(err) {
 		return databaseError{ErrAccess, err}
 	}
@@ -51,7 +51,11 @@ func mapAccessError(err error) error {
 
 func CheckAccessFor(ctx context.Context, pool *pgxpool.Pool, phase, query string, args ...any) error {
 	obs := postgres.Observer{Pool: pool, Message: "jobs_database"}
-	return mapAccessError(obs.CheckAccess(ctx, phase, query, args...))
+	err := obs.CheckAccess(ctx, phase, query, args...)
+	if postgres.IsAccessDenied(err) {
+		return databaseError{ErrAccess, err}
+	}
+	return err
 }
 
 const workerAccessSQL = `has_table_privilege('app.river_job', 'SELECT')
@@ -70,7 +74,7 @@ const workerAccessSQL = `has_table_privilege('app.river_job', 'SELECT')
 		AND has_function_privilege('app.river_job_state_in_bitmask(bit, app.river_job_state)', 'EXECUTE')`
 
 func CheckBaseWorkerAccess(ctx context.Context, pool *pgxpool.Pool) error {
-	return checkWorkerAccess(ctx, pool, false)
+	return RequiredAccessError(checkWorkerAccess(ctx, pool, false))
 }
 
 func checkWorkerAccess(ctx context.Context, pool *pgxpool.Pool, periodic bool) error {
@@ -87,13 +91,13 @@ func (r *Registry) access(ctx context.Context, pool *pgxpool.Pool) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			return mapAccessError(err)
+			return RequiredAccessError(err)
 		}
 	}
 	if r.guardAttempts {
 		if err := CheckAccess(ctx, pool, `SELECT EXISTS (SELECT FROM pg_trigger
 			WHERE tgrelid='app.river_job'::regclass AND tgname='job_attempt_guard' AND tgenabled IN ('O','A'))`); err != nil {
-			return err
+			return RequiredAccessError(err)
 		}
 	}
 	if err := checkWorkerAccess(ctx, pool, len(r.periodic) != 0); err != nil {

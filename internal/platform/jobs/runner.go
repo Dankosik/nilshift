@@ -78,7 +78,7 @@ func (runner Runner) RunManaged(ctx context.Context, opts worker.Options, assemb
 func (runner Runner) runManaged(ctx context.Context, opts worker.Options, prepare func(context.Context, *proc.Scope) (Assemble, error)) error {
 	if check := opts.CheckAccess; check != nil {
 		opts.CheckAccess = func(checkCtx context.Context, pool *pgxpool.Pool) error {
-			return mapAccessError(check(checkCtx, pool))
+			return RequiredAccessError(check(checkCtx, pool))
 		}
 	}
 	return worker.RunManaged(ctx, opts, func(startup context.Context, life *proc.Scope) (worker.Assemble, error) {

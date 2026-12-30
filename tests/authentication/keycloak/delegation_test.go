@@ -3,7 +3,6 @@
 package keycloak_test
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -17,10 +16,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
-	"syscall"
+	"sync"
 	"testing"
 	"time"
 	"uuid"
@@ -74,96 +72,6 @@ func loadKCTrust(t *testing.T, issuerURL, caFile string) *identity.Trust {
 	})
 	check(t, err)
 	return trust
-}
-
-func serveKCBookingRPC(t *testing.T) {
-	t.Helper()
-	slog.SetDefault(correlation.NewLogger(os.Stdout))
-	dir := os.Getenv("TEST_KC_DIR")
-	cfg, err := pgxpool.ParseConfig(os.Getenv("TEST_KC_DSN"))
-	check(t, err)
-	cfg.ConnConfig.RuntimeParams["search_path"] = os.Getenv("TEST_KC_SCHEMA")
-	cfg.ConnConfig.RuntimeParams["default_transaction_isolation"] = "repeatable read"
-
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
-	check(t, err)
-	var trust *identity.Trust
-	var runErr error
-	defer func() {
-		if proc.CanReleaseDependencies(runErr, peer.ErrDrainTimeout) {
-			trust.Close()
-			pool.Close()
-		}
-	}()
-
-	trust = loadKCTrust(t, os.Getenv("TEST_KC_ISSUER"), filepath.Join(dir, "oidc-ca.pem"))
-	run, runErr := bookingrpc.NewIntegrationServer(ctx, bookingrpc.ServerConfig{
-		Server: service.Server{
-			ListenOn: os.Getenv("TEST_KC_LISTEN"), TimeoutMillis: 3000,
-			MaxBytes: 4096, MaxConcurrent: 8, ShutdownWaitMillis: 6000,
-		},
-		TLS: peer.TLS{
-			CAFile:   filepath.Join(dir, "ca.pem"),
-			CertFile: filepath.Join(dir, "server.pem"),
-			KeyFile:  filepath.Join(dir, "server.key"),
-		},
-		Audience: "booking-rpc",
-		Peers: map[string]delegation.PeerPolicy{
-			"portal.test": {
-				ClientID:    "booking-portal",
-				CheckHealth: true,
-				Methods: []string{
-					bookingv1.BookingService_CreateReservation_FullMethodName,
-					bookingv1.BookingService_GetReservation_FullMethodName,
-				},
-			},
-			"other.test": {
-				ClientID: "other-portal",
-				Methods: []string{
-					bookingv1.BookingService_CreateReservation_FullMethodName,
-					bookingv1.BookingService_GetReservation_FullMethodName,
-				},
-			},
-		},
-	}, trust, pool)
-	check(t, runErr)
-	runCtx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	runErr = run(runCtx)
-	check(t, runErr)
-}
-
-func serveKCPortal(t *testing.T) {
-	t.Helper()
-	slog.SetDefault(correlation.NewLogger(os.Stdout))
-	dir := os.Getenv("TEST_KC_DIR")
-	srvCfg := service.Server{
-		ListenOn: os.Getenv("TEST_KC_LISTEN"), TimeoutMillis: 4000,
-		MaxBytes: 4096, MaxConcurrent: 8, ShutdownWaitMillis: 7000,
-	}
-	exchange := delegatedportal.ExchangeConfig{
-		ClientID: "booking-portal", ClientSecretFile: filepath.Join(dir, "exchange.secret"),
-		Timeout: 2 * time.Second, MaxBytes: 64 << 10,
-	}
-	endpoint := delegatedportal.Endpoint{
-		Name: "booking", Audience: "booking-rpc", ServerName: "server.test",
-		Peer: rpcclient.Target{Target: os.Getenv("TEST_KC_TARGET"), TimeoutMillis: 2500},
-		TLS: peer.TLS{
-			CAFile:   filepath.Join(dir, "ca.pem"),
-			CertFile: filepath.Join(dir, "portal.test.pem"),
-			KeyFile:  filepath.Join(dir, "portal.test.key"),
-		},
-	}
-	cfg := bearerhttp.Config{
-		Server:   srvCfg,
-		TLS:      web.TLS{CertFile: filepath.Join(dir, "server.pem"), KeyFile: filepath.Join(dir, "server.key")},
-		Identity: identity.BearerConfig{TrustSource: identity.TrustSource{Issuer: os.Getenv("TEST_KC_ISSUER"), CAFile: filepath.Join(dir, "oidc-ca.pem")}, Profile: identity.Profile{ClientID: "booking-web", Audience: "booking-portal"}},
-	}
-	runCtx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	check(t, bookingportal.Profile().Run(runCtx, cfg, exchange, endpoint))
 }
 
 type delegationRealm struct {
@@ -497,29 +405,16 @@ func (e *delegationEnv) testUserLogoutAndDisableRevocation(t *testing.T, fullTok
 	e.k.api(t, "PUT", "/p16/users/"+e.dr.userID, object{"enabled": false}, nil)
 	st, h, body = e.postReservation(t, freshTok, key1, "R1")
 	checkDelegationProblem(t, st, h, body, http.StatusUnauthorized, "unauthorized")
+	if h.Get("WWW-Authenticate") != "Bearer" {
+		t.Fatalf("missing Bearer challenge after user disable: %q", h.Get("WWW-Authenticate"))
+	}
 	return freshTok
 }
 
-func TestKeycloakDelegation(t *testing.T) {
-	switch os.Getenv("TEST_KC_ROLE") {
-	case "booking":
-		serveKCBookingRPC(t)
-		return
-	case "portal":
-		serveKCPortal(t)
-		return
-	}
-
-	dsn := cmp.Or(os.Getenv("KEYCLOAK_DATABASE_URL"), os.Getenv("DATABASE_URL"))
-	if dsn == "" {
-		t.Fatal("set KEYCLOAK_DATABASE_URL or DATABASE_URL for a disposable database")
-	}
+func runDelegation(t *testing.T, k *realm, dsn string) {
 	ctx := t.Context()
 	pool := pgtest.Pool(t, dsn)
 	pgtest.Apply(t, pool, "tests/integration/booking/schema/migrations/00001_booking.sql")
-	schema := pool.Config().ConnConfig.RuntimeParams["search_path"]
-
-	k := start(t, http.NotFoundHandler())
 	dr := provisionDelegationRealm(t, k)
 
 	var accountID uuid.UUID
@@ -530,36 +425,116 @@ func TestKeycloakDelegation(t *testing.T) {
 
 	dir := t.TempDir()
 	check(t, mtls.Write(dir, "portal.test", "other.test"))
-	check(t, os.WriteFile(filepath.Join(dir, "oidc-ca.pem"),
+	oidcCA := filepath.Join(dir, "oidc-ca.pem")
+	check(t, os.WriteFile(oidcCA,
 		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: k.TLS.Certificates[0].Certificate[0]}), 0o600))
+	check(t, os.WriteFile(filepath.Join(dir, "exchange.secret"), []byte(dr.portalSecret), 0o600))
 
-	startChild := func(env ...string) *probe.Process {
-		return probe.StartProcess(t, probe.ProcessConfig{
-			Env:       append(os.Environ(), env...),
-			WaitDelay: 6 * time.Second,
-		}, os.Args[0], "-test.run=^TestKeycloakDelegation$")
-	}
+	var logs probe.SyncBuffer
+	prevLog := slog.Default()
+	slog.SetDefault(correlation.NewLogger(&logs))
+	t.Cleanup(func() { slog.SetDefault(prevLog) })
+
+	rpcPoolCfg := pool.Config().Copy()
+	rpcPoolCfg.ConnConfig.RuntimeParams["default_transaction_isolation"] = "repeatable read"
+	rpcPool, err := pgxpool.NewWithConfig(ctx, rpcPoolCfg)
+	check(t, err)
+	var rpcErr error
+	var rpcTrust *identity.Trust
+	t.Cleanup(func() {
+		if proc.CanReleaseDependencies(rpcErr, peer.ErrDrainTimeout) {
+			rpcTrust.Close()
+			rpcPool.Close()
+		}
+	})
+	rpcTrust = loadKCTrust(t, dr.issuer, oidcCA)
 
 	rpcAddr := kcFreeAddr(t)
-	rpcProc := startChild(
-		"TEST_KC_ROLE=booking",
-		"TEST_KC_LISTEN="+rpcAddr,
-		"TEST_KC_DIR="+dir,
-		"TEST_KC_DSN="+dsn,
-		"TEST_KC_SCHEMA="+schema,
-		"TEST_KC_ISSUER="+dr.issuer,
-	)
+	runRPC, err := bookingrpc.NewIntegrationServer(ctx, bookingrpc.ServerConfig{
+		Server: service.Server{
+			ListenOn: rpcAddr, TimeoutMillis: 3000,
+			MaxBytes: 4096, MaxConcurrent: 8, ShutdownWaitMillis: 6000,
+		},
+		TLS: peer.TLS{
+			CAFile:   filepath.Join(dir, "ca.pem"),
+			CertFile: filepath.Join(dir, "server.pem"),
+			KeyFile:  filepath.Join(dir, "server.key"),
+		},
+		Audience: "booking-rpc",
+		Peers: map[string]delegation.PeerPolicy{
+			"portal.test": {
+				ClientID:    "booking-portal",
+				CheckHealth: true,
+				Methods: []string{
+					bookingv1.BookingService_CreateReservation_FullMethodName,
+					bookingv1.BookingService_GetReservation_FullMethodName,
+				},
+			},
+			"other.test": {
+				ClientID: "other-portal",
+				Methods: []string{
+					bookingv1.BookingService_CreateReservation_FullMethodName,
+					bookingv1.BookingService_GetReservation_FullMethodName,
+				},
+			},
+		},
+	}, rpcTrust, rpcPool)
+	check(t, err)
+
+	rpcCtx, stopRPC := context.WithCancel(ctx)
+	rpcDone := make(chan error, 1)
+	go func() { rpcDone <- runRPC(rpcCtx) }()
+	var waitRPCOnce sync.Once
+	waitRPC := func() error {
+		waitRPCOnce.Do(func() {
+			stopRPC()
+			rpcErr = <-rpcDone
+		})
+		return rpcErr
+	}
+	t.Cleanup(func() { _ = waitRPC() })
 
 	probe.WaitForRPC(t, (&delegationEnv{dir: dir, rpcAddr: rpcAddr}).dialRPC(t, "portal.test"))
-	check(t, os.WriteFile(filepath.Join(dir, "exchange.secret"), []byte(dr.portalSecret), 0o600))
+
 	portalAddr := kcFreeAddr(t)
-	portalProc := startChild(
-		"TEST_KC_ROLE=portal",
-		"TEST_KC_LISTEN="+portalAddr,
-		"TEST_KC_TARGET="+rpcAddr,
-		"TEST_KC_DIR="+dir,
-		"TEST_KC_ISSUER="+dr.issuer,
-	)
+	portalServer := service.Server{
+		ListenOn: portalAddr, TimeoutMillis: 4000,
+		MaxBytes: 4096, MaxConcurrent: 8, ShutdownWaitMillis: 7000,
+	}
+	portalCfg := bearerhttp.Config{
+		Server: portalServer,
+		TLS:    web.TLS{CertFile: filepath.Join(dir, "server.pem"), KeyFile: filepath.Join(dir, "server.key")},
+		Identity: identity.BearerConfig{
+			TrustSource: identity.TrustSource{Issuer: dr.issuer, CAFile: oidcCA},
+			Profile:     identity.Profile{ClientID: "booking-web", Audience: "booking-portal"},
+		},
+	}
+	exchange := delegatedportal.ExchangeConfig{
+		ClientID: "booking-portal", ClientSecretFile: filepath.Join(dir, "exchange.secret"),
+		Timeout: 2 * time.Second, MaxBytes: 64 << 10,
+	}
+	endpoint := delegatedportal.Endpoint{
+		Name: "booking", Audience: "booking-rpc", ServerName: "server.test",
+		Peer: rpcclient.Target{Target: rpcAddr, TimeoutMillis: 2500},
+		TLS: peer.TLS{
+			CAFile:   filepath.Join(dir, "ca.pem"),
+			CertFile: filepath.Join(dir, "portal.test.pem"),
+			KeyFile:  filepath.Join(dir, "portal.test.key"),
+		},
+	}
+	portalCtx, stopPortal := context.WithCancel(ctx)
+	portalDone := make(chan error, 1)
+	go func() { portalDone <- bookingportal.Profile().Run(portalCtx, portalCfg, exchange, endpoint) }()
+	var portalErr error
+	var waitPortalOnce sync.Once
+	waitPortal := func() error {
+		waitPortalOnce.Do(func() {
+			stopPortal()
+			portalErr = <-portalDone
+		})
+		return portalErr
+	}
+	t.Cleanup(func() { _ = waitPortal() })
 
 	caPEM, err := os.ReadFile(filepath.Join(dir, "ca.pem"))
 	check(t, err)
@@ -578,10 +553,14 @@ func TestKeycloakDelegation(t *testing.T) {
 	pending := errors.New("portal not ready")
 	_, err = backoff.Retry(readyCtx, func() (struct{}, error) {
 		select {
-		case <-rpcProc.Done():
-			return struct{}{}, backoff.Permanent(errors.New("booking RPC child exited before ready"))
-		case <-portalProc.Done():
-			return struct{}{}, backoff.Permanent(errors.New("portal child exited before ready"))
+		case err := <-rpcDone:
+			rpcErr = err
+			waitRPCOnce.Do(func() {})
+			return struct{}{}, backoff.Permanent(errors.New("booking RPC server exited before ready"))
+		case err := <-portalDone:
+			portalErr = err
+			waitPortalOnce.Do(func() {})
+			return struct{}{}, backoff.Permanent(errors.New("portal server exited before ready"))
 		default:
 		}
 		req, err := http.NewRequestWithContext(readyCtx, http.MethodGet, "https://"+portalAddr+"/readyz", http.NoBody)
@@ -631,19 +610,18 @@ func TestKeycloakDelegation(t *testing.T) {
 		t.Fatalf("got %d reservations, want 1", count)
 	}
 
-	rpcErr := rpcProc.Stop()
-	portalErr := portalProc.Stop()
-	rpcLogs := rpcProc.Output()
-	portalLogs := portalProc.Output()
+	pErr := waitPortal()
+	rErr := waitRPC()
+	captured := logs.String()
 	for _, secret := range []string{dr.portalSecret, dr.webSecret, fullTok, freshTok, goodDelegTok, resID, key1} {
-		if strings.Contains(rpcLogs, secret) || strings.Contains(portalLogs, secret) {
+		if strings.Contains(captured, secret) {
 			t.Fatalf("Keycloak delegation logs exposed private marker")
 		}
 	}
-	if rpcErr != nil {
-		t.Fatalf("booking RPC child exited with error: %v\n%s", rpcErr, rpcLogs)
+	if rErr != nil {
+		t.Fatalf("booking RPC server exited with error: %v\n%s", rErr, captured)
 	}
-	if portalErr != nil {
-		t.Fatalf("portal child exited with error: %v\n%s", portalErr, portalLogs)
+	if pErr != nil {
+		t.Fatalf("portal server exited with error: %v\n%s", pErr, captured)
 	}
 }

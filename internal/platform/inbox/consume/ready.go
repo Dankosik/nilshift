@@ -26,15 +26,23 @@ func CheckAccess(ctx context.Context, pool *pgxpool.Pool, query string) error {
 	if strings.TrimSpace(query) == "" {
 		return configerr.ErrAssembly
 	}
-	return checkAccess(ctx, pool, "handler_access", query)
+	err := probe(ctx, pool, "handler_access", query)
+	if postgres.IsAccessDenied(err) {
+		return ErrAccess
+	}
+	return err
 }
 
-func checkAccess(ctx context.Context, pool *pgxpool.Pool, phase, query string) error {
+func probe(ctx context.Context, pool *pgxpool.Pool, phase, query string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	obs := postgres.Observer{Pool: pool, Message: "inbox_database"}
-	err := obs.CheckAccess(ctx, phase, query)
+	return obs.CheckAccess(ctx, phase, query)
+}
+
+func checkAccess(ctx context.Context, pool *pgxpool.Pool, phase, query string) error {
+	err := probe(ctx, pool, phase, query)
 	if postgres.IsRequiredAccessFailure(err) {
 		return ErrAccess
 	}
