@@ -86,7 +86,7 @@ func (s *ServiceContext) rename(w http.ResponseWriter, r *http.Request) {
 		web.Problem(w, http.StatusBadRequest)
 		return
 	}
-	result, err := s.Notes.Rename(r.Context(), alice, notes.Edit{ID: req.ID, Expected: req.Expected, Op: op, Title: req.Title})
+	result, err := s.Notes.Rename(r.Context(), alice, op, notes.Edit{ID: req.ID, Expected: req.Expected, Title: req.Title})
 	if (err == nil && !result.Changed || errors.Is(err, notes.ErrPayloadMismatch)) && !s.allowed() {
 		web.Problem(w, http.StatusForbidden)
 		return
