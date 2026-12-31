@@ -9,12 +9,24 @@ import (
 )
 
 func TestEstimateOperations(t *testing.T) {
-	dir := copyEstimates(t, "v1")
 	const pkg = "example.com/backend/estimates"
-	adoptiontest.RunGoTest(t, dir, []string{"-mod=readonly", "-tags=integration", "-race", "-count=1", "./estimates"},
-		adoptiontest.RequiredTest{Package: pkg, Test: "TestApproval/approval_and_read"},
-		adoptiontest.RequiredTest{Package: pkg, Test: "TestApproval/same_key"},
-		adoptiontest.RequiredTest{Package: pkg, Test: "TestApproval/distinct_keys"},
-		adoptiontest.RequiredTest{Package: pkg, Test: "TestApproval/caller_transaction"},
-		adoptiontest.RequiredTest{Package: pkg, Test: "TestApproval/lost_commit"})
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			dir := copyEstimates(t, version)
+			required := []adoptiontest.RequiredTest{
+				{Package: pkg, Test: "TestApproval/approval_and_read"},
+				{Package: pkg, Test: "TestApproval/same_key"},
+				{Package: pkg, Test: "TestApproval/distinct_keys"},
+				{Package: pkg, Test: "TestApproval/caller_transaction"},
+				{Package: pkg, Test: "TestApproval/lost_commit"},
+			}
+			if version == "v2" {
+				required = append(required, adoptiontest.RequiredTest{Package: pkg, Test: "TestManagement"})
+			}
+			adoptiontest.RunGoTest(t, dir, []string{
+				"-mod=readonly", "-tags=integration", "-race", "-count=1",
+				"-run", "^(TestApproval|TestManagement)$", "./estimates",
+			}, required...)
+		})
+	}
 }
