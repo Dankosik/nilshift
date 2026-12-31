@@ -1,6 +1,7 @@
 package svc
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -17,8 +18,9 @@ import (
 )
 
 const (
-	OperationReserve = "booking.reserve"
-	readTimeout      = 450 * time.Millisecond
+	OperationReserve   = "booking.reserve"
+	unnamedOfficeScope = "\x00"
+	readTimeout        = 450 * time.Millisecond
 )
 
 var (
@@ -148,7 +150,10 @@ func lockRoomAccess(ctx context.Context, tx pgx.Tx, member Staff, room string) (
 
 func (s Reservations) Reserve(parent context.Context, member Staff, key string, input ReserveInput) (string, error) {
 	id, _, err := command.RunHistory(parent, bookingDB(s.Pool), command.History[string]{
-		Scope:       idempotency.Scope{TenantID: member.Office, PrincipalID: member.ID.String(), Operation: OperationReserve, Key: key},
+		Scope: idempotency.Scope{
+			TenantID: cmp.Or(member.Office, unnamedOfficeScope), PrincipalID: member.ID.String(),
+			Operation: OperationReserve, Key: key,
+		},
 		Observation: command.Observation{LogMessage: "reserve room", Denied: []error{ErrRoomDenied}},
 		DecideTx: func(ctx context.Context, tx pgx.Tx) (string, postgres.Decision, error) {
 			rooms, err := lockRoomAccess(ctx, tx, member, input.Room)

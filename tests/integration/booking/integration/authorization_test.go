@@ -277,6 +277,23 @@ func (o office) employeeService(t *testing.T) (bookingsvc.Reservations, bookings
 
 func TestBookingAuthorization(t *testing.T) {
 	dsn := setupDatabase(t)
+	t.Run("EmptyOffice", func(t *testing.T) {
+		o := newOffice(t, dsn)
+		ctx := t.Context()
+		var id string
+		check(t, o.owner.QueryRow(ctx, `WITH member AS (
+			UPDATE office_staff SET office='' RETURNING customer_id, office
+		) INSERT INTO reservations (customer_id, office, request_key, room)
+			SELECT customer_id, office, $1, 'R1' FROM member RETURNING reservation_id`, requestKey).Scan(&id))
+		location := reservations + "/" + id
+		if o.reserve(t) != location {
+			t.Fatal("replay did not restore the reservation in the empty office")
+		}
+		refusal(t, o.book(t, "employee", "R2", requestKey, 422), location)
+		_, err := o.owner.Exec(ctx, "UPDATE office_staff SET rooms='{R2}'")
+		check(t, err)
+		refusal(t, o.book(t, "employee", "R2", requestKey, 403), location)
+	})
 	t.Run("Direct", func(t *testing.T) {
 		o := newOffice(t, dsn)
 		service, member := o.employeeService(t)
