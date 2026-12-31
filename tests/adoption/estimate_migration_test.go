@@ -5,6 +5,7 @@ package adoption_test
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,8 +13,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
@@ -32,11 +36,11 @@ func copyEstimatesFrom(t *testing.T, root, version string) string {
 	for _, path := range []string{"LICENSE", "go.mod", "go.sum", "deploy/postgres.sql"} {
 		write(t, dir+"/"+path, read(t, filepath.Join(root, path)))
 	}
-	platform := filepath.Join(root, "internal/platform")
-	source := filepath.Join(root, "tests/adoption/testdata/estimates")
+	platform := filepath.Join(root, "internal", "platform")
+	source := filepath.Join(root, "tests", "adoption", "testdata", "estimates")
 	check(t, os.CopyFS(dir+"/internal/platform", os.DirFS(platform)))
 	check(t, os.CopyFS(dir, os.DirFS(source)))
-	producer := filepath.Join(platform, "jobs/producer")
+	producer := filepath.Join(platform, "jobs", "producer")
 	copyOperation(t, dir, producer, "estimates", "approval", "current", "service")
 	switch version {
 	case "previous":
@@ -177,6 +181,59 @@ func TestEstimateMigration(t *testing.T) {
 
 func TestEstimateMigrationFresh(t *testing.T) {
 	db := postgrestest.Start(t, "testdata/estimates/cmd/migrate")
+	admin := db.MigratorConn(t)
+	checkEstimateLedger(t, admin, estimateMigrations)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	manager := uuid.NewV7().String()
+	_, err := admin.Exec(ctx, `WITH created AS (
+		INSERT INTO app.estimates (tenant_id, id, revision, amount_minor)
+			VALUES (uuidv7(), uuidv7(), 1, 1500) RETURNING tenant_id,id)
+		INSERT INTO app.estimate_access (tenant_id, estimate_id, employee_id, can_approve)
+			SELECT tenant_id,id,employee_id,allowed FROM created
+			CROSS JOIN (VALUES ($1::uuid, false), (uuidv7(), true)) AS employees(employee_id,allowed)`, manager)
+	check(t, err)
+	_, err = admin.Exec(ctx, "UPDATE app.estimate_access SET can_manage=true WHERE employee_id=$1", manager)
+	check(t, err)
+	app, err := postgres.NewPool(ctx, "estimates", db.App)
+	check(t, err)
+	defer app.Close()
+	_, err = app.Exec(ctx, "UPDATE app.estimate_access SET can_manage=true")
+	if !postgres.IsInsufficientPrivilege(err) {
+		t.Fatalf("app assigning management rights: %v", err)
+	}
+	var assigned bool
+	check(t, app.QueryRow(ctx, `SELECT count(*)=2 AND bool_and(can_manage=(employee_id=$1))
+		FROM app.estimate_access`, manager).Scan(&assigned))
+	if !assigned {
+		t.Fatal("management rights must belong only to the selected employee")
+	}
+	_, err = app.Exec(ctx, "UPDATE app.estimates SET amount_minor=0")
+	if pg, ok := errors.AsType[*pgconn.PgError](err); !ok || pg.Code != pgerrcode.CheckViolation {
+		t.Fatalf("changing the amount without a revision: %v", err)
+	}
+	tag, err := app.Exec(ctx, `UPDATE app.estimates SET revision=2, amount_minor=0
+		WHERE revision=1 AND amount_minor=1500`)
+	check(t, err)
+	if tag.RowsAffected() != 1 {
+		t.Fatal("expected the original amount to remain until revision 2")
+	}
+	worker, err := postgres.NewWorkerPool(ctx, "estimates", db.Worker)
+	check(t, err)
+	defer worker.Close()
+	_, err = worker.Exec(ctx, "SELECT id FROM app.river_job LIMIT 0")
+	check(t, err)
+	for _, query := range []string{
+		"SELECT amount_minor FROM app.estimates",
+		"SELECT number FROM app.estimate_approvals",
+		"SELECT can_manage FROM app.estimate_access",
+		"SELECT response FROM app.request_receipt",
+	} {
+		_, err = worker.Exec(ctx, query)
+		if !postgres.IsInsufficientPrivilege(err) {
+			t.Fatalf("unexpected worker access for %s: %v", query, err)
+		}
+	}
 	if got := db.Migrate(t); got != "applied=0" {
 		t.Fatalf("reapplying V2 returned %q", got)
 	}
