@@ -59,7 +59,7 @@ func Attach(scope *proc.Scope, cfg s3store.Config, server service.Server, write 
 	return &Files{
 		store:       store,
 		limits:      limits,
-		bindReserve: max(write.Reserve(), write.FullReserve()),
+		bindReserve: write.FullReserve(),
 	}, nil
 }
 

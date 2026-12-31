@@ -60,7 +60,7 @@ func (b Write) FullReserve() time.Duration {
 	if b.Validate() != nil {
 		return math.MaxInt64
 	}
-	return b.Timeout + CallerReserve
+	return max(b.MinimumRequest, b.Timeout+CallerReserve)
 }
 
 func (b Write) ValidateTimeout(ms int64) error {
