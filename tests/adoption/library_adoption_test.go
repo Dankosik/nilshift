@@ -67,7 +67,7 @@ func copyInstrumentation(t *testing.T, root, dir string) {
 }
 
 var selectedStandalonePlatform = []string{
-	"endpoint", "httpapi", "internal/httpassembly", "internal/runtimemetrics", "proc", "regfile", "service", "tlsroots", "web",
+	"endpoint", "httpapi", "internal/drain", "internal/httpassembly", "internal/runtimemetrics", "proc", "regfile", "service", "tlsroots", "web",
 }
 
 func prepareAdoptedStandalone(t *testing.T, root, name, module string, wholeLibrary bool) *adoptedStandalone {
@@ -119,6 +119,8 @@ func prepareAdoptedStandalone(t *testing.T, root, name, module string, wholeLibr
 
 	required := []adoptiontest.RequiredTest{
 		{Package: module + "/internal/platform/endpoint", Test: "TestTarget"},
+		{Package: module + "/internal/platform/internal/drain", Test: "TestTimeoutPreservesSpecificCause"},
+		{Package: module + "/internal/platform/proc", Test: "TestDrainPreservesFirstFailureAndLaterTimeout"},
 		{Package: module + "/internal/platform/regfile", Test: "TestReadAcceptsRegularFilesAndSymlinks"},
 		{Package: module + "/internal/platform/service", Test: "TestServerConfig"},
 		{Package: module + "/internal/platform/telemetry/correlation", Test: "TestLoggerRedactsSecretsAndCorrelatesContext"},

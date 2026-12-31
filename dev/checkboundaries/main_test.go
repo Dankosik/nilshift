@@ -16,6 +16,9 @@ func TestIndependentCapabilities(t *testing.T) {
 		allowed   bool
 	}{
 		{"internal/platform/web", platform + "proc", false},
+		{"internal/platform/web", platform + "internal/drain", true},
+		{"internal/platform/peer", platform + "internal/drain", true},
+		{"internal/platform/internal/drain", platform + "proc", false},
 		{"internal/platform/service", platform + "internal/runtimemetrics", true},
 		{"internal/platform/httpclient", platform + "internal/httpscheck", true},
 		{"internal/platform/postgres", platform + "internal/tablecheck", true},

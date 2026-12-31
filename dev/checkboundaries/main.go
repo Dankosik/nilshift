@@ -305,7 +305,7 @@ func isBrick(rel string) bool {
 	}
 	return matchesPrefix(pkg,
 		"cursor", "endpoint", "event", "httpclient", "identity", "jetstream", "jobs/enqueue",
-		"internal/httpscheck", "internal/runtimemetrics", "internal/tablecheck",
+		"internal/drain", "internal/httpscheck", "internal/runtimemetrics", "internal/tablecheck",
 		"mail/internal", "mail/resend", "mail/smtp", "mail/template", "outbox/record",
 		"peer", "redis", "regfile", "s3store", "secretfile", "service", "telemetry",
 		"tlsroots", "web", "webhook/stripe", "webhook/svix")

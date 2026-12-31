@@ -625,7 +625,7 @@ func copyBookingBase(t *testing.T, root, dir string) {
 	}
 	for _, pkg := range []string{
 		"bearerapi", "bearerhttp", "httpclient", "internal/httpassembly", "internal/pgrun", "internal/trustassembly",
-		"internal/httpscheck", "internal/tablecheck", "internal/runtimemetrics", "managedhttp", "peer", "cursor",
+		"internal/drain", "internal/httpscheck", "internal/tablecheck", "internal/runtimemetrics", "managedhttp", "peer", "cursor",
 		"pagination", "endpoint", "idempotency", "regfile", "service", "secretfile", "tlsroots", "pgapi", "postgres",
 		"proc", "telemetry", "web", "identity/bearer",
 	} {
