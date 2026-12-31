@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"slices"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"example.com/backend/internal/platform/idempotency"
+	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/pgrpc"
 	"example.com/backend/internal/platform/postgres"
@@ -73,6 +75,9 @@ func TestRPCErrorCommitClassification(t *testing.T) {
 		{"commit_unknown", postgres.ErrCommitUnknown, codes.Internal, "outcome_unknown", false},
 		{"commit_unknown_deadline", errors.Join(postgres.ErrCommitUnknown, context.DeadlineExceeded), codes.Internal, "outcome_unknown", false},
 		{"unresolved_receipt", errors.Join(idempotency.ErrUnresolved, context.DeadlineExceeded), codes.Internal, "outcome_unknown", false},
+		{"required_effect", command.Required(errors.New("private queue failure")), codes.Unavailable, "dependency_unavailable", true},
+		{"required_timeout", command.Required(context.DeadlineExceeded), codes.DeadlineExceeded, "timeout", true},
+		{"required_unknown", command.Required(postgres.ErrCommitUnknown), codes.Internal, "outcome_unknown", false},
 		{"unclassified_error", errors.New("unexpected downstream error"), codes.Internal, "internal", true},
 		{"unclassified_pg_error", &pgconn.PgError{Code: pgerrcode.CheckViolation}, codes.Internal, "internal", true},
 		{"canceled_live", context.Canceled, codes.Canceled, "canceled", true},
@@ -89,8 +94,13 @@ func TestRPCErrorCommitClassification(t *testing.T) {
 			ctx := grpc.NewContextWithServerTransportStream(t.Context(), stream)
 			err := pgrpc.Errors{}.TransactionError(ctx, tc.err, nil)
 			st := status.Convert(err)
-			if st.Code() != tc.code || st.Message() != tc.msg || peer.Uncommitted(stream.trailer) != tc.uncommitted {
-				t.Fatalf("got (%s, %q) trailer=%v, want (%s, %q) uncommitted=%t", st.Code(), st.Message(), stream.trailer, tc.code, tc.msg, tc.uncommitted)
+			var want []string
+			if tc.uncommitted {
+				want = []string{"uncommitted"}
+			}
+			got := stream.trailer.Get("write-outcome")
+			if st.Code() != tc.code || st.Message() != tc.msg || !slices.Equal(got, want) {
+				t.Fatalf("got (%s, %q) write-outcome=%q, want (%s, %q) write-outcome=%q", st.Code(), st.Message(), got, tc.code, tc.msg, want)
 			}
 		})
 	}
