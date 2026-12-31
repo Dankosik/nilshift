@@ -1,0 +1,110 @@
+openapi: 3.0.3
+info:
+  title: Estimate management
+  version: 2.0.0
+  description: |
+    No queries are accepted. Use separate keys to change an amount and to revoke
+    access. Recover a lost reply for up to 24 hours after first sending with
+    the original key, tenant, account and input. Recheck the latest card on
+    version_conflict. Stop on forbidden or idempotency_payload_mismatch.
+paths:
+  /revisions:
+    post:
+      operationId: revise
+      security:
+        - bearerAuth: [estimates.manage]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [estimate_id, revision, amount_minor]
+              properties:
+                estimate_id: {type: string, format: uuid, x-go-type: string}
+                revision: {type: integer, format: int64, minimum: 1}
+                amount_minor: {type: integer, format: int64, minimum: 0, x-go-type: '*int64'}
+      responses:
+        '201':
+          description: The new revision, including its amount.
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+            Idempotency-Replayed: {$ref: '#/components/headers/Replayed'}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [estimate_id, revision, amount_minor]
+                properties:
+                  estimate_id: {type: string, format: uuid, x-go-type: string}
+                  revision: {type: integer, format: int64}
+                  amount_minor: {type: integer, format: int64}
+        default: {$ref: '#/components/responses/Problem'}
+  /revocations:
+    post:
+      operationId: revoke
+      security:
+        - bearerAuth: [estimates.manage]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Revocation'}
+      responses:
+        '200':
+          description: The original revocation. A replay leaves any subsequent grant in place.
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+            Idempotency-Replayed: {$ref: '#/components/headers/Replayed'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Revocation'}
+        default: {$ref: '#/components/responses/Problem'}
+components:
+  securitySchemes:
+    bearerAuth:
+      type: openIdConnect
+      openIdConnectUrl: https://issuer.example.invalid/.well-known/openid-configuration
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: One quoted nonzero UUID.
+      schema: {type: string}
+  schemas:
+    Revocation:
+      type: object
+      additionalProperties: false
+      required: [estimate_id, employee_id]
+      properties:
+        estimate_id: {type: string, format: uuid, x-go-type: string}
+        employee_id: {type: string, format: uuid, x-go-type: string}
+  headers:
+    NoStore:
+      required: true
+      schema: {type: string, enum: [no-store]}
+    Replayed:
+      required: true
+      schema: {type: boolean}
+  responses:
+    Problem:
+      description: Check status and code together. A server error alone never authorizes a retry.
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        WWW-Authenticate: {description: Required for 401, schema: {type: string}}
+        Allow: {description: Required for 405, schema: {type: string}}
+      content:
+        application/problem+json:
+          schema:
+            type: object
+            required: [status, code, title]
+            properties:
+              status: {type: integer}
+              code: {type: string}
+              title: {type: string}
