@@ -76,6 +76,7 @@ func TestRPCErrorCommitClassification(t *testing.T) {
 		{"commit_unknown_deadline", errors.Join(postgres.ErrCommitUnknown, context.DeadlineExceeded), codes.Internal, "outcome_unknown", false},
 		{"unresolved_receipt", errors.Join(idempotency.ErrUnresolved, context.DeadlineExceeded), codes.Internal, "outcome_unknown", false},
 		{"required_effect", command.Required(errors.New("private queue failure")), codes.Unavailable, "dependency_unavailable", true},
+		{"required_canceled", command.Required(context.Canceled), codes.Unavailable, "dependency_unavailable", true},
 		{"required_timeout", command.Required(context.DeadlineExceeded), codes.DeadlineExceeded, "timeout", true},
 		{"required_unknown", command.Required(postgres.ErrCommitUnknown), codes.Internal, "outcome_unknown", false},
 		{"unclassified_error", errors.New("unexpected downstream error"), codes.Internal, "internal", true},
