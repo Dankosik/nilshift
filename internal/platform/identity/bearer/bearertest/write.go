@@ -15,15 +15,11 @@ import (
 
 func (i *Issuer) Handler(t testing.TB, profile identity.Profile, routes ...web.Routes) http.Handler {
 	t.Helper()
-	mux, err := bearer.Protect(routes...)
+	handler, err := bearer.Handler(i.Trust(t), profile, routes...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	auth, err := bearer.BearerForRoutes(i.Trust(t), profile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return auth(mux)
+	return handler
 }
 
 type Write struct {

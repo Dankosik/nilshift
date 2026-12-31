@@ -230,6 +230,7 @@ func TestBearerRejectsInvalidCredentialsBeforeOperation(t *testing.T) {
 	api.post(t, 401, other.signBearer(t, issuer.claims("a")))
 	for _, test := range []struct{ header, want string }{
 		{"", "Bearer"},
+		{"Bearer two tokens", "Bearer"},
 		{"Bearer invalid", `Bearer error="invalid_token"`},
 		{other.signBearer(t, issuer.claims("a")), `Bearer error="invalid_token"`},
 	} {
@@ -243,6 +244,115 @@ func TestBearerRejectsInvalidCredentialsBeforeOperation(t *testing.T) {
 			t.Errorf("challenge = %d %q, want 401 %q", w.Code, w.Header().Get("WWW-Authenticate"), test.want)
 		}
 	}
+}
+
+func TestHandlerProtectsWholeMux(t *testing.T) {
+	issuer := bearertest.NewIssuer(t)
+	profile := identity.Profile{ClientID: "shop", Audience: "orders"}
+	var calls atomic.Int32
+	policy := bearer.ActorPolicy([]string{"create"}, func(_ context.Context, caller identity.Access) (string, error) {
+		if caller.Subject != "alice" {
+			return "", web.StatusError(http.StatusForbidden)
+		}
+		return caller.Subject, nil
+	}, func(_ context.Context, w http.ResponseWriter, err error) { web.Error(w, err) })
+	routes := web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+		register("POST /items", "create", []string{"create"}, func(w http.ResponseWriter, r *http.Request) {
+			if actor, ok := policy.RequireActor(w, r); !ok || actor != "alice" {
+				t.Error("operation did not receive the authorized actor")
+				return
+			}
+			if _, ok := web.Decode[struct{}](w, r, 128); ok {
+				calls.Add(1)
+				w.WriteHeader(http.StatusCreated)
+			}
+		})
+	}, Policies: map[string]web.RoutePolicy{"create": policy.Route()}}
+	server := httptest.NewTestServer(t, issuer.Handler(t, profile, routes))
+	server.StartTLS()
+	server.Client().CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	token := issuer.AccessToken(t, profile, "alice", "create")
+	for _, tc := range []struct {
+		method, path, token string
+		status              int
+	}{
+		{"GET", "/missing", "", 401},
+		{"GET", "/items", "", 401},
+		{"POST", "//items", "", 401},
+		{"POST", "/items", "", 401},
+		{"POST", "/items", issuer.AccessToken(t, profile, "alice", "read"), 403},
+		{"POST", "/items", issuer.AccessToken(t, profile, "bob", "create"), 403},
+		{"POST", "/items", token, 400},
+		{"GET", "/missing", token, 404},
+		{"GET", "/items", token, 405},
+	} {
+		req, err := http.NewRequestWithContext(t.Context(), tc.method, server.URL+tc.path, strings.NewReader("invalid"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if tc.token != "" {
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+		}
+		resp, err := server.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkBearerProblem(t, resp, tc.status, "")
+		var challenge []string
+		if tc.status == http.StatusUnauthorized {
+			challenge = []string{"Bearer"}
+		}
+		if resp.Header.Get("Cache-Control") != "no-store" || resp.Header.Get("Location") != "" ||
+			!slices.Equal(resp.Header.Values("WWW-Authenticate"), challenge) || calls.Load() != 0 {
+			t.Fatalf("%s %s: headers %v, calls %d", tc.method, tc.path, resp.Header, calls.Load())
+		}
+	}
+	q := bearertest.Write{Method: "POST", Target: "/items", JSON: "{}"}
+	if w := q.Send(t.Context(), server.Config.Handler, token); w.Code != http.StatusCreated || calls.Load() != 1 {
+		t.Fatalf("authorized request: HTTP %d, calls %d", w.Code, calls.Load())
+	}
+}
+
+func TestHandlerBorrowsTrust(t *testing.T) {
+	issuer := newBearerIssuer(t)
+	profile := identity.Profile{ClientID: "shop", Audience: "orders"}
+	trust := issuer.Trust(t)
+	routes := web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+		register("GET /items", "list", []string{"read"}, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		})
+	}, Policies: map[string]web.RoutePolicy{"list": {Scopes: []string{"read"}, Protect: func(h http.Handler) http.Handler { return h }}}}
+	if h, err := bearer.Handler(nil, profile, routes); h != nil || !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("missing trust: handler present=%t, err=%v", h != nil, err)
+	}
+	if h, err := bearer.Handler(trust, identity.Profile{}, routes); h != nil || !errors.Is(err, identity.ErrConfig) {
+		t.Fatalf("missing profile: handler present=%t, err=%v", h != nil, err)
+	}
+	if h, err := bearer.Handler(trust, profile); h != nil || !errors.Is(err, configerr.ErrInvalid) {
+		t.Fatalf("missing routes: handler present=%t, err=%v", h != nil, err)
+	}
+	issuer.offline()
+	handler, err := bearer.Handler(trust, profile, routes)
+	if err != nil || issuer.JWKSRequests.Load() != 0 {
+		t.Fatalf("assembly should leave discovery to the host: %v", err)
+	}
+	q := bearertest.Write{Method: "GET", Target: "/items"}
+	token := issuer.AccessToken(t, profile, "alice", "read")
+	checkBearerProblem(t, q.Send(t.Context(), handler, token).Result(), 503, "")
+	issuer.SetCertsHandler(nil)
+	issuer.Clock.Add(60)
+	if err := trust.Ready(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if w := q.Send(t.Context(), handler, token); w.Code != http.StatusNoContent {
+		t.Fatalf("after recovery: HTTP %d", w.Code)
+	}
+	if err := trust.Ready(t.Context()); err != nil {
+		t.Fatalf("request released host trust: %v", err)
+	}
+	trust.Close()
+	checkBearerProblem(t, q.Send(t.Context(), handler, token).Result(), 503, "")
 }
 
 func TestBearerChecksContractScopesBeforeCustomPolicy(t *testing.T) {
