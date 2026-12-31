@@ -25,6 +25,11 @@ func TestViewer(t *testing.T) {
 	d.assertStored(t, control)
 
 	for _, change := range []struct{ damage, repair string }{
+		{
+			`response=jsonb_set(response, '{hall_id}', (SELECT to_jsonb(hall_id)
+				FROM app.hall_editor WHERE tenant_id=$1 AND account_id=$2))`,
+			"response=jsonb_set(response, '{hall_id}', intent->'hall_id')",
+		},
 		{"response=jsonb_set(response, '{revision}', '6')", "response=jsonb_set(response, '{revision}', '5')"},
 		{"response_version=2", "response_version=1"},
 		{"comparison_version=2", "comparison_version=1"},
