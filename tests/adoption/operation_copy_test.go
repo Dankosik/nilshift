@@ -13,7 +13,7 @@ func copyOperation(t *testing.T, dir, src, dst string, files ...string) {
 	from := []byte("package " + filepath.Base(src) + "_test\n")
 	to := "package " + filepath.Base(dst) + "\n"
 	for _, file := range files {
-		path := filepath.Join("../../internal/platform", src, file+"_test.go")
+		path := filepath.Join(src, file+"_test.go")
 		body, ok := bytes.CutPrefix(read(t, path), from)
 		if !ok {
 			t.Fatalf("unexpected package declaration in %s", path)

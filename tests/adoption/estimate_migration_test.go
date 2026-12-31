@@ -26,7 +26,7 @@ func copyEstimates(t *testing.T, version string) string {
 	if version != "v1" {
 		t.Fatal("unknown estimates release")
 	}
-	copyOperation(t, dir, "jobs/producer", "estimates", "approval", "current", "service", "checks")
+	copyOperation(t, dir, "../../internal/platform/jobs/producer", "estimates", "approval", "current", "service", "checks")
 	return dir
 }
 
