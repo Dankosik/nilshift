@@ -35,7 +35,7 @@ Long-running processes use native container scheduling and GC without cgroup ove
 | Access denied before execution | Verify token profile, issuer, scopes, mTLS identity and membership. Never mask denial by restarting or weakening access |
 | Saturation or drain | Check drain status, pools and peers. Shed new writes while preserving replay |
 | RPC resource exhaustion | Check request and reply sizes as well as admission. A handler can succeed before sending its reply fails. Use the owner's transaction evidence to determine the write outcome |
-| HTTP 499 after cancellation | The caller left before the service produced a response. Check the operation outcome separately. A disconnect cannot establish rollback |
+| HTTP 499 after cancellation | The request or a child operation was canceled. Check pending writes separately. The status establishes neither a disconnect nor receipt of the response |
 | Dependency or trust outage | Compare upstream latency with remaining time before blaming peers, identity providers or authorization stores. Explicitly degrade optional previews. Fail closed elsewhere |
 | Write interrupted after commit dispatch or during downstream call | Timeout or disconnect cannot prove rollback. Match logged reference to primary receipts. Retry unchanged request and key only under guaranteed retention. Otherwise [reconcile the original operation](../decisions/004-contracts.md#client-recovery) |
 

@@ -361,7 +361,7 @@ func TestBookingContention(t *testing.T) {
 			w := o.waitingPost(t, tx, "R1", tc.status, nil)
 			var problem api.Problem
 			check(t, json.Unmarshal(w.Body.Bytes(), &problem, json.RejectUnknownMembers(true)))
-			if int(problem.Status) != w.Code || problem.Code != tc.code || w.Header().Get("Location") != "" {
+			if int(problem.Status) != w.Code || problem.Code != tc.code || !api.KnownProblemCode(problem.Code).Valid() || w.Header().Get("Location") != "" {
 				t.Fatalf("canceled POST gave %q, want %q without Location", problem.Code, tc.code)
 			}
 			check(t, tx.Commit(ctx))

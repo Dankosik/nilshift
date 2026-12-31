@@ -32,6 +32,25 @@ type StatusError int
 
 func (s StatusError) Error() string { return http.StatusText(int(s)) }
 
+func ErrorWith(w http.ResponseWriter, err error, handle func(http.ResponseWriter, error)) {
+	if handle == nil {
+		Error(w, err)
+		return
+	}
+	rw := observedResponse(w)
+	if rw == nil {
+		rw = newResponse(w, nil)
+		w = rw
+	} else if rw.status != 0 {
+		return
+	}
+	handle(w, err)
+	if rw.status == 0 {
+		resetHeaders(w)
+		Error(w, err)
+	}
+}
+
 func Error(w http.ResponseWriter, err error) {
 	if errors.Is(err, ErrInvalidCursor) {
 		WriteProblem(w, http.StatusBadRequest, "invalid_cursor", "Restart from the first page")

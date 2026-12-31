@@ -7,7 +7,7 @@ Services own OpenAPI for external HTTP and Protobuf for unary gRPC and versioned
 When a host supplies the transport, verify its mounted routes against the same published contract. Preserve the authenticated principal, tenant, operation identity and meaning of each key across equivalent entry points. Translate the confirmed outcome into the promised status, headers and body. Preserve any declared replay indication and recovery links. An ID alone cannot distinguish creation from replay.
 
 * **HTTP.** Share operations, models, RFC 9457 problems, idempotency headers and security schemes across frontend and Go. Mount profile extensions separately alongside common routes.
-* **Responses.** Generate routing and parameters. Typed JSON adapters enforce limits and dispatch success or errors. Direct handlers own checks and responses in the same authorization order. Never overwrite final status, including implicit success on body write. Early hints permit final errors.
+* **Responses.** Generate routing and parameters. Typed JSON adapters enforce limits and dispatch success or errors. Direct handlers own checks and responses in the same authorization order. Classify command failures before cancellation. If a product error handler sends no final response, return a safe problem. Early hints permit final errors. Never overwrite or append to a response committed by final headers, a body write or a flush. Products own the status and body they send. On a plain multiplexer, invoke the error handler before writing any final response.
 * **Input.** Reject unknown or duplicate keys, invalid UTF-8, trailing documents and ambiguity between missing fields and zero. Validate raw single-value queries before using bindings. Malformed continuations must never restart pagination. Return safe RFC 9457 problems even on binding failures. Protected registration installs this automatically. Public routes must install the same response explicitly. Hide causes and addresses.
 * **404/405.** Translate router and application errors to `not_found` or `method_not_allowed` only with exactly `Content-Type: text/plain; charset=utf-8` and `X-Content-Type-Options: nosniff`. Preserve `Allow` on 405. Distinct media types preserve custom bodies.
 * **Notifications.** Authenticate bounded original bytes and delivery time by configured source before interpretation. Require an exact operation per subscription and separate credentials. Accept only meaning-preserving additions. Reject ambiguity. Withhold acknowledgement when supported types cannot be projected safely.
@@ -47,6 +47,7 @@ Use status and problem code together. Titles are display-only. A 5xx alone never
 | Observation | Client action |
 | --- | --- |
 | Lost reply or `outcome_unknown` | Read verified resource links even after expiry. Replay only the original authorized request and key within guaranteed retention |
+| 499 `request_canceled` | A child operation or the request was canceled. Reconcile pending writes before retrying. Cancellation alone proves neither rollback nor client disconnect |
 | `idempotency_in_progress` | Recheck the same operation after a delay. Bound total wait across attempts |
 | `idempotency_payload_mismatch` | Stop and identify the original intent |
 | Conditional `version_conflict` | Reread and review before changing preconditions |

@@ -64,6 +64,8 @@ paths:
           $ref: '#/components/responses/Problem'
         '422':
           $ref: '#/components/responses/Problem'
+        '499':
+          $ref: '#/components/responses/Problem'
         '500':
           $ref: '#/components/responses/Problem'
         '503':
@@ -105,6 +107,8 @@ paths:
           $ref: '#/components/responses/Problem'
         '405':
           $ref: '#/components/responses/MethodNotAllowed'
+        '499':
+          $ref: '#/components/responses/Problem'
         '500':
           $ref: '#/components/responses/Problem'
         '503':
@@ -171,6 +175,8 @@ paths:
           $ref: '#/components/responses/Problem'
         '422':
           $ref: '#/components/responses/Problem'
+        '499':
+          $ref: '#/components/responses/Problem'
         '500':
           $ref: '#/components/responses/Problem'
         '503':
@@ -221,6 +227,8 @@ paths:
           $ref: '#/components/responses/Problem'
         '410':
           $ref: '#/components/responses/UploadExpired'
+        '499':
+          $ref: '#/components/responses/Problem'
         '500':
           $ref: '#/components/responses/Problem'
         '503':
@@ -282,6 +290,8 @@ paths:
           $ref: '#/components/responses/Problem'
         '405':
           $ref: '#/components/responses/MethodNotAllowed'
+        '499':
+          $ref: '#/components/responses/Problem'
         '500':
           $ref: '#/components/responses/Problem'
         '503':
@@ -352,7 +362,9 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
     Problem:
-      description: RFC 9457 problem details. Use the status and code together.
+      description: |
+        RFC 9457 problem details. Use the status and code together.
+        On 499 request_canceled, reconcile any pending write before retrying.
       headers:
         Cache-Control:
           $ref: '#/components/headers/NoStore'
@@ -430,6 +442,7 @@ components:
         - not_found
         - method_not_allowed
         - request_timeout
+        - request_canceled
         - conflict
         - upload_expired
         - content_mismatch

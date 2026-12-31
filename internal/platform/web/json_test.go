@@ -71,6 +71,26 @@ func TestProblem(t *testing.T) {
 	checkProblem(t, w, 500, "outcome_unknown")
 }
 
+func TestErrorWith(t *testing.T) {
+	for _, handle := range []func(http.ResponseWriter, error){nil, func(http.ResponseWriter, error) {}} {
+		w := httptest.NewRecorder()
+		web.ErrorWith(w, web.StatusError(http.StatusForbidden), handle)
+		checkProblem(t, w, 403, "forbidden")
+	}
+	api, err := web.APIHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		web.VersionConflict(w)
+		web.ErrorWith(w, errors.New("private-marker"), func(w http.ResponseWriter, _ error) {
+			_, _ = w.Write([]byte("already committed"))
+		})
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	api.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", http.NoBody))
+	checkProblem(t, w, 409, "version_conflict")
+}
+
 func TestProductProblem(t *testing.T) {
 	for _, tc := range []struct {
 		status      int
