@@ -273,7 +273,7 @@ Check only operations each binary promises. A readable credential can still be r
 | Startup | Schema before access. Verify result types, validated constraints and conflict targets. Plan complex writes without execution |
 | Startup and readiness | Actual projections, locks and effective column rights. Use boolean SQL with writable primary checks for commands or primary read checks for authoritative reads. Skip historical queue scans |
 | Dedicated reader | Use the HTTP profile that declares one view. Direct server builders cannot select the reader role. The profile verifies restricted grants. Exercise the projection without rows and supply any additional access checks |
-| Receipts | Wrap access and optional schema checks once per pool. Startup requires an ordinary, logged table and verifies layout, constraints, immediate uniqueness and insert plan. Both phases check writability, insert grants and replay query. Export commands already cover shared pools |
+| Receipts | Combine both product checks, schema and access, with receipt checks once per pool. Startup requires an ordinary, logged table and verifies layout, constraints, immediate uniqueness and insert plan. Both phases check writability, insert grants and replay query. Export commands already cover shared pools |
 | Recovery | Business records proving outcomes need no receipts. For write outages require only lookup, necessary reads and current authorization |
 
 For a PostgreSQL RPC owner, check schema once after opening the pool. Attach producers during assembly. Verify product access and registered queue requirements before serving and repeat both on readiness. Check that removing an enqueue grant blocks cold startup and makes a running API unready until access returns.
