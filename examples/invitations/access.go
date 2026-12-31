@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/postgres"
@@ -56,22 +57,22 @@ func (s *Service) lockMember(ctx context.Context, tx pgx.Tx, account string) err
 	return err
 }
 
-func (s *Service) Checks() postgres.Checks {
-	return command.WithReceipts(s.db.Observer, postgres.Checks{
+func Checks(pool *pgxpool.Pool) postgres.Checks {
+	return command.WithReceipts(observer(pool), postgres.Checks{
 		Schema: func(ctx context.Context) error {
-			_, err := s.db.Pool.Exec(ctx, `EXPLAIN INSERT INTO app.invitations(id,team_id,created_by,email) VALUES ($1,$2,$3,$4)`, nil, nil, nil, nil)
+			_, err := pool.Exec(ctx, `EXPLAIN INSERT INTO app.invitations(id,team_id,created_by,email) VALUES ($1,$2,$3,$4)`, nil, nil, nil, nil)
 			return err
 		},
 		Access: func(ctx context.Context) error {
 			for _, sql := range []string{actorSQL, replaySQL} {
-				if _, err := s.db.Pool.Exec(ctx, sql+" LIMIT 0", nil, nil, nil); err != nil {
+				if _, err := pool.Exec(ctx, sql+" LIMIT 0", nil, nil, nil); err != nil {
 					return err
 				}
 			}
-			if _, err := s.db.Pool.Exec(ctx, lockSQL+" LIMIT 0", nil, nil); err != nil {
+			if _, err := pool.Exec(ctx, lockSQL+" LIMIT 0", nil, nil); err != nil {
 				return err
 			}
-			return postgres.CheckWriteAccess(ctx, s.db.Pool, `has_column_privilege('app.invitations','id','INSERT')
+			return postgres.CheckWriteAccess(ctx, pool, `has_column_privilege('app.invitations','id','INSERT')
  AND has_column_privilege('app.invitations','team_id','INSERT')
  AND has_column_privilege('app.invitations','created_by','INSERT')
  AND has_column_privilege('app.invitations','email','INSERT')`)

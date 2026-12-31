@@ -48,7 +48,7 @@ func Mount(pool *pgxpool.Pool, c Config, life *proc.Scope) (bearerapi.API, error
 	policy := identity.ActorPolicy([]string{"invitations.get", "invitations.create"}, authorize, pghttp.Problems(nil))
 	s := &server{service: service, limit: c.MaxBytes, policy: policy}
 	routes := web.Routes{Register: api.Register(s), Policies: map[string]web.RoutePolicy{api.OperationCreateInvitation: policy.Route()}}
-	return bearerapi.API{Routes: []web.Routes{routes}, Checks: service.Checks()}, nil
+	return bearerapi.API{Routes: []web.Routes{routes}, Checks: invitations.Checks(pool)}, nil
 }
 
 func (s *server) CreateInvitation(w http.ResponseWriter, r *http.Request, _ api.CreateInvitationParams) {

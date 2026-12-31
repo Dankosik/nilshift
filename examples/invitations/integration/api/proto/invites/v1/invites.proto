@@ -1,0 +1,19 @@
+syntax = "proto3";
+
+package invites.v1;
+
+option go_package = "example.com/backend/examples/invitations/integration/gen/invitesv1";
+
+service TeamService {
+  rpc Invite(InviteRequest) returns (InviteResponse);
+}
+
+message InviteRequest {
+  string key = 1;
+  string email = 2;
+}
+
+message InviteResponse {
+  string id = 1;
+  bool replayed = 2;
+}
