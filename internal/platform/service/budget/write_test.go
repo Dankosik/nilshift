@@ -52,3 +52,19 @@ func TestWriteTimeoutReserveBoundary(t *testing.T) {
 		t.Fatal("accepted empty work budget")
 	}
 }
+
+func TestWriteFullReserve(t *testing.T) {
+	b := budget.DefaultWrite()
+	b.MinimumRequest = 900 * time.Millisecond
+	if b.FullReserve() != 1400*time.Millisecond || b.Reserve() != 900*time.Millisecond {
+		t.Errorf("short minimum: full=%v reserve=%v", b.FullReserve(), b.Reserve())
+	}
+	b.MinimumRequest = 2 * time.Second
+	if b.FullReserve() != 2*time.Second || b.Reserve() != 2*time.Second {
+		t.Errorf("long minimum: full=%v reserve=%v", b.FullReserve(), b.Reserve())
+	}
+	b.Timeout = math.MaxInt64
+	if got := b.FullReserve(); got != math.MaxInt64 {
+		t.Errorf("overflowing timeout: full=%v", got)
+	}
+}

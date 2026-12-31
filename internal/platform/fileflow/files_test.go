@@ -52,7 +52,7 @@ func TestUploadLimits(t *testing.T) {
 	}
 }
 
-func attach(t *testing.T, handler http.HandlerFunc) *fileflow.Files {
+func attach(t *testing.T, write budget.Write, handler http.HandlerFunc) *fileflow.Files {
 	t.Helper()
 	srv := httptest.NewTLSServer(handler)
 	t.Cleanup(srv.Close)
@@ -67,7 +67,7 @@ func attach(t *testing.T, handler http.HandlerFunc) *fileflow.Files {
 	var files *fileflow.Files
 	resources, err := proc.Assemble(func(scope *proc.Scope) error {
 		var err error
-		files, err = fileflow.Attach(scope, cfg, service.Server{MaxBytes: 4, TimeoutMillis: 2500}, budget.DefaultWrite(), fileflow.Limits{PutBytes: 4, ReadBytes: 8})
+		files, err = fileflow.Attach(scope, cfg, service.Server{MaxBytes: 4, TimeoutMillis: 2500}, write, fileflow.Limits{PutBytes: 4, ReadBytes: 8})
 		return err
 	})
 	if err != nil {
@@ -82,7 +82,7 @@ func attach(t *testing.T, handler http.HandlerFunc) *fileflow.Files {
 }
 
 func TestDownload(t *testing.T) {
-	files := attach(t, func(w http.ResponseWriter, _ *http.Request) {
+	files := attach(t, budget.DefaultWrite(), func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("<html>"))
 	})
 	obj := s3store.Object{Key: "acts/1", Size: 6, SHA256: sha256.Sum256([]byte("<html>"))}
@@ -142,7 +142,7 @@ func TestDownload(t *testing.T) {
 }
 
 func TestReadAfterAccessChange(t *testing.T) {
-	files := attach(t, func(w http.ResponseWriter, r *http.Request) {
+	files := attach(t, budget.DefaultWrite(), func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("signed"))
 	})
 	denied := errors.New("access revoked")
@@ -184,7 +184,7 @@ func TestReadAfterAccessChange(t *testing.T) {
 }
 
 func TestUploadValidation(t *testing.T) {
-	files := attach(t, func(http.ResponseWriter, *http.Request) {
+	files := attach(t, budget.DefaultWrite(), func(http.ResponseWriter, *http.Request) {
 		t.Error("invalid upload reached storage")
 	})
 	obj := s3store.Object{Key: "acts/key-canary", Size: 3, SHA256: sha256.Sum256([]byte("abc"))}
@@ -241,7 +241,7 @@ func TestUploadDecision(t *testing.T) {
 		t.Fatalf("zero observation: bind=%v err=%v", bind, err)
 	}
 	var puts atomic.Int32
-	files := attach(t, func(w http.ResponseWriter, r *http.Request) {
+	files := attach(t, budget.DefaultWrite(), func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPut {
 			t.Errorf("unexpected storage method %s", r.Method)
 		}
@@ -316,8 +316,20 @@ func TestUploadDecision(t *testing.T) {
 }
 
 func TestUploadReservesFinalWrite(t *testing.T) {
+	t.Run("write and reply", func(t *testing.T) {
+		checkUploadReserve(t, budget.DefaultWrite(), 1400*time.Millisecond)
+	})
+	t.Run("minimum request", func(t *testing.T) {
+		write := budget.DefaultWrite()
+		write.MinimumRequest = 2 * time.Second
+		checkUploadReserve(t, write, 2*time.Second)
+	})
+}
+
+func checkUploadReserve(t *testing.T, write budget.Write, reserve time.Duration) {
+	t.Helper()
 	var requests atomic.Int32
-	files := attach(t, func(w http.ResponseWriter, _ *http.Request) {
+	files := attach(t, write, func(w http.ResponseWriter, _ *http.Request) {
 		requests.Add(1)
 		w.WriteHeader(http.StatusOK)
 	})
@@ -337,7 +349,7 @@ func TestUploadReservesFinalWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), reserve)
 	defer cancel()
 	req := httptest.NewRequestWithContext(ctx, http.MethodPut, "/", strings.NewReader("abc"))
 	req.Header.Set("Content-Type", "application/octet-stream")
@@ -360,7 +372,7 @@ func TestUploadReservesFinalWrite(t *testing.T) {
 
 func TestUploadRechecksBeforeDisclosingMismatch(t *testing.T) {
 	var requests atomic.Int32
-	files := attach(t, func(http.ResponseWriter, *http.Request) { requests.Add(1) })
+	files := attach(t, budget.DefaultWrite(), func(http.ResponseWriter, *http.Request) { requests.Add(1) })
 	for _, body := range []string{"abc", "bad"} {
 		var checked bool
 		upload, err := fileflow.Upload(files, func(context.Context, string, string) (fileflow.Target, error) {
