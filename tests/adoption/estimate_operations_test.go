@@ -19,6 +19,7 @@ func TestEstimateOperations(t *testing.T) {
 				{Package: pkg, Test: "TestApproval/distinct_keys"},
 				{Package: pkg, Test: "TestApproval/caller_transaction"},
 				{Package: pkg, Test: "TestApproval/lost_commit"},
+				{Package: pkg, Test: "TestApproval/automatic_recovery"},
 			}
 			if version == "v2" {
 				required = append(required, adoptiontest.RequiredTest{Package: pkg, Test: "TestManagement"})

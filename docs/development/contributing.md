@@ -54,7 +54,7 @@ Assign each invariant to the boundary making the promise. Keep tests only for pl
 * **Platform packages** must pass untagged, Docker-free unit tests in product copies. Never import harnesses or cross-service flows. Only tests may import co-located test helpers in platform subtrees.
 * **Examples** demonstrate one user action and its observable guarantee. Keep the product decision visible. Reuse the same contract in deeper checks. Keep a separate test application only for failures that need its own process, privileges, storage history or deployment topology.
 * **Cross-boundary suites** verify processes, authentication, contracts and resilience. Exercise real processes end to end without database shortcuts.
-* **Adoption suites** verify source copying, module rewriting, regeneration and container boundaries.
+* **Adoption suites** verify source copying, module rewriting, regeneration and container boundaries. Run upgrade checks from a Git checkout with the pinned predecessor in its history and tar available. Build the old writer and its migrations from that snapshot. Building both sides from the candidate can hide incompatible changes to stored decisions or migration checksums.
 * **Assertions.** Pair every negative or refusal with a positive control. Test redaction with realistic canaries across errors, panics and unmatched routes.
 * **Integration.** Use real transports and databases over internal mocks. Share disposable containers per package with isolated data. Synchronize by barriers or polling, never fixed sleeps.
 * **Execution.** Use registered tags only. Verify targeted suites run without skips or empty selections.

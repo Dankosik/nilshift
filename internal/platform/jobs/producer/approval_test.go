@@ -33,6 +33,22 @@ type Notice struct {
 func (Notice) Kind() string                 { return "estimate_approved_v1" }
 func (Notice) InsertOpts() river.InsertOpts { return river.InsertOpts{Queue: "notices"} }
 
+func ApproveAndReadWithinRetention(ctx context.Context, service Service, employee Employee, key string, review Review) (Confirmation, Card, error) {
+	confirmed, err := service.Approve(ctx, employee, key, review)
+	if errors.Is(err, postgres.ErrCommitUnknown) && ctx.Err() == nil {
+		unknown := err
+		confirmed, err = service.Approve(ctx, employee, key, review)
+		if err != nil {
+			return Confirmation{}, Card{}, errors.Join(unknown, err)
+		}
+	}
+	if err != nil {
+		return Confirmation{}, Card{}, err
+	}
+	card, err := service.Current(ctx, employee, review.EstimateID)
+	return confirmed, card, err
+}
+
 func (s Service) Approve(parent context.Context, employee Employee, key string, review Review) (Confirmation, error) {
 	if !employee.Valid() {
 		return Confirmation{}, command.ErrDenied

@@ -51,7 +51,10 @@ const approvalColumns = `
 		WHERE attrelid = 'app.estimate_access'::regclass AND attnum > 0 AND NOT attisdropped AND attnotnull)
 		@> ARRAY['tenant_id uuid', 'estimate_id uuid', 'employee_id uuid', 'can_approve boolean']
 	AND ARRAY(SELECT attname || ' ' || atttypid::regtype FROM pg_catalog.pg_attribute
-		WHERE attrelid = 'app.estimate_approvals'::regclass AND attnum > 0 AND NOT attisdropped AND attnotnull)
+		LEFT JOIN pg_catalog.pg_attrdef ON adrelid = attrelid AND adnum = attnum
+		WHERE attrelid = 'app.estimate_approvals'::regclass AND attnum > 0 AND NOT attisdropped AND attnotnull
+			AND (attname <> 'number' OR attidentity = 'a')
+			AND (attname <> 'approved_at' OR pg_get_expr(adbin, adrelid) = 'clock_timestamp()'))
 		@> ARRAY['number bigint', 'tenant_id uuid', 'employee_id uuid', 'request_key uuid',
 			'estimate_id uuid', 'revision bigint', 'amount_minor bigint', 'approved_at timestamp with time zone']
 	AND (SELECT count(*) = 2 FROM pg_catalog.pg_attribute

@@ -3,6 +3,7 @@
 package adoption_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -22,6 +23,7 @@ import (
 )
 
 type productSpec struct {
+	root          string
 	module        string
 	files         []string
 	src           string
@@ -32,7 +34,7 @@ type productSpec struct {
 
 func prepareProduct(t *testing.T, spec productSpec) (string, string) {
 	t.Helper()
-	root, err := filepath.Abs("../..")
+	root, err := filepath.Abs(cmp.Or(spec.root, "../.."))
 	check(t, err)
 	dir := t.TempDir()
 	for _, file := range append([]string{"LICENSE", "go.mod", "go.sum"}, spec.files...) {

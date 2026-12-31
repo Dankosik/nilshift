@@ -1,7 +1,6 @@
 package producer_test
 
 import (
-	"context"
 	"errors"
 	"testing"
 	"uuid"
@@ -18,7 +17,7 @@ func TestEstimateApprovalAndCurrentWithoutPool(t *testing.T) {
 	employee := Employee{TenantID: uuid.New().String(), ID: uuid.New().String()}
 	key := uuid.New().String()
 	review := Review{EstimateID: uuid.New().String(), Revision: 3}
-	confirmed, card, err := approveAndReadWithinRetention(t.Context(), service, employee, key, review)
+	confirmed, card, err := ApproveAndReadWithinRetention(t.Context(), service, employee, key, review)
 	if !errors.Is(err, postgres.ErrTarget) || confirmed != (Confirmation{}) || card != (Card{}) {
 		t.Fatalf("unconfirmed approval = %+v, %+v, %v", confirmed, card, err)
 	}
@@ -47,20 +46,4 @@ func TestEstimateApprovalAndCurrentWithoutPool(t *testing.T) {
 			t.Fatalf("invalid approval = %+v, %v, want %v", got, err, tc.want)
 		}
 	}
-}
-
-func approveAndReadWithinRetention(ctx context.Context, service Service, employee Employee, key string, review Review) (Confirmation, Card, error) {
-	confirmed, err := service.Approve(ctx, employee, key, review)
-	if errors.Is(err, postgres.ErrCommitUnknown) && ctx.Err() == nil {
-		unknown := err
-		confirmed, err = service.Approve(ctx, employee, key, review)
-		if err != nil {
-			return Confirmation{}, Card{}, errors.Join(unknown, err)
-		}
-	}
-	if err != nil {
-		return Confirmation{}, Card{}, err
-	}
-	card, err := service.Current(ctx, employee, review.EstimateID)
-	return confirmed, card, err
 }

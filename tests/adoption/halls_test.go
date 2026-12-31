@@ -4,6 +4,7 @@ package adoption_test
 
 import (
 	"encoding/json/v2"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -12,12 +13,13 @@ import (
 	"example.com/backend/tests/fixtures/adoptiontest"
 )
 
-func copyHalls(t *testing.T) string {
+func copyHalls(t *testing.T, root string) string {
 	t.Helper()
 	_, dir := prepareProduct(t, productSpec{
+		root:   root,
 		module: "example.org/halls",
 		files:  []string{"deploy/postgres.sql"},
-		src:    "testdata/halls",
+		src:    filepath.Join(root, "tests", "adoption", "testdata", "halls"),
 		beforeRewrite: func(root, dir string) {
 			copyOperation(t, dir, root+"/internal/platform/idempotency/command", "halls", "halls_rename", "halls_access")
 		},
@@ -45,7 +47,7 @@ var hallChecks = []string{
 }
 
 func TestHallsEditor(t *testing.T) {
-	dir := copyHalls(t)
+	dir := copyHalls(t, "../..")
 	checkHallPlan(t, dir, hallViewerFiles, hallViewerChecks)
 	cluster := postgrestest.StartCluster(t, dir, nil)
 	db := cluster.Provision(t, dir)
