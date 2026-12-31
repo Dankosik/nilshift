@@ -86,7 +86,7 @@ AND bool_or(NOT worker) AND bool_and(scoped
          AND has_table_privilege(login, relation, 'UPDATE') END)
 FROM rights CROSS JOIN (VALUES ('app.identity_sessions'), ('app.identity_session_revocations')) AS tables(relation)`
 
-const WorkerTableSQL = tablecheck.OwnedSQL + `
+const workerTableSQL = tablecheck.OwnedSQL + `
     AND NOT EXISTS (SELECT FROM aclexplode(c.relacl)
         WHERE grantee <> c.relowner AND (grantee <> (current_database() || '_worker')::regrole OR is_grantable))
     AND NOT EXISTS (SELECT FROM pg_catalog.pg_attribute, aclexplode(attacl)
@@ -96,7 +96,7 @@ const WorkerTableSQL = tablecheck.OwnedSQL + `
 const verifyInboxSQL = RuntimeRolesSQL + `
 SELECT (SELECT count(*) = 2 FROM pg_catalog.pg_class c
     WHERE c.oid IN ('app.inbox'::regclass, 'app.inbox_quarantine'::regclass)
-        AND ` + WorkerTableSQL + `)
+        AND ` + workerTableSQL + `)
 AND EXISTS (
     SELECT FROM pg_catalog.pg_constraint
     WHERE conrelid = 'app.inbox'::regclass AND contype = 'p' AND convalidated AND NOT condeferrable
