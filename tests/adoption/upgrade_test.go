@@ -65,6 +65,13 @@ func TestMuseumUpgrade(t *testing.T) {
 
 	currentURL, editor := startEditor(current, "current-editor")
 	m.exec(t, "UPDATE app.editors SET can_replay=false")
+	rollbackURL, rollback := m.start(t, previous, "previous-editor", m.editorConfig(t, m.db.Config("museum_app")))
+	exposed := rename(rollbackURL)
+	m.expect(t, exposed, 200, "")
+	if !bytes.Equal(exposed.Body, decision.Body) {
+		t.Fatal("expected the incompatible editor to disclose the original decision after revocation")
+	}
+	stopHostProc(t, rollback, "previous-editor", probe.Marker, m.token)
 	m.expect(t, rename(currentURL), 403, "forbidden")
 	if m.snapshot(t, 1, "Glass") != pending {
 		t.Fatal("denied replay changed the decision or pending mail")
