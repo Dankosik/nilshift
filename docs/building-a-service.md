@@ -278,7 +278,7 @@ Check only operations each binary promises. A readable credential can still be r
 | --- | --- |
 | Release | Full schema and grants. Reuse single-role declarations at runtime. Reject missing or excess grants including other roles and `PUBLIC` |
 | Startup | Schema before access. Verify result types, validated constraints and conflict targets. Plan complex writes without execution |
-| Startup and readiness | Actual projections, locks, effective rights and whether the table accepts the columns each writer supplies. Require a writable primary for commands and required enqueues. Use primary read checks for authoritative reads. Skip historical queue scans |
+| Startup and readiness | Actual projections, locks, effective rights and whether the table accepts the columns each writer supplies. Require a writable primary for commands and required enqueues. Use primary read checks for authoritative reads |
 | Dedicated reader | Use the HTTP profile that declares one view. Direct server builders cannot select the reader role. The profile verifies restricted grants. Exercise the projection without rows and supply any additional access checks |
 | Receipts | Combine both product checks, schema and access, with receipt checks once per pool. Startup requires an ordinary, logged table and verifies layout, constraints, immediate uniqueness and insert plan. Both phases check writability, insert grants and replay query. Export commands already cover shared pools |
 | Recovery | Business records proving outcomes need no receipts. For write outages require only lookup, necessary reads and current authorization |
@@ -287,7 +287,9 @@ For a PostgreSQL RPC owner, check schema once after opening the pool. Attach pro
 
 Reuse queue, delivery and messaging checks. Share one deadline per probe and release connections before reacquiring. Probes cannot guarantee commits. Custom transports such as signed receivers without health routes own both checks.
 
-Register job dependencies with handlers for both phases alongside process checks. Defer tolerable remote outages to readiness. Managed workers otherwise test only connectivity and session profile at launch. Borrowed pools follow owner policy. Bound startup stages within the process budget. Bind optional diagnostics under startup context before intake. Use fresh probe contexts. Readiness starts no earlier than job client startup or subscriber iterator opening.
+River workers verify [retained job kinds and queues](decisions/005-delivery-profile.md#changing-local-work) against the registry, including aliases, at startup. Readiness repeats current access and dependency checks without rescanning retained jobs. Register required dependencies with the handlers. Defer tolerable remote outages to readiness. The host checks any pool it supplies.
+
+Bound startup stages within the process budget. Bind optional diagnostics under startup context before intake. Use fresh probe contexts. Readiness starts no earlier than job client startup or subscriber iterator opening.
 
 ### Choose the display read path
 
@@ -322,9 +324,11 @@ Replicas may restart with full buckets. Limits guarantee no capacity share. Stri
 
 Workload certificates grant no user rights. The data owner authorizes tenant, object and action. For example, storefront reads stock, checkout also reserves it and monitoring only probes readiness.
 
-On an existing gRPC server, choose one access policy per unary method. Workload calls reject user credentials. [Delegated calls](#delegate-one-unary-rpc-on-behalf-of-a-user) verify the workload and the user's token, audience, client and scopes together. Check the profile's health access separately. The host owns verified mTLS, registration, message limits, deadlines, streaming policy and drain. [Unary decoding](decisions/012-runtime.md#decision) can fail before method authorization.
+Choose one access policy per unary method. Workload calls reject user credentials. [Delegated calls](#delegate-one-unary-rpc-on-behalf-of-a-user) verify the workload and the user's token, audience, client and scopes together. [Unary decoding](decisions/012-runtime.md#decision) can fail before method authorization.
 
-* **Owner.** Register generated gRPC services. Separately grant generated methods per exact deployed client DNS identity. Share grants only for identical rights. Startup rejects unlisted peers and absent or streaming methods. All admitted workloads may probe readiness. Delegated owners grant probes separately.
+* **Owner.** Register generated gRPC services. Grant methods per exact client DNS identity. Share grants only for identical rights. The workload profile lets every admitted peer probe readiness. The delegated profile requires a separate probe grant.
+* **Managed server.** At startup nilshift checks that each granted method is registered and unary. The workload runner requires a policy for every configured peer.
+* **Existing server.** The host verifies method registrations and sets its own streaming policy. Unary authorization covers only unary calls. The host also owns verified mTLS, message limits, deadlines, health registration and drain.
 * **Storage.** Choose standalone for stateless services. For PostgreSQL use an application write budget or [a dedicated reader projection](operations/reader.md). The reader profile verifies grants at startup and readiness. Test required access by query in both phases.
 * **Caller.** Attach one process-owned connection per destination and trust profile. Keep the generated client. Choose request clients for replies and worker clients for jobs. Required outages fail readiness and protected startup. Local gateways may still start. For optional peers decide [when a read may be omitted](architecture/delegated-commands.md#when-may-a-read-be-omitted) per operation.
 * **Identity.** Checkout may dial `10.2.0.15:8443`, expect `inventory.internal` and present `checkout.internal`. Telemetry aliases grant nothing. Use explicit CA files and role-appropriate certificates matching one exact lowercase DNS identity. Roll processes after replacement. Connection alone cannot prove readiness.
@@ -367,7 +371,7 @@ Routes admit callers. Owners enforce tenant, object and action rights.
 * **Commit.** Take a [shared lock on the membership row](operations/reader.md#membership-locks) in the winning transaction before changes to serialize revocation.
 * **Replay.** Check current rights on the original object before revealing the result or a mismatch. After a lost insert race, use the transaction that still holds the connection. Permission to recover a creation can differ from permission to read the current object.
 
-Map PostgreSQL HTTP/RPC errors before business errors. Unknown commits outrank timeout and cancellation. Without keys require independent evidence before retry.
+Preserve an unknown write outcome first, even on timeout or cancellation. For RPC writes, map documented business rejections next, then handle cancellation, deadlines and other failures. For HTTP, use the standard command and database problems before falling back to product errors. Without keys require independent evidence before retry.
 
 ### Recover a write by key
 
