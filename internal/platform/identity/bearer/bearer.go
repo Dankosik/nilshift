@@ -1,4 +1,4 @@
-package identity
+package bearer
 
 import (
 	"context"
@@ -7,90 +7,21 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
-	"strings"
 
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/service/configerr"
-	"example.com/backend/internal/platform/telemetry/otelmetric"
 	"example.com/backend/internal/platform/web"
 )
-
-const (
-	SessionCookie   = "__Host-session"
-	bearerScopeName = "example.com/backend/internal/platform/identity/bearer"
-)
-
-type subjectKey struct{}
-
-type SubjectToken struct {
-	Access Access
-	raw    string
-}
-
-func (SubjectToken) String() string { return "[redacted]" }
-
-func (SubjectToken) GoString() string { return "identity.SubjectToken{[redacted]}" }
-
-func (SubjectToken) LogValue() slog.Value { return slog.StringValue("[redacted]") }
-
-func (SubjectToken) MarshalText() ([]byte, error) {
-	return nil, errors.New("subject token cannot be marshaled")
-}
-
-func (t SubjectToken) Raw() string { return t.raw }
-
-func Caller(ctx context.Context) (Access, bool) {
-	subj, ok := SubjectTokenFromContext(ctx)
-	return subj.Access, ok
-}
-
-func SubjectTokenFromContext(ctx context.Context) (SubjectToken, bool) {
-	subj, ok := ctx.Value(subjectKey{}).(SubjectToken)
-	return subj, ok && subj.raw != ""
-}
-
-type AuthSourceReason string
-
-const (
-	AuthSourceUnavailable AuthSourceReason = "source_unavailable"
-	AuthSourceTimeout     AuthSourceReason = "source_timeout"
-)
-
-var sourceErrors = otelmetric.Bind(bearerScopeName, func(meter metric.Meter) (metric.Int64Counter, error) {
-	return meter.Int64Counter("auth_source_errors_total")
-})
-
-func AuthSourceFailure(err error) AuthSourceReason {
-	switch {
-	case errors.Is(err, errSourceTimeout):
-		return AuthSourceTimeout
-	case errors.Is(err, ErrUnavailable):
-		return AuthSourceUnavailable
-	default:
-		return ""
-	}
-}
-
-func RecordAuthSourceError(ctx context.Context, reason AuthSourceReason) {
-	if reason != AuthSourceUnavailable && reason != AuthSourceTimeout {
-		return
-	}
-	counter, err := sourceErrors()
-	if err != nil {
-		return
-	}
-	counter.Add(ctx, 1, metric.WithAttributes(attribute.String("access.reason", string(reason))))
-}
 
 func Protect(routes ...web.Routes) (*http.ServeMux, error) {
 	for _, group := range routes {
 		for _, policy := range group.Policies {
 			for _, scope := range policy.Scopes {
-				if scope != "" && !ValidScope(scope) {
-					return nil, ErrConfig.Field("Scope", configerr.Invalid)
+				if scope != "" && !identity.ValidScope(scope) {
+					return nil, identity.ErrConfig.Field("Scope", configerr.Invalid)
 				}
 			}
 		}
@@ -101,24 +32,24 @@ func Protect(routes ...web.Routes) (*http.ServeMux, error) {
 	}, routes...)
 }
 
-func scopedCaller(ctx context.Context, required []string) (Access, error) {
-	caller, ok := Caller(ctx)
+func scopedCaller(ctx context.Context, required []string) (identity.Access, error) {
+	caller, ok := identity.Caller(ctx)
 	if !ok {
-		return Access{}, web.StatusError(http.StatusInternalServerError)
+		return identity.Access{}, web.StatusError(http.StatusInternalServerError)
 	}
 	if !caller.HasAllScopes(required) {
-		return Access{}, web.StatusError(http.StatusForbidden)
+		return identity.Access{}, web.StatusError(http.StatusForbidden)
 	}
 	return caller, nil
 }
 
-func AccessPolicy(problem func(context.Context, http.ResponseWriter, error), scopes ...string) *web.ActorPolicy[Access] {
-	return ActorPolicy(scopes, func(_ context.Context, caller Access) (Access, error) {
+func AccessPolicy(problem func(context.Context, http.ResponseWriter, error), scopes ...string) *web.ActorPolicy[identity.Access] {
+	return ActorPolicy(scopes, func(_ context.Context, caller identity.Access) (identity.Access, error) {
 		return caller, nil
 	}, problem)
 }
 
-func ActorPolicy[A any](scopes []string, authorize func(context.Context, Access) (A, error), problem func(context.Context, http.ResponseWriter, error)) *web.ActorPolicy[A] {
+func ActorPolicy[A any](scopes []string, authorize func(context.Context, identity.Access) (A, error), problem func(context.Context, http.ResponseWriter, error)) *web.ActorPolicy[A] {
 	if authorize == nil {
 		return nil
 	}
@@ -137,19 +68,19 @@ func ActorPolicy[A any](scopes []string, authorize func(context.Context, Access)
 	}
 }
 
-func Bearer(trust *Trust, profile Profile, scope string) (func(http.Handler) http.Handler, error) {
-	if !ValidScope(scope) {
-		return nil, ErrConfig.Field("Scope", configerr.Invalid)
+func Bearer(trust *identity.Trust, profile identity.Profile, scope string) (func(http.Handler) http.Handler, error) {
+	if !identity.ValidScope(scope) {
+		return nil, identity.ErrConfig.Field("Scope", configerr.Invalid)
 	}
 	return bearer(trust, profile, scope)
 }
 
-func BearerForRoutes(trust *Trust, profile Profile) (func(http.Handler) http.Handler, error) {
+func BearerForRoutes(trust *identity.Trust, profile identity.Profile) (func(http.Handler) http.Handler, error) {
 	return bearer(trust, profile, "")
 }
 
-func bearer(trust *Trust, profile Profile, scope string) (func(http.Handler) http.Handler, error) {
-	if !trust.initialized() {
+func bearer(trust *identity.Trust, profile identity.Profile, scope string) (func(http.Handler) http.Handler, error) {
+	if trust.Issuer() == "" {
 		return nil, fmt.Errorf("bearer requires a trust source: %w", configerr.ErrAssembly)
 	}
 	if err := profile.Validate(); err != nil {
@@ -169,50 +100,26 @@ func bearer(trust *Trust, profile Profile, scope string) (func(http.Handler) htt
 				auth.reject(w, r)
 				return
 			}
-			ctx = context.WithValue(ctx, subjectKey{}, auth.subject)
+			ctx = auth.subject.Context(ctx)
 			web.ServeWithContext(ctx, next, w, r)
 		})
 	}, nil
 }
 
-type BearerStatus uint8
-
-const (
-	BearerMissing BearerStatus = iota
-	BearerAmbiguous
-	BearerInvalid
-	BearerValid
-)
-
-func ParseBearer(values []string) (string, BearerStatus) {
-	if len(values) == 0 {
-		return "", BearerMissing
-	}
-	if len(values) != 1 || strings.Contains(values[0], ",") {
-		return "", BearerAmbiguous
-	}
-	scheme, token, _ := strings.Cut(values[0], " ")
-	token = strings.TrimLeft(token, " ")
-	if !strings.EqualFold(scheme, "Bearer") || token == "" || strings.ContainsAny(token, " \t") {
-		return "", BearerInvalid
-	}
-	return token, BearerValid
-}
-
-func RequestBearer(r *http.Request) (string, BearerStatus) {
+func RequestBearer(r *http.Request) (string, identity.BearerStatus) {
 	if r == nil {
-		return "", BearerMissing
+		return "", identity.BearerMissing
 	}
-	token, status := ParseBearer(r.Header.Values("Authorization"))
-	if status != BearerMissing && len(r.CookiesNamed(SessionCookie)) != 0 {
-		return "", BearerAmbiguous
+	token, status := identity.ParseBearer(r.Header.Values("Authorization"))
+	if status != identity.BearerMissing && len(r.CookiesNamed(identity.SessionCookie)) != 0 {
+		return "", identity.BearerAmbiguous
 	}
 	return token, status
 }
 
 type bearerAuth struct {
 	invalidToken bool
-	subject      SubjectToken
+	subject      identity.SubjectToken
 	outcome      string
 	status       int
 }
@@ -227,25 +134,25 @@ func (auth bearerAuth) reject(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("WWW-Authenticate", challenge)
 	case http.StatusServiceUnavailable:
-		RecordAuthSourceError(r.Context(), AuthSourceReason(auth.outcome))
+		identity.RecordAuthSourceError(r.Context(), identity.AuthSourceReason(auth.outcome))
 		web.DependencyUnavailable(w)
 		return
 	}
 	web.Problem(w, auth.status)
 }
 
-func authenticateBearer(r *http.Request, trust *Trust, profile Profile, scope string) (auth bearerAuth, respond bool) {
+func authenticateBearer(r *http.Request, trust *identity.Trust, profile identity.Profile, scope string) (auth bearerAuth, respond bool) {
 	token, bearerStatus := RequestBearer(r)
 	switch {
-	case bearerStatus == BearerMissing:
+	case bearerStatus == identity.BearerMissing:
 		return bearerAuth{outcome: "missing", status: http.StatusUnauthorized}, true
-	case bearerStatus == BearerAmbiguous:
+	case bearerStatus == identity.BearerAmbiguous:
 		return bearerAuth{outcome: "ambiguous", status: http.StatusUnauthorized}, true
-	case bearerStatus != BearerValid:
+	case bearerStatus != identity.BearerValid:
 		return bearerAuth{outcome: "invalid", status: http.StatusUnauthorized}, true
 	}
-	caller, err := trust.Access(r.Context(), token, profile)
-	sourceFailure := AuthSourceFailure(err)
+	subject, err := trust.VerifySubject(r.Context(), token, profile)
+	sourceFailure := identity.AuthSourceFailure(err)
 	switch {
 	case r.Context().Err() == context.Canceled && errors.Is(err, context.Canceled):
 		return bearerAuth{}, false
@@ -253,15 +160,15 @@ func authenticateBearer(r *http.Request, trust *Trust, profile Profile, scope st
 		return bearerAuth{outcome: "request_timeout", status: http.StatusGatewayTimeout}, true
 	case sourceFailure != "":
 		return bearerAuth{outcome: string(sourceFailure), status: http.StatusServiceUnavailable}, true
-	case errors.Is(err, ErrExpired):
+	case errors.Is(err, identity.ErrExpired):
 		return bearerAuth{outcome: "expired", status: http.StatusUnauthorized, invalidToken: true}, true
 	case err != nil:
 		return bearerAuth{outcome: "invalid", status: http.StatusUnauthorized, invalidToken: true}, true
-	case scope != "" && !caller.HasScope(scope):
+	case scope != "" && !subject.Access().HasScope(scope):
 		return bearerAuth{outcome: "insufficient_scope", status: http.StatusForbidden}, true
 	}
 	return bearerAuth{
-		subject: SubjectToken{Access: caller, raw: token},
+		subject: subject,
 		outcome: "accepted",
 		status:  http.StatusOK,
 	}, true

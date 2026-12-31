@@ -21,7 +21,7 @@ import (
 	"example.com/backend/examples/invitations/invitationshttp"
 	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/idempotency/command"
-	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"

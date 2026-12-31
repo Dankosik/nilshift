@@ -26,7 +26,7 @@ import (
 	"example.com/backend/internal/platform/bearerhttp"
 	"example.com/backend/internal/platform/delegatedrpc"
 	delegatedportal "example.com/backend/internal/platform/delegation/portal"
-	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/peer/peertest"
 	"example.com/backend/internal/platform/peer/rpcclient"

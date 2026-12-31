@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"example.com/backend/internal/platform/delegation"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/web"
 )
@@ -26,7 +27,7 @@ func (rejections Rejections) Policy(scopes ...string) *web.ActorPolicy[[]string]
 		}
 	}
 	required := slices.Clone(scopes)
-	return identity.ActorPolicy(required, func(context.Context, identity.Access) ([]string, error) {
+	return bearer.ActorPolicy(required, func(context.Context, identity.Access) ([]string, error) {
 		return slices.Clone(required), nil
 	}, rejections.problem)
 }

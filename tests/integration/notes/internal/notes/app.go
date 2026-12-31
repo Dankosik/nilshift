@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/bearerapi"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
@@ -38,7 +39,7 @@ func Mount(pool *pgxpool.Pool, c bearerapi.Config, _ *proc.Scope) (bearerapi.API
 }
 
 func policy(scopes ...string) *web.ActorPolicy[Identity] {
-	return identity.ActorPolicy(scopes, func(_ context.Context, caller identity.Access) (Identity, error) {
+	return bearer.ActorPolicy(scopes, func(_ context.Context, caller identity.Access) (Identity, error) {
 		return Identity{Issuer: caller.Issuer, Subject: caller.Subject}, nil
 	}, Problem)
 }

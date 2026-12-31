@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"example.com/backend/internal/platform/fileflow"
-	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/s3store"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/web"

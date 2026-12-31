@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/web/webtest"
 )

@@ -9,7 +9,7 @@ import (
 	"google.golang.org/grpc"
 
 	"example.com/backend/internal/platform/delegation"
-	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/tests/integration/booking/internal/svc"

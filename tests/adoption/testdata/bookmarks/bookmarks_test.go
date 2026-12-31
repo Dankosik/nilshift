@@ -18,6 +18,7 @@ import (
 
 	"example.com/backend/internal/platform/idempotency/httpcommand"
 	"example.com/backend/internal/platform/idempotency/pghttp"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/postgres"
@@ -145,7 +146,7 @@ func database(t *testing.T, ctx context.Context) (*pgxpool.Pool, *pgx.Conn) {
 }
 
 func bookmarks(pool *pgxpool.Pool) web.Routes {
-	policy := identity.ActorPolicy([]string{"save"}, func(ctx context.Context, user identity.Access) (identity.Access, error) {
+	policy := bearer.ActorPolicy([]string{"save"}, func(ctx context.Context, user identity.Access) (identity.Access, error) {
 		var allowed bool
 		err := pool.QueryRow(ctx, "SELECT EXISTS(SELECT FROM app.readers WHERE issuer=$1 AND subject=$2)", user.Issuer, user.Subject).Scan(&allowed)
 		if err == nil && !allowed {

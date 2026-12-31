@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
@@ -206,7 +207,7 @@ func testInterruptedDownload(t *testing.T, site *apiFixture, token, id string) {
 	trust, err := identity.OpenTrust(cfg.Identity.TrustSource)
 	tickettest.Check(t, err)
 	defer trust.Close()
-	auth, err := identity.Bearer(trust, cfg.Identity.Profile, app.ReadScope)
+	auth, err := bearer.Bearer(trust, cfg.Identity.Profile, app.ReadScope)
 	tickettest.Check(t, err)
 	var mux *http.ServeMux
 	resources, err := proc.Assemble(func(life *proc.Scope) error {
@@ -214,7 +215,7 @@ func testInterruptedDownload(t *testing.T, site *apiFixture, token, id string) {
 		if err != nil {
 			return err
 		}
-		mux, err = identity.Protect(api.Routes...)
+		mux, err = bearer.Protect(api.Routes...)
 		return err
 	})
 	tickettest.Check(t, err)

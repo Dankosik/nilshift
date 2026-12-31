@@ -12,7 +12,7 @@ import (
 	"example.org/museum/internal/catalog"
 	"example.org/museum/internal/platform/idempotency"
 	"example.org/museum/internal/platform/idempotency/command"
-	"example.org/museum/internal/platform/identity/bearer"
+	"example.org/museum/internal/platform/identity"
 	"example.org/museum/internal/platform/service/strict"
 	"example.org/museum/internal/platform/web"
 	"github.com/jackc/pgx/v5"

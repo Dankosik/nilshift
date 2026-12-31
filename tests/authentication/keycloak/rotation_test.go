@@ -11,7 +11,7 @@ import (
 
 	"github.com/cenkalti/backoff/v7"
 
-	identity "example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
 )
 
 type realmKeys struct {

@@ -1,7 +1,7 @@
 package browserapi
 
 import (
-	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/browser"
 	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/regfile"

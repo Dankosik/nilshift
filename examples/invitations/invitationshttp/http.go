@@ -12,6 +12,7 @@ import (
 	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/idempotency/pghttp"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service/configerr"
@@ -45,7 +46,7 @@ func Mount(pool *pgxpool.Pool, c Config, life *proc.Scope) (bearerapi.API, error
 	authorize := func(ctx context.Context, access identity.Access) (invitations.Member, error) {
 		return service.Member(ctx, invitations.Subject{Issuer: access.Issuer, Name: access.Subject})
 	}
-	policy := identity.ActorPolicy([]string{"invitations.get", "invitations.create"}, authorize, pghttp.Problems(nil))
+	policy := bearer.ActorPolicy([]string{"invitations.get", "invitations.create"}, authorize, pghttp.Problems(nil))
 	s := &server{service: service, limit: c.MaxBytes, policy: policy}
 	routes := web.Routes{Register: api.Register(s), Policies: map[string]web.RoutePolicy{api.OperationCreateInvitation: policy.Route()}}
 	return bearerapi.API{Routes: []web.Routes{routes}, Checks: invitations.Checks(pool)}, nil

@@ -266,6 +266,10 @@ func checkOptionalDeps(modulePrefix, name, from, dep string) error {
 		return fmt.Errorf("%s links %s: telemetry helpers cannot require export", name, dep)
 	}
 	switch from {
+	case "internal/platform/identity", "internal/platform/internal/trustassembly", "internal/platform/delegation", "internal/platform/delegatedrpc":
+		if matchesPrefix(dep, modulePrefix+"internal/platform/web", modulePrefix+"internal/platform/identity/bearer", "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp") {
+			return fmt.Errorf("%s links %s: identity verification and delegated RPC cannot require the HTTP server", name, dep)
+		}
 	case "internal/platform/idempotency/httpcommand":
 		if matchesPrefix(dep, "github.com/jackc/pgx") {
 			return fmt.Errorf("%s links %s: HTTP commands must work without PostgreSQL", name, dep)

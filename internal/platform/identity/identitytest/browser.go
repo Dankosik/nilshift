@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
 )
 
 func (p *Provider) Callback(t testing.TB, site http.Handler, origin, subject, sid string) *http.Request {

@@ -18,7 +18,7 @@ import (
 	"go.yaml.in/yaml/v4"
 
 	"example.com/backend/internal/platform/browserapi"
-	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"

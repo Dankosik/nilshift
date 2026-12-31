@@ -1,4 +1,4 @@
-package trustassembly_test
+package bearerassembly_test
 
 import (
 	"errors"
@@ -6,9 +6,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
-	"example.com/backend/internal/platform/internal/trustassembly"
+	"example.com/backend/internal/platform/internal/bearerassembly"
 	"example.com/backend/internal/platform/proc"
 )
 
@@ -19,10 +19,10 @@ func TestAttachedTrustClosesWithScope(t *testing.T) {
 		ClientID:    "web",
 		Audience:    "orders",
 	}
-	var auth trustassembly.Bearer
+	var auth bearerassembly.Bearer
 	resources, err := proc.Assemble(func(life *proc.Scope) error {
 		var err error
-		auth, err = trustassembly.AttachBearer(life, cfg, "orders.access")
+		auth, err = bearerassembly.Attach(life, cfg, "orders.access")
 		return err
 	})
 	if err != nil {

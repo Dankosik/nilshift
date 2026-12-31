@@ -38,7 +38,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"example.com/backend/internal/platform/idempotency"
-	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/jobs/jobstest"
 	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/mail/resend"

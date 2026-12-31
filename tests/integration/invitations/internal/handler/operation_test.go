@@ -9,7 +9,7 @@ import (
 	"uuid"
 
 	"example.com/backend/internal/platform/idempotency"
-	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/web"

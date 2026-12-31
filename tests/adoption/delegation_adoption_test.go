@@ -21,12 +21,13 @@ func TestDelegationAdoption(t *testing.T) {
 		write(t, dir+"/"+file, read(t, root+"/"+file))
 	}
 	for _, pkg := range []string{
-		"endpoint", "regfile", "service", "secretfile", "tlsroots", "web", "peer", "postgres", "proc", "idempotency", "httpclient", "identity/bearer", "delegation", "delegatedrpc",
+		"endpoint", "regfile", "service", "secretfile", "tlsroots", "web", "peer", "postgres", "proc", "idempotency", "httpclient", "delegation", "delegatedrpc",
 		"telemetry", "internal/httpassembly", "internal/pgrun", "internal/trustassembly", "managedhttp", "bearerhttp", "peerapi", "peerclient", "pgpeer", "pgrpc",
-		"internal/drain", "internal/httpscheck", "internal/tablecheck", "internal/runtimemetrics",
+		"internal/bearerassembly", "internal/drain", "internal/httpscheck", "internal/tablecheck", "internal/runtimemetrics",
 	} {
 		check(t, os.CopyFS(dir+"/internal/platform/"+pkg, os.DirFS(root+"/internal/platform/"+pkg)))
 	}
+	adoptiontest.CopyTreeSkip(t, root+"/internal/platform/identity", dir+"/internal/platform/identity", map[string]bool{"browser": true, "identitytest": true})
 	for _, tree := range []string{
 		"booking/api",
 		"booking/internal/access",
@@ -74,5 +75,6 @@ func TestDelegationAdoption(t *testing.T) {
 		browser, browser+"/", "github.com/riverqueue/",
 		"github.com/nats-io/", "github.com/pressly/goose/", "example.org/acme/tests/fixtures", "example.org/acme/tests/fixtures/")
 	const booking = "example.org/acme/services/booking/"
-	dependencies("./services/booking/rpc").Reject(t, booking+"internal/api", booking+"internal/api/", booking+"rpc/portal", booking+"rpc/portal/")
+	dependencies("./services/booking/rpc").Reject(t, booking+"internal/api", booking+"internal/api/", booking+"rpc/portal", booking+"rpc/portal/",
+		platform+"identity/bearer", platform+"web", "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp")
 }

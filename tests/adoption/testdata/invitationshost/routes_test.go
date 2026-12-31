@@ -13,6 +13,7 @@ import (
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/idempotency/httpcommand"
 	"example.com/backend/internal/platform/idempotency/pghttp"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/web"
@@ -22,7 +23,7 @@ import (
 )
 
 func registerCompact(s *khttp.Server, product *invitations.Service) {
-	policy := identity.ActorPolicy([]string{"invitations.get", "invitations.create"},
+	policy := bearer.ActorPolicy([]string{"invitations.get", "invitations.create"},
 		func(ctx context.Context, access identity.Access) (invitations.Member, error) {
 			return product.Member(ctx, invitations.Subject{Issuer: access.Issuer, Name: access.Subject})
 		}, pghttp.Problems(nil))

@@ -28,6 +28,43 @@ import (
 	"example.com/backend/internal/platform/web"
 )
 
+func (s authSuite) testAccountPreparationDoesNotGrantSession(t *testing.T) {
+	f := s.setup(t)
+	f.exec(t, "DELETE FROM employees")
+	auth, err := browser.New(f.cfg, f.trust(t), f.pool, browser.Accounts{
+		OnLogin: func(ctx context.Context, pool *pgxpool.Pool, user browser.Identity) error {
+			_, err := pool.Exec(ctx, "INSERT INTO employees(account_id,issuer,subject) VALUES ($1,$2,$3) ON CONFLICT (issuer,subject) DO NOTHING", account, user.Issuer, user.Subject)
+			return err
+		},
+		Lookup: func(ctx context.Context, pool *pgxpool.Pool, user browser.Identity) (uuid.UUID, error) {
+			var id uuid.UUID
+			err := pool.QueryRow(ctx, "SELECT account_id FROM employees WHERE issuer=$1 AND subject=$2", user.Issuer, user.Subject).Scan(&id)
+			return id, err
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := auth.Handler(nil)
+	callback := f.idp.Callback(t, api, origin, "employee", "revoked")
+	expect(t, f.api, f.idp.LogoutRequest(t, origin, "employee", "revoked"), http.StatusOK)
+	logs := captureLogs(t)
+	expect(t, api, callback, http.StatusForbidden)
+	f.count(t, "SELECT count(*) FROM employees WHERE subject='employee'", 1)
+	f.count(t, "SELECT count(*) FROM identity_sessions", 0)
+	accepted := authEvent{Action: "callback", Outcome: "accepted"}
+	if slices.Contains(authEvents(t, logs.String()), accepted) {
+		t.Fatal("account preparation was reported as a successful login")
+	}
+	sessionCookie := f.idp.Login(t, api, origin, "employee", "fresh")
+	if !slices.Contains(authEvents(t, logs.String()), accepted) {
+		t.Fatal("confirmed login was not reported")
+	}
+	checkSession(t, f.api, sessionCookie)
+	expect(t, f.api, f.idp.LogoutRequest(t, origin, "employee", "fresh"), http.StatusOK)
+	expect(t, api, get(session, sessionCookie), http.StatusUnauthorized)
+}
+
 func (s authSuite) testSiteBodyLimits(t *testing.T) {
 	f := s.setup(t)
 	loginAllowed := true

@@ -8,7 +8,7 @@ import (
 	"net/url"
 	"os"
 
-	identity "example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/web"
 )
 
