@@ -6,8 +6,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer"
-	"example.com/backend/internal/platform/internal/trustassembly"
+	"example.com/backend/internal/platform/internal/bearerassembly"
 	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
@@ -113,7 +114,7 @@ func runPrepared[C Settings](ctx context.Context, opts Options, c C, prepareBefo
 		if err != nil {
 			return nil, err
 		}
-		auth, err := trustassembly.AttachBearer(life, base.Identity, opts.Scope)
+		auth, err := bearerassembly.Attach(life, base.Identity, opts.Scope)
 		if err != nil {
 			return nil, err
 		}
@@ -134,8 +135,8 @@ func runPrepared[C Settings](ctx context.Context, opts Options, c C, prepareBefo
 	})
 }
 
-func (api API) server(ctx context.Context, cfg service.Server, auth trustassembly.Bearer, tls web.Option) (*web.Server, error) {
-	mux, err := identity.Protect(api.Routes...)
+func (api API) server(ctx context.Context, cfg service.Server, auth bearerassembly.Bearer, tls web.Option) (*web.Server, error) {
+	mux, err := bearer.Protect(api.Routes...)
 	if err != nil {
 		return nil, err
 	}

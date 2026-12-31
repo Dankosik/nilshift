@@ -27,7 +27,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"example.com/backend/internal/platform/delegation"
-	identity "example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/rpcclient"

@@ -28,7 +28,7 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 
 	"example.com/backend/internal/platform/event"
-	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/inbox/runner"

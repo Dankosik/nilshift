@@ -15,7 +15,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
-	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/service/budget"

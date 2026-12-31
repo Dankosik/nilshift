@@ -13,7 +13,7 @@ import (
 	"time"
 	"uuid"
 
-	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/tests/integration/invitations/internal/handler"
 	"example.com/backend/tests/integration/invitations/internal/svc"

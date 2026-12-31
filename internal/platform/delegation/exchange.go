@@ -17,7 +17,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc/credentials"
 
-	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/service/strict"
 )
@@ -188,7 +188,7 @@ func (e *Exchanger) exchange(ctx context.Context, subject identity.SubjectToken,
 	case errors.Is(err, identity.ErrUnavailable):
 		identity.RecordAuthSourceError(ctx, identity.AuthSourceFailure(err))
 		return Credentials{}, identity.ErrUnavailable
-	case err != nil || !consistentDelegation(subject.Access, access, scopes):
+	case err != nil || !consistentDelegation(subject.Access(), access, scopes):
 		return Credentials{}, ErrInvalidReply
 	}
 	if err := exchangeContextErr(ctx, callCtx); err != nil {
@@ -200,16 +200,16 @@ func (e *Exchanger) exchange(ctx context.Context, subject identity.SubjectToken,
 func (e *Exchanger) authorizeSubject(ctx context.Context, scopes []string) (identity.SubjectToken, error) {
 	subject, ok := identity.SubjectTokenFromContext(ctx)
 	switch {
-	case !ok || subject.Access.Issuer != e.trust.Issuer():
+	case !ok || subject.Access().Issuer != e.trust.Issuer():
 		e.recordExchange(ctx, "missing_caller")
 		return identity.SubjectToken{}, ErrMissingSubject
-	case !strict.CleanToken(subject.Access.SID):
+	case !strict.CleanToken(subject.Access().SID):
 		e.recordExchange(ctx, "invalid_subject")
 		return identity.SubjectToken{}, identity.ErrInvalid
-	case e.Expired(subject.Access):
+	case e.Expired(subject.Access()):
 		e.recordExchange(ctx, "expired_subject")
 		return identity.SubjectToken{}, identity.ErrExpired
-	case !subject.Access.HasAllScopes(scopes):
+	case !subject.Access().HasAllScopes(scopes):
 		e.recordExchange(ctx, "scope_denied")
 		return identity.SubjectToken{}, ErrScopeDenied
 	}

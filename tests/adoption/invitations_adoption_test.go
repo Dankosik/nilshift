@@ -91,8 +91,8 @@ func adoptInvitations(t *testing.T, profile string) *invitations {
 func invitationPlatform() []string {
 	return []string{
 		"endpoint", "regfile", "service", "secretfile", "tlsroots", "telemetry", "web",
-		"bearerapi", "bearerhttp", "proc", "pgapi", "postgres", "idempotency", "identity/bearer", "httpclient",
-		"internal/httpassembly", "internal/pgrun", "internal/trustassembly", "managedhttp", "peer",
+		"bearerapi", "bearerhttp", "proc", "pgapi", "postgres", "idempotency", "httpclient",
+		"internal/bearerassembly", "internal/httpassembly", "internal/pgrun", "internal/trustassembly", "managedhttp", "peer",
 		"internal/drain", "internal/httpscheck", "internal/tablecheck", "internal/runtimemetrics",
 	}
 }
@@ -125,6 +125,7 @@ func copyInvitationSources(t *testing.T, root, dst string, platform, product, fi
 	for _, file := range files {
 		write(t, filepath.Join(dst, productService, file), read(t, filepath.Join(root, source, file)))
 	}
+	copyBearerSources(t, root, dst)
 	for _, dir := range platform {
 		adoptiontest.CopyTreeSkipTests(t, root+"/internal/platform/"+dir, dst+"/internal/platform/"+dir, map[string]bool{"testdata": true})
 	}

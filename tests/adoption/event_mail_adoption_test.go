@@ -131,6 +131,7 @@ func TestInvitationEventMailAdoption(t *testing.T) {
 			forbidPkgs: []string{
 				"example.org/acme/internal/platform/inbox",
 				"example.org/acme/internal/platform/delegation",
+				"example.org/acme/internal/platform/identity",
 				"example.org/acme/internal/platform/identity/bearer",
 			},
 		},

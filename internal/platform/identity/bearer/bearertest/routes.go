@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/tlsroots"
 	"example.com/backend/internal/platform/web"

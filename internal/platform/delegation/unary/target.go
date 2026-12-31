@@ -8,7 +8,7 @@ import (
 	"google.golang.org/grpc"
 
 	"example.com/backend/internal/platform/delegation"
-	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/peer/rpctls"
 	"example.com/backend/internal/platform/peerclient"

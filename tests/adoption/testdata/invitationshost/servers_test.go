@@ -18,6 +18,7 @@ import (
 	"example.com/backend/examples/invitations"
 	"example.com/backend/examples/invitations/invitationshttp"
 	"example.com/backend/internal/platform/bearerapi"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/postgres"
@@ -99,7 +100,7 @@ func openMux(t *testing.T, ctx context.Context, pool *pgxpool.Pool, team string,
 		if err := life.Require(api.Access); err != nil {
 			return nil, err
 		}
-		return identity.Protect(api.Routes...)
+		return bearer.Protect(api.Routes...)
 	})
 	check(t, err)
 	return mux, resources
@@ -109,9 +110,9 @@ func startHosts(t *testing.T, ctx context.Context, db postgres.Config, issuer *b
 	t.Helper()
 	authenticate := func() (func(http.Handler) http.Handler, error) {
 		if full {
-			return identity.Bearer(issuer.Trust(t), tokenProfile, app.Options().Scope)
+			return bearer.Bearer(issuer.Trust(t), tokenProfile, app.Options().Scope)
 		}
-		return identity.BearerForRoutes(issuer.Trust(t), tokenProfile)
+		return bearer.BearerForRoutes(issuer.Trust(t), tokenProfile)
 	}
 	pool, err := postgres.NewPool(ctx, "invitations", db)
 	check(t, err)

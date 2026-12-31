@@ -28,6 +28,7 @@ import (
 	"example.com/backend/internal/platform/delegation"
 	"example.com/backend/internal/platform/delegation/unary"
 	"example.com/backend/internal/platform/idempotency/httpcommand"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/peer"
@@ -311,7 +312,7 @@ func TestReplyValidation(t *testing.T) {
 func TestPortalRejectsNonDelegablePolicies(t *testing.T) {
 	for _, scope := range []string{"openid", "offline_access"} {
 		scopes := []string{"read", scope}
-		_, err := identity.Protect(web.Routes{
+		_, err := bearer.Protect(web.Routes{
 			Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
 				register("GET /items", "items", scopes, func(http.ResponseWriter, *http.Request) {})
 			},

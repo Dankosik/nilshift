@@ -19,7 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	identity "example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/browser"
 	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/service"
@@ -63,6 +63,7 @@ func TestAuthentication(t *testing.T) {
 	t.Run("ConcurrentCallbacksConsumeCodeOnceAcrossReplicas", s.testConcurrentCallbacksConsumeCodeOnceAcrossReplicas)
 	t.Run("StaleTabCannotReplaceNewSession", s.testStaleTabCannotReplaceNewSession)
 	t.Run("SessionRechecksEmployeeMapping", s.testSessionRechecksEmployeeMapping)
+	t.Run("AccountPreparationDoesNotGrantSession", s.testAccountPreparationDoesNotGrantSession)
 	t.Run("CrossOriginProtectionAndUnambiguousCredentials", s.testCrossOriginProtectionAndUnambiguousCredentials)
 	t.Run("CallbackReturns503OnAccountLookupOutage", s.testCallbackReturns503OnAccountLookupOutage)
 	t.Run("CallbackDistinguishesTokenTimeoutFromOutage", s.testCallbackDistinguishesTokenTimeoutFromOutage)

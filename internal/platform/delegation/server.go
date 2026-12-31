@@ -17,7 +17,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"example.com/backend/internal/platform/endpoint"
-	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"

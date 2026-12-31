@@ -624,13 +624,14 @@ func copyBookingBase(t *testing.T, root, dir string) {
 		write(t, filepath.Join(dir, file), read(t, filepath.Join(root, file)))
 	}
 	for _, pkg := range []string{
-		"bearerapi", "bearerhttp", "httpclient", "internal/httpassembly", "internal/pgrun", "internal/trustassembly",
+		"bearerapi", "bearerhttp", "httpclient", "internal/bearerassembly", "internal/httpassembly", "internal/pgrun", "internal/trustassembly",
 		"internal/drain", "internal/httpscheck", "internal/tablecheck", "internal/runtimemetrics", "managedhttp", "peer", "cursor",
 		"pagination", "endpoint", "idempotency", "regfile", "service", "secretfile", "tlsroots", "pgapi", "postgres",
-		"proc", "telemetry", "web", "identity/bearer",
+		"proc", "telemetry", "web",
 	} {
 		adoptiontest.CopyTreeSkipTests(t, filepath.Join(root, "internal", "platform", pkg), filepath.Join(dir, "internal", "platform", pkg), map[string]bool{"testdata": true})
 	}
+	copyBearerSources(t, root, dir)
 	dst := filepath.Join(dir, bookingProductApp)
 	src := filepath.Join(root, "tests", "integration", "booking")
 	for _, file := range []string{"booking.go", "booking_unit_test.go"} {

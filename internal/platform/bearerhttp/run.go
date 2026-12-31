@@ -4,9 +4,10 @@ import (
 	"context"
 	"time"
 
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/internal/bearerassembly"
 	"example.com/backend/internal/platform/internal/httpassembly"
-	"example.com/backend/internal/platform/internal/trustassembly"
 	"example.com/backend/internal/platform/managedhttp"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
@@ -47,7 +48,7 @@ func Run(ctx context.Context, name string, startup time.Duration, c Config, moun
 	return managedhttp.RunProtectedHTTPS(ctx, managedhttp.Options{
 		ServiceName: name, StartupTimeout: startup, Server: c.Server, TLS: c.TLS, Telemetry: c.Telemetry,
 	}, func(start context.Context, life *proc.Scope) (managedhttp.Protected, error) {
-		auth, err := trustassembly.AttachBearer(life, c.Identity, "")
+		auth, err := bearerassembly.Attach(life, c.Identity, "")
 		if err != nil {
 			return managedhttp.Protected{}, err
 		}
@@ -55,7 +56,7 @@ func Run(ctx context.Context, name string, startup time.Duration, c Config, moun
 		if err != nil {
 			return managedhttp.Protected{}, err
 		}
-		mux, err := identity.Protect(routes...)
+		mux, err := bearer.Protect(routes...)
 		if err != nil {
 			return managedhttp.Protected{}, err
 		}

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	identity "example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
 )
 
 const authCookie = "__Host-authorization"

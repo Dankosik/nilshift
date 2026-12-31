@@ -14,6 +14,7 @@ import (
 	"uuid"
 
 	"example.com/backend/internal/platform/cursor"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
@@ -160,11 +161,11 @@ func TestBookingReservationPages(t *testing.T) {
 		store := svc.Reservations{Pool: o.owner}
 		tooShort, err := cursor.New[uuid.UUID, pages.Binding](1, o.key)
 		check(t, err)
-		auth, err := identity.Bearer(o.trust, identity.Profile{ClientID: "booking-web", Audience: "booking-api"}, access.ScopeRead)
+		auth, err := bearer.Bearer(o.trust, identity.Profile{ClientID: "booking-web", Audience: "booking-api"}, access.ScopeRead)
 		check(t, err)
 		list, err := pages.NewReservations(store, tooShort)
 		check(t, err)
-		mux, err := identity.Protect(handler.Routes(&svc.ServiceContext{
+		mux, err := bearer.Protect(handler.Routes(&svc.ServiceContext{
 			Reservations: store,
 			Customer:     func(context.Context) (uuid.UUID, error) { return account, nil },
 		}, list)...)

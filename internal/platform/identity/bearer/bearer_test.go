@@ -1,4 +1,4 @@
-package identity_test
+package bearer_test
 
 import (
 	"bufio"
@@ -21,7 +21,8 @@ import (
 
 	"go.opentelemetry.io/otel/trace"
 
-	identity "example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
+	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
@@ -68,7 +69,7 @@ func mountBearer(t *testing.T, trust *identity.Trust, audience string) *bearerAP
 		Profile: "local", ListenOn: "127.0.0.1:8080",
 		TimeoutMillis: 2000, MaxBytes: 256, MaxConcurrent: 1,
 	}
-	middleware, err := identity.Bearer(trust, identity.Profile{ClientID: "web", Audience: audience}, "create")
+	middleware, err := bearer.Bearer(trust, identity.Profile{ClientID: "web", Audience: audience}, "create")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +177,7 @@ func (api *bearerAPI) post(t *testing.T, want int, auth ...string) {
 }
 
 func TestRequestBearerPresentation(t *testing.T) {
-	if token, status := identity.RequestBearer(nil); token != "" || status != identity.BearerMissing {
+	if token, status := bearer.RequestBearer(nil); token != "" || status != identity.BearerMissing {
 		t.Fatal("nil request presented credentials")
 	}
 	for _, tc := range []struct {
@@ -197,7 +198,7 @@ func TestRequestBearerPresentation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", http.NoBody)
 			r.Header = tc.header
-			if token, status := identity.RequestBearer(r); status != tc.status || token != tc.token {
+			if token, status := bearer.RequestBearer(r); status != tc.status || token != tc.token {
 				t.Fatalf("got status %d and token present=%t, want %d and present=%t", status, token != "", tc.status, tc.token != "")
 			}
 		})
@@ -247,20 +248,20 @@ func TestBearerRejectsInvalidCredentialsBeforeOperation(t *testing.T) {
 func TestBearerChecksContractScopesBeforeCustomPolicy(t *testing.T) {
 	issuer := bearertest.NewIssuer(t)
 	profile := identity.Profile{ClientID: "shop", Audience: "orders"}
-	auth, err := identity.BearerForRoutes(issuer.Trust(t), profile)
+	auth, err := bearer.BearerForRoutes(issuer.Trust(t), profile)
 	if err != nil {
 		t.Fatal(err)
 	}
 	noop := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
 	invalidScopePolicy := web.RoutePolicy{Scopes: []string{"read cancel"}, Protect: func(next http.Handler) http.Handler { return next }}
-	mux, err := identity.Protect(web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+	mux, err := bearer.Protect(web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
 		register("POST /cancel", "cancel", []string{"read cancel"}, noop)
 	}, Policies: map[string]web.RoutePolicy{"cancel": invalidScopePolicy}})
 	if d, ok := configerr.Details(err); mux != nil || !ok || !errors.Is(err, identity.ErrConfig) || d.Field != "Scope" || d.Reason != string(configerr.Invalid) {
 		t.Fatalf("invalid scope = %v, want identity Scope invalid", err)
 	}
 	emptyScopePolicy := web.RoutePolicy{Scopes: []string{""}, Protect: func(next http.Handler) http.Handler { return next }}
-	mux, err = identity.Protect(web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+	mux, err = bearer.Protect(web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
 		register("POST /cancel", "cancel", []string{""}, noop)
 	}, Policies: map[string]web.RoutePolicy{"cancel": emptyScopePolicy}})
 	if d, ok := configerr.Details(err); mux != nil || !ok || d.Component != "routes" || d.Reason != "missing_scopes" {
@@ -275,11 +276,11 @@ func TestBearerChecksContractScopesBeforeCustomPolicy(t *testing.T) {
 			register("POST /cancel", id, []string{"cancel", "read"}, noop)
 		}, Policies: map[string]web.RoutePolicy{id: p}}
 	}
-	mux, err = identity.Protect(cancel("cancel"), cancel("cancelOrder"))
+	mux, err = bearer.Protect(cancel("cancel"), cancel("cancelOrder"))
 	if d, ok := configerr.Details(err); mux != nil || !ok || d.Component != "routes" || d.Reason != "invalid_pattern" {
 		t.Fatalf("conflicting documents: mux present=%t, diagnostic=%v", mux != nil, d)
 	}
-	mux, err = identity.Protect(cancel("cancel"))
+	mux, err = bearer.Protect(cancel("cancel"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,16 +309,16 @@ func TestBearerChecksContractScopesBeforeCustomPolicy(t *testing.T) {
 }
 
 func TestAccessPolicyUsesVerifiedCaller(t *testing.T) {
-	if identity.AccessPolicy(nil, "read").Route().Protect != nil {
+	if bearer.AccessPolicy(nil, "read").Route().Protect != nil {
 		t.Fatal("nil problem handler produced usable route policy")
 	}
 	issuer := bearertest.NewIssuer(t)
 	profile := identity.Profile{ClientID: "shop", Audience: "orders"}
-	auth, err := identity.BearerForRoutes(issuer.Trust(t), profile)
+	auth, err := bearer.BearerForRoutes(issuer.Trust(t), profile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy := identity.AccessPolicy(func(_ context.Context, w http.ResponseWriter, err error) {
+	policy := bearer.AccessPolicy(func(_ context.Context, w http.ResponseWriter, err error) {
 		w.Header().Set("X-Problem", "custom")
 		web.Error(w, err)
 	}, "read", "cancel")
@@ -351,7 +352,7 @@ func TestAccessPolicyUsesVerifiedCaller(t *testing.T) {
 func TestBearerPreservesOuterRoutePattern(t *testing.T) {
 	issuer := bearertest.NewIssuer(t)
 	profile := identity.Profile{ClientID: "shop", Audience: "orders"}
-	auth, err := identity.Bearer(issuer.Trust(t), profile, "read")
+	auth, err := bearer.Bearer(issuer.Trust(t), profile, "read")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -373,11 +374,11 @@ func TestBearerPreservesOuterRoutePattern(t *testing.T) {
 func TestMultipartFormReachesServerThroughBearerAndActor(t *testing.T) {
 	issuer := bearertest.NewIssuer(t)
 	profile := identity.Profile{ClientID: "shop", Audience: "orders"}
-	auth, err := identity.BearerForRoutes(issuer.Trust(t), profile)
+	auth, err := bearer.BearerForRoutes(issuer.Trust(t), profile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy := identity.AccessPolicy(func(_ context.Context, w http.ResponseWriter, err error) { web.Error(w, err) }, "create")
+	policy := bearer.AccessPolicy(func(_ context.Context, w http.ResponseWriter, err error) { web.Error(w, err) }, "create")
 	uploads := http.NewServeMux()
 	uploads.HandleFunc("POST /files/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseMultipartForm(1024); err != nil {
@@ -405,18 +406,18 @@ func TestMultipartFormReachesServerThroughBearerAndActor(t *testing.T) {
 
 func TestBearerRouteScopesBeforeAuthorization(t *testing.T) {
 	issuer := newBearerIssuer(t)
-	auth, err := identity.BearerForRoutes(issuer.Trust(t), identity.Profile{ClientID: "web", Audience: "a"})
+	auth, err := bearer.BearerForRoutes(issuer.Trust(t), identity.Profile{ClientID: "web", Audience: "a"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	calls := 0
 	required := []string{"read", "create"}
-	policy := identity.ActorPolicy(required, func(_ context.Context, caller identity.Access) (string, error) {
+	policy := bearer.ActorPolicy(required, func(_ context.Context, caller identity.Access) (string, error) {
 		calls++
 		return caller.Subject, nil
 	}, func(_ context.Context, w http.ResponseWriter, err error) { web.Error(w, err) })
 	required[1] = "read"
-	mux, err := identity.Protect(web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+	mux, err := bearer.Protect(web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
 		register("POST /items", "create", []string{"read", "create"}, func(w http.ResponseWriter, r *http.Request) {
 			if subject, ok := policy.RequireActor(w, r); ok && subject == "private-user" {
 				w.WriteHeader(http.StatusCreated)
@@ -465,7 +466,7 @@ func TestBearerRequiresConfiguration(t *testing.T) {
 		if tc.trust == nil || tc.trust.Issuer() == "" {
 			want = configerr.ErrAssembly
 		}
-		if mw, err := identity.Bearer(tc.trust, tc.profile, tc.scope); mw != nil || !errors.Is(err, want) {
+		if mw, err := bearer.Bearer(tc.trust, tc.profile, tc.scope); mw != nil || !errors.Is(err, want) {
 			t.Fatalf("incomplete bearer configuration = (mw!=nil:%t, %v), want nil middleware and %v", mw != nil, err, want)
 		}
 	}

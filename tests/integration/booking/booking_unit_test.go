@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel/attribute"
 
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/pgapi"
@@ -41,7 +42,7 @@ func callerContext(t *testing.T, scope string) context.Context {
 func TestCountHandlerFailsClosed(t *testing.T) {
 	reader := callerContext(t, "booking.read")
 	mountCount := func(s *svc.ServiceContext) *http.ServeMux {
-		mux, err := identity.Protect(handler.Routes(s, nil)...)
+		mux, err := bearer.Protect(handler.Routes(s, nil)...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -224,7 +225,7 @@ func TestCreateReservationHandlerFailsClosedWithoutCaller(t *testing.T) {
 	recorder := oteltest.RecordSpans(t)
 
 	customerCalls := 0
-	mux, err := identity.Protect(handler.Routes(&svc.ServiceContext{
+	mux, err := bearer.Protect(handler.Routes(&svc.ServiceContext{
 		MaxBytes: 4096,
 		Customer: func(context.Context) (uuid.UUID, error) {
 			customerCalls++

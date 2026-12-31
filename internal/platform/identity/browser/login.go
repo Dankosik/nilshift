@@ -9,7 +9,7 @@ import (
 
 	"golang.org/x/oauth2"
 
-	identity "example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/web"
 )
 

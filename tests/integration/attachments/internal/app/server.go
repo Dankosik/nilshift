@@ -10,6 +10,7 @@ import (
 	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/fileflow"
 	"example.com/backend/internal/platform/idempotency/command"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
@@ -79,7 +80,7 @@ func Prepare(c Config, scope *proc.Scope) (bearerapi.BuildAPI, error) {
 		s := &server{
 			files:  files,
 			db:     write.Operation(postgres.Observer{Pool: pool, Message: "attachments postgres", MapError: mapError}),
-			writes: identity.AccessPolicy(problem, accessScope, "uploads.write"), reads: identity.AccessPolicy(problem, accessScope),
+			writes: bearer.AccessPolicy(problem, accessScope, "uploads.write"), reads: bearer.AccessPolicy(problem, accessScope),
 			acceptUploads: *c.AcceptUploads, lifetime: time.Duration(c.UploadLifetimeSeconds) * time.Second,
 			maxBytes: c.MaxBytes, newUploadBytes: c.NewUploadBytes,
 		}

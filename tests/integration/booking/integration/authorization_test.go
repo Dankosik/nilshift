@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/postgres"
@@ -83,7 +84,7 @@ func newBookingAPI(t *testing.T, pool *pgxpool.Pool, trust *identity.Trust, deli
 		ListenOn:       "127.0.0.1:8444", TimeoutMillis: 2000, ShutdownWaitMillis: 5000, MaxBytes: 4096, MaxConcurrent: 8,
 		TLS: web.TLS{CertFile: filepath.Join(dir, "server.pem"), KeyFile: filepath.Join(dir, "server.key")},
 	}
-	auth, err := identity.Bearer(trust, identity.Profile{ClientID: "booking-web", Audience: "booking-api"}, access.ScopeRead)
+	auth, err := bearer.Bearer(trust, identity.Profile{ClientID: "booking-web", Audience: "booking-api"}, access.ScopeRead)
 	check(t, err)
 	var mux *http.ServeMux
 	resources, err := proc.Assemble(func(extra *proc.Scope) error {
@@ -95,7 +96,7 @@ func newBookingAPI(t *testing.T, pool *pgxpool.Pool, trust *identity.Trust, deli
 		if err != nil {
 			return err
 		}
-		mux, err = identity.Protect(checks.Routes...)
+		mux, err = bearer.Protect(checks.Routes...)
 		if err != nil {
 			return err
 		}
