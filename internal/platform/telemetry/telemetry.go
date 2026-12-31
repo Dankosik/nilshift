@@ -205,6 +205,7 @@ func (h *Handle) startExport(ctx context.Context, serviceName string, cfg Config
 	batchTimeout := min(interval, 2*time.Second)
 	h.tracerProvider = sdktrace.NewTracerProvider(
 		sdktrace.WithResource(res),
+		sdktrace.WithoutPanicRecording(),
 		sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.TraceIDRatioBased(cfg.SampleRatio))),
 		sdktrace.WithBatcher(traceExp,
 			sdktrace.WithMaxQueueSize(maxQueueSize),
