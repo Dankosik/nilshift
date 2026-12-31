@@ -116,8 +116,8 @@ func (p *process) open(ctx context.Context, opts Options) error {
 
 func (p *process) finish(ctx context.Context, resources *proc.Resources, starting bool, err error) error {
 	resources.Stop()
-	if errors.Is(err, ErrDrainTimeout) {
-		p.reportTimeout(ctx, ErrDrainTimeout)
+	if !proc.CanReleaseDependencies(err, ErrDrainTimeout) {
+		p.reportTimeout(ctx, proc.ShutdownCause(err, ErrDrainTimeout))
 		return err
 	}
 	budget := poolCloseTimeout + p.db.FlushReserve()

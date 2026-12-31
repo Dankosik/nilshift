@@ -2,7 +2,6 @@ package httpassembly
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"example.com/backend/internal/platform/proc"
@@ -64,9 +63,10 @@ func (m Managed) Run(ctx context.Context, build BuildServer) error {
 				m.Stopping()
 			}
 		})
-		if errors.Is(err, web.ErrDrainTimeout) {
-			return err
-		}
+	}
+	if !proc.CanReleaseDependencies(err, web.ErrDrainTimeout) {
+		resources.Stop()
+		return err
 	}
 	clean, done := proc.CleanupContext(ctx, shutdownDeadline, web.CleanupTimeout)
 	defer done()
