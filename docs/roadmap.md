@@ -25,10 +25,14 @@ In a separate trial, authors gave a recipient temporary access to a private docu
 
 Changing the requirement exposed a release constraint. After an extension, the original key still recovered the grant ID and a fresh read showed the new deadline. Older readers could open the updated database yet still enforce the original deadline. Retire incompatible readers before accepting extensions and preserve the history needed for recovery. These trials establish behavior in the exercised products. They do not establish a development speed advantage.
 
+Two pairs of authors then worked on a museum that keeps only the current hall name. One pair used the earlier guide and the other had the new [recovery examples](building-a-service.md#define-the-operation-first). Both first authors chose an explicit receipt command. After a later rename, the first key still returned the original edit ID and revision. A separate read showed the latest name.
+
+Each second author changed access on the populated database. Viewers could recover their own edits and read the hall, while new edits still required an editor. Revoking all access hid both results. The old servers denied viewers, so every reader had to change before the museum could promise viewer access. Both pairs used a database owner for the exercise. The trials leave open how readily an author can provision separate roles from the product copy alone.
+
 ## Next steps
 
-1. **Check receipt adoption on a fresh product.** Choose a case where the business row alone cannot prove the original decision. Observe whether a new author finds the typed command, rechecks replay access and keeps the confirmed ID when the next read fails.
-2. **Review changes on populated data.** Have a second author change the operation. Check both old and new readers against the same decisions and pending work. Compare setup, corrections and time to verified recovery separately for each host.
+1. **Check typed receipt adoption.** Choose a product whose authorized result reconstructs the original intent. Observe whether a new author finds the typed command, rechecks replay access and keeps the confirmed ID when the next read fails.
+2. **Check the release handoff.** Have an independent author provision a migrator and restricted runtime roles, then upgrade a populated database. Verify prior decisions and pending work under those roles. Compare setup, corrections and time to verified recovery separately for each host.
 3. **Extend proven patterns.** Apply the same review to jobs, messaging, files, notifications and payments as products need them. Keep [one source copy per product](decisions/003-distribution.md). A separate module needs evidence that independent releases justify the compatibility cost.
 
 Check the current source before starting a step. Keep a working API when a proposed change only moves complexity into setup. Report user-visible behavior, committed state and external effects separately, including what remains unverified.
