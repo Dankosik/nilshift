@@ -1,6 +1,7 @@
 package rpctls
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc/credentials"
+	grpcpeer "google.golang.org/grpc/peer"
 
 	"example.com/backend/internal/platform/endpoint"
 	"example.com/backend/internal/platform/service/configerr"
@@ -86,6 +88,18 @@ func (p PeerSet) Match(state tls.ConnectionState) (string, bool) {
 		matched = san
 	}
 	return matched, matched != ""
+}
+
+func (p *PeerSet) MatchRPC(ctx context.Context) (string, bool) {
+	remote, ok := grpcpeer.FromContext(ctx)
+	if p == nil || !ok {
+		return "", false
+	}
+	info, ok := remote.AuthInfo.(credentials.TLSInfo)
+	if !ok {
+		return "", false
+	}
+	return p.Match(info.State)
 }
 
 func (f TLS) ClientCredentials(serverName string) (credentials.TransportCredentials, error) {
