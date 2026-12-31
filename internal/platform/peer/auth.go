@@ -8,10 +8,8 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials"
 	health "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/metadata"
-	grpcpeer "google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
@@ -48,6 +46,23 @@ func AllowedMetadata(md metadata.MD, allowAuthorization bool) bool {
 }
 
 type ServiceAccess map[string][]string
+
+func (a ServiceAccess) UnaryServerInterceptor() (grpc.UnaryServerInterceptor, error) {
+	grants, err := a.freeze()
+	if err != nil {
+		return nil, err
+	}
+	peers, err := rpctls.NewPeerSet(slices.Collect(maps.Keys(grants)))
+	if err != nil {
+		return nil, err
+	}
+	authenticate := authenticatePeer(peers)
+	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (any, error) {
+		return authenticate(ctx, req, info, func(ctx context.Context, req any) (any, error) {
+			return grants.authorize(ctx, req, info, handle)
+		})
+	}, nil
+}
 
 func (a ServiceAccess) freeze() (ServiceAccess, error) {
 	grants := make(ServiceAccess, len(a))
@@ -86,22 +101,10 @@ func (a ServiceAccess) authorize(ctx context.Context, req any, info *grpc.UnaryS
 
 func authenticatePeer(allowedPeers *rpctls.PeerSet) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (any, error) {
-		id, ok := peerIdentity(ctx, allowedPeers)
+		id, ok := allowedPeers.MatchRPC(ctx)
 		if !ok {
 			return nil, status.Error(codes.PermissionDenied, "forbidden")
 		}
 		return handle(context.WithValue(ctx, identityKey{}, id), req)
 	}
-}
-
-func peerIdentity(ctx context.Context, allowedPeers *rpctls.PeerSet) (string, bool) {
-	p, ok := grpcpeer.FromContext(ctx)
-	if !ok {
-		return "", false
-	}
-	tlsInfo, ok := p.AuthInfo.(credentials.TLSInfo)
-	if !ok {
-		return "", false
-	}
-	return allowedPeers.Match(tlsInfo.State)
 }
