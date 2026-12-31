@@ -43,6 +43,7 @@ import (
 	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	metricspb "go.opentelemetry.io/proto/otlp/metrics/v1"
+	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
@@ -356,6 +357,68 @@ func TestOTLPExportMarkerGate(t *testing.T) {
 		if strings.Contains(all, secret) {
 			t.Fatalf("exported telemetry or logs leaked %q", secret)
 		}
+	}
+}
+
+func TestOTLPExportOmitsPanicValue(t *testing.T) {
+	for _, startup := range []string{"Start", "Prepare"} {
+		t.Run(startup, func(t *testing.T) {
+			saveGlobals(t)
+			srv, caFile, captured := newTLSCollector(t, http.StatusOK)
+			cfg := telemetry.Config{
+				Enabled: true, Endpoint: strings.TrimPrefix(srv.URL, "https://"), CAFile: caFile, SampleRatio: 1,
+			}
+			var tel *telemetry.Handle
+			var err error
+			if startup == "Start" {
+				tel, err = telemetry.Start(t.Context(), "finance", cfg)
+			} else {
+				start, prepareErr := telemetry.Prepare("finance", cfg)
+				if prepareErr != nil {
+					t.Fatal(prepareErr)
+				}
+				tel, err = start(t.Context())
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			const marker = "private-panic-marker"
+			var caught any
+			func() {
+				defer func() { caught = recover() }()
+				_, span := correlation.StartAttempt(t.Context(), correlation.Attempt{Scope: "finance", Name: "finance.request"})
+				defer span.End()
+				span.AddEvent("request.accepted")
+				panic(marker)
+			}()
+			if err := tel.Shutdown(t.Context(), 2*time.Second); err != nil {
+				t.Fatal(err)
+			}
+			if caught != marker {
+				t.Fatal("outer handler did not recover the original panic")
+			}
+
+			requests, _ := unmarshalOTLP(t, captured)
+			var spans []*tracepb.Span
+			for _, req := range requests {
+				for _, rs := range req.GetResourceSpans() {
+					for _, ss := range rs.GetScopeSpans() {
+						spans = append(spans, ss.GetSpans()...)
+					}
+				}
+			}
+			if len(spans) != 1 || spans[0].GetName() != "finance.request" {
+				t.Fatal("expected one exported finance.request span")
+			}
+			span := spans[0]
+			if !slices.ContainsFunc(span.GetEvents(), func(e *tracepb.Span_Event) bool { return e.GetName() == "request.accepted" }) {
+				t.Fatal("missing explicit request event")
+			}
+			if strings.Contains(span.String(), marker) {
+				t.Fatal("panic value reached the OTLP span")
+			}
+		})
 	}
 }
 
