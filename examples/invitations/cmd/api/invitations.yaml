@@ -14,7 +14,8 @@ TLS:
 # Application tenant identifier owned by the product.
 TeamID: 10000000-0000-4000-8000-000000000001
 # OIDC issuer trust and RFC 9068 access-token profile (typ=at+jwt, RS256).
-# Replace Issuer with the canonical HTTPS realm URL and CAFile with the issuer CA bundle (never "system").
+# Set Issuer to the canonical HTTPS realm URL. For CAFile, choose a private CA bundle path
+# or "system" to use the system trust store. Use ./system for a local file named system.
 Identity:
   Issuer: https://127.0.0.1:9443/realms/test
   CAFile: /config/issuer.crt
