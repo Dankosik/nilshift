@@ -25,7 +25,7 @@ func AttachWithAccess(life *proc.Scope, db postgres.Observer, phase, additionalS
 	if err != nil {
 		return nil, err
 	}
-	query := "SELECT " + enqueue.InsertAccess
+	query := "SELECT " + postgres.WritableSQL + " AND " + enqueue.InsertAccess
 	if extra := strings.TrimSpace(additionalSQL); extra != "" {
 		query += " AND (" + extra + ")"
 	}
