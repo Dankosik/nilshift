@@ -126,7 +126,7 @@ func (h *Handler) CreateReservation(ctx context.Context, req *bookingv1.CreateRe
 	if !strict.ValidUUID(key) || room == "" {
 		return nil, status.Error(codes.InvalidArgument, "invalid_request")
 	}
-	id, err := h.reservations.Reserve(ctx, member, key, room)
+	id, err := h.reservations.Reserve(ctx, member, key, svc.ReserveInput{Room: room})
 	if err != nil {
 		return nil, rpcError(ctx, err)
 	}
