@@ -22,7 +22,7 @@ func TestEstimateRollout(t *testing.T) {
 	if root := os.Getenv("NILSHIFT_ESTIMATES_PREVIOUS"); root != "" {
 		previous = copyEstimatesFrom(t, root, "previous")
 	} else {
-		previous = copyEstimates(t, "v1")
+		previous = copyEstimatesFrom(t, previousProductRoot(t, "estimates"), "v1")
 	}
 	oldBinary := buildEstimateHost(t, previous, "api")
 	cluster, db := startEstimates(t, previous)

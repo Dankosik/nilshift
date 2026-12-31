@@ -3,7 +3,6 @@
 package adoption_test
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json/v2"
@@ -99,7 +98,10 @@ func (i *invitations) buildMailRelease(t *testing.T) {
 	t.Helper()
 	i.compile(t, i.checkout, i.scratch+"/worker", "build", "./"+productService+"/jobs/cmd/worker")
 	adoptiontest.Binary(t, i.scratch+"/worker").Reject(t, "github.com/nats-io/", "github.com/pressly/goose/v3", "golang.org/x/oauth2")
-	source := cmp.Or(os.Getenv("NILSHIFT_INVITATIONS_PREVIOUS"), i.root)
+	source := os.Getenv("NILSHIFT_INVITATIONS_PREVIOUS")
+	if source == "" {
+		source = previousProductRoot(t, "invitations")
+	}
 	for _, name := range []string{"api", "migrate", "worker"} {
 		bin := i.scratch + "/previous-" + name
 		i.compile(t, source, bin, "build", "./tests/integration/invitations/jobs/cmd/"+name)

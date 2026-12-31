@@ -8,6 +8,17 @@ import (
 	"testing"
 )
 
+func previousProductRoot(t *testing.T, product string) string {
+	t.Helper()
+	const revision = "ac6ca9b9f54b1eb15a7c92494f0a6d1e9986c4e0"
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "source.tar")
+	run(t, "../..", "git", "archive", "--output="+archive, revision)
+	run(t, dir, "tar", "-xf", archive)
+	t.Logf("%s predecessor source %s", product, revision)
+	return dir
+}
+
 func copyOperation(t *testing.T, dir, src, dst string, files ...string) {
 	t.Helper()
 	from := []byte("package " + filepath.Base(src) + "_test\n")

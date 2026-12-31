@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -24,16 +25,18 @@ var hallViewerChecks = slices.Concat(hallChecks, []string{
 
 func previousHalls(t *testing.T) string {
 	t.Helper()
-	dir := copyHalls(t)
+	root := previousProductRoot(t, "halls")
+	dir := copyHalls(t, root)
 	check(t, os.Remove(dir+"/cmd/migrate/migrations/00003_viewer.sql"))
 	check(t, os.Remove(dir+"/viewer_test.go"))
-	write(t, dir+"/halls/halls_access.go", read(t, "testdata/halls-v1/halls_access.go"))
+	access := filepath.Join(root, "tests", "adoption", "testdata", "halls-v1", "halls_access.go")
+	write(t, dir+"/halls/halls_access.go", read(t, access))
 	checkHallPlan(t, dir, hallFiles, hallChecks)
 	return dir
 }
 
 func TestHallsUpgrade(t *testing.T) {
-	previous, current := previousHalls(t), copyHalls(t)
+	previous, current := previousHalls(t), copyHalls(t, "../..")
 	checkHallPlan(t, current, hallViewerFiles, hallViewerChecks)
 	cluster := postgrestest.StartCluster(t, previous, nil)
 	db := cluster.Provision(t, previous)
@@ -105,7 +108,7 @@ func runHallMigration(t *testing.T, cmd *exec.Cmd, exitCode int, want string) {
 }
 
 func TestHallsMigrationRecovery(t *testing.T) {
-	previous, current := previousHalls(t), copyHalls(t)
+	previous, current := previousHalls(t), copyHalls(t, "../..")
 	checkHallPlan(t, current, hallViewerFiles, hallViewerChecks)
 	cluster := postgrestest.StartCluster(t, previous, nil)
 	db := cluster.Provision(t, previous)

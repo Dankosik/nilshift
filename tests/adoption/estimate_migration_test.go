@@ -127,7 +127,8 @@ func upgradeEstimates(t *testing.T, cluster *postgrestest.Cluster, db *postgrest
 }
 
 func TestEstimateMigration(t *testing.T) {
-	cluster, db := startEstimates(t, copyEstimates(t, "v1"))
+	previous := copyEstimatesFrom(t, previousProductRoot(t, "estimates"), "v1")
+	cluster, db := startEstimates(t, previous)
 	current, err := filepath.Abs("testdata/estimates")
 	check(t, err)
 	blocked := cluster.Migration(t, current, "estimates")
@@ -189,25 +190,49 @@ func TestEstimateSchemaDrift(t *testing.T) {
 			server := startEstimateHost(t, api, cluster)
 			checkEstimateReady(t, server.base, 200)
 			admin := db.MigratorConn(t)
-			_, err := admin.Exec(t.Context(), "ALTER TABLE app.estimate_approvals RENAME COLUMN amount_minor TO saved_amount_minor")
-			check(t, err)
-			t.Run("readiness", func(t *testing.T) {
-				checkEstimateReady(t, server.base, 503)
-			})
-			t.Run("approval", func(t *testing.T) {
-				estimateRequest(t, server.base, "employee", "/approvals", estimateKey, estimateReview, 503, "")
-			})
-			t.Run("migrator", func(t *testing.T) {
-				expectEstimateMigration(t, cluster.Migration(t, dir, "estimates"),
-					`migration_postconditions check=app.estimate_approvals.amount_minor.required cause="expected true"`)
-			})
-			t.Run("startup", func(t *testing.T) {
-				checkColdEstimateHost(t, api, cluster)
-			})
-			_, err = admin.Exec(t.Context(), "ALTER TABLE app.estimate_approvals RENAME COLUMN saved_amount_minor TO amount_minor")
-			check(t, err)
-			expectEstimateMigration(t, cluster.Migration(t, dir, "estimates"), "applied=0")
-			checkEstimateReady(t, server.base, 200)
+			for _, drift := range []struct {
+				name, change, repair, failedCheck string
+				status                            int
+			}{
+				{
+					name: "amount", failedCheck: "app.estimate_approvals.amount_minor.required", status: 503,
+					change: "RENAME COLUMN amount_minor TO saved_amount_minor",
+					repair: "RENAME COLUMN saved_amount_minor TO amount_minor",
+				},
+				{
+					name: "timestamp", failedCheck: "approval_history", status: 500,
+					change: "ALTER COLUMN approved_at DROP DEFAULT",
+					repair: "ALTER COLUMN approved_at SET DEFAULT clock_timestamp()",
+				},
+				{
+					name: "number", failedCheck: "approval_history", status: 500,
+					change: "ALTER COLUMN number DROP IDENTITY",
+					repair: "ALTER COLUMN number ADD GENERATED ALWAYS AS IDENTITY",
+				},
+			} {
+				t.Run(drift.name, func(t *testing.T) {
+					const alter = "ALTER TABLE app.estimate_approvals "
+					_, err := admin.Exec(t.Context(), alter+drift.change)
+					check(t, err)
+					t.Run("readiness", func(t *testing.T) {
+						checkEstimateReady(t, server.base, 503)
+					})
+					t.Run("approval", func(t *testing.T) {
+						estimateRequest(t, server.base, "employee", "/approvals", estimateKey, estimateReview, drift.status, "")
+					})
+					t.Run("migrator", func(t *testing.T) {
+						expectEstimateMigration(t, cluster.Migration(t, dir, "estimates"),
+							`migration_postconditions check=`+drift.failedCheck+` cause="expected true"`)
+					})
+					t.Run("startup", func(t *testing.T) {
+						checkColdEstimateHost(t, api, cluster)
+					})
+					_, err = admin.Exec(t.Context(), alter+drift.repair)
+					check(t, err)
+					expectEstimateMigration(t, cluster.Migration(t, dir, "estimates"), "applied=0")
+					checkEstimateReady(t, server.base, 200)
+				})
+			}
 			estimateRequest(t, server.base, "employee", "/approvals", estimateKey, estimateReview, 201, "false")
 			server.stop(t)
 		})

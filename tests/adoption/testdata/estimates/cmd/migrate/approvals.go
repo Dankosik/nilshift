@@ -47,6 +47,11 @@ func approvals(files embed.FS) migrate.Options {
 					AND columns = ARRAY['tenant_id','employee_id','request_key'])
 				AND EXISTS (SELECT FROM keys WHERE conname = 'approval_per_revision'
 					AND columns = ARRAY['tenant_id','estimate_id','revision'])
+				AND EXISTS (SELECT FROM pg_attribute WHERE attrelid = 'app.estimate_approvals'::regclass
+					AND attname = 'number' AND attidentity = 'a')
+				AND EXISTS (SELECT FROM pg_attribute JOIN pg_attrdef ON adrelid = attrelid AND adnum = attnum
+					WHERE attrelid = 'app.estimate_approvals'::regclass AND attname = 'approved_at'
+					AND pg_get_expr(adbin, adrelid) = 'clock_timestamp()')
 				AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid = 'app.estimates'::regclass
 					AND tgname = 'require_new_revision' AND tgenabled IN ('O','A')
 					AND tgfoid = 'app.require_new_revision()'::regprocedure)`},

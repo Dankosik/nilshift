@@ -5,6 +5,7 @@ package estimates_test
 import (
 	"context"
 	"errors"
+	"net"
 	"strings"
 	"sync"
 	"testing"
@@ -129,11 +130,13 @@ func TestApproval(t *testing.T) {
 
 		_, err = control.Exec(ctx, "REVOKE SELECT ON app.estimates FROM estimates_app")
 		check(t, err)
-		if card, err := service.Current(ctx, employee, review.EstimateID); !postgres.IsInsufficientPrivilege(err) || card != (estimates.Card{}) {
-			t.Fatalf("failed read = %+v, %v", card, err)
-		}
+		recovered, failedCard, readErr := estimates.ApproveAndReadWithinRetention(ctx, service, employee, key, review)
 		_, err = control.Exec(ctx, "GRANT SELECT ON app.estimates TO estimates_app")
 		check(t, err)
+		if !postgres.IsInsufficientPrivilege(readErr) || failedCard != (estimates.Card{}) ||
+			recovered != (estimates.Confirmation{Number: number, AmountMinor: 72500, Replayed: true}) {
+			t.Fatalf("failed read lost confirmation %d: %+v, %+v, %v", number, recovered, failedCard, readErr)
+		}
 		card, err := service.Current(ctx, employee, review.EstimateID)
 		check(t, err)
 		if card != (estimates.Card{EstimateID: review.EstimateID, Revision: 3, AmountMinor: 72500, Approved: true}) {
@@ -259,7 +262,7 @@ func TestApproval(t *testing.T) {
 		employee, review := seed(t, control)
 		key := uuid.New().String()
 		gate := postgrestest.NewGate(t, db.App)
-		writer, _ := open(t, gate.Config, beforeCommit(func() {
+		writer, _ := open(t, gate.Config, beforeCommit(func(_ net.Conn) {
 			for _, query := range []string{
 				"SELECT FROM app.estimates WHERE tenant_id=$1 FOR UPDATE NOWAIT",
 				"SELECT FROM app.estimate_access WHERE tenant_id=$1 FOR UPDATE NOWAIT",
@@ -293,13 +296,48 @@ func TestApproval(t *testing.T) {
 			t.Fatal("recovery replaced the original approval or job")
 		}
 	})
+
+	t.Run("automatic recovery", func(t *testing.T) {
+		employee, review := seed(t, control)
+		key := uuid.New().String()
+		gate := postgrestest.NewGate(t, db.App)
+		first := make(chan net.Conn, 1)
+		writer, retryPool := open(t, gate.Config, beforeCommit(func(conn net.Conn) {
+			first <- conn
+			gate.Hold()
+		}))
+		check(t, postgrestest.PrepareWriters(t.Context(), retryPool, 2))
+		ctx, cancel := context.WithCancel(t.Context())
+		var waiting sync.WaitGroup
+		var confirmed estimates.Confirmation
+		var card estimates.Card
+		var err error
+		waiting.Go(func() {
+			confirmed, card, err = estimates.ApproveAndReadWithinRetention(ctx, writer, employee, key, review)
+		})
+		defer func() { cancel(); gate.Drop(); waiting.Wait() }()
+		gate.Wait(t)
+		number, job := pending(t, control, employee, review, key)
+		conn := <-first
+		check(t, conn.Close())
+		gate.Release()
+		waiting.Wait()
+		check(t, err)
+		if confirmed != (estimates.Confirmation{Number: number, AmountMinor: 72500, Replayed: true}) ||
+			card != (estimates.Card{EstimateID: review.EstimateID, Revision: 3, AmountMinor: 72500, Approved: true}) {
+			t.Fatalf("automatic recovery returned %+v, %+v", confirmed, card)
+		}
+		if n, j := pending(t, control, employee, review, key); n != number || j != job {
+			t.Fatal("automatic recovery replaced the original approval or job")
+		}
+	})
 }
 
-type beforeCommit func()
+type beforeCommit func(net.Conn)
 
-func (f beforeCommit) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
+func (f beforeCommit) TraceQueryStart(ctx context.Context, conn *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
 	if strings.EqualFold(q.SQL, "commit") {
-		f()
+		f(conn.PgConn().Conn())
 	}
 	return ctx
 }
