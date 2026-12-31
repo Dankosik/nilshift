@@ -6,14 +6,19 @@ import (
 	"context"
 	"encoding/json/v2"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/postgres/postgrestest"
+	"example.com/backend/tests/fixtures/probe"
 )
 
 func copyEstimates(t *testing.T, version string) string {
@@ -39,7 +44,7 @@ func copyEstimatesFrom(t *testing.T, root, version string) string {
 	case "v1":
 		for _, path := range []string{
 			"cmd/migrate/main.go", "estimatehttp/management.go", "estimatehttp/internal/manage",
-			"estimates/management_test.go", "estimates/rollout_test.go",
+			"estimates/management_test.go",
 		} {
 			check(t, os.RemoveAll(dir+"/"+path))
 		}
@@ -59,12 +64,73 @@ func startEstimates(t *testing.T, dir string) (*postgrestest.Cluster, *postgrest
 	return cluster, db
 }
 
+var estimateMigrations = []string{
+	"00001_river.sql", "00002_enqueue_app.sql", "00003_estimates.sql", "00004_management.sql", "00005_receipts.sql",
+}
+
+func expectEstimateMigration(t *testing.T, cmd *exec.Cmd, want string) {
+	t.Helper()
+	out, err := cmd.CombinedOutput()
+	got := strings.TrimSpace(string(out))
+	assertLogsRedacted(t, got, probe.Marker)
+	if got != want || (err == nil) != strings.HasPrefix(want, "applied=") {
+		t.Fatalf("migration returned %q (%v), want %q", got, err, want)
+	}
+	t.Log(got)
+}
+
+func checkEstimateLedger(t *testing.T, conn *pgx.Conn, files []string) {
+	t.Helper()
+	var got []string
+	check(t, conn.QueryRow(t.Context(), `SELECT array_agg(filename ORDER BY version)
+		FROM migrations.applied_checksums`).Scan(&got))
+	if !slices.Equal(got, files) {
+		t.Fatalf("applied migrations %v, want %v", got, files)
+	}
+}
+
+func estimateHistory(t *testing.T, conn *pgx.Conn) string {
+	t.Helper()
+	var state string
+	check(t, conn.QueryRow(t.Context(), `SELECT jsonb_build_array(
+		(SELECT jsonb_agg(e ORDER BY tenant_id,id) FROM app.estimates e),
+		(SELECT jsonb_agg(to_jsonb(a) - 'can_manage' ORDER BY tenant_id,estimate_id,employee_id) FROM app.estimate_access a),
+		(SELECT jsonb_agg(h ORDER BY number) FROM app.estimate_approvals h),
+		(SELECT jsonb_agg(j ORDER BY id) FROM app.river_job j))::text`).Scan(&state))
+	return state
+}
+
+func verifyEstimateUpgrade(t *testing.T, conn *pgx.Conn, before string) {
+	t.Helper()
+	checkEstimateLedger(t, conn, estimateMigrations)
+	var empty bool
+	check(t, conn.QueryRow(t.Context(), `SELECT NOT EXISTS (SELECT FROM app.estimate_access WHERE can_manage)
+		AND NOT EXISTS (SELECT FROM app.request_receipt)`).Scan(&empty))
+	if !empty || estimateHistory(t, conn) != before {
+		t.Fatal("upgrade granted access, created receipts or changed estimates, approvals or pending work")
+	}
+}
+
+func upgradeEstimates(t *testing.T, cluster *postgrestest.Cluster, db *postgrestest.Database, dir string) {
+	t.Helper()
+	conn := db.MigratorConn(t)
+	checkEstimateLedger(t, conn, estimateMigrations[:3])
+	before := estimateHistory(t, conn)
+	for _, want := range []string{"applied=2", "applied=0"} {
+		expectEstimateMigration(t, cluster.Migration(t, dir, "estimates"), want)
+		verifyEstimateUpgrade(t, conn, before)
+	}
+}
+
 func TestEstimateMigration(t *testing.T) {
-	_, db := startEstimates(t, copyEstimates(t, "v1"))
+	cluster, db := startEstimates(t, copyEstimates(t, "v1"))
+	current, err := filepath.Abs("testdata/estimates")
+	check(t, err)
+	blocked := cluster.Migration(t, current, "estimates")
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	admin := db.MigratorConn(t)
-	_, err := admin.Exec(ctx, `
+	_, err = admin.Exec(ctx, `
 		INSERT INTO app.estimates (tenant_id, id, revision, amount_minor)
 			VALUES (uuidv7(), uuidv7(), 1, 1500);
 		INSERT INTO app.estimate_access (tenant_id, estimate_id, employee_id, can_approve)
@@ -73,13 +139,18 @@ func TestEstimateMigration(t *testing.T) {
 	app, err := postgres.NewPool(ctx, "estimates", db.App)
 	check(t, err)
 	defer app.Close()
-	var allowed bool
-	check(t, app.QueryRow(ctx, `SELECT can_approve FROM app.estimates e
-		JOIN app.estimate_access a ON (e.tenant_id,e.id)=(a.tenant_id,a.estimate_id)
-		FOR SHARE OF e, a`).Scan(&allowed))
-	if !allowed {
-		t.Fatal("missing initial approval permission")
-	}
+	check(t, pgx.BeginFunc(ctx, app, func(tx pgx.Tx) error {
+		var allowed bool
+		check(t, tx.QueryRow(ctx, `SELECT can_approve FROM app.estimates e
+			JOIN app.estimate_access a ON (e.tenant_id,e.id)=(a.tenant_id,a.estimate_id)
+			FOR SHARE OF e, a`).Scan(&allowed))
+		if !allowed {
+			t.Fatal("missing initial approval permission")
+		}
+		expectEstimateMigration(t, blocked, "migration_failed stage=goose version=4 sqlstate=55P03")
+		return nil
+	}))
+	checkEstimateLedger(t, admin, estimateMigrations[:3])
 	for _, query := range []string{
 		"UPDATE app.estimates SET revision=2",
 		"UPDATE app.estimate_access SET can_approve=true",
@@ -90,6 +161,18 @@ func TestEstimateMigration(t *testing.T) {
 			t.Fatalf("expected insufficient privilege for %s, got %v", query, err)
 		}
 	}
+	before := estimateHistory(t, admin)
+	_, err = admin.Exec(ctx, "GRANT UPDATE (can_approve) ON app.estimate_access TO estimates_app")
+	check(t, err)
+	for range 2 {
+		expectEstimateMigration(t, cluster.Migration(t, current, "estimates"),
+			`migration_postconditions check=management_permissions cause="expected true"`)
+		verifyEstimateUpgrade(t, admin, before)
+	}
+	_, err = admin.Exec(ctx, "REVOKE UPDATE (can_approve) ON app.estimate_access FROM estimates_app")
+	check(t, err)
+	expectEstimateMigration(t, cluster.Migration(t, current, "estimates"), "applied=0")
+	verifyEstimateUpgrade(t, admin, before)
 }
 
 func TestEstimateMigrationFresh(t *testing.T) {
@@ -100,18 +183,23 @@ func TestEstimateMigrationFresh(t *testing.T) {
 }
 
 func TestEstimateMigrationPlan(t *testing.T) {
-	dir := "testdata/estimates"
-	var plan migrate.Plan
-	check(t, json.Unmarshal([]byte(run(t, dir, "go", "run", "./cmd/migrate", "--plan")), &plan))
-	files := []string{"00001_river.sql", "00002_enqueue_app.sql", "00003_estimates.sql", "00004_management.sql", "00005_receipts.sql"}
 	checks := []string{
 		"app_indexes", "runtime_roles", "river.app_producer",
 		"app.estimates.primary_key", "app.estimate_access.primary_key", "app.estimate_approvals.primary_key",
-		"app.estimate_approvals.app_privileges", "approval_history",
-		"app.estimates.app_privileges", "app.estimate_access.can_manage.required", "management_permissions", "receipts",
+		"app.estimate_approvals.app_privileges", "approval_history", "app.estimates.app_privileges",
 	}
-	if plan.Owner != "estimates" || !plan.River || !slices.Equal(plan.Roles, []string{"app", "worker"}) ||
-		!slices.Equal(plan.Files, files) || !slices.Equal(plan.Checks, checks) {
-		t.Fatalf("unexpected estimate migration plan %+v", plan)
+	for _, release := range []struct {
+		dir           string
+		files, checks []string
+	}{
+		{copyEstimates(t, "v1"), estimateMigrations[:3], []string{"app.estimate_access.app_privileges"}},
+		{"testdata/estimates", estimateMigrations, []string{"app.estimate_access.can_manage.required", "management_permissions", "receipts"}},
+	} {
+		var plan migrate.Plan
+		check(t, json.Unmarshal([]byte(run(t, release.dir, "go", "run", "./cmd/migrate", "--plan")), &plan))
+		if plan.Owner != "estimates" || !plan.River || !slices.Equal(plan.Roles, []string{"app", "worker"}) ||
+			!slices.Equal(plan.Files, release.files) || !slices.Equal(plan.Checks, slices.Concat(checks, release.checks)) {
+			t.Fatalf("unexpected estimate migration plan %+v", plan)
+		}
 	}
 }
