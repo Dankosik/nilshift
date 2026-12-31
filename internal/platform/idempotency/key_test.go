@@ -5,6 +5,22 @@ import (
 	"testing"
 )
 
+func TestScopeValidForReceipt(t *testing.T) {
+	s := Scope{
+		TenantID:    "10000000-0000-4000-8000-000000000001",
+		PrincipalID: "20000000-0000-4000-8000-000000000001",
+		Operation:   "invitations.create",
+		Key:         "30000000-0000-4000-8000-000000000001",
+	}
+	if !s.ValidForReceipt() {
+		t.Fatal("canonical receipt scope rejected")
+	}
+	s.Key = "office-7/change-12"
+	if s.ValidForReceipt() || s.Ref() == "" {
+		t.Fatal("history key must support correlation without qualifying for standard receipts")
+	}
+}
+
 func TestScopeRef(t *testing.T) {
 	base := Scope{
 		TenantID:    "10000000-0000-4000-8000-000000000001",

@@ -81,6 +81,22 @@ func TestCommandRequiredEffectOutcome(t *testing.T) {
 		t.Fatalf("required denial counted as %v", out)
 	}
 
+	mapped := db
+	mapped.MapError = func(_ context.Context, err error) postgres.Result {
+		if errors.Is(err, command.ErrDenied) {
+			return postgres.Result{Outcome: "denied", Cause: "denied", Err: command.ErrDenied}
+		}
+		return postgres.Result{Outcome: "failed", Cause: "failed", Err: err}
+	}
+	got, err = reserve.Do(ctx, mapped, attempt)
+	if !errors.Is(err, command.ErrDenied) || got != (command.Result[string]{}) {
+		t.Fatalf("mapped denial returned %+v, %v", got, err)
+	}
+	points = oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, reader), "idempotency_outcomes_total")
+	if len(points) != 1 || points[0].Value != 2 {
+		t.Fatalf("error translation changed the aborted outcome: %v", points)
+	}
+
 	_, err = observer.Exec(ctx, "INSERT INTO app.quota VALUES ($1,0)", principal)
 	check(t, err)
 	id := attempt.Candidate

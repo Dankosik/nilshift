@@ -137,10 +137,18 @@ func TestRunRequiresCanonicalReceiptScope(t *testing.T) {
 		key       = "30000000-0000-4000-8000-0000000000ab"
 	)
 	op := command.Op[int]{
-		CheckBeforeLookup:  func() error { return nil },
+		Scope:              idempotency.Scope{TenantID: tenant, PrincipalID: principal, Operation: "museum.rename", Key: key},
 		PrepareCandidateTx: func(context.Context, pgx.Tx) (int, idempotency.Receipt, error) { return 7, idempotency.Receipt{}, nil },
 		ApplyWinnerTx:      func(context.Context, pgx.Tx, int, time.Time) error { return nil },
 		Replay:             func(context.Context, idempotency.RowQuerier, idempotency.Receipt) (int, error) { return 7, nil },
+	}
+	if got, outcome, err := command.Run(t.Context(), postgres.Operation{}, op); !errors.Is(err, command.ErrInvalid) || got != 0 || outcome != "" {
+		t.Fatalf("missing preflight returned %d %q %v", got, outcome, err)
+	}
+	op.CheckBeforeLookup = func() error { return nil }
+	typed := command.JSON[int, int]{
+		Format: idempotency.JSON[int, int]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: http.StatusCreated},
+		Equal:  command.EqualValues[int],
 	}
 	for _, tc := range []struct {
 		tenant, principal, operation, key string
@@ -156,6 +164,16 @@ func TestRunRequiresCanonicalReceiptScope(t *testing.T) {
 		got, outcome, err := command.Run(t.Context(), postgres.Operation{}, op)
 		if !errors.Is(err, tc.want) || got != 0 || outcome != "" {
 			t.Errorf("scope %+v returned %d %q %v, want %v", op.Scope, got, outcome, err, tc.want)
+		}
+		typed.Operation = tc.operation
+		result, err := typed.Do(t.Context(), postgres.Operation{}, command.Attempt[int, int]{
+			TenantID: tc.tenant, PrincipalID: tc.principal, Key: tc.key,
+			Intent: 3, Candidate: 7,
+			ApplyTx:              func(context.Context, pgx.Tx, int, int, time.Time) error { return nil },
+			LoadAuthorizedIntent: func(context.Context, idempotency.RowQuerier, int) (int, error) { return 3, nil },
+		})
+		if !errors.Is(err, tc.want) || result != (command.Result[int]{}) {
+			t.Errorf("typed scope %+v returned %+v %v, want %v", op.Scope, result, err, tc.want)
 		}
 	}
 }

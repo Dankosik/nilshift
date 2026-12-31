@@ -9,7 +9,6 @@ import (
 
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service/strict"
 )
 
 var (
@@ -45,16 +44,11 @@ func Run[T any](parent context.Context, db postgres.Operation, op Op[T]) (T, ide
 		if err := op.CheckBeforeLookup(); err != nil {
 			return zero, "", err
 		}
-		if !validReceiptScope(op.Scope) || op.PrepareCandidateTx == nil || op.ApplyWinnerTx == nil || op.Replay == nil {
+		if !op.Scope.ValidForReceipt() || op.PrepareCandidateTx == nil || op.ApplyWinnerTx == nil || op.Replay == nil {
 			return zero, "", ErrInvalid
 		}
 		return op.execute(ctx, db)
 	})
-}
-
-func validReceiptScope(s idempotency.Scope) bool {
-	return idempotency.ValidOperation(s.Operation) && strict.ValidUUID(s.TenantID) &&
-		strict.ValidUUID(s.PrincipalID) && strict.ValidUUID(s.Key)
 }
 
 func (op Op[T]) execute(ctx context.Context, db postgres.Operation) (T, idempotency.Outcome, error) {
