@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertest"
 	"github.com/riverqueue/river/rivertype"
 	"go.opentelemetry.io/otel/trace"
 
@@ -701,9 +702,12 @@ func (s *dispatchSuite) testLostReply(t *testing.T) {
 
 func (s *dispatchSuite) testExpiresDuringPreparation(t *testing.T) {
 	id := s.createInvitation(t, uuid.New().String(), "expires@example.test")
-	var prepared atomic.Bool
-	slow := *s
-	slow.mailWorker.PrepareTx = func(ctx context.Context, tx pgx.Tx, d mailworker.Delivery) (mailworker.Prepared, error) {
+	job := s.claimMail(t, id)
+	inserter, err := jobenqueue.NewInserter()
+	check(t, err)
+	ctx := rivertest.WorkContext(t.Context(), inserter)
+	prepared := false
+	source := mailworker.TxSource(func(ctx context.Context, tx pgx.Tx, d mailworker.Delivery) (mailworker.Prepared, error) {
 		p, err := prepare.Prepare(ctx, tx, d)
 		if err != nil {
 			return p, err
@@ -716,17 +720,21 @@ func (s *dispatchSuite) testExpiresDuringPreparation(t *testing.T) {
 		case <-ctx.Done():
 			return p, ctx.Err()
 		case <-time.After(deadline.Sub(now)):
-			prepared.Store(true)
+			prepared = p.IsReady()
 			return p, nil
 		}
+	})
+	w := mailworker.Worker{Pool: s.pool, Sender: s.client, Source: source}
+	check(t, s.pool.Ping(ctx))
+	s.exec(t, "UPDATE app.mail_deliveries SET send_by=clock_timestamp()+interval '750 milliseconds' WHERE delivery_id=$1", id)
+	check(t, w.Work(ctx, job))
+	if !prepared || s.mailSrv.callsFor(id) != 0 {
+		t.Fatalf("prepared=%t, provider calls=%d, want prepared with no send", prepared, s.mailSrv.callsFor(id))
 	}
-	s.exec(t, "UPDATE app.mail_deliveries SET send_by=clock_timestamp()+interval '150 milliseconds' WHERE delivery_id=$1", id)
-	slow.runUntil(t, slow.client, "SELECT status <> 'pending' FROM app.mail_deliveries WHERE delivery_id=$1", id)
-	if !prepared.Load() || s.mailSrv.callsFor(id) != 0 {
-		t.Fatalf("prepared=%t, provider calls=%d, want prepared with no send", prepared.Load(), s.mailSrv.callsFor(id))
-	}
-	s.assertSQL(t, `SELECT status='cancelled' AND last_error_code='expired' AND attempt_count=0
-		FROM app.mail_deliveries WHERE delivery_id=$1`, id)
+	s.assertSQL(t, `SELECT d.status='cancelled' AND d.last_error_code='expired' AND d.attempt_count=0
+		AND d.send_by <= d.finalized_at AND j.state='completed' AND j.attempt=$3
+		FROM app.mail_deliveries d JOIN app.river_job j ON d.river_job_id=j.id
+		WHERE d.delivery_id=$1 AND j.id=$2`, id, job.ID, job.Attempt)
 }
 
 func (s *dispatchSuite) testRemotePrepareAfterPoolWait(t *testing.T) {
