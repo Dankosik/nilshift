@@ -17,6 +17,9 @@ func TestEstimateApprovalAndCurrentWithoutPool(t *testing.T) {
 	employee := Employee{TenantID: uuid.New().String(), ID: uuid.New().String()}
 	key := uuid.New().String()
 	review := Review{EstimateID: uuid.New().String(), Revision: 3}
+	if got, err := StageApproval(t.Context(), nil, nil, employee, key, review); !errors.Is(err, command.ErrInvalid) || got != (StagedApproval{}) {
+		t.Fatalf("missing host transaction and producer = %+v, %v", got, err)
+	}
 	confirmed, card, err := ApproveAndReadWithinRetention(t.Context(), service, employee, key, review)
 	if !errors.Is(err, postgres.ErrTarget) || confirmed != (Confirmation{}) || card != (Card{}) {
 		t.Fatalf("unconfirmed approval = %+v, %+v, %v", confirmed, card, err)
@@ -44,6 +47,9 @@ func TestEstimateApprovalAndCurrentWithoutPool(t *testing.T) {
 	} {
 		if got, err := service.Approve(t.Context(), tc.employee, tc.key, tc.review); !errors.Is(err, tc.want) || got != (Confirmation{}) {
 			t.Fatalf("invalid approval = %+v, %v, want %v", got, err, tc.want)
+		}
+		if got, err := StageApproval(t.Context(), nil, nil, tc.employee, tc.key, tc.review); !errors.Is(err, tc.want) || got != (StagedApproval{}) {
+			t.Fatalf("invalid staged approval = %+v, %v, want %v", got, err, tc.want)
 		}
 	}
 }

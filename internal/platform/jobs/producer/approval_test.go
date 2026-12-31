@@ -49,35 +49,60 @@ func ApproveAndReadWithinRetention(ctx context.Context, service Service, employe
 	return confirmed, card, err
 }
 
-func (s Service) Approve(parent context.Context, employee Employee, key string, review Review) (Confirmation, error) {
+func checkApproval(employee Employee, key string, review Review) error {
 	if !employee.Valid() {
-		return Confirmation{}, command.ErrDenied
+		return command.ErrDenied
 	}
 	if !strict.ValidUUID(key) || !strict.ValidUUID(review.EstimateID) || review.Revision <= 0 {
-		return Confirmation{}, command.ErrInvalid
+		return command.ErrInvalid
 	}
-	op, cancel := s.db.OperationContext(parent)
-	defer cancel()
+	return nil
+}
 
-	scope := idempotency.Scope{TenantID: employee.TenantID, PrincipalID: employee.ID, Operation: "estimates.approve", Key: key}
-	confirmed, _, err := command.Observe(op, scope, command.Observation{}, func(ctx context.Context) (Confirmation, idempotency.Outcome, error) {
-		result, err := s.db.Write(ctx, func(ctx context.Context, conn *pgx.Conn) (Confirmation, bool, error) {
+func (s Service) Approve(parent context.Context, employee Employee, key string, review Review) (Confirmation, error) {
+	if err := checkApproval(employee, key, review); err != nil {
+		return Confirmation{}, err
+	}
+	confirmed, outcome, err := command.RunHistory(parent, s.db, command.History[Confirmation]{
+		Scope: idempotency.Scope{TenantID: employee.TenantID, PrincipalID: employee.ID, Operation: "estimates.approve", Key: key},
+		Lookup: func(ctx context.Context, conn *pgx.Conn) (Confirmation, bool, error) {
 			return previousApproval(ctx, conn, employee, key, review)
-		}, func(ctx context.Context, tx pgx.Tx) (Confirmation, postgres.Decision, error) {
-			return s.approveTx(ctx, tx, employee, key, review)
-		})
-		switch {
-		case errors.Is(err, command.ErrEffectFailed):
-			return Confirmation{}, idempotency.OutcomeAborted, err
-		case err != nil:
-			return Confirmation{}, "", err
-		case result.Replayed:
-			return result, idempotency.OutcomeReplayed, nil
-		default:
-			return result, idempotency.OutcomeCreated, nil
-		}
+		},
+		DecideTx: func(ctx context.Context, tx pgx.Tx) (Confirmation, postgres.Decision, error) {
+			return approveTx(ctx, tx, s.jobs, employee, key, review)
+		},
 	})
-	return confirmed, err
+	if err != nil {
+		return Confirmation{}, err
+	}
+	confirmed.Replayed = outcome.IsReplay()
+	return confirmed, nil
+}
+
+type StagedApproval struct {
+	Number   int64
+	Inserted bool
+}
+
+func StageApproval(ctx context.Context, tx pgx.Tx, jobs *river.Client[pgx.Tx], employee Employee, key string, review Review) (StagedApproval, error) {
+	if err := checkApproval(employee, key, review); err != nil {
+		return StagedApproval{}, err
+	}
+	if tx == nil || jobs == nil {
+		return StagedApproval{}, command.ErrInvalid
+	}
+	saved, found, err := previousApproval(ctx, tx, employee, key, review)
+	if err != nil {
+		return StagedApproval{}, err
+	}
+	if found {
+		return StagedApproval{Number: saved.Number}, nil
+	}
+	result, decision, err := approveTx(ctx, tx, jobs, employee, key, review)
+	if err != nil {
+		return StagedApproval{}, err
+	}
+	return StagedApproval{Number: result.Number, Inserted: decision == postgres.CommitChanges}, nil
 }
 
 func previousApproval(ctx context.Context, q idempotency.RowQuerier, employee Employee, key string, review Review) (Confirmation, bool, error) {
@@ -101,11 +126,10 @@ func previousApproval(ctx context.Context, q idempotency.RowQuerier, employee Em
 	case original != review:
 		return Confirmation{}, true, idempotency.ErrMismatch
 	}
-	saved.Replayed = true
 	return saved, true, nil
 }
 
-func (s Service) approveTx(ctx context.Context, tx pgx.Tx, employee Employee, key string, review Review) (Confirmation, postgres.Decision, error) {
+func approveTx(ctx context.Context, tx pgx.Tx, jobs *river.Client[pgx.Tx], employee Employee, key string, review Review) (Confirmation, postgres.Decision, error) {
 	var candidate Confirmation
 	var revision int64
 	err := tx.QueryRow(ctx, `SELECT e.revision,e.amount_minor FROM app.estimates e
@@ -126,7 +150,7 @@ func (s Service) approveTx(ctx context.Context, tx pgx.Tx, employee Employee, ke
    ON CONFLICT DO NOTHING RETURNING number`,
 			employee.TenantID, employee.ID, key, review.EstimateID, revision, candidate.AmountMinor).Scan(&candidate.Number)
 		if err == nil {
-			_, err = s.jobs.InsertTx(ctx, tx, Notice{Number: candidate.Number}, nil)
+			_, err = jobs.InsertTx(ctx, tx, Notice{Number: candidate.Number}, nil)
 			return candidate, postgres.CommitChanges, command.Required(err)
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
