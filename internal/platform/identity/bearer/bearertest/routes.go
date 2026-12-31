@@ -66,7 +66,7 @@ func CheckRouteScopes(t *testing.T, caFile string, run func(context.Context, Rou
 		Policies: map[string]web.RoutePolicy{"cancel": policy},
 	}}
 	baseURL := "https://" + server.ListenOn
-	client := readyClient(t, caFile, baseURL, func(ctx context.Context) error {
+	client := ReadyClient(t, caFile, baseURL, func(ctx context.Context) error {
 		return run(ctx, RouteFixture{Server: server, Identity: auth, Routes: routes})
 	})
 	for _, tc := range []struct {
@@ -104,15 +104,16 @@ func CheckRouteScopes(t *testing.T, caFile string, run func(context.Context, Rou
 	}
 }
 
-func readyClient(t *testing.T, caFile, baseURL string, run func(context.Context) error) *http.Client {
+func ReadyClient(t *testing.T, caFile, baseURL string, run func(context.Context) error) *http.Client {
 	t.Helper()
 	roots, err := tlsroots.LoadFile(caFile)
 	if err != nil {
 		t.Fatal(err)
 	}
 	client := &http.Client{
-		Timeout:   2 * time.Second,
-		Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: "server.test", MinVersion: tls.VersionTLS13}},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Timeout:       2 * time.Second,
+		Transport:     &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: "server.test", MinVersion: tls.VersionTLS13}},
 	}
 	t.Cleanup(client.CloseIdleConnections)
 	done := make(chan error, 1)

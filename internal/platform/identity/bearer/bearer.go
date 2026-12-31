@@ -16,6 +16,18 @@ import (
 	"example.com/backend/internal/platform/web"
 )
 
+func Handler(trust *identity.Trust, profile identity.Profile, routes ...web.Routes) (http.Handler, error) {
+	authenticate, err := BearerForRoutes(trust, profile)
+	if err != nil {
+		return nil, err
+	}
+	mux, err := Protect(routes...)
+	if err != nil {
+		return nil, err
+	}
+	return web.APIHandler(authenticate(mux))
+}
+
 func Protect(routes ...web.Routes) (*http.ServeMux, error) {
 	for _, group := range routes {
 		for _, policy := range group.Policies {

@@ -67,7 +67,24 @@ func TestHostChange(t *testing.T) {
 			checkCounts(t, ctx, control, 1, 0)
 			original := pending(t, ctx, control, invite.Key, id, "")
 
-			for _, e := range entries[1:] {
+			recovery := entries
+			if !full {
+				other := compactEndpoints(t, ctx, db.App, issuer, team)
+				outsider := issuer.AccessToken(t, tokenProfile, "outsider", "invitations.get", "invitations.create")
+				for _, e := range other {
+					bad := invite
+					bad.JSON = "{"
+					e.refuse(t, ctx, bad, "", 401, "unauthorized")
+					e.refuse(t, ctx, bad, readOnly, 403, "forbidden")
+					e.refuse(t, ctx, bad, outsider, 403, "forbidden")
+					e.refuse(t, ctx, bad, token, 400, "invalid_request")
+					for _, target := range []string{"/absent", path, "/v1//invitations"} {
+						e.refuse(t, ctx, bearertest.Write{Method: "GET", Target: target}, "", 401, "unauthorized")
+					}
+				}
+				recovery = append(recovery, other...)
+			}
+			for _, e := range recovery[1:] {
 				r := e.call(t, ctx, invite, token, http.StatusCreated)
 				if got := createdID(t, r, full, true); got != id {
 					t.Fatalf("%s recovered ID %q, want %q", e.name, got, id)
@@ -222,7 +239,7 @@ func TestHostChange(t *testing.T) {
 				commands = append(commands, resend, later)
 			}
 
-			checkRevocation(t, ctx, control, entries, commands, token, id, second)
+			checkRevocation(t, ctx, control, recovery, commands, token, id, second)
 			checkCounts(t, ctx, control, 2, len(commands)-1)
 			if pending(t, ctx, control, next.Key, second, "") != another {
 				t.Fatal("a later request changed the winner's delivery")
