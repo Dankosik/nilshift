@@ -23,6 +23,7 @@ import (
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/web/webtest"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
@@ -105,6 +106,7 @@ func TestBookingConfirmation(t *testing.T) {
 
 	t.Run("EnqueueDenied", func(t *testing.T) {
 		reset(t)
+		reader := oteltest.RecordMetrics(t)
 		req, _ := o.post(t, "employee", "R1", requestKey)
 		_, err := owner.Exec(t.Context(), "REVOKE INSERT (args) ON app.river_job FROM booking_app")
 		check(t, err)
@@ -117,6 +119,13 @@ func TestBookingConfirmation(t *testing.T) {
 			AND NOT EXISTS (SELECT FROM app.mail_deliveries) AND NOT EXISTS (SELECT FROM app.river_job)`).Scan(&empty))
 		if !empty {
 			t.Fatal("failed enqueue retained a reservation, delivery or job")
+		}
+		points := oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, reader), "idempotency_outcomes_total")
+		if len(points) != 1 || points[0].Value != 1 {
+			t.Fatalf("reservation outcomes = %v, want one mandatory action failure", points)
+		}
+		if outcome, _ := points[0].Attributes.Value("op_outcome"); outcome.AsString() != "aborted" {
+			t.Fatalf("reservation outcome = %v, want aborted", outcome)
 		}
 		location := o.reserve(t)
 		if saved := pendingConfirmation(t, owner, "employee", requestKey); reservations+"/"+saved.reservation != location {

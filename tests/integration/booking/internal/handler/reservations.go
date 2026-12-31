@@ -148,7 +148,7 @@ func (s *server) createReservation(ctx context.Context, member svc.Staff, key st
 	if req.Room == "" {
 		return "", web.StatusError(http.StatusBadRequest)
 	}
-	return s.svc.Reserve(ctx, member, key, req.Room)
+	return s.svc.Reserve(ctx, member, key, svc.ReserveInput{Room: req.Room})
 }
 
 func writeCreated(w http.ResponseWriter, id string) {
