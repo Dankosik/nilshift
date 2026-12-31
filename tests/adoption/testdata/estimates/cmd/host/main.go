@@ -82,7 +82,7 @@ func serve(ctx context.Context, c pgapi.LocalConfig, svc estimates.Service, reso
 	if err != nil {
 		return err
 	}
-	handler, err := web.APIHandler(admit(ctx, c.MaxConcurrent, resources, routes))
+	handler, err := web.APIHandler(admit(ctx.Done(), c.MaxConcurrent, resources, routes))
 	if err != nil {
 		return err
 	}
@@ -127,8 +127,16 @@ func serve(ctx context.Context, c pgapi.LocalConfig, svc estimates.Service, reso
 	return nil
 }
 
-func admit(lifetime context.Context, limit int, resources *proc.Resources, next http.Handler) http.Handler {
+func admit(stopping <-chan struct{}, limit int, resources *proc.Resources, next http.Handler) http.Handler {
 	slots := make(chan struct{}, limit)
+	draining := func() bool {
+		select {
+		case <-stopping:
+			return true
+		default:
+			return false
+		}
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.EscapedPath() == "/livez" {
 			w.WriteHeader(http.StatusOK)
@@ -141,14 +149,14 @@ func admit(lifetime context.Context, limit int, resources *proc.Resources, next 
 			web.Problem(w, http.StatusServiceUnavailable)
 			return
 		}
-		if lifetime.Err() != nil {
+		if draining() {
 			web.Problem(w, http.StatusServiceUnavailable)
 			return
 		}
 		if r.Method == http.MethodGet && r.URL.EscapedPath() == "/readyz" {
 			ctx, cancel := context.WithTimeout(r.Context(), 250*time.Millisecond)
 			defer cancel()
-			if resources.CheckAccess(ctx) != nil || lifetime.Err() != nil {
+			if resources.CheckAccess(ctx) != nil || draining() {
 				web.Problem(w, http.StatusServiceUnavailable)
 				return
 			}
