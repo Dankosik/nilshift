@@ -27,21 +27,24 @@ func (r *Registry) RequireLocalCompletion() {
 	r.RequireDrainReserve(LocalConfirmationTimeout)
 }
 
-func RegisterLocal[T RoutedArgs](r *Registry, pool *pgxpool.Pool, maxWorkers int,
+func RegisterLocal[T RoutedArgs](r *Registry, maxWorkers int,
 	apply func(context.Context, pgx.Tx, T) error,
 	confirm func(context.Context, pgx.Tx, T) (bool, error),
 ) {
 	if r == nil {
 		return
 	}
-	if pool == nil || apply == nil || confirm == nil {
+	if apply == nil || confirm == nil {
 		r.fail("invalid_local_worker")
 		return
 	}
 	r.RequireLocalCompletion()
-	RegisterWorker(r, maxWorkers, river.WorkFunc(func(ctx context.Context, job *river.Job[T]) error {
-		return CompleteLocal(ctx, pool, job, apply, confirm)
-	}))
+	var args T
+	registerWorkerFactory(r, args.InsertOpts().Queue, maxWorkers, func(pool *pgxpool.Pool) river.Worker[T] {
+		return river.WorkFunc(func(ctx context.Context, job *river.Job[T]) error {
+			return CompleteLocal(ctx, pool, job, apply, confirm)
+		})
+	})
 }
 
 func LockAttempt(ctx context.Context, tx pgx.Tx, job *rivertype.JobRow, state rivertype.JobState) error {

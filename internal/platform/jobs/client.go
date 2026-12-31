@@ -181,7 +181,7 @@ func (r *Registry) newProcess(ctx context.Context, pool *pgxpool.Pool) (*riverPr
 	if err != nil {
 		return nil, err
 	}
-	workers, err := r.workers()
+	workers, err := r.workers(pool)
 	if err != nil {
 		return nil, err
 	}

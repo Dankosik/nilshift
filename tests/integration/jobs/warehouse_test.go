@@ -50,13 +50,13 @@ func (reconcilePickup) Kind() string                 { return "pickup_v1" }
 func (reconcilePickup) KindAliases() []string        { return []string{"pickup"} }
 func (reconcilePickup) InsertOpts() river.InsertOpts { return river.InsertOpts{Queue: "pickups"} }
 
-func warehouseRegistry(pool *pgxpool.Pool, queue string) *jobs.Registry {
+func warehouseRegistry(queue string) *jobs.Registry {
 	r := jobs.NewRegistry()
 	jobs.Periodic[checkDue](r, time.Second)
 	jobs.Declare[reconcilePickup](r)
 	switch queue {
 	case "parcels":
-		jobs.RegisterLocal(r, pool, 1,
+		jobs.RegisterLocal(r, 1,
 			func(ctx context.Context, tx pgx.Tx, _ checkDue) error {
 				_, err := tx.Exec(ctx, "UPDATE app.parcel SET expired=true WHERE due<=now() AND NOT expired")
 				return err
@@ -121,8 +121,8 @@ func TestWarehouseLeaderScheduleAndStartup(t *testing.T) {
 		check(t, err)
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		defer cancel()
-		err = (jobs.Runner{}).RunManaged(ctx, opts, func(_ context.Context, pool *pgxpool.Pool, _ *proc.Scope) (*jobs.Registry, error) {
-			return warehouseRegistry(pool, "pickups"), nil
+		err = (jobs.Runner{}).RunManaged(ctx, opts, func(context.Context, *pgxpool.Pool, *proc.Scope) (*jobs.Registry, error) {
+			return warehouseRegistry("pickups"), nil
 		})
 		if !errors.Is(err, jobs.ErrUnknownKind) {
 			t.Fatalf("misrouted retained job returned %v", err)
@@ -138,11 +138,11 @@ func TestWarehouseLeaderScheduleAndStartup(t *testing.T) {
 		_, err = tx.Exec(t.Context(), "LOCK app.river_queue IN ACCESS EXCLUSIVE MODE")
 		check(t, err)
 		var released bool
-		err = (jobs.Runner{}).RunManaged(t.Context(), opts, func(_ context.Context, pool *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
+		err = (jobs.Runner{}).RunManaged(t.Context(), opts, func(_ context.Context, _ *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
 			if err := life.OnClose(func(context.Context) error { released = true; return errors.New("release failed") }); err != nil {
 				return nil, err
 			}
-			return warehouseRegistry(pool, "pickups"), nil
+			return warehouseRegistry("pickups"), nil
 		})
 		if !errors.Is(err, context.DeadlineExceeded) || !released || t.Context().Err() != nil {
 			t.Fatalf("startup error %v closed %v", err, released)
@@ -161,8 +161,8 @@ func TestWarehouseLeaderScheduleAndStartup(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
 		go func() {
-			done <- (jobs.Runner{}).RunManaged(ctx, opts, func(_ context.Context, pool *pgxpool.Pool, _ *proc.Scope) (*jobs.Registry, error) {
-				return warehouseRegistry(pool, queue), nil
+			done <- (jobs.Runner{}).RunManaged(ctx, opts, func(context.Context, *pgxpool.Pool, *proc.Scope) (*jobs.Registry, error) {
+				return warehouseRegistry(queue), nil
 			})
 		}()
 		stop := sync.OnceFunc(func() {

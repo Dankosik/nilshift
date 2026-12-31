@@ -121,7 +121,7 @@ func TestWorkerCompatibility(t *testing.T) {
 	}
 
 	legacy := jobs.NewRegistry()
-	jobs.RegisterLocal(legacy, pool, 1, func(ctx context.Context, tx pgx.Tx, n deliveryNotice) error {
+	jobs.RegisterLocal(legacy, 1, func(ctx context.Context, tx pgx.Tx, n deliveryNotice) error {
 		var delivered bool
 		err := tx.QueryRow(ctx, "SELECT status='delivered' FROM app.notice WHERE event_id=$1", n.EventID).Scan(&delivered)
 		if err != nil || !delivered {
@@ -149,7 +149,7 @@ func TestWorkerCompatibility(t *testing.T) {
 	checkEffect(backlog, "available", 0, "in_transit")
 	checkEffect(separate, "available", 0, "delivered", 500)
 	current := jobs.NewRegistry()
-	jobs.RegisterLocal(current, pool, 1, postBonus, confirmBonus)
+	jobs.RegisterLocal(current, 1, postBonus, confirmBonus)
 	withWorker(current, func() {
 		checkEffect(backlog, "completed", 1, "delivered", 500)
 		checkEffect(separate, "completed", 1, "returned", 500, -500)

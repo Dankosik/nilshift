@@ -270,14 +270,13 @@ func TestRegistryValidation(t *testing.T) {
 }
 
 func TestRoutedLocalRegistrationAndNilRegistrySafety(t *testing.T) {
-	pool := new(pgxpool.Pool)
 	apply := func(context.Context, pgx.Tx, routedArgs) error { return nil }
 	confirm := func(context.Context, pgx.Tx, routedArgs) (bool, error) { return true, nil }
 
 	for _, reserve := range []time.Duration{249 * time.Millisecond, 250 * time.Millisecond} {
 		r := jobs.NewRegistry()
 		r.SetStopBudget(time.Second, time.Second+reserve)
-		jobs.RegisterLocal(r, pool, 1, apply, confirm)
+		jobs.RegisterLocal(r, 1, apply, confirm)
 		err := r.Validate()
 		if reserve == 250*time.Millisecond {
 			if err != nil {
@@ -293,7 +292,7 @@ func TestRoutedLocalRegistrationAndNilRegistrySafety(t *testing.T) {
 	nilReg.RequireLocalCompletion()
 	jobs.Register(nilReg, "default", 1, noopWork[args]())
 	jobs.DeclareKind[args](nilReg, "default")
-	jobs.RegisterLocal(nilReg, pool, 1, apply, confirm)
+	jobs.RegisterLocal(nilReg, 1, apply, confirm)
 	if err := nilReg.Validate(); !errors.Is(err, jobs.ErrRegistry) {
 		t.Fatalf("nil Validate = %v, want ErrRegistry", err)
 	}
@@ -301,7 +300,10 @@ func TestRoutedLocalRegistrationAndNilRegistrySafety(t *testing.T) {
 	r := jobs.NewRegistry()
 	jobs.Periodic[routedArgs](r, time.Minute)
 	jobs.Declare[remoteRoutedArgs](r)
-	jobs.RegisterLocal(r, pool, 2, apply, confirm)
+	jobs.RegisterLocal(r, 2, apply, confirm)
+	if err := jobs.Run(t.Context(), nil, r); !errors.Is(err, jobs.ErrRegistry) {
+		t.Fatalf("local jobs without a run pool: %v", err)
+	}
 	for range 2 {
 		if err := r.Validate(); err != nil {
 			t.Fatalf("routed plan Validate = %v", err)
@@ -316,9 +318,8 @@ func TestRoutedLocalRegistrationAndNilRegistrySafety(t *testing.T) {
 		configure func(*jobs.Registry)
 		want      string
 	}{
-		{"nil_pool", func(r *jobs.Registry) { jobs.RegisterLocal(r, nil, 1, apply, confirm) }, "invalid_local_worker"},
-		{"nil_apply", func(r *jobs.Registry) { jobs.RegisterLocal[routedArgs](r, pool, 1, nil, confirm) }, "invalid_local_worker"},
-		{"nil_confirm", func(r *jobs.Registry) { jobs.RegisterLocal[routedArgs](r, pool, 1, apply, nil) }, "invalid_local_worker"},
+		{"nil_apply", func(r *jobs.Registry) { jobs.RegisterLocal[routedArgs](r, 1, nil, confirm) }, "invalid_local_worker"},
+		{"nil_confirm", func(r *jobs.Registry) { jobs.RegisterLocal[routedArgs](r, 1, apply, nil) }, "invalid_local_worker"},
 		{"missing_routed_queue", func(r *jobs.Registry) {
 			jobs.RegisterWorker(r, 1, noopWork[unroutedArgs]())
 		}, "missing_queue"},
