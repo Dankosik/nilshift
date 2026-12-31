@@ -163,7 +163,7 @@ func TestCacheAdoption(t *testing.T) {
 	}
 	for _, pkg := range []string{
 		"endpoint", "httpclient", "regfile", "service", "secretfile", "tlsroots", "web", "redis", "telemetry", "sharedread",
-		"valkeyview", "proc", "managedhttp", "peer/peertest", "peer/rpctls", "internal/httpassembly", "internal/httpscheck", "internal/runtimemetrics",
+		"valkeyview", "proc", "managedhttp", "peer/peertest", "peer/rpctls", "internal/drain", "internal/httpassembly", "internal/httpscheck", "internal/runtimemetrics",
 	} {
 		check(t, os.CopyFS(filepath.Join(dir, "internal", "platform", pkg), os.DirFS(filepath.Join(root, "internal", "platform", pkg))))
 	}

@@ -93,7 +93,7 @@ func invitationPlatform() []string {
 		"endpoint", "regfile", "service", "secretfile", "tlsroots", "telemetry", "web",
 		"bearerapi", "bearerhttp", "proc", "pgapi", "postgres", "idempotency", "identity/bearer", "httpclient",
 		"internal/httpassembly", "internal/pgrun", "internal/trustassembly", "managedhttp", "peer",
-		"internal/httpscheck", "internal/tablecheck", "internal/runtimemetrics",
+		"internal/drain", "internal/httpscheck", "internal/tablecheck", "internal/runtimemetrics",
 	}
 }
 

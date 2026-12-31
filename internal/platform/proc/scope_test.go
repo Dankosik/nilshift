@@ -322,6 +322,34 @@ func TestUnconfirmedDrainKeepsClientsOpen(t *testing.T) {
 	}
 }
 
+func TestDrainPreservesFirstFailureAndLaterTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		failed := errors.New("reader refused to stop")
+		closed := false
+		resources, err := proc.Assemble(func(s *proc.Scope) error {
+			if err := s.OwnClose(func() { closed = true }); err != nil {
+				return err
+			}
+			if err := s.OnDrain(func(context.Context) error { return failed }); err != nil {
+				return err
+			}
+			return s.OnDrain(func(ctx context.Context) error {
+				<-ctx.Done()
+				return ctx.Err()
+			})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		err = resources.Close(ctx)
+		if !errors.Is(err, failed) || !errors.Is(err, proc.ErrDrain) || !errors.Is(err, proc.ErrCleanupTimeout) || closed {
+			t.Fatalf("drain = %v, released = %t", err, closed)
+		}
+	})
+}
+
 func TestFailedChildDrainKeepsParentDependencyOpen(t *testing.T) {
 	busy := errors.New("reader still running")
 	child, err := proc.Assemble(func(s *proc.Scope) error {

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/worker"
 )
 
@@ -94,7 +95,7 @@ func blockRiverStartup(t *testing.T, r *Registry) {
 	err = process.serve(t.Context(), startup, started, signal, nil)
 	var output bytes.Buffer
 	worker.ReportFailure(&output, "orders", err, StartupReason)
-	if !errors.Is(err, context.Canceled) || !errors.Is(err, ErrDrainTimeout) ||
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, ErrDrainTimeout) || !errors.Is(err, proc.ErrDrain) ||
 		output.String() != "orders failed startup_canceled cleanup=job_drain_timeout\n" {
 		t.Fatalf("error %v, report %q", err, output.String())
 	}

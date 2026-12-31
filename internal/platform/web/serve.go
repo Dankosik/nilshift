@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"time"
 
+	"example.com/backend/internal/platform/internal/drain"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 )
@@ -20,7 +21,7 @@ var (
 	ErrConfig       = configerr.New("http")
 	ErrListen       = service.ErrListen
 	ErrServe        = service.ErrServe
-	ErrDrainTimeout = errors.New("http_drain_timeout")
+	ErrDrainTimeout = drain.Timeout("http_drain_timeout")
 )
 
 const (

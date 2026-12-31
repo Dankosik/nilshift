@@ -7,12 +7,14 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"example.com/backend/internal/platform/internal/drain"
 )
 
 var (
 	ErrRegistration    = errors.New("invalid resource registration")
 	ErrAssembly        = errors.New("assembly_failed")
-	ErrDrain           = errors.New("resource_drain_failed")
+	ErrDrain           = drain.ErrDrain
 	ErrCleanup         = errors.New("cleanup_failed")
 	ErrCleanupTimeout  = errors.New("cleanup_timeout")
 	errCleanupCanceled = errors.New("cleanup_canceled")
@@ -177,12 +179,18 @@ func CanReleaseDependencies(err, drainTimeout error) bool {
 }
 
 func (r *Resources) shutdown(ctx context.Context) error {
+	var result error
 	for _, wait := range r.drains {
 		if err := runStep(ctx, wait); err != nil {
-			return errors.Join(ErrDrain, err)
+			result = errors.Join(result, err)
+			if ctx.Err() != nil {
+				break
+			}
 		}
 	}
-	var result error
+	if result != nil {
+		return errors.Join(ErrDrain, result)
+	}
 	for _, release := range slices.Backward(r.cleanup) {
 		err := runStep(ctx, release)
 		if err == nil {

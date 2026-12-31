@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"example.com/backend/internal/platform/internal/drain"
 	"example.com/backend/internal/platform/internal/pgrun"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
@@ -29,7 +30,7 @@ var (
 	ErrConfig         = configerr.New("worker")
 	ErrStartup        = errors.New("worker_startup_failed")
 	ErrStartupTimeout = fmt.Errorf("%w: startup_timeout", ErrStartup)
-	ErrDrainTimeout   = errors.New("job_drain_timeout")
+	ErrDrainTimeout   = drain.Timeout("job_drain_timeout")
 )
 
 type Options struct {
