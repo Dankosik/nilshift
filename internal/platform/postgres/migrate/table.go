@@ -64,6 +64,18 @@ func RequiredColumn(table, column, typ string) Check {
 	}
 }
 
+func InsertColumns(table string, columns ...string) Check {
+	name := table + ".insert_columns"
+	if !tablecheck.ValidInsertColumns(table, columns) {
+		return Check{Name: name}
+	}
+	return Check{
+		Name: name,
+		SQL:  tablecheck.InsertColumnsSQL,
+		args: []any{table, slices.Clone(columns)},
+	}
+}
+
 func PrimaryKey(table string, columns ...string) Check {
 	name := table + ".primary_key"
 	if strings.TrimSpace(table) == "" || !tablecheck.ValidNames(columns...) {
