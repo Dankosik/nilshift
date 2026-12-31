@@ -16,6 +16,9 @@ func TestIndependentCapabilities(t *testing.T) {
 		allowed   bool
 	}{
 		{"internal/platform/web", platform + "proc", false},
+		{"internal/platform/web", platform + "internal/drain", true},
+		{"internal/platform/peer", platform + "internal/drain", true},
+		{"internal/platform/internal/drain", platform + "proc", false},
 		{"internal/platform/service", platform + "internal/runtimemetrics", true},
 		{"internal/platform/httpclient", platform + "internal/httpscheck", true},
 		{"internal/platform/postgres", platform + "internal/tablecheck", true},
@@ -26,6 +29,12 @@ func TestIndependentCapabilities(t *testing.T) {
 		{"internal/platform/idempotency/pghttp", "github.com/jackc/pgx/v5", true},
 		{"internal/platform/peer/rpcclient", platform + "pgapi", false},
 		{"internal/platform/delegation", platform + "proc", false},
+		{"internal/platform/identity", platform + "web", false},
+		{"internal/platform/identity", "net/http", true},
+		{"internal/platform/identity/bearer", platform + "web", true},
+		{"internal/platform/internal/trustassembly", platform + "identity/bearer", false},
+		{"internal/platform/delegation", "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp", false},
+		{"internal/platform/delegatedrpc", platform + "web", false},
 		{"internal/platform/delegation/portal", platform + "proc", true},
 		{"internal/platform/mail/enqueue", platform + "jobs", false},
 		{"internal/platform/stripeclient", platform + "paymentworker", false},

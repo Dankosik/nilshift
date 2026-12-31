@@ -8,7 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"example.com/backend/internal/platform/idempotency"
-	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/integration/attachments/internal/api"
 )

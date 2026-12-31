@@ -120,13 +120,16 @@ func TestMultiPeerTLSIdentifiesEachAllowedPeerAndRejectsAmbiguity(t *testing.T) 
 
 func TestServiceOnlyInterceptor(t *testing.T) {
 	const allowedMethod = "/example.v1.Service/Lookup"
-	for _, methods := range [][]string{
-		{health.Health_Check_FullMethodName},
-		{health.Health_List_FullMethodName},
-		{allowedMethod, allowedMethod},
+	for _, grants := range []ServiceAccess{
+		nil,
+		{},
+		{"*.test": {allowedMethod}},
+		{"worker.test": {health.Health_Check_FullMethodName}},
+		{"worker.test": {health.Health_List_FullMethodName}},
+		{"worker.test": {allowedMethod, allowedMethod}},
 	} {
-		if _, err := (ServiceAccess{"worker.test": methods}).freeze(); err == nil {
-			t.Fatalf("accepted invalid methods %v", methods)
+		if interceptor, err := grants.UnaryServerInterceptor(); err == nil || interceptor != nil {
+			t.Fatalf("accepted invalid grants %v", grants)
 		}
 	}
 	interceptor := ServiceAccess{"worker.test": {allowedMethod}}.authorize
@@ -137,6 +140,13 @@ func TestServiceOnlyInterceptor(t *testing.T) {
 		return "ok", nil
 	}
 	authed := context.WithValue(t.Context(), identityKey{}, "worker.test")
+	host, err := (ServiceAccess{"worker.test": {allowedMethod}}).UnaryServerInterceptor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := host(authed, nil, info, next); status.Code(err) != codes.PermissionDenied || called {
+		t.Fatalf("host trusted an identity without a transport: err=%v called=%v", err, called)
+	}
 	cleanMD := metadata.NewIncomingContext(authed, metadata.Pairs(
 		":authority", "server.test",
 		"content-type", "application/grpc",

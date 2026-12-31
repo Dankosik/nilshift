@@ -10,6 +10,7 @@ import (
 
 	"example.com/backend/internal/platform/idempotency/httpcommand"
 	"example.com/backend/internal/platform/idempotency/pghttp"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/web"
@@ -63,7 +64,7 @@ func (s *server) ListReservations(w http.ResponseWriter, r *http.Request, p owne
 }
 
 func staffPolicy(s *svc.ServiceContext, scopes []string) *web.ActorPolicy[svc.Staff] {
-	return identity.ActorPolicy(scopes, func(ctx context.Context, _ identity.Access) (svc.Staff, error) {
+	return bearer.ActorPolicy(scopes, func(ctx context.Context, _ identity.Access) (svc.Staff, error) {
 		return lookupStaff(ctx, s)
 	}, problem)
 }
@@ -147,7 +148,7 @@ func (s *server) createReservation(ctx context.Context, member svc.Staff, key st
 	if req.Room == "" {
 		return "", web.StatusError(http.StatusBadRequest)
 	}
-	return s.svc.Reserve(ctx, member, key, req.Room)
+	return s.svc.Reserve(ctx, member, key, svc.ReserveInput{Room: req.Room})
 }
 
 func writeCreated(w http.ResponseWriter, id string) {

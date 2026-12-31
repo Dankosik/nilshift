@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
+	"strings"
 
 	"example.com/backend/internal/platform/service/configerr"
 )
@@ -27,6 +29,11 @@ type Routes struct {
 	Policies map[string]RoutePolicy
 }
 
+type PublicGET struct {
+	Path    string
+	Handler http.HandlerFunc
+}
+
 var errRoutes = configerr.New("routes")
 
 type stagedRoute struct {
@@ -41,6 +48,10 @@ type routePlan struct {
 }
 
 func Protect(check func(context.Context, []string) error, groups ...Routes) (*http.ServeMux, error) {
+	return ProtectWithReservedPath(check, "", groups...)
+}
+
+func ProtectWithReservedPath(check func(context.Context, []string) error, reserved string, groups ...Routes) (*http.ServeMux, error) {
 	if len(groups) == 0 {
 		return nil, errRoutes.WithReason("missing_routes")
 	}
@@ -52,20 +63,28 @@ func Protect(check func(context.Context, []string) error, groups ...Routes) (*ht
 	}
 	mux := http.NewServeMux()
 	for _, route := range plan.routes {
-		if err := route.register(mux); err != nil {
+		if err := route.register(mux, reserved); err != nil {
 			return nil, err
 		}
 	}
 	return mux, nil
 }
 
-func (route stagedRoute) register(mux *http.ServeMux) (err error) {
+func (route stagedRoute) register(mux *http.ServeMux, reserved string) (err error) {
 	defer func() {
 		if recover() != nil {
 			err = errRoutes.WithReason("invalid_pattern")
 		}
 	}()
 	mux.Handle(route.pattern, route.handler)
+	if reserved != "" {
+		paths := http.NewServeMux()
+		paths.Handle(route.pattern[strings.IndexByte(route.pattern, '/'):], http.NotFoundHandler())
+		check := &http.Request{Method: http.MethodGet, URL: &url.URL{Path: reserved}}
+		if _, match := paths.Handler(check); match != "" {
+			return errRoutes.WithReason("reserved_path")
+		}
+	}
 	return nil
 }
 

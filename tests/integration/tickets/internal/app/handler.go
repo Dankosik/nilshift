@@ -11,6 +11,7 @@ import (
 	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/idempotency/httpcommand"
 	"example.com/backend/internal/platform/idempotency/pghttp"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service/strict"
@@ -43,7 +44,7 @@ func Mount(pool *pgxpool.Pool, cfg Config, life *proc.Scope) (bearerapi.API, err
 		return bearerapi.API{}, err
 	}
 	policy := func(scopes ...string) *web.ActorPolicy[caller] {
-		return identity.ActorPolicy(scopes, func(ctx context.Context, access identity.Access) (caller, error) {
+		return bearer.ActorPolicy(scopes, func(ctx context.Context, access identity.Access) (caller, error) {
 			actor, err := service.Authorize(ctx, cfg.TenantID, access.Issuer, access.Subject)
 			return caller{actor: actor, canDownload: access.HasScope(downloadScope)}, err
 		}, problem)

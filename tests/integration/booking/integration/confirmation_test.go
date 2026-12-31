@@ -17,12 +17,14 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/mail/smtp"
 	"example.com/backend/internal/platform/mail/smtp/smtptest"
 	"example.com/backend/internal/platform/mail/smtpworker"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/web/webtest"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
@@ -105,6 +107,7 @@ func TestBookingConfirmation(t *testing.T) {
 
 	t.Run("EnqueueDenied", func(t *testing.T) {
 		reset(t)
+		reader := oteltest.RecordMetrics(t)
 		req, _ := o.post(t, "employee", "R1", requestKey)
 		_, err := owner.Exec(t.Context(), "REVOKE INSERT (args) ON app.river_job FROM booking_app")
 		check(t, err)
@@ -117,6 +120,13 @@ func TestBookingConfirmation(t *testing.T) {
 			AND NOT EXISTS (SELECT FROM app.mail_deliveries) AND NOT EXISTS (SELECT FROM app.river_job)`).Scan(&empty))
 		if !empty {
 			t.Fatal("failed enqueue retained a reservation, delivery or job")
+		}
+		points := oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, reader), "idempotency_outcomes_total")
+		if len(points) != 1 || points[0].Value != 1 {
+			t.Fatalf("reservation outcomes = %v, want one mandatory action failure", points)
+		}
+		if outcome, _ := points[0].Attributes.Value("op_outcome"); outcome.AsString() != "aborted" {
+			t.Fatalf("reservation outcome = %v, want aborted", outcome)
 		}
 		location := o.reserve(t)
 		if saved := pendingConfirmation(t, owner, "employee", requestKey); reservations+"/"+saved.reservation != location {
@@ -215,7 +225,8 @@ type confirmation struct {
 func pendingConfirmation(t *testing.T, owner *pgx.Conn, subject, key string) confirmation {
 	t.Helper()
 	var saved confirmation
-	check(t, owner.QueryRow(t.Context(), `SELECT r.reservation_id, d.delivery_id, j.id
+	var customer, ref string
+	check(t, owner.QueryRow(t.Context(), `SELECT r.reservation_id, d.delivery_id, j.id, r.customer_id, j.metadata->>'op_ref'
 		FROM app.reservations r
 		JOIN app.customers c ON c.account_id = r.customer_id
 		JOIN app.mail_deliveries d ON d.source_id = r.reservation_id
@@ -228,7 +239,11 @@ func pendingConfirmation(t *testing.T, owner *pgx.Conn, subject, key string) con
 			AND (SELECT count(*) FROM app.reservations) = 1
 			AND (SELECT count(*) FROM app.mail_deliveries) = 1
 			AND (SELECT count(*) FROM app.river_job) = 1`, subject, key).
-		Scan(&saved.reservation, &saved.delivery, &saved.job))
+		Scan(&saved.reservation, &saved.delivery, &saved.job, &customer, &ref))
+	scope := idempotency.Scope{TenantID: "west", PrincipalID: customer, Operation: "booking.reserve", Key: key}
+	if ref != scope.Ref() {
+		t.Fatal("confirmation job lost the original reservation reference")
+	}
 	return saved
 }
 

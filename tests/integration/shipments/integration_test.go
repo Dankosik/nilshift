@@ -21,12 +21,16 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.yaml.in/yaml/v4"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	healthserver "google.golang.org/grpc/health"
 	health "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/status"
 
 	"example.com/backend/internal/platform/bearerhttp"
 	"example.com/backend/internal/platform/delegatedrpc"
+	"example.com/backend/internal/platform/delegation"
 	delegatedportal "example.com/backend/internal/platform/delegation/portal"
-	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/peer/peertest"
 	"example.com/backend/internal/platform/peer/rpcclient"
@@ -126,6 +130,24 @@ func startReplica(t *testing.T, dir string, cfg delegatedrpc.Config) string {
 	return cfg.Server.ListenOn
 }
 
+func startHost(t *testing.T, cfg delegatedrpc.Config, trust *identity.Trust, pool *pgxpool.Pool) string {
+	t.Helper()
+	opts := owner.Options()
+	guard, err := delegation.NewServer(trust, delegation.ServerConfig{Audience: cfg.Audience, Peers: opts.Peers, Scopes: opts.Scopes})
+	check(t, err)
+	check(t, guard.Ready(t.Context()))
+	creds, err := cfg.TLS.ServerCredentials(guard.AllowedPeers())
+	check(t, err)
+	return peertest.StartServer(t, func(g *grpc.Server) {
+		shipmentsv1.RegisterShipmentServiceServer(g, &owner.Server{Pool: pool})
+		health.RegisterHealthServer(g, healthserver.NewServer())
+	}, grpc.Creds(creds), grpc.MaxRecvMsgSize(4096), grpc.MaxSendMsgSize(4096),
+		grpc.UnaryInterceptor(guard.UnaryServerInterceptor()),
+		grpc.StreamInterceptor(func(any, grpc.ServerStream, *grpc.StreamServerInfo, grpc.StreamHandler) error {
+			return status.Error(codes.Unimplemented, "unary only")
+		}))
+}
+
 func TestShipmentOwner(t *testing.T) {
 	db := pgtest.Start(t)
 	db.Prepare(t, "shipments", "app")
@@ -186,12 +208,12 @@ func TestShipmentOwner(t *testing.T) {
 	token := provider.Access(t, "operator", "device", clientID)
 	trust, err := identity.OpenTrust(cfg.Trust)
 	check(t, err)
-	defer trust.Close()
+	t.Cleanup(trust.Close)
 	access, err := trust.Access(ctx, token, identity.Profile{ClientID: "customer", Audience: clientID})
 	check(t, err)
 	pool, err := postgres.NewPool(ctx, "shipments", cfg.Postgres)
 	check(t, err)
-	defer pool.Close()
+	t.Cleanup(pool.Close)
 	if _, err := pool.Exec(ctx, "UPDATE app.dispatchers SET active=true"); !postgres.IsInsufficientPrivilege(err) {
 		t.Fatalf("dispatcher update did not fail with insufficient privilege: %v", err)
 	}
@@ -230,6 +252,7 @@ func TestShipmentOwner(t *testing.T) {
 		return base
 	}
 	first, second := open(link.Addr()), open(replica)
+	host := open(startHost(t, cfg, trust, pool))
 	reader := provider.SignAccess(t, map[string]any{"sub": "operator", "scope": "shipments.read"})
 	createShipment(t, client, first, reader, key, "", 403)
 	if provider.TokenExchanges() != 0 {
@@ -301,11 +324,18 @@ func TestShipmentOwner(t *testing.T) {
 	check(t, err)
 	createShipment(t, client, second, token, key, "pallet", 403)
 	createShipment(t, client, second, token, key, "parcel", 403)
+	createShipment(t, client, host, token, key, "pallet", 403)
+	createShipment(t, client, host, token, key, "parcel", 403)
 	_, err = admin.Exec(ctx, "UPDATE app.dispatchers SET active=true")
 	check(t, err)
 	recovered := createShipment(t, client, second, token, key, "pallet", 201)
 	checkShipment(t, client, second, reader, recovered, "pallet")
 	createShipment(t, client, second, token, key, "parcel", 422)
+	if replay := createShipment(t, client, host, token, key, "pallet", 201); replay != committed {
+		t.Fatal("host replay lost the original decision")
+	}
+	checkShipment(t, client, host, reader, recovered, "pallet")
+	createShipment(t, client, host, token, key, "parcel", 422)
 
 	changeReceiptStatus := func(from, to int) {
 		t.Helper()

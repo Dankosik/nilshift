@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
@@ -18,7 +19,7 @@ type binding struct {
 	decoder reflect.Type
 	aliases []string
 	local   bool
-	add     func(*river.Workers) error
+	add     func(*river.Workers, *pgxpool.Pool) error
 }
 
 type RoutedArgs interface {
@@ -173,14 +174,14 @@ func (r *Registry) stopBudget() (softStop, totalDrain time.Duration, err error) 
 	return softStop, totalDrain, nil
 }
 
-func (r *Registry) workers() (*river.Workers, error) {
+func (r *Registry) workers(pool *pgxpool.Pool) (*river.Workers, error) {
 	workers := river.NewWorkers()
 	for _, kind := range slices.Sorted(maps.Keys(r.kinds)) {
 		b := r.kinds[kind]
 		if _, polled := r.queues[b.queue]; polled && !b.local {
 			return nil, registryError("missing_queue_handler")
 		}
-		if err := b.add(workers); err != nil {
+		if err := b.add(workers, pool); err != nil {
 			return nil, err
 		}
 	}
@@ -188,6 +189,14 @@ func (r *Registry) workers() (*river.Workers, error) {
 }
 
 func Register[T river.JobArgs](r *Registry, queue string, maxWorkers int, w river.Worker[T]) {
+	var bind func(*pgxpool.Pool) river.Worker[T]
+	if !isNilValue(w) {
+		bind = func(*pgxpool.Pool) river.Worker[T] { return w }
+	}
+	registerWorkerFactory(r, queue, maxWorkers, bind)
+}
+
+func registerWorkerFactory[T river.JobArgs](r *Registry, queue string, maxWorkers int, bind func(*pgxpool.Pool) river.Worker[T]) {
 	if r == nil {
 		return
 	}
@@ -199,11 +208,11 @@ func Register[T river.JobArgs](r *Registry, queue string, maxWorkers int, w rive
 		r.fail("queue_concurrency_conflict")
 		return
 	}
-	if isNilValue(w) {
+	if bind == nil {
 		r.fail("missing_worker")
 		return
 	}
-	registerKind(r, queue, w, true)
+	registerKind(r, queue, bind)
 	if r.queues == nil {
 		r.queues = make(map[string]river.QueueConfig)
 	}
@@ -214,7 +223,7 @@ func DeclareKind[T river.JobArgs](r *Registry, queue string) {
 	if r == nil {
 		return
 	}
-	registerKind(r, queue, river.WorkFunc(func(context.Context, *river.Job[T]) error { return ErrRegistry }), false)
+	registerKind[T](r, queue, nil)
 }
 
 func aliasesFor(args river.JobArgs) []string {
@@ -224,8 +233,9 @@ func aliasesFor(args river.JobArgs) []string {
 	return nil
 }
 
-func registerKind[T river.JobArgs](r *Registry, queue string, w river.Worker[T], local bool) {
+func registerKind[T river.JobArgs](r *Registry, queue string, bind func(*pgxpool.Pool) river.Worker[T]) {
 	var args T
+	local := bind != nil
 	if queue == "" {
 		r.fail("missing_queue")
 		return
@@ -256,12 +266,18 @@ func registerKind[T river.JobArgs](r *Registry, queue string, w river.Worker[T],
 	if r.kinds == nil {
 		r.kinds = make(map[string]binding)
 	}
+	if !local {
+		bind = func(*pgxpool.Pool) river.Worker[T] {
+			return river.WorkFunc(func(context.Context, *river.Job[T]) error { return ErrRegistry })
+		}
+	}
 	r.kinds[kind] = binding{
 		queue:   queue,
 		decoder: decoder,
 		aliases: slices.Clone(aliases),
 		local:   local,
-		add: func(workers *river.Workers) error {
+		add: func(workers *river.Workers, pool *pgxpool.Pool) error {
+			w := bind(pool)
 			if err := river.AddWorkerSafely(workers, w); err != nil {
 				return registryError("invalid_worker_binding")
 			}

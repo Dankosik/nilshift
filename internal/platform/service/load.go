@@ -62,6 +62,9 @@ func decodeStrictMapping(data []byte, target any) error {
 		return err
 	}
 	if err := doc.Load(target, yaml.WithKnownFields()); err != nil {
+		if first, ok := errors.AsType[*yaml.LoadError](err); ok && errors.Is(first, configerr.ErrInvalid) {
+			return configerr.Validation(errors.Join(first.Unwrap(), errConfigInput, err))
+		}
 		return configerr.Validation(errors.Join(errConfigInput.WithReason("schema"), err))
 	}
 	return nil

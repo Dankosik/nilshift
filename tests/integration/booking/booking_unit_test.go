@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel/attribute"
 
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/pgapi"
@@ -38,10 +39,10 @@ func callerContext(t *testing.T, scope string) context.Context {
 	return bearertest.AuthenticatedContext(t, issuer.Trust(t), profile, scope, issuer.AccessToken(t, profile, "user", scope))
 }
 
-func TestCountHandlerFailsClosedAndSkips503OnCancel(t *testing.T) {
+func TestCountHandlerFailsClosed(t *testing.T) {
 	reader := callerContext(t, "booking.read")
 	mountCount := func(s *svc.ServiceContext) *http.ServeMux {
-		mux, err := identity.Protect(handler.Routes(s, nil)...)
+		mux, err := bearer.Protect(handler.Routes(s, nil)...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -56,6 +57,7 @@ func TestCountHandlerFailsClosedAndSkips503OnCancel(t *testing.T) {
 		{"unauthorized", identity.ErrInvalid, http.StatusUnauthorized, "unauthorized"},
 		{"forbidden", pgx.ErrNoRows, http.StatusForbidden, "forbidden"},
 		{"unclassified", errors.New("db down"), http.StatusInternalServerError, "internal"},
+		{"canceled-child", context.Canceled, 499, "request_canceled"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mux := mountCount(&svc.ServiceContext{
@@ -74,7 +76,7 @@ func TestCountHandlerFailsClosedAndSkips503OnCancel(t *testing.T) {
 			}
 		})
 	}
-	t.Run("canceled-query", func(t *testing.T) {
+	t.Run("canceled-request", func(t *testing.T) {
 		pool, err := pgxpool.New(t.Context(), "postgres://127.0.0.1:1/test?sslmode=disable")
 		if err != nil {
 			t.Fatal(err)
@@ -91,8 +93,13 @@ func TestCountHandlerFailsClosedAndSkips503OnCancel(t *testing.T) {
 		})
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/reservations/count", nil))
-		if w.Flushed || w.Body.Len() != 0 {
-			t.Fatalf("canceled query wrote status=%d body=%q", w.Code, w.Body.String())
+		var problem struct {
+			Status int    `json:"status"`
+			Code   string `json:"code"`
+		}
+		if w.Flushed || w.Code != 499 || w.Header().Get("Content-Type") != "application/problem+json" ||
+			json.Unmarshal(w.Body.Bytes(), &problem) != nil || problem.Status != 499 || problem.Code != "request_canceled" {
+			t.Fatalf("canceled request: HTTP %d %s", w.Code, w.Body)
 		}
 	})
 	t.Run("query-unavailable", func(t *testing.T) {
@@ -218,7 +225,7 @@ func TestCreateReservationHandlerFailsClosedWithoutCaller(t *testing.T) {
 	recorder := oteltest.RecordSpans(t)
 
 	customerCalls := 0
-	mux, err := identity.Protect(handler.Routes(&svc.ServiceContext{
+	mux, err := bearer.Protect(handler.Routes(&svc.ServiceContext{
 		MaxBytes: 4096,
 		Customer: func(context.Context) (uuid.UUID, error) {
 			customerCalls++

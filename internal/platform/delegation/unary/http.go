@@ -11,7 +11,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"example.com/backend/internal/platform/delegation"
-	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/web"
 )
 

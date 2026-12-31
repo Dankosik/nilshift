@@ -47,6 +47,13 @@ func (a TableAccess) CheckAccess(ctx context.Context, pool *pgxpool.Pool) error 
 		a.Table, a.Select, a.Insert, a.Update)
 }
 
+func CheckInsertColumns(ctx context.Context, pool *pgxpool.Pool, table string, columns ...string) error {
+	if !tablecheck.ValidInsertColumns(table, columns) {
+		return ErrTarget
+	}
+	return RequiredAccessError(ctx, CheckAccess(ctx, pool, tablecheck.InsertColumnsSQL, table, columns))
+}
+
 func CheckWriteAccess(ctx context.Context, pool *pgxpool.Pool, predicate string, args ...any) error {
 	return CheckAccess(ctx, pool, "SELECT "+WritableSQL+" AND ("+predicate+")", args...)
 }

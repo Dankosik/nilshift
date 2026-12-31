@@ -9,14 +9,50 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	jose "github.com/go-jose/go-jose/v4"
 
-	identity "example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 )
+
+func TestVerifiedSubjectBindsOnlySignedAccess(t *testing.T) {
+	issuer := bearertest.NewIssuer(t)
+	trust := issuer.Trust(t)
+	profile := identity.Profile{ClientID: "web", Audience: "orders"}
+	raw := issuer.AccessToken(t, profile, "alice", "orders.read")
+	subject, err := trust.VerifySubject(t.Context(), raw, profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := subject.Context(t.Context())
+	caller, ok := identity.Caller(ctx)
+	if !ok || caller.Subject != "alice" || caller.Scope != "orders.read" {
+		t.Fatal("verified subject lost its signed access")
+	}
+	token, ok := identity.SubjectTokenFromContext(ctx)
+	if !ok || token.Raw() != raw || token.Access() != caller {
+		t.Fatal("delegation received a different subject")
+	}
+	if text := fmt.Sprintf("%v %+v %#v", token, token, token); strings.Contains(text, raw) || strings.Contains(text, "alice") {
+		t.Fatal("formatted subject contains private data")
+	}
+	if _, err := json.Marshal(token); err == nil {
+		t.Fatal("subject token serialized")
+	}
+	profile.Audience = "other"
+	denied, err := trust.VerifySubject(ctx, raw, profile)
+	if !errors.Is(err, identity.ErrInvalid) || denied.Raw() != "" {
+		t.Fatal("wrong audience retained a credential")
+	}
+	if _, ok := identity.Caller(denied.Context(ctx)); ok {
+		t.Fatal("invalid subject retained a caller")
+	}
+}
 
 func TestAccessRejectsAmbiguousSignedFields(t *testing.T) {
 	t.Parallel()

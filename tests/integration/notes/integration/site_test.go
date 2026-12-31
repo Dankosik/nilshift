@@ -55,6 +55,9 @@ func TestNotes(t *testing.T) {
 	}{
 		{"protected", s.protected},
 		{"prior_receipt", s.priorReceipt},
+		{"direct", s.directEdit},
+		{"same_key", func(t *testing.T) { s.concurrentEdits(t, true) }},
+		{"same_revision", func(t *testing.T) { s.concurrentEdits(t, false) }},
 		{"edit_revocation", s.editRevocation},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

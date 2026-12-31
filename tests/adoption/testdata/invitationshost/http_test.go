@@ -7,10 +7,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
-	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/web/webtest"
 )
@@ -46,7 +47,12 @@ func (e endpoint) refuse(t *testing.T, ctx context.Context, q bearertest.Write, 
 		Title  string `json:"title"`
 	}
 	check(t, json.Unmarshal(r.Body, &p, json.RejectUnknownMembers(true)))
+	var challenge []string
+	if status == http.StatusUnauthorized {
+		challenge = []string{"Bearer"}
+	}
 	if p.Status != status || p.Code != code || r.Header.Get("Content-Type") != "application/problem+json" ||
+		!slices.Equal(r.Header.Values("WWW-Authenticate"), challenge) ||
 		len(r.Header.Values("Location")) != 0 || len(r.Header.Values("Idempotency-Replayed")) != 0 ||
 		(status == 403 || status == 404) && p.Title != http.StatusText(status) {
 		t.Fatalf("%s %s %s: got %v %s, want %s without a result", e.name, q.Method, q.Target, r.Header, r.Body, code)

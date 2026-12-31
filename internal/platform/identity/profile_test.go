@@ -3,7 +3,7 @@ package identity_test
 import (
 	"testing"
 
-	identity "example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
 )
 
 func TestProfileNames(t *testing.T) {

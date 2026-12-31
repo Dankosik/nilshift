@@ -23,7 +23,8 @@ import (
 
 	jose "github.com/go-jose/go-jose/v4"
 
-	identity "example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
+	"example.com/backend/internal/platform/identity/bearer"
 )
 
 type Key struct {
@@ -384,7 +385,7 @@ func NewTrustServer(t testing.TB, handler http.HandlerFunc, overrides ...func(*i
 
 func AuthenticatedContext(t testing.TB, trust *identity.Trust, profile identity.Profile, scope, rawToken string) context.Context {
 	t.Helper()
-	middleware, err := identity.Bearer(trust, profile, scope)
+	middleware, err := bearer.Bearer(trust, profile, scope)
 	if err != nil {
 		t.Fatal(err)
 	}

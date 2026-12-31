@@ -1,0 +1,77 @@
+openapi: 3.0.3
+info:
+  title: Estimate approval history
+  version: 3.0.0
+paths:
+  /approvals/original:
+    get:
+      operationId: approvalByKey
+      description: |
+        Read your original approval using the tenant, account and key of the
+        original request. Send no query or body. This requires a separate grant
+        for the original estimate. Compare the returned review with your intent.
+        A missing or hidden decision returns 403 forbidden. This does not rule
+        out a committed approval. Never submit a replacement on that evidence.
+      security:
+        - bearerAuth: [estimates.history]
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: A single quoted nonzero UUID from the approval request.
+          schema: {type: string}
+      responses:
+        '200':
+          description: The original review and confirmation, even after a revision.
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [review, confirmation]
+                properties:
+                  review:
+                    type: object
+                    required: [estimate_id, revision]
+                    properties:
+                      estimate_id: {type: string, format: uuid, x-go-type: string}
+                      revision: {type: integer, format: int64}
+                  confirmation:
+                    type: object
+                    required: [number, amount_minor]
+                    properties:
+                      number: {type: integer, format: int64}
+                      amount_minor: {type: integer, format: int64}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '499': {$ref: '#/components/responses/Problem'}
+        default: {$ref: '#/components/responses/Problem'}
+components:
+  securitySchemes:
+    bearerAuth:
+      type: openIdConnect
+      openIdConnectUrl: https://issuer.example.invalid/.well-known/openid-configuration
+  headers:
+    NoStore:
+      required: true
+      schema: {type: string, enum: [no-store]}
+  responses:
+    Problem:
+      description: |
+        Check status and code together. A failed read leaves the original
+        decision unchanged, including on 499 request_canceled.
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        WWW-Authenticate: {description: Required for 401, schema: {type: string}}
+        Allow: {description: Required for 405, schema: {type: string}}
+      content:
+        application/problem+json:
+          schema:
+            type: object
+            required: [status, code, title]
+            properties:
+              status: {type: integer}
+              code: {type: string}
+              title: {type: string}

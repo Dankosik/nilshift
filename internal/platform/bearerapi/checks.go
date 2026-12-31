@@ -3,16 +3,16 @@ package bearerapi
 import (
 	"context"
 	"net/http"
-	"net/url"
-	"path"
 	"strings"
 
+	"example.com/backend/internal/platform/internal/bearerassembly"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/web"
 )
 
 type API struct {
-	Routes []web.Routes
+	Routes    []web.Routes
+	PublicGET web.PublicGET
 	postgres.Checks
 	SignedPOST func(context.Context) (pattern string, handler http.Handler, err error)
 }
@@ -26,8 +26,7 @@ func (api API) withSignedPOST(ctx context.Context, bearer func(http.Handler) htt
 		return nil, err
 	}
 	target, ok := strings.CutPrefix(pattern, "POST ")
-	if !ok || signed == nil || !strings.HasPrefix(target, "/") || target == "/" ||
-		path.Clean(target) != target || (&url.URL{Path: target}).EscapedPath() != target {
+	if !ok || signed == nil || !bearerassembly.ValidLiteralPath(target) || target == api.PublicGET.Path {
 		return nil, ErrConfig
 	}
 	notices := http.NewServeMux()

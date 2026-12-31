@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	identity "example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/browser"
 	"example.com/backend/internal/platform/mail/resend"
 	payenqueue "example.com/backend/internal/platform/paymentjob"

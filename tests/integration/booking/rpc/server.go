@@ -13,7 +13,7 @@ import (
 	"example.com/backend/internal/platform/delegatedrpc"
 	"example.com/backend/internal/platform/delegation"
 	"example.com/backend/internal/platform/idempotency"
-	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/pgrpc"
 	"example.com/backend/internal/platform/postgres"
@@ -126,7 +126,7 @@ func (h *Handler) CreateReservation(ctx context.Context, req *bookingv1.CreateRe
 	if !strict.ValidUUID(key) || room == "" {
 		return nil, status.Error(codes.InvalidArgument, "invalid_request")
 	}
-	id, err := h.reservations.Reserve(ctx, member, key, room)
+	id, err := h.reservations.Reserve(ctx, member, key, svc.ReserveInput{Room: room})
 	if err != nil {
 		return nil, rpcError(ctx, err)
 	}

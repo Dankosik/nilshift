@@ -1,9 +1,17 @@
 package contract_test
 
 import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"go.yaml.in/yaml/v4"
+
+	"example.com/backend/examples/invitations/invitationshttp"
 	"example.com/backend/internal/platform/inbox/runner"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/mail/resendworker"
@@ -13,6 +21,50 @@ import (
 	"example.com/backend/internal/platform/resendremote"
 	"example.com/backend/internal/platform/service"
 )
+
+func TestInvitationStartupChecksNestedProfilesBeforePool(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "invitations")
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "../../examples/invitations/cmd/api")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build invitations: %v\n%s", err, out)
+	}
+	cfg, err := service.Load[invitationshttp.Config]("../../examples/invitations/cmd/api/invitations.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reserved := listen(t)
+	defer reserved.Close()
+	cfg.ListenOn = reserved.Addr().String()
+	cfg.Postgres.Database = marker
+	check := func(want string) {
+		t.Helper()
+		file := filepath.Join(dir, marker+".yaml")
+		data, err := yaml.Marshal(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		run := exec.CommandContext(ctx, bin, "-f", file)
+		run.Env = []string{}
+		out, err := run.CombinedOutput()
+		exit, ok := errors.AsType[*exec.ExitError](err)
+		if !ok || exit.ExitCode() != 1 || string(out) != "invitations phase=startup outcome=failed cause=configuration_invalid component="+want+"\n" {
+			t.Fatalf("startup with %s: %v, output %q", want, err, out)
+		}
+	}
+	limit, audience := cfg.MaxConcurrent, cfg.Identity.Audience
+	cfg.MaxConcurrent, cfg.Identity.Audience = 0, " "+marker
+	check("server field=MaxConcurrent reason=out_of_range")
+	cfg.MaxConcurrent = limit
+	check("identity field=Audience reason=invalid")
+	cfg.Identity.Audience = audience
+	check("postgres field=Database reason=conflict")
+}
 
 func TestCheckedInExampleYAMLConfigsDecode(t *testing.T) {
 	checkExampleConfig[resendworker.Config](t, "tests/integration/booking/jobs/cmd/worker/worker.yaml")

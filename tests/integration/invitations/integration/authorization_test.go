@@ -25,6 +25,7 @@ import (
 
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/command"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/postgres"
@@ -441,7 +442,7 @@ func checkAccessLog(t *testing.T, signals string, want []accessOutcome) {
 }
 
 func newServiceContext(maxBytes int64, trust *identity.Trust, profile identity.Profile, team string, inv svc.Invitations) (*handler.ServiceContext, error) {
-	auth, err := identity.Bearer(trust, profile, string(svc.GetInvitation))
+	auth, err := bearer.Bearer(trust, profile, string(svc.GetInvitation))
 	if err != nil {
 		return nil, err
 	}

@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"example.com/backend/internal/platform/service/strict"
 )
 
 var (
@@ -21,6 +23,11 @@ var (
 
 type Scope struct {
 	TenantID, PrincipalID, Operation, Key string
+}
+
+func (s Scope) ValidForReceipt() bool {
+	return ValidOperation(s.Operation) && strict.ValidUUID(s.TenantID) &&
+		strict.ValidUUID(s.PrincipalID) && strict.ValidUUID(s.Key)
 }
 
 func (s Scope) Ref() string {

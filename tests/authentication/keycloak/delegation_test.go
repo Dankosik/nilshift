@@ -33,7 +33,7 @@ import (
 	"example.com/backend/internal/platform/bearerhttp"
 	"example.com/backend/internal/platform/delegation"
 	delegatedportal "example.com/backend/internal/platform/delegation/portal"
-	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/proc"

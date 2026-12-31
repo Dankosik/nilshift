@@ -9,6 +9,23 @@ import (
 	"example.com/backend/internal/platform/postgres"
 )
 
+func TestCheckInsertColumns(t *testing.T) {
+	ctx, cfg, _ := testConfig(t)
+	pool, err := postgres.NewPool(ctx, "ledger2", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err := postgres.CheckInsertColumns(ctx, pool, "app.trips", "id", "id"); !errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("duplicate columns got %v, want ErrTarget", err)
+	}
+	probe, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := postgres.CheckInsertColumns(probe, pool, "app.trips", "id"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled probe got %v, want context.Canceled", err)
+	}
+}
+
 func TestChecksRequireSchemaAndCurrentAccess(t *testing.T) {
 	var calls []string
 	revoke := errors.New("access revoked")

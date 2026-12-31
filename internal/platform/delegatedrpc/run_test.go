@@ -15,7 +15,7 @@ import (
 
 	"example.com/backend/internal/platform/delegatedrpc"
 	"example.com/backend/internal/platform/delegation"
-	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/peertest"

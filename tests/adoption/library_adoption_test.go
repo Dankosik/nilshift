@@ -58,6 +58,11 @@ func TestStandaloneLibraryAdoptionModes(t *testing.T) {
 	}
 }
 
+func copyBearerSources(t *testing.T, root, dir string) {
+	t.Helper()
+	adoptiontest.CopyTreeSkipTests(t, root+"/internal/platform/identity", dir+"/internal/platform/identity", map[string]bool{"browser": true, "identitytest": true, "testdata": true})
+}
+
 func copyInstrumentation(t *testing.T, root, dir string) {
 	t.Helper()
 	for _, pkg := range []string{"correlation", "otelmetric", "oteltest", "oteltrace", "otelviews"} {
@@ -67,7 +72,7 @@ func copyInstrumentation(t *testing.T, root, dir string) {
 }
 
 var selectedStandalonePlatform = []string{
-	"endpoint", "httpapi", "internal/httpassembly", "internal/runtimemetrics", "proc", "regfile", "service", "tlsroots", "web",
+	"endpoint", "httpapi", "internal/drain", "internal/httpassembly", "internal/runtimemetrics", "proc", "regfile", "service", "tlsroots", "web",
 }
 
 func prepareAdoptedStandalone(t *testing.T, root, name, module string, wholeLibrary bool) *adoptedStandalone {
@@ -119,6 +124,8 @@ func prepareAdoptedStandalone(t *testing.T, root, name, module string, wholeLibr
 
 	required := []adoptiontest.RequiredTest{
 		{Package: module + "/internal/platform/endpoint", Test: "TestTarget"},
+		{Package: module + "/internal/platform/internal/drain", Test: "TestTimeoutPreservesSpecificCause"},
+		{Package: module + "/internal/platform/proc", Test: "TestDrainPreservesFirstFailureAndLaterTimeout"},
 		{Package: module + "/internal/platform/regfile", Test: "TestReadAcceptsRegularFilesAndSymlinks"},
 		{Package: module + "/internal/platform/service", Test: "TestServerConfig"},
 		{Package: module + "/internal/platform/telemetry/correlation", Test: "TestLoggerRedactsSecretsAndCorrelatesContext"},
@@ -140,6 +147,7 @@ func prepareAdoptedStandalone(t *testing.T, root, name, module string, wholeLibr
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/idempotency/command", Test: "TestExplicitRenameWithoutPool"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/idempotency/command", Test: "TestJSONCreateReplayAndGetWithoutPool"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/idempotency/httpcommand", Test: "TestKey"},
+			adoptiontest.RequiredTest{Package: module + "/internal/platform/identity", Test: "TestVerifiedSubjectBindsOnlySignedAccess"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/identity/bearer", Test: "TestBearerRejectsInvalidCredentialsBeforeOperation"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/inbox/consume", Test: "TestSubscriberUsesValidatedConsumerInfo"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/jetstream", Test: "TestBindValidation"},

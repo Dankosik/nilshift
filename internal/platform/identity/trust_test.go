@@ -26,7 +26,7 @@ import (
 
 	jose "github.com/go-jose/go-jose/v4"
 
-	identity "example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/regfile"
 	"example.com/backend/internal/platform/service/configerr"

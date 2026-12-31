@@ -24,6 +24,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"example.com/backend/internal/platform/idempotency"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/postgres"
@@ -83,7 +85,7 @@ func newBookingAPI(t *testing.T, pool *pgxpool.Pool, trust *identity.Trust, deli
 		ListenOn:       "127.0.0.1:8444", TimeoutMillis: 2000, ShutdownWaitMillis: 5000, MaxBytes: 4096, MaxConcurrent: 8,
 		TLS: web.TLS{CertFile: filepath.Join(dir, "server.pem"), KeyFile: filepath.Join(dir, "server.key")},
 	}
-	auth, err := identity.Bearer(trust, identity.Profile{ClientID: "booking-web", Audience: "booking-api"}, access.ScopeRead)
+	auth, err := bearer.Bearer(trust, identity.Profile{ClientID: "booking-web", Audience: "booking-api"}, access.ScopeRead)
 	check(t, err)
 	var mux *http.ServeMux
 	resources, err := proc.Assemble(func(extra *proc.Scope) error {
@@ -95,7 +97,7 @@ func newBookingAPI(t *testing.T, pool *pgxpool.Pool, trust *identity.Trust, deli
 		if err != nil {
 			return err
 		}
-		mux, err = identity.Protect(checks.Routes...)
+		mux, err = bearer.Protect(checks.Routes...)
 		if err != nil {
 			return err
 		}
@@ -256,8 +258,70 @@ func (o office) oneReservation(t *testing.T, location string) {
 	}
 }
 
+func (o office) employeeService(t *testing.T) (bookingsvc.Reservations, bookingsvc.Staff) {
+	t.Helper()
+	ctx := t.Context()
+	cfg := o.owner.Config()
+	cfg.ConnConfig.RuntimeParams["role"] = o.role
+	cfg.MaxConns = 1
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	check(t, err)
+	t.Cleanup(pool.Close)
+	service := bookingsvc.Reservations{Pool: pool}
+	id, err := bookingsvc.CustomerID(ctx, pool, o.provider.Issuer, "employee")
+	check(t, err)
+	member, err := service.OfficeStaff(ctx, id)
+	check(t, err)
+	return service, member
+}
+
 func TestBookingAuthorization(t *testing.T) {
 	dsn := setupDatabase(t)
+	t.Run("EmptyOffice", func(t *testing.T) {
+		o := newOffice(t, dsn)
+		ctx := t.Context()
+		var id string
+		check(t, o.owner.QueryRow(ctx, `WITH member AS (
+			UPDATE office_staff SET office='' RETURNING customer_id, office
+		) INSERT INTO reservations (customer_id, office, request_key, room)
+			SELECT customer_id, office, $1, 'R1' FROM member RETURNING reservation_id`, requestKey).Scan(&id))
+		location := reservations + "/" + id
+		if o.reserve(t) != location {
+			t.Fatal("replay did not restore the reservation in the empty office")
+		}
+		refusal(t, o.book(t, "employee", "R2", requestKey, 422), location)
+		_, err := o.owner.Exec(ctx, "UPDATE office_staff SET rooms='{R2}'")
+		check(t, err)
+		refusal(t, o.book(t, "employee", "R2", requestKey, 403), location)
+	})
+	t.Run("Direct", func(t *testing.T) {
+		o := newOffice(t, dsn)
+		service, member := o.employeeService(t)
+		ctx := t.Context()
+		input := bookingsvc.ReserveInput{Room: "R1"}
+		changed := bookingsvc.ReserveInput{Room: "R2"}
+		before := service.Pool.Stat().AcquireCount()
+		id, err := service.Reserve(ctx, member, requestKey, input)
+		check(t, err)
+		o.oneReservation(t, reservations+"/"+id)
+		replayed, err := service.Reserve(ctx, member, requestKey, input)
+		check(t, err)
+		if got := service.Pool.Stat().AcquireCount() - before; got != 2 || replayed != id {
+			t.Fatalf("replayed %q for %q after %d acquisitions, want the same reservation in two acquisitions", replayed, id, got)
+		}
+		if got, err := service.Reserve(ctx, member, requestKey, changed); got != "" || !errors.Is(err, idempotency.ErrMismatch) {
+			t.Fatalf("changed room = (%q, %v), want no ID and a mismatch", got, err)
+		}
+		_, err = o.owner.Exec(ctx, "UPDATE office_staff SET rooms = '{R2}' WHERE customer_id = $1", member.ID)
+		check(t, err)
+		if got, err := service.Reserve(ctx, member, requestKey, changed); got != "" || !errors.Is(err, bookingsvc.ErrRoomDenied) {
+			t.Fatalf("hidden original = (%q, %v), want no ID and access denied", got, err)
+		}
+		if room, err := service.GetReservation(ctx, member, uuid.MustParse(id)); room != "" || !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatalf("read after revocation = (%q, %v), want no visible room", room, err)
+		}
+		o.oneReservation(t, reservations+"/"+id)
+	})
 	t.Run("Replay", func(t *testing.T) {
 		o := newOffice(t, dsn)
 		location := o.reserve(t)
@@ -361,7 +425,7 @@ func TestBookingContention(t *testing.T) {
 			w := o.waitingPost(t, tx, "R1", tc.status, nil)
 			var problem api.Problem
 			check(t, json.Unmarshal(w.Body.Bytes(), &problem, json.RejectUnknownMembers(true)))
-			if int(problem.Status) != w.Code || problem.Code != tc.code || w.Header().Get("Location") != "" {
+			if int(problem.Status) != w.Code || problem.Code != tc.code || !api.KnownProblemCode(problem.Code).Valid() || w.Header().Get("Location") != "" {
 				t.Fatalf("canceled POST gave %q, want %q without Location", problem.Code, tc.code)
 			}
 			check(t, tx.Commit(ctx))
@@ -375,31 +439,23 @@ func TestBookingContention(t *testing.T) {
 		o := newOffice(t, dsn)
 		reader := oteltest.RecordMetrics(t)
 		ctx := t.Context()
-		var custID uuid.UUID
-		check(t, o.owner.QueryRow(ctx, `SELECT account_id FROM customers WHERE subject = 'employee'`).Scan(&custID))
-		cfg := o.owner.Config()
-		cfg.ConnConfig.RuntimeParams["role"] = o.role
-		cfg.MaxConns = 1
-		oneSlot, err := pgxpool.NewWithConfig(ctx, cfg)
-		check(t, err)
-		t.Cleanup(oneSlot.Close)
-
-		service := bookingsvc.Reservations{Pool: oneSlot}
-		member := bookingsvc.Staff{ID: custID, Office: "west"}
+		service, member := o.employeeService(t)
+		oneSlot, custID := service.Pool, member.ID
+		input := bookingsvc.ReserveInput{Room: "R1"}
 		held, err := oneSlot.Acquire(ctx)
 		check(t, err)
 		releaseHeld := sync.OnceFunc(held.Release)
 		defer releaseHeld()
 		callCtx, stop := context.WithTimeout(ctx, 1100*time.Millisecond)
 		start := time.Now()
-		_, busyErr := service.Reserve(callCtx, member, uuid.New().String(), "R1")
+		_, busyErr := service.Reserve(callCtx, member, uuid.New().String(), input)
 		elapsed := time.Since(start)
 		stop()
 		if !errors.Is(busyErr, postgres.ErrAcquireTimeout) || errors.Is(busyErr, context.DeadlineExceeded) || elapsed >= 500*time.Millisecond {
 			t.Fatalf("busy pool Reserve returned %v in %v, want ErrAcquireTimeout under 500ms", busyErr, elapsed)
 		}
 		shortCtx, stopShort := context.WithTimeout(ctx, 625*time.Millisecond)
-		_, parentErr := service.Reserve(shortCtx, member, uuid.New().String(), "R1")
+		_, parentErr := service.Reserve(shortCtx, member, uuid.New().String(), input)
 		stopShort()
 		if !errors.Is(parentErr, context.DeadlineExceeded) || errors.Is(parentErr, postgres.ErrAcquireTimeout) {
 			t.Fatalf("work deadline Reserve returned %v, want context.DeadlineExceeded", parentErr)
@@ -407,7 +463,7 @@ func TestBookingContention(t *testing.T) {
 		cancelCtx, stopCancel := context.WithCancel(ctx)
 		timer := time.AfterFunc(15*time.Millisecond, stopCancel)
 		defer timer.Stop()
-		_, cancelErr := service.Reserve(cancelCtx, member, uuid.New().String(), "R1")
+		_, cancelErr := service.Reserve(cancelCtx, member, uuid.New().String(), input)
 		stopCancel()
 		if !errors.Is(cancelErr, context.Canceled) {
 			t.Fatalf("canceled Reserve returned %v, want context.Canceled", cancelErr)
@@ -438,7 +494,7 @@ func TestBookingContention(t *testing.T) {
 		if reason, ok := points[0].Attributes.Value("access.reason"); !ok || reason.AsString() != "source_unavailable" {
 			t.Fatalf("unexpected access source reason %v", reason)
 		}
-		id, err := service.Reserve(ctx, member, requestKey, "R1")
+		id, err := service.Reserve(ctx, member, requestKey, input)
 		if err != nil || id == "" {
 			t.Fatalf("follow-up Reserve failed: (%q, %v)", id, err)
 		}

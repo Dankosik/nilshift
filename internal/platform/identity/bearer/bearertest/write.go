@@ -8,21 +8,18 @@ import (
 	"strings"
 	"testing"
 
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/web"
 )
 
 func (i *Issuer) Handler(t testing.TB, profile identity.Profile, routes ...web.Routes) http.Handler {
 	t.Helper()
-	mux, err := identity.Protect(routes...)
+	handler, err := bearer.Handler(i.Trust(t), profile, routes...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	auth, err := identity.BearerForRoutes(i.Trust(t), profile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return auth(mux)
+	return handler
 }
 
 type Write struct {

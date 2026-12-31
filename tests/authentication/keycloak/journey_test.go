@@ -20,7 +20,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	identity "example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
+	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/browser"
 	"example.com/backend/internal/platform/service"
 	browserconfirm "example.com/backend/tests/authentication/confirm"
@@ -56,7 +57,7 @@ func (app *replica) session(cookie string) int {
 
 func (app *replica) bearerCode(t *testing.T, token string) int {
 	t.Helper()
-	auth, err := identity.Bearer(app.trust, identity.Profile{ClientID: clientA, Audience: "invitations-api"}, "read")
+	auth, err := bearer.Bearer(app.trust, identity.Profile{ClientID: clientA, Audience: "invitations-api"}, "read")
 	check(t, err)
 	r := httptest.NewRequest(http.MethodGet, "/v1/read", http.NoBody)
 	r.Header.Set("Authorization", "Bearer "+token)

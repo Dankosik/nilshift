@@ -59,7 +59,7 @@ async function setup(t: TestContext, handle: RequestListener) {
 
 test("forbidden, conflicts and uncertain responses persist a stop across new sessions", async (t) => {
   for (const [status, code, bodyStatus] of [
-    [403, "forbidden"], [422, "idempotency_payload_mismatch"], [500, "internal"],
+    [403, "forbidden"], [422, "idempotency_payload_mismatch"], [499, "request_canceled"], [500, "internal"],
     [500, "new_code"], [503, "dependency_unavailable"], [504, "timeout"], [500, "outcome_unknown", 503],
   ] as const) {
     const site = await setup(t, (_, res) => {

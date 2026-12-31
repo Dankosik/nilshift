@@ -166,6 +166,7 @@ func TestMigrationAndSchemaContracts(t *testing.T) {
 	t.Run("local_mail_privileges_upgrade", func(t *testing.T) { testLocalMailPrivilegesUpgrade(t, c) })
 	t.Run("lab_receipt_upgrade", func(t *testing.T) { testLabReceiptUpgrade(t, c) })
 	t.Run("table_contract", func(t *testing.T) { testTableContract(t, c) })
+	t.Run("insert_columns", func(t *testing.T) { testInsertColumns(t, c) })
 }
 
 func testMigrationChecksumsAndPostconditions(t *testing.T, c *pgtest.Cluster) {

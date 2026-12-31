@@ -9,7 +9,7 @@ import (
 
 	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/cursor"
-	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/regfile"
 	"example.com/backend/internal/platform/service/configerr"

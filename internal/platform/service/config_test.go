@@ -156,6 +156,55 @@ func TestValidateConfig(t *testing.T) {
 	}
 }
 
+type templateFile string
+
+func (p *templateFile) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind != yaml.ScalarNode || node.ShortTag() != "!!str" {
+		return configerr.New("mail").Field("Mail.Template", configerr.Invalid)
+	}
+	*p = templateFile(node.Value)
+	return nil
+}
+
+func TestLoadReportsFirstYAMLFailure(t *testing.T) {
+	type config struct {
+		Mail struct {
+			Template templateFile `yaml:"Template"`
+		} `yaml:"Mail"`
+	}
+	const (
+		invalid = "Mail: {Template: [/private/key]}\n"
+		unknown = "private-token: secret\n"
+		field   = "configuration_invalid component=mail field=Mail.Template reason=invalid"
+		schema  = "configuration_invalid component=config reason=schema"
+	)
+	file := filepath.Join(t.TempDir(), "private.yaml")
+	for _, tc := range []struct{ name, input, want string }{
+		{"typed first", invalid + unknown, field},
+		{"unknown first", unknown + invalid, schema},
+		{"corrected", "Mail: {Template: notice.html}\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(file, []byte(tc.input), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := Load[config](file)
+			if tc.want == "" {
+				if err != nil || cfg.Mail.Template != "notice.html" {
+					t.Fatalf("corrected template: %q, %v", cfg.Mail.Template, err)
+				}
+				return
+			}
+			if _, ok := errors.AsType[*yaml.LoadErrors](err); !ok || !errors.Is(err, configerr.New("mail")) || cfg != (config{}) {
+				t.Fatalf("missing decoder cause or partial configuration: %v", err)
+			}
+			if got := LocalStartupReason(err); got != tc.want || fmt.Sprintf("%#v", err) != tc.want {
+				t.Fatalf("startup reason %q, error %#v, want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestLoadKeepsYAMLCausePrivate(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "private-config.yaml")
 	for _, input := range []string{"Limit: [private", "Limit: 1\nprivate: 2"} {

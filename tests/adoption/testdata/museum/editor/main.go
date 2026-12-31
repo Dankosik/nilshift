@@ -12,6 +12,7 @@ import (
 	"example.org/museum/internal/platform/idempotency/command"
 	"example.org/museum/internal/platform/idempotency/httpcommand"
 	"example.org/museum/internal/platform/idempotency/pghttp"
+	"example.org/museum/internal/platform/identity"
 	"example.org/museum/internal/platform/identity/bearer"
 	"example.org/museum/internal/platform/mail"
 	"example.org/museum/internal/platform/mail/enqueue"
@@ -46,7 +47,7 @@ func mount(pool *pgxpool.Pool, c bearerapi.Config, life *proc.Scope) (bearerapi.
 		return bearerapi.API{}, err
 	}
 	h := &editor{limit: c.MaxBytes, db: writes.Operation(postgres.Observer{Pool: pool, Message: "museum rename"}), notify: notify}
-	h.policy = identity.AccessPolicy(problem, scope)
+	h.policy = bearer.AccessPolicy(problem, scope)
 	routes := web.Routes{Register: api.Register(h), Policies: map[string]web.RoutePolicy{api.OperationRename: h.policy.Route(), api.OperationCurrent: h.policy.Route()}}
 	return bearerapi.API{
 		Routes: []web.Routes{routes},

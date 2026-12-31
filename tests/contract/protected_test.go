@@ -22,6 +22,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/service"
@@ -290,7 +291,7 @@ func startProtectedDrainEnv(t *testing.T) *protectedDrainEnv {
 	}
 	t.Cleanup(trust.Close)
 
-	auth, err := identity.Bearer(trust, identity.Profile{ClientID: "web-client", Audience: "protected-api"}, "items.read")
+	auth, err := bearer.Bearer(trust, identity.Profile{ClientID: "web-client", Audience: "protected-api"}, "items.read")
 	if err != nil {
 		t.Fatal(err)
 	}

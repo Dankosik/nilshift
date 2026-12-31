@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"example.com/backend/internal/platform/bearerhttp"
-	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/peer/peertest"
 	"example.com/backend/internal/platform/proc"
@@ -25,9 +25,9 @@ func TestRefuseInvalidIdentityBeforeMount(t *testing.T) {
 	if err := bearerhttp.Run(t.Context(), "portal", time.Second, bearerhttp.Config{}, nil); !errors.Is(err, configerr.ErrAssembly) {
 		t.Fatalf("nil mount = %v, want ErrAssembly", err)
 	}
-	err := bearerhttp.Run(t.Context(), "portal", time.Second, bearerhttp.Config{}, func(context.Context, *proc.Scope, *identity.Trust) ([]web.Routes, error) {
+	err := bearerhttp.Run(t.Context(), "portal", time.Second, bearerhttp.Config{}, func(context.Context, *proc.Scope, *identity.Trust) (bearerhttp.API, error) {
 		t.Fatal("mount ran with missing trust")
-		return nil, nil
+		return bearerhttp.API{}, nil
 	})
 	if !errors.Is(err, identity.ErrConfig) || !errors.Is(err, configerr.ErrInvalid) {
 		t.Fatalf("startup = %v", err)
@@ -39,25 +39,25 @@ func TestCommandDiagnostics(t *testing.T) {
 		os.Args = []string{"quotes", "-f", os.Getenv("BEARER_HTTP_TEST_CONFIG")}
 		switch mode {
 		case "missing_policy":
-			bearerhttp.Main("quotes", 5*time.Second, func(c bearerhttp.Config, _ *proc.Scope) ([]web.Routes, error) {
+			bearerhttp.Main("quotes", 5*time.Second, func(c bearerhttp.Config, _ *proc.Scope) (bearerhttp.API, error) {
 				if c.Identity.ClientID != "web" || c.Identity.Audience != "quotes" {
 					t.Fatal("missing profile")
 				}
-				return []web.Routes{{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+				return bearerhttp.API{Routes: []web.Routes{{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
 					register("GET /private-canary", "list", []string{"read"}, func(http.ResponseWriter, *http.Request) {})
-				}}}, nil
+				}}}}, nil
 			})
 		case "nil_mount":
 			bearerhttp.Main[bearerhttp.Config]("quotes", 5*time.Second, nil)
 		case "startup_timeout":
 			p := web.RoutePolicy{Scopes: []string{"read"}, Protect: func(h http.Handler) http.Handler { return h }}
-			bearerhttp.Main("quotes", 150*time.Millisecond, func(bearerhttp.Config, *proc.Scope) ([]web.Routes, error) {
-				return []web.Routes{{
+			bearerhttp.Main("quotes", 150*time.Millisecond, func(bearerhttp.Config, *proc.Scope) (bearerhttp.API, error) {
+				return bearerhttp.API{Routes: []web.Routes{{
 					Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
 						register("GET /quotes", "list", []string{"read"}, func(http.ResponseWriter, *http.Request) {})
 					},
 					Policies: map[string]web.RoutePolicy{"list": p},
-				}}, nil
+				}}, PublicGET: web.PublicGET{Path: "/hours", Handler: func(http.ResponseWriter, *http.Request) {}}}, nil
 			})
 		}
 		return
@@ -115,8 +115,71 @@ func TestRunEnforcesContractScopesBeforeCustomPolicy(t *testing.T) {
 	tls := web.TLS{CertFile: dir + "/server.pem", KeyFile: dir + "/server.key"}
 	bearertest.CheckRouteScopes(t, dir+"/ca.pem", func(ctx context.Context, f bearertest.RouteFixture) error {
 		cfg := bearerhttp.Config{Server: f.Server, TLS: tls, Identity: f.Identity}
-		return bearerhttp.Run(ctx, "orders", 5*time.Second, cfg, func(context.Context, *proc.Scope, *identity.Trust) ([]web.Routes, error) {
-			return f.Routes, nil
+		return bearerhttp.Run(ctx, "orders", 5*time.Second, cfg, func(context.Context, *proc.Scope, *identity.Trust) (bearerhttp.API, error) {
+			return bearerhttp.API{Routes: f.Routes}, nil
 		})
 	})
+}
+
+func TestPublicHours(t *testing.T) {
+	dir := peertest.WriteStandardPKI(t, time.Now())
+	issuer := bearertest.NewIssuer(t)
+	cfg := bearerhttp.Config{
+		ListenOn: bearertest.LoopbackAddress(t), TimeoutMillis: 2000, MaxConcurrent: 8, MaxBytes: 4096, ShutdownWaitMillis: 5000,
+		TLS:      web.TLS{CertFile: dir + "/server.pem", KeyFile: dir + "/server.key"},
+		Identity: identity.BearerConfig{TrustSource: issuer.TrustSource(t), ClientID: "web", Audience: "shop"},
+	}
+	private := web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+		register("GET /shop/orders", "orders", []string{"read"}, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		})
+	}, Policies: map[string]web.RoutePolicy{"orders": {Scopes: []string{"read"}, Protect: func(h http.Handler) http.Handler { return h }}}}
+	baseURL := "https://" + cfg.ListenOn
+	client := bearertest.ReadyClient(t, dir+"/ca.pem", baseURL, func(ctx context.Context) error {
+		return bearerhttp.Run(ctx, "shop", 5*time.Second, cfg, func(context.Context, *proc.Scope, *identity.Trust) (bearerhttp.API, error) {
+			return bearerhttp.API{Routes: []web.Routes{private}, PublicGET: web.PublicGET{
+				Path: "/shop/hours", Handler: func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("X-Shop-Hours", "9-17")
+				},
+			}}, nil
+		})
+	})
+	if issuer.JWKSRequests.Load() == 0 {
+		t.Fatal("mixed service skipped trust readiness")
+	}
+	for _, tc := range []struct {
+		method, target, token string
+		want                  int
+	}{
+		{"GET", "/shop/hours", "", 200},
+		{"HEAD", "/shop/hours", "", 401},
+		{"POST", "/shop/hours", "", 401},
+		{"GET", "/shop/hours/", "", 401},
+		{"GET", "/shop/hours/staff", "", 401},
+		{"GET", "/shop/%68ours", "", 401},
+		{"GET", "/shop%2Fhours", "", 401},
+		{"GET", "/shop//hours", "", 401},
+		{"GET", "/shop/x/../hours", "", 401},
+		{"GET", "/shop/unlisted", "", 401},
+		{"GET", "/shop/orders", "", 401},
+		{"GET", "/shop/orders", issuer.AccessToken(t, cfg.Identity.Profile, "alice", "read"), 204},
+	} {
+		req, err := http.NewRequestWithContext(t.Context(), tc.method, baseURL+tc.target, http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.token != "" {
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != tc.want || res.Header.Get("Location") != "" ||
+			(res.Header.Get("WWW-Authenticate") == "Bearer") != (tc.want == 401) ||
+			(res.Header.Get("X-Shop-Hours") == "9-17") != (tc.want == 200) {
+			t.Fatalf("%s %s: HTTP %d %v, want %d", tc.method, tc.target, res.StatusCode, res.Header, tc.want)
+		}
+	}
 }

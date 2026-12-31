@@ -1,4 +1,4 @@
-package identity_test
+package bearer_test
 
 import (
 	"bufio"
@@ -21,7 +21,8 @@ import (
 
 	"go.opentelemetry.io/otel/trace"
 
-	identity "example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
+	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
@@ -68,7 +69,7 @@ func mountBearer(t *testing.T, trust *identity.Trust, audience string) *bearerAP
 		Profile: "local", ListenOn: "127.0.0.1:8080",
 		TimeoutMillis: 2000, MaxBytes: 256, MaxConcurrent: 1,
 	}
-	middleware, err := identity.Bearer(trust, identity.Profile{ClientID: "web", Audience: audience}, "create")
+	middleware, err := bearer.Bearer(trust, identity.Profile{ClientID: "web", Audience: audience}, "create")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +177,7 @@ func (api *bearerAPI) post(t *testing.T, want int, auth ...string) {
 }
 
 func TestRequestBearerPresentation(t *testing.T) {
-	if token, status := identity.RequestBearer(nil); token != "" || status != identity.BearerMissing {
+	if token, status := bearer.RequestBearer(nil); token != "" || status != identity.BearerMissing {
 		t.Fatal("nil request presented credentials")
 	}
 	for _, tc := range []struct {
@@ -197,7 +198,7 @@ func TestRequestBearerPresentation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", http.NoBody)
 			r.Header = tc.header
-			if token, status := identity.RequestBearer(r); status != tc.status || token != tc.token {
+			if token, status := bearer.RequestBearer(r); status != tc.status || token != tc.token {
 				t.Fatalf("got status %d and token present=%t, want %d and present=%t", status, token != "", tc.status, tc.token != "")
 			}
 		})
@@ -229,6 +230,7 @@ func TestBearerRejectsInvalidCredentialsBeforeOperation(t *testing.T) {
 	api.post(t, 401, other.signBearer(t, issuer.claims("a")))
 	for _, test := range []struct{ header, want string }{
 		{"", "Bearer"},
+		{"Bearer two tokens", "Bearer"},
 		{"Bearer invalid", `Bearer error="invalid_token"`},
 		{other.signBearer(t, issuer.claims("a")), `Bearer error="invalid_token"`},
 	} {
@@ -244,23 +246,132 @@ func TestBearerRejectsInvalidCredentialsBeforeOperation(t *testing.T) {
 	}
 }
 
+func TestHandlerProtectsWholeMux(t *testing.T) {
+	issuer := bearertest.NewIssuer(t)
+	profile := identity.Profile{ClientID: "shop", Audience: "orders"}
+	var calls atomic.Int32
+	policy := bearer.ActorPolicy([]string{"create"}, func(_ context.Context, caller identity.Access) (string, error) {
+		if caller.Subject != "alice" {
+			return "", web.StatusError(http.StatusForbidden)
+		}
+		return caller.Subject, nil
+	}, func(_ context.Context, w http.ResponseWriter, err error) { web.Error(w, err) })
+	routes := web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+		register("POST /items", "create", []string{"create"}, func(w http.ResponseWriter, r *http.Request) {
+			if actor, ok := policy.RequireActor(w, r); !ok || actor != "alice" {
+				t.Error("operation did not receive the authorized actor")
+				return
+			}
+			if _, ok := web.Decode[struct{}](w, r, 128); ok {
+				calls.Add(1)
+				w.WriteHeader(http.StatusCreated)
+			}
+		})
+	}, Policies: map[string]web.RoutePolicy{"create": policy.Route()}}
+	server := httptest.NewTestServer(t, issuer.Handler(t, profile, routes))
+	server.StartTLS()
+	server.Client().CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	token := issuer.AccessToken(t, profile, "alice", "create")
+	for _, tc := range []struct {
+		method, path, token string
+		status              int
+	}{
+		{"GET", "/missing", "", 401},
+		{"GET", "/items", "", 401},
+		{"POST", "//items", "", 401},
+		{"POST", "/items", "", 401},
+		{"POST", "/items", issuer.AccessToken(t, profile, "alice", "read"), 403},
+		{"POST", "/items", issuer.AccessToken(t, profile, "bob", "create"), 403},
+		{"POST", "/items", token, 400},
+		{"GET", "/missing", token, 404},
+		{"GET", "/items", token, 405},
+	} {
+		req, err := http.NewRequestWithContext(t.Context(), tc.method, server.URL+tc.path, strings.NewReader("invalid"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if tc.token != "" {
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+		}
+		resp, err := server.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkBearerProblem(t, resp, tc.status, "")
+		var challenge []string
+		if tc.status == http.StatusUnauthorized {
+			challenge = []string{"Bearer"}
+		}
+		if resp.Header.Get("Cache-Control") != "no-store" || resp.Header.Get("Location") != "" ||
+			!slices.Equal(resp.Header.Values("WWW-Authenticate"), challenge) || calls.Load() != 0 {
+			t.Fatalf("%s %s: headers %v, calls %d", tc.method, tc.path, resp.Header, calls.Load())
+		}
+	}
+	q := bearertest.Write{Method: "POST", Target: "/items", JSON: "{}"}
+	if w := q.Send(t.Context(), server.Config.Handler, token); w.Code != http.StatusCreated || calls.Load() != 1 {
+		t.Fatalf("authorized request: HTTP %d, calls %d", w.Code, calls.Load())
+	}
+}
+
+func TestHandlerBorrowsTrust(t *testing.T) {
+	issuer := newBearerIssuer(t)
+	profile := identity.Profile{ClientID: "shop", Audience: "orders"}
+	trust := issuer.Trust(t)
+	routes := web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+		register("GET /items", "list", []string{"read"}, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		})
+	}, Policies: map[string]web.RoutePolicy{"list": {Scopes: []string{"read"}, Protect: func(h http.Handler) http.Handler { return h }}}}
+	if h, err := bearer.Handler(nil, profile, routes); h != nil || !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("missing trust: handler present=%t, err=%v", h != nil, err)
+	}
+	if h, err := bearer.Handler(trust, identity.Profile{}, routes); h != nil || !errors.Is(err, identity.ErrConfig) {
+		t.Fatalf("missing profile: handler present=%t, err=%v", h != nil, err)
+	}
+	if h, err := bearer.Handler(trust, profile); h != nil || !errors.Is(err, configerr.ErrInvalid) {
+		t.Fatalf("missing routes: handler present=%t, err=%v", h != nil, err)
+	}
+	issuer.offline()
+	handler, err := bearer.Handler(trust, profile, routes)
+	if err != nil || issuer.JWKSRequests.Load() != 0 {
+		t.Fatalf("assembly should leave discovery to the host: %v", err)
+	}
+	q := bearertest.Write{Method: "GET", Target: "/items"}
+	token := issuer.AccessToken(t, profile, "alice", "read")
+	checkBearerProblem(t, q.Send(t.Context(), handler, token).Result(), 503, "")
+	issuer.SetCertsHandler(nil)
+	issuer.Clock.Add(60)
+	if err := trust.Ready(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if w := q.Send(t.Context(), handler, token); w.Code != http.StatusNoContent {
+		t.Fatalf("after recovery: HTTP %d", w.Code)
+	}
+	if err := trust.Ready(t.Context()); err != nil {
+		t.Fatalf("request released host trust: %v", err)
+	}
+	trust.Close()
+	checkBearerProblem(t, q.Send(t.Context(), handler, token).Result(), 503, "")
+}
+
 func TestBearerChecksContractScopesBeforeCustomPolicy(t *testing.T) {
 	issuer := bearertest.NewIssuer(t)
 	profile := identity.Profile{ClientID: "shop", Audience: "orders"}
-	auth, err := identity.BearerForRoutes(issuer.Trust(t), profile)
+	auth, err := bearer.BearerForRoutes(issuer.Trust(t), profile)
 	if err != nil {
 		t.Fatal(err)
 	}
 	noop := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
 	invalidScopePolicy := web.RoutePolicy{Scopes: []string{"read cancel"}, Protect: func(next http.Handler) http.Handler { return next }}
-	mux, err := identity.Protect(web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+	mux, err := bearer.Protect(web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
 		register("POST /cancel", "cancel", []string{"read cancel"}, noop)
 	}, Policies: map[string]web.RoutePolicy{"cancel": invalidScopePolicy}})
 	if d, ok := configerr.Details(err); mux != nil || !ok || !errors.Is(err, identity.ErrConfig) || d.Field != "Scope" || d.Reason != string(configerr.Invalid) {
 		t.Fatalf("invalid scope = %v, want identity Scope invalid", err)
 	}
 	emptyScopePolicy := web.RoutePolicy{Scopes: []string{""}, Protect: func(next http.Handler) http.Handler { return next }}
-	mux, err = identity.Protect(web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+	mux, err = bearer.Protect(web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
 		register("POST /cancel", "cancel", []string{""}, noop)
 	}, Policies: map[string]web.RoutePolicy{"cancel": emptyScopePolicy}})
 	if d, ok := configerr.Details(err); mux != nil || !ok || d.Component != "routes" || d.Reason != "missing_scopes" {
@@ -275,11 +386,11 @@ func TestBearerChecksContractScopesBeforeCustomPolicy(t *testing.T) {
 			register("POST /cancel", id, []string{"cancel", "read"}, noop)
 		}, Policies: map[string]web.RoutePolicy{id: p}}
 	}
-	mux, err = identity.Protect(cancel("cancel"), cancel("cancelOrder"))
+	mux, err = bearer.Protect(cancel("cancel"), cancel("cancelOrder"))
 	if d, ok := configerr.Details(err); mux != nil || !ok || d.Component != "routes" || d.Reason != "invalid_pattern" {
 		t.Fatalf("conflicting documents: mux present=%t, diagnostic=%v", mux != nil, d)
 	}
-	mux, err = identity.Protect(cancel("cancel"))
+	mux, err = bearer.Protect(cancel("cancel"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,16 +419,16 @@ func TestBearerChecksContractScopesBeforeCustomPolicy(t *testing.T) {
 }
 
 func TestAccessPolicyUsesVerifiedCaller(t *testing.T) {
-	if identity.AccessPolicy(nil, "read").Route().Protect != nil {
+	if bearer.AccessPolicy(nil, "read").Route().Protect != nil {
 		t.Fatal("nil problem handler produced usable route policy")
 	}
 	issuer := bearertest.NewIssuer(t)
 	profile := identity.Profile{ClientID: "shop", Audience: "orders"}
-	auth, err := identity.BearerForRoutes(issuer.Trust(t), profile)
+	auth, err := bearer.BearerForRoutes(issuer.Trust(t), profile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy := identity.AccessPolicy(func(_ context.Context, w http.ResponseWriter, err error) {
+	policy := bearer.AccessPolicy(func(_ context.Context, w http.ResponseWriter, err error) {
 		w.Header().Set("X-Problem", "custom")
 		web.Error(w, err)
 	}, "read", "cancel")
@@ -351,7 +462,7 @@ func TestAccessPolicyUsesVerifiedCaller(t *testing.T) {
 func TestBearerPreservesOuterRoutePattern(t *testing.T) {
 	issuer := bearertest.NewIssuer(t)
 	profile := identity.Profile{ClientID: "shop", Audience: "orders"}
-	auth, err := identity.Bearer(issuer.Trust(t), profile, "read")
+	auth, err := bearer.Bearer(issuer.Trust(t), profile, "read")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -373,11 +484,11 @@ func TestBearerPreservesOuterRoutePattern(t *testing.T) {
 func TestMultipartFormReachesServerThroughBearerAndActor(t *testing.T) {
 	issuer := bearertest.NewIssuer(t)
 	profile := identity.Profile{ClientID: "shop", Audience: "orders"}
-	auth, err := identity.BearerForRoutes(issuer.Trust(t), profile)
+	auth, err := bearer.BearerForRoutes(issuer.Trust(t), profile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy := identity.AccessPolicy(func(_ context.Context, w http.ResponseWriter, err error) { web.Error(w, err) }, "create")
+	policy := bearer.AccessPolicy(func(_ context.Context, w http.ResponseWriter, err error) { web.Error(w, err) }, "create")
 	uploads := http.NewServeMux()
 	uploads.HandleFunc("POST /files/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseMultipartForm(1024); err != nil {
@@ -405,18 +516,18 @@ func TestMultipartFormReachesServerThroughBearerAndActor(t *testing.T) {
 
 func TestBearerRouteScopesBeforeAuthorization(t *testing.T) {
 	issuer := newBearerIssuer(t)
-	auth, err := identity.BearerForRoutes(issuer.Trust(t), identity.Profile{ClientID: "web", Audience: "a"})
+	auth, err := bearer.BearerForRoutes(issuer.Trust(t), identity.Profile{ClientID: "web", Audience: "a"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	calls := 0
 	required := []string{"read", "create"}
-	policy := identity.ActorPolicy(required, func(_ context.Context, caller identity.Access) (string, error) {
+	policy := bearer.ActorPolicy(required, func(_ context.Context, caller identity.Access) (string, error) {
 		calls++
 		return caller.Subject, nil
 	}, func(_ context.Context, w http.ResponseWriter, err error) { web.Error(w, err) })
 	required[1] = "read"
-	mux, err := identity.Protect(web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+	mux, err := bearer.Protect(web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
 		register("POST /items", "create", []string{"read", "create"}, func(w http.ResponseWriter, r *http.Request) {
 			if subject, ok := policy.RequireActor(w, r); ok && subject == "private-user" {
 				w.WriteHeader(http.StatusCreated)
@@ -465,7 +576,7 @@ func TestBearerRequiresConfiguration(t *testing.T) {
 		if tc.trust == nil || tc.trust.Issuer() == "" {
 			want = configerr.ErrAssembly
 		}
-		if mw, err := identity.Bearer(tc.trust, tc.profile, tc.scope); mw != nil || !errors.Is(err, want) {
+		if mw, err := bearer.Bearer(tc.trust, tc.profile, tc.scope); mw != nil || !errors.Is(err, want) {
 			t.Fatalf("incomplete bearer configuration = (mw!=nil:%t, %v), want nil middleware and %v", mw != nil, err, want)
 		}
 	}

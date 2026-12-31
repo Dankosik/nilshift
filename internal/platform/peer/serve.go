@@ -10,6 +10,7 @@ import (
 
 	"google.golang.org/grpc"
 
+	"example.com/backend/internal/platform/internal/drain"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 )
@@ -22,7 +23,7 @@ const (
 var (
 	ErrListen       = service.ErrListen
 	ErrServe        = service.ErrServe
-	ErrDrainTimeout = errors.New("rpc_drain_timeout")
+	ErrDrainTimeout = drain.Timeout("rpc_drain_timeout")
 )
 
 func (s *Server) Serve(ctx context.Context) error {

@@ -13,17 +13,19 @@ Copy once ([ADR 003](../decisions/003-distribution.md)) and import per binary. C
 | Product operation | A user or system action such as creating an invitation. The product defines the rules and who can perform or observe it |
 | Component | An independently usable capability, such as a producer that records work in a supplied transaction |
 | Workflow | A reusable sequence that enforces a guarantee, such as choosing one writer and recovering its decision on retry |
-| Receipt command | A write workflow that controls lookup, transaction completion and recovery by key. A producer can participate in the write without owning the transaction |
+| History command | A write workflow for a product whose own records prove the original intent and result. The product checks access and selects the winning decision. The workflow manages the budget, lookup and transaction completion |
+| Receipt command | A write workflow that records the decision separately when the product's current state cannot prove it. [Typed and explicit receipts](../building-a-service.md#use-a-standard-receipt) share election and transaction control |
 | Runner | Assembly that manages startup, readiness, serving or processing, and shutdown for an executable |
 | Intent | The meaningful input and preconditions the product compares to decide whether a request repeats the same decision |
-| Receipt and replay | A receipt records a decision under a key scoped to the tenant, principal and operation. Replay recovers that decision after checking current access. An explicit resend is a new action |
+| Replay | Recovering a decision under the original tenant, principal, operation and key after checking current access and matching intent. A deliberate resend is a new action |
+| History read | Inspecting a saved decision without attempting the write. Permission can differ from both replay and reading the current resource |
 
 ## Two platform layers and their owners
 
 | Owner | Owns | Delegates |
 | --- | --- | --- |
 | Product | Operations, schema, atomic changes, permissions, OpenAPI/Protobuf, freshness and event meaning | Transport handling, transaction control, scheduling and redaction where the selected components cover them |
-| Layer 2 | Workflows for receipt election, deduplication, redrive and route guards. Runners for APIs, workers, relays, subscribers and migrations | Business policy, payloads, custom flows and repairs |
+| Layer 2 | Workflows for history, receipt election, deduplication, redrive and route guards. Runners for APIs, workers, relays, subscribers and migrations | Business policy, payloads, custom flows and repairs |
 | Layer 1 | Independent fail-closed components for HTTP/gRPC, trust, configuration, telemetry, database access, transactional producers and external clients | Assembly, policy and credentials |
 | Backend delivery | Generation, static and boundary checks, tests, build inputs and portable diagnostics | Provisioning, hosting, secrets, backups, rollout and paging |
 
@@ -33,11 +35,13 @@ Layer 2 imports Layer 1, never the reverse. A host may use a workflow without ad
 
 An invitation starts with a verified identity. The product resolves the member and decides who may invite and who may read the original invitation. A receipt command manages the transaction. The winning write records the invitation and any required mail job together. The worker handles delivery after commit.
 
+An estimate approval already preserves the original review and amount. A [history command](../building-a-service.md#recover-a-write-by-key) recovers the approval number after a later revision. A separate read shows the current price. If the approval belongs to a [larger transaction](../building-a-service.md#choose-the-transaction-boundary), only its owner can confirm success.
+
 | Entry point | What the caller supplies |
 | --- | --- |
 | Direct Go call | A trusted identity with the required permissions, local membership, a scoped key and typed input. The operation rechecks current rights |
 | Route in an existing server | Host authentication, route policy and a single decoding and response path around the same method |
-| Mounted HTTP branch | The host delegates the branch to the protected Go handler and retains control of admission, deadlines and shutdown |
+| Mounted HTTP branch | The host supplies trust and the protected route policies. The handler authenticates the entire branch. The host retains admission, readiness, deadlines, drain and release |
 | Standard runner | The product supplies its routes, policy and storage checks. The runner manages the process and its dependencies |
 
 Changing the transport must preserve the identity, key scope, meaning of the input and confirmed outcome. Check the [wire contract](../decisions/004-contracts.md) and [host responsibilities](../decisions/012-runtime.md#host-ownership) separately. A successful direct call cannot establish how the mounted service handles a malformed request or shuts down.
@@ -67,7 +71,7 @@ Separate generated bindings from handwritten code. Inject only required dependen
 
 * For [resource reads and cursor pagination](get-and-cursor-pagination.md), check visibility on each read and resume after the last visible row delivered. Exact exports need reproducible views.
 * Each service owns its database and migrations. Never access peers' tables directly ([ADR 011](../decisions/011-postgres.md)). Use RPC or durable events ([Messaging](messaging.md)).
-* Commit business changes, receipts and durable work atomically. Distinguish confirmed rollback from uncertainty so callers reconcile before retry.
+* Commit business changes, recovery evidence and required work atomically. [Recover a lost reply](../building-a-service.md#recover-a-lost-reply) against the authoritative store. A committed job establishes an obligation. Delivery requires separate evidence.
 * Share small public projections only among equally entitled readers. Expiry starts at insertion. Late fills and shared snapshots may outlive commits. Confirm by fresh direct read ([ADR 008](../decisions/008-cache.md)).
 * Limit display participants before cache access, including subscriptions surviving cancellation. Share a source concurrency limit across views on one pool. Release connection and capacity before filling. Both limits apply during outages and without caching.
 * Withdraw readiness and drain HTTP first. Skip new optional writes on drain. Under one budget one owner waits for detached loads and fills, closes cache, flushes telemetry and closes PostgreSQL. If users exceed drain or cleanup budgets, fail with dependencies available until exit.

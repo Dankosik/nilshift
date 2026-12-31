@@ -68,7 +68,9 @@ func TestBookingAdoption(t *testing.T) {
 	adoptiontest.Product(t, dir, "github.com/riverqueue/", "github.com/nats-io/", "github.com/resend/resend-go/v4", "github.com/wneessen/go-mail")
 	run(t, dir, "go", "mod", "verify")
 	adoptiontest.RunGoTest(t, dir, []string{"-mod=readonly", "-race", "-count=1", "./" + bookingProductApp + "/..."},
-		adoptiontest.RequiredTest{Package: "example.org/acme/" + bookingProductApp, Test: "TestCountHandlerFailsClosedAndSkips503OnCancel"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/" + bookingProductApp, Test: "TestCountHandlerFailsClosed"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/" + bookingProductApp, Test: "TestCountHandlerFailsClosed/canceled-request"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/" + bookingProductApp, Test: "TestCountHandlerFailsClosed/canceled-child"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/" + bookingProductApp, Test: "TestNewProtectedAPIFailsClosedOnInvalidInputs"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/" + bookingProductApp + "/internal/app", Test: "TestConfigValidation"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/" + bookingProductApp + "/internal/app", Test: "TestLoadConfig"},
@@ -622,13 +624,14 @@ func copyBookingBase(t *testing.T, root, dir string) {
 		write(t, filepath.Join(dir, file), read(t, filepath.Join(root, file)))
 	}
 	for _, pkg := range []string{
-		"bearerapi", "bearerhttp", "httpclient", "internal/httpassembly", "internal/pgrun", "internal/trustassembly",
-		"internal/httpscheck", "internal/tablecheck", "internal/runtimemetrics", "managedhttp", "peer", "cursor",
+		"bearerapi", "bearerhttp", "httpclient", "internal/bearerassembly", "internal/httpassembly", "internal/pgrun", "internal/trustassembly",
+		"internal/drain", "internal/httpscheck", "internal/tablecheck", "internal/runtimemetrics", "managedhttp", "peer", "cursor",
 		"pagination", "endpoint", "idempotency", "regfile", "service", "secretfile", "tlsroots", "pgapi", "postgres",
-		"proc", "telemetry", "web", "identity/bearer",
+		"proc", "telemetry", "web",
 	} {
 		adoptiontest.CopyTreeSkipTests(t, filepath.Join(root, "internal", "platform", pkg), filepath.Join(dir, "internal", "platform", pkg), map[string]bool{"testdata": true})
 	}
+	copyBearerSources(t, root, dir)
 	dst := filepath.Join(dir, bookingProductApp)
 	src := filepath.Join(root, "tests", "integration", "booking")
 	for _, file := range []string{"booking.go", "booking_unit_test.go"} {

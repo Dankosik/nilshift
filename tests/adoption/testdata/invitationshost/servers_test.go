@@ -18,8 +18,10 @@ import (
 	"example.com/backend/examples/invitations"
 	"example.com/backend/examples/invitations/invitationshttp"
 	"example.com/backend/internal/platform/bearerapi"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
+	"example.com/backend/internal/platform/peer/peertest"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/secretfile"
@@ -76,9 +78,9 @@ func hostPool(t *testing.T, ctx context.Context, db postgres.Config) *pgxpool.Po
 	return pool
 }
 
-func openMux(t *testing.T, ctx context.Context, pool *pgxpool.Pool, team string, full bool) (*http.ServeMux, *proc.Resources) {
+func openRoutes(t *testing.T, ctx context.Context, pool *pgxpool.Pool, team string, full bool) ([]web.Routes, *proc.Resources) {
 	t.Helper()
-	mux, resources, err := proc.Open(ctx, time.Second, func(ctx context.Context, life *proc.Scope) (*http.ServeMux, error) {
+	routes, resources, err := proc.Open(ctx, time.Second, func(ctx context.Context, life *proc.Scope) ([]web.Routes, error) {
 		var api bearerapi.API
 		var err error
 		if full {
@@ -99,23 +101,55 @@ func openMux(t *testing.T, ctx context.Context, pool *pgxpool.Pool, team string,
 		if err := life.Require(api.Access); err != nil {
 			return nil, err
 		}
-		return identity.Protect(api.Routes...)
+		return api.Routes, nil
 	})
 	check(t, err)
-	return mux, resources
+	return routes, resources
+}
+
+func compactEndpoints(t *testing.T, ctx context.Context, db postgres.Config, issuer *bearertest.Issuer, team string) []endpoint {
+	t.Helper()
+	trust := issuer.Trust(t)
+	check(t, trust.Ready(ctx))
+	pool := hostPool(t, ctx, db)
+	routes, resources := openRoutes(t, ctx, pool, team, false)
+	handler, err := bearer.Handler(trust, tokenProfile, routes...)
+	check(t, err)
+	host := httptest.NewUnstartedServer(handler)
+	host.Config.ReadTimeout, host.Config.WriteTimeout = 2*time.Second, 3*time.Second
+	host.StartTLS()
+	drain(t, resources, pool, func(context.Context) error { host.Close(); return nil })
+
+	dir := peertest.WriteStandardPKI(t, time.Now())
+	cfg := invitationshttp.Config{
+		TeamID: team, Postgres: db, ListenOn: bearertest.LoopbackAddress(t),
+		TimeoutMillis: 2000, MaxConcurrent: 8, MaxBytes: bodyLimit, ShutdownWaitMillis: 5000,
+		TLS:      web.TLS{CertFile: dir + "/server.pem", KeyFile: dir + "/server.key"},
+		Identity: identity.BearerConfig{TrustSource: issuer.TrustSource(t), Profile: tokenProfile},
+	}
+	baseURL := "https://" + cfg.ListenOn
+	client := bearertest.ReadyClient(t, dir+"/ca.pem", baseURL, func(ctx context.Context) error {
+		return bearerapi.Run(ctx, bearerapi.Options{
+			Owner: "invitations", ServiceName: "invitations", StartupTimeout: 3 * time.Second,
+			Writes: []postgres.WriteBudget{postgres.DefaultWriteBudget()},
+		}, cfg, invitationshttp.Mount)
+	})
+	return []endpoint{{"handler", host.URL, handler, host.Client()}, {"runner", baseURL, nil, client}}
 }
 
 func startHosts(t *testing.T, ctx context.Context, db postgres.Config, issuer *bearertest.Issuer, team string, full bool) (native, []endpoint) {
 	t.Helper()
 	authenticate := func() (func(http.Handler) http.Handler, error) {
 		if full {
-			return identity.Bearer(issuer.Trust(t), tokenProfile, app.Options().Scope)
+			return bearer.Bearer(issuer.Trust(t), tokenProfile, app.Options().Scope)
 		}
-		return identity.BearerForRoutes(issuer.Trust(t), tokenProfile)
+		return bearer.BearerForRoutes(issuer.Trust(t), tokenProfile)
 	}
 	pool, err := postgres.NewPool(ctx, "invitations", db)
 	check(t, err)
-	mux, resources := openMux(t, ctx, pool, team, full)
+	routes, resources := openRoutes(t, ctx, pool, team, full)
+	mux, err := bearer.Protect(routes...)
+	check(t, err)
 	auth, err := authenticate()
 	check(t, err)
 	server := httptest.NewUnstartedServer(nil)
@@ -199,7 +233,9 @@ func startHosts(t *testing.T, ctx context.Context, db postgres.Config, issuer *b
 		}
 	})
 	mounted := hostPool(t, ctx, db)
-	branch, borrowed := openMux(t, ctx, mounted, team, full)
+	groups, borrowed := openRoutes(t, ctx, mounted, team, full)
+	branch, err := bearer.Protect(groups...)
+	check(t, err)
 	start("mounted", mounted, borrowed, func(s *khttp.Server) {
 		s.Handle(path, branch)
 		s.HandlePrefix(path+"/", branch)

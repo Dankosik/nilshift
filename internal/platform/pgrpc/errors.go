@@ -50,13 +50,13 @@ func (e Errors) ReadError(ctx context.Context, err error) error {
 
 func (e Errors) classify(ctx context.Context, err error) error {
 	kind, _ := postgres.Classify(ctx, err)
-	aborted := errors.Is(err, postgres.ErrCommitAborted)
+	aborted := errors.Is(err, postgres.ErrCommitAborted) || errors.Is(err, command.ErrEffectFailed)
 	switch {
 	case kind == postgres.Canceled && !aborted:
 		return status.Error(codes.Canceled, "canceled")
 	case kind == postgres.Timeout || errors.Is(err, e.TimedOut):
 		return status.Error(codes.DeadlineExceeded, "timeout")
-	case kind == postgres.Unavailable || kind == postgres.Target || aborted || errors.Is(err, e.Unavailable):
+	case kind == postgres.Unavailable, kind == postgres.Target, aborted, errors.Is(err, e.Unavailable):
 		return status.Error(codes.Unavailable, "dependency_unavailable")
 	default:
 		return status.Error(codes.Internal, "internal")

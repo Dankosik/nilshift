@@ -16,12 +16,13 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	healthserver "google.golang.org/grpc/health"
 	health "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	"example.com/backend/internal/platform/delegation"
-	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/peertest"
@@ -219,6 +220,93 @@ func TestDelegationClientIDValidation(t *testing.T) {
 				t.Errorf("NewExchanger = %v, want %v", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestDelegationOnHost(t *testing.T) {
+	issuer := bearertest.NewIssuer(t)
+	const method = health.Health_List_FullMethodName
+	guard, err := delegation.NewServer(issuer.Trust(t), delegation.ServerConfig{
+		Audience: "target-rpc",
+		Peers: map[string]delegation.PeerPolicy{
+			"portal.test": {ClientID: "portal-api", Methods: []string{method}},
+			"probe.test":  {CheckHealth: true},
+		},
+		Scopes: map[string][]string{method: {"items.read", "items.write"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := peertest.WriteStandardPKI(t, time.Now(), "portal.test", "probe.test", "outside.test")
+	transport, err := peertest.TLSFiles(dir, "server").ServerCredentials(append(guard.AllowedPeers(), "outside.test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	observe := func(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
+		if info.FullMethod == method {
+			calls.Add(1)
+			c, ok := delegation.Caller(ctx)
+			if !ok || c.Peer != "portal.test" || c.Access.Subject != "user-1" || c.Access.ClientID != "portal-api" {
+				return nil, status.Error(codes.Internal, "missing verified delegation")
+			}
+		}
+		return next(ctx, req)
+	}
+	addr := peertest.StartServer(t, func(g *grpc.Server) {
+		health.RegisterHealthServer(g, healthserver.NewServer())
+	}, grpc.Creds(transport), grpc.ChainUnaryInterceptor(guard.UnaryServerInterceptor(), observe))
+	dial := func(name string) health.HealthClient {
+		t.Helper()
+		conn, err := rpcclient.ConnectWorkerTLS("target", 4096, rpcclient.Target{Target: addr, TimeoutMillis: 3000}, peertest.TLSFiles(dir, name), "server.test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		return health.NewHealthClient(conn)
+	}
+	token := func(client, audience, scopes string) context.Context {
+		claims := issuer.Claims("at+jwt")
+		claims["sub"], claims["client_id"], claims["azp"] = "user-1", client, client
+		claims["aud"], claims["scope"] = audience, scopes
+		return metadata.AppendToOutgoingContext(t.Context(), "authorization", "Bearer "+issuer.Sign(t, claims))
+	}
+	portal, probe := dial("portal.test"), dial("probe.test")
+	valid := token("portal-api", "target-rpc", "items.read items.write")
+	if _, err := portal.List(valid, &health.HealthListRequest{}); err != nil {
+		t.Fatalf("delegated lookup: %v", err)
+	}
+	if _, err := probe.Check(t.Context(), &health.HealthCheckRequest{}); err != nil {
+		t.Fatalf("probe health: %v", err)
+	}
+	if _, err := portal.Check(valid, &health.HealthCheckRequest{}); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("ungranted probe: %v", err)
+	}
+	if _, err := probe.Check(valid, &health.HealthCheckRequest{}); status.Code(err) != codes.Unauthenticated {
+		t.Fatalf("probe accepted credentials: %v", err)
+	}
+	for _, tc := range []struct {
+		name   string
+		client health.HealthClient
+		ctx    context.Context
+		want   codes.Code
+	}{
+		{"outside", dial("outside.test"), valid, codes.PermissionDenied},
+		{"probe", probe, valid, codes.PermissionDenied},
+		{"missing", portal, t.Context(), codes.PermissionDenied},
+		{"invalid", portal, metadata.AppendToOutgoingContext(t.Context(), "authorization", "Bearer invalid"), codes.Unauthenticated},
+		{"client", portal, token("other-api", "target-rpc", "items.read items.write"), codes.Unauthenticated},
+		{"audience", portal, token("portal-api", "other-rpc", "items.read items.write"), codes.Unauthenticated},
+		{"scope", portal, token("portal-api", "target-rpc", "items.read"), codes.PermissionDenied},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if reply, err := tc.client.List(tc.ctx, &health.HealthListRequest{}); reply != nil || status.Code(err) != tc.want {
+				t.Fatalf("lookup = %v, %v, want %s", reply, err, tc.want)
+			}
+		})
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("got %d handler calls, want only the authorized lookup", n)
 	}
 }
 

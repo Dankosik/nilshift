@@ -50,33 +50,43 @@ func TestRunLogsOnlyValidOperationNames(t *testing.T) {
 
 func TestObserveErrorOutcome(t *testing.T) {
 	denied := errors.New("access denied")
-	scope := idempotency.Scope{Operation: "museum.rename"}
+	scope := idempotency.Scope{TenantID: "gallery", PrincipalID: "editor", Operation: "museum.rename", Key: "private-key"}
 	observation := command.Observation{Denied: []error{denied}}
 	for _, tc := range []struct {
-		name string
-		err  error
-		want string
+		name  string
+		given idempotency.Outcome
+		err   error
+		want  string
 	}{
-		{"no_error", nil, ""},
-		{"unknown_before_deadline", errors.Join(postgres.ErrCommitUnknown, context.DeadlineExceeded), "unknown"},
-		{"aborted_before_mismatch", errors.Join(postgres.ErrCommitAborted, idempotency.ErrMismatch), "aborted"},
-		{"denied_before_mismatch", errors.Join(denied, idempotency.ErrMismatch), "denied"},
-		{"aborted_before_cancellation", errors.Join(postgres.ErrCommitAborted, context.Canceled), "aborted"},
-		{"denied_replay", errors.Join(errors.New("replay refused"), denied), "denied"},
-		{"command_denied", errors.Join(command.ErrDenied, idempotency.ErrMismatch), "denied"},
-		{"unknown_before_denied", errors.Join(command.ErrDenied, idempotency.ErrUnresolved), "unknown"},
-		{"unresolved", idempotency.ErrUnresolved, "unknown"},
-		{"mismatch", idempotency.ErrMismatch, "mismatch"},
-		{"in_progress", idempotency.ErrInProgress, "in_progress"},
-		{"deadline", context.DeadlineExceeded, ""},
+		{"no_error", "", nil, ""},
+		{"unknown_before_deadline", "", errors.Join(postgres.ErrCommitUnknown, context.DeadlineExceeded), "unknown"},
+		{"unknown_before_required", "", errors.Join(command.Required(command.ErrDenied), postgres.ErrCommitUnknown), "unknown"},
+		{"required_before_denied", "", command.Required(command.ErrDenied), "aborted"},
+		{"required_before_mismatch", "", command.Required(idempotency.ErrMismatch), "aborted"},
+		{"required_before_in_progress", "", command.Required(idempotency.ErrInProgress), "aborted"},
+		{"explicit_abort_before_denied", idempotency.OutcomeAborted, denied, "aborted"},
+		{"unknown_before_explicit_abort", idempotency.OutcomeAborted, postgres.ErrCommitUnknown, "unknown"},
+		{"aborted_before_mismatch", "", errors.Join(postgres.ErrCommitAborted, idempotency.ErrMismatch), "aborted"},
+		{"denied_before_mismatch", "", errors.Join(denied, idempotency.ErrMismatch), "denied"},
+		{"aborted_before_cancellation", "", errors.Join(postgres.ErrCommitAborted, context.Canceled), "aborted"},
+		{"denied_replay", "", errors.Join(errors.New("replay refused"), denied), "denied"},
+		{"command_denied", "", errors.Join(command.ErrDenied, idempotency.ErrMismatch), "denied"},
+		{"unknown_before_denied", "", errors.Join(command.ErrDenied, idempotency.ErrUnresolved), "unknown"},
+		{"unresolved", "", idempotency.ErrUnresolved, "unknown"},
+		{"mismatch", "", idempotency.ErrMismatch, "mismatch"},
+		{"in_progress", "", idempotency.ErrInProgress, "in_progress"},
+		{"deadline", "", context.DeadlineExceeded, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reader := oteltest.RecordMetrics(t)
-			_, _, err := command.Observe(t.Context(), scope, observation, func(context.Context) (int, idempotency.Outcome, error) {
-				return 0, "", tc.err
+			got, outcome, err := command.Observe(t.Context(), scope, observation, func(context.Context) (int, idempotency.Outcome, error) {
+				return 7, tc.given, tc.err
 			})
 			if !errors.Is(err, tc.err) {
 				t.Fatalf("observed error = %v, want %v", err, tc.err)
+			}
+			if err != nil && (got != 0 || outcome != "") {
+				t.Fatalf("unconfirmed value escaped: %d %q", got, outcome)
 			}
 			const counter = "idempotency_outcomes_total"
 			metrics := oteltest.CollectMetrics(t, reader)
@@ -89,6 +99,9 @@ func TestObserveErrorOutcome(t *testing.T) {
 			points := oteltest.IntSumPoints(t, metrics, counter)
 			if len(points) != 1 || points[0].Value != 1 {
 				t.Fatalf("operation outcomes = %v", points)
+			}
+			if op, _ := points[0].Attributes.Value("operation"); op.AsString() != scope.Operation || points[0].Attributes.Len() != 2 {
+				t.Fatalf("unexpected command labels: %v", points[0].Attributes)
 			}
 			if out, _ := points[0].Attributes.Value("op_outcome"); out.AsString() != tc.want {
 				t.Fatalf("outcome for %v = %v, want %q", tc.err, out, tc.want)
@@ -124,10 +137,18 @@ func TestRunRequiresCanonicalReceiptScope(t *testing.T) {
 		key       = "30000000-0000-4000-8000-0000000000ab"
 	)
 	op := command.Op[int]{
-		CheckBeforeLookup:  func() error { return nil },
+		Scope:              idempotency.Scope{TenantID: tenant, PrincipalID: principal, Operation: "museum.rename", Key: key},
 		PrepareCandidateTx: func(context.Context, pgx.Tx) (int, idempotency.Receipt, error) { return 7, idempotency.Receipt{}, nil },
 		ApplyWinnerTx:      func(context.Context, pgx.Tx, int, time.Time) error { return nil },
 		Replay:             func(context.Context, idempotency.RowQuerier, idempotency.Receipt) (int, error) { return 7, nil },
+	}
+	if got, outcome, err := command.Run(t.Context(), postgres.Operation{}, op); !errors.Is(err, command.ErrInvalid) || got != 0 || outcome != "" {
+		t.Fatalf("missing preflight returned %d %q %v", got, outcome, err)
+	}
+	op.CheckBeforeLookup = func() error { return nil }
+	typed := command.JSON[int, int]{
+		Format: idempotency.JSON[int, int]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: http.StatusCreated},
+		Equal:  command.EqualValues[int],
 	}
 	for _, tc := range []struct {
 		tenant, principal, operation, key string
@@ -143,6 +164,16 @@ func TestRunRequiresCanonicalReceiptScope(t *testing.T) {
 		got, outcome, err := command.Run(t.Context(), postgres.Operation{}, op)
 		if !errors.Is(err, tc.want) || got != 0 || outcome != "" {
 			t.Errorf("scope %+v returned %d %q %v, want %v", op.Scope, got, outcome, err, tc.want)
+		}
+		typed.Operation = tc.operation
+		result, err := typed.Do(t.Context(), postgres.Operation{}, command.Attempt[int, int]{
+			TenantID: tc.tenant, PrincipalID: tc.principal, Key: tc.key,
+			Intent: 3, Candidate: 7,
+			ApplyTx:              func(context.Context, pgx.Tx, int, int, time.Time) error { return nil },
+			LoadAuthorizedIntent: func(context.Context, idempotency.RowQuerier, int) (int, error) { return 3, nil },
+		})
+		if !errors.Is(err, tc.want) || result != (command.Result[int]{}) {
+			t.Errorf("typed scope %+v returned %+v %v, want %v", op.Scope, result, err, tc.want)
 		}
 	}
 }

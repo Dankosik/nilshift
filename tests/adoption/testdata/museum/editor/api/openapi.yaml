@@ -31,6 +31,7 @@ paths:
                   href: { type: string }
         '409': { $ref: '#/components/responses/Failure' }
         '422': { $ref: '#/components/responses/Failure' }
+        '499': { $ref: '#/components/responses/Failure' }
         default: { $ref: '#/components/responses/Failure' }
   /v1/exhibitions/{id}/titles/{locale}:
     get:
@@ -45,6 +46,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Title' }
+        '499': { $ref: '#/components/responses/Failure' }
         default: { $ref: '#/components/responses/Failure' }
 components:
   securitySchemes:
@@ -61,7 +63,9 @@ components:
         revision: { type: integer, format: int64, minimum: 1 }
   responses:
     Failure:
-      description: Request refused, dependency unavailable or outcome unknown
+      description: |
+        Request refused, dependency unavailable or outcome unknown.
+        On 499 request_canceled, reconcile any pending write before retrying.
       content:
         application/problem+json:
           schema:
