@@ -25,6 +25,7 @@ const (
 	KnownProblemCodeNotFound                   KnownProblemCode = "not_found"
 	KnownProblemCodeOutcomeUnknown             KnownProblemCode = "outcome_unknown"
 	KnownProblemCodeRateLimited                KnownProblemCode = "rate_limited"
+	KnownProblemCodeRequestCanceled            KnownProblemCode = "request_canceled"
 	KnownProblemCodeRequestTimeout             KnownProblemCode = "request_timeout"
 	KnownProblemCodeTimeout                    KnownProblemCode = "timeout"
 	KnownProblemCodeTooLarge                   KnownProblemCode = "too_large"
@@ -57,6 +58,8 @@ func (e KnownProblemCode) Valid() bool {
 	case KnownProblemCodeOutcomeUnknown:
 		return true
 	case KnownProblemCodeRateLimited:
+		return true
+	case KnownProblemCodeRequestCanceled:
 		return true
 	case KnownProblemCodeRequestTimeout:
 		return true

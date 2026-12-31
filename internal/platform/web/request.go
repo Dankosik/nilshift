@@ -44,7 +44,7 @@ func newResponse(w http.ResponseWriter, r *http.Request) *response {
 	return &response{
 		ResponseWriter: w,
 		outerEncoding:  slices.Clone(w.Header().Values("Content-Encoding")),
-		unreadBody:     hasHTTP1Body(r),
+		unreadBody:     r != nil && hasHTTP1Body(r),
 	}
 }
 

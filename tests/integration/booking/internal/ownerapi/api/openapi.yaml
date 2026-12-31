@@ -28,6 +28,8 @@ paths:
           $ref: '../../../api/openapi.yaml#/components/responses/Problem'
         '405':
           $ref: '../../../api/openapi.yaml#/components/responses/MethodNotAllowed'
+        '499':
+          $ref: '../../../api/openapi.yaml#/components/responses/Problem'
         '500':
           $ref: '../../../api/openapi.yaml#/components/responses/Problem'
         '503':
@@ -84,6 +86,8 @@ paths:
           $ref: '../../../api/openapi.yaml#/components/responses/Problem'
         '405':
           $ref: '../../../api/openapi.yaml#/components/responses/MethodNotAllowed'
+        '499':
+          $ref: '../../../api/openapi.yaml#/components/responses/Problem'
         '500':
           $ref: '../../../api/openapi.yaml#/components/responses/Problem'
         '503':

@@ -9,16 +9,14 @@ import (
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/idempotency/httpcommand"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/service/ctxerr"
 	"example.com/backend/internal/platform/web"
 )
 
 func Problems(fallback func(http.ResponseWriter, error)) func(context.Context, http.ResponseWriter, error) {
-	if fallback == nil {
-		fallback = web.Error
-	}
 	return func(ctx context.Context, w http.ResponseWriter, err error) {
 		if err != nil && !Handle(ctx, w, err) {
-			fallback(w, err)
+			web.ErrorWith(w, err, fallback)
 		}
 	}
 }
@@ -37,8 +35,6 @@ func Handle(ctx context.Context, w http.ResponseWriter, err error) bool {
 		web.IdempotencyPayloadMismatch(w)
 	case errors.Is(err, idempotency.ErrInProgress):
 		web.IdempotencyInProgress(w)
-	case errors.Is(ctx.Err(), context.Canceled):
-		return true
 	case errors.Is(err, httpcommand.ErrKey):
 		web.Problem(w, http.StatusBadRequest)
 	case kind == postgres.Timeout:
@@ -46,6 +42,8 @@ func Handle(ctx context.Context, w http.ResponseWriter, err error) bool {
 	case kind == postgres.Unavailable, kind == postgres.Target,
 		errors.Is(err, postgres.ErrCommitAborted), errors.Is(err, command.ErrEffectFailed):
 		web.DependencyUnavailable(w)
+	case ctxerr.All(err, func(cause error) bool { return errors.Is(cause, context.Canceled) }):
+		web.RequestCanceled(w)
 	default:
 		return false
 	}
