@@ -82,14 +82,14 @@ func (p Portal[C]) Run(ctx context.Context, c bearerhttp.Config, exchange Exchan
 		ServerName:     endpoint.ServerName,
 		MinWriteBudget: p.Writes.Reserve(),
 	}
-	return bearerhttp.Run(ctx, p.ServiceName, p.StartupTimeout, c, func(start context.Context, life *proc.Scope, trust *identity.Trust) ([]web.Routes, error) {
+	return bearerhttp.Run(ctx, p.ServiceName, p.StartupTimeout, c, func(start context.Context, life *proc.Scope, trust *identity.Trust) (bearerhttp.API, error) {
 		owner, err := unary.Attach(start, life, trust, exchangeConfig, destination, p.NewClient)
 		if errors.Is(err, identity.ErrUnavailable) {
-			return nil, web.ErrTrust
+			return bearerhttp.API{}, web.ErrTrust
 		}
 		if err != nil {
-			return nil, err
+			return bearerhttp.API{}, err
 		}
-		return []web.Routes{p.Routes(owner, c.MaxBytes)}, nil
+		return bearerhttp.API{Routes: []web.Routes{p.Routes(owner, c.MaxBytes)}}, nil
 	})
 }

@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"example.com/backend/internal/platform/web"
 )
 
 func TestSignedPostMount(t *testing.T) {
@@ -38,6 +40,11 @@ func TestSignedPostMount(t *testing.T) {
 	checks := API{SignedPOST: func(context.Context) (string, http.Handler, error) {
 		return "POST /notice", signed, nil
 	}}
+	conflict := checks
+	conflict.PublicGET = web.PublicGET{Path: "/notice", Handler: signed}
+	if mount, err := conflict.withSignedPOST(t.Context(), bearer); mount != nil || !errors.Is(err, ErrConfig) {
+		t.Fatalf("signed and public paths overlap: mount present=%t, err=%v", mount != nil, err)
+	}
 	protect, err := checks.withSignedPOST(t.Context(), bearer)
 	if err != nil {
 		t.Fatal(err)

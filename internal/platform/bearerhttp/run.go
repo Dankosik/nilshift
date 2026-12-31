@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"example.com/backend/internal/platform/identity"
-	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/internal/bearerassembly"
 	"example.com/backend/internal/platform/internal/httpassembly"
 	"example.com/backend/internal/platform/managedhttp"
@@ -25,18 +24,23 @@ type Config struct {
 
 func (c Config) base() Config { return c }
 
-func Main[C interface{ base() Config }](name string, startup time.Duration, mount func(C, *proc.Scope) ([]web.Routes, error)) {
+type API struct {
+	Routes    []web.Routes
+	PublicGET web.PublicGET
+}
+
+func Main[C interface{ base() Config }](name string, startup time.Duration, mount func(C, *proc.Scope) (API, error)) {
 	httpassembly.Command(name, "", func(ctx context.Context, c C) error {
 		if mount == nil {
 			return configerr.ErrAssembly
 		}
-		return Run(ctx, name, startup, c.base(), func(_ context.Context, life *proc.Scope, _ *identity.Trust) ([]web.Routes, error) {
+		return Run(ctx, name, startup, c.base(), func(_ context.Context, life *proc.Scope, _ *identity.Trust) (API, error) {
 			return mount(c, life)
 		})
 	})
 }
 
-type Mount func(context.Context, *proc.Scope, *identity.Trust) ([]web.Routes, error)
+type Mount func(context.Context, *proc.Scope, *identity.Trust) (API, error)
 
 func Run(ctx context.Context, name string, startup time.Duration, c Config, mount Mount) error {
 	if mount == nil {
@@ -52,14 +56,14 @@ func Run(ctx context.Context, name string, startup time.Duration, c Config, moun
 		if err != nil {
 			return managedhttp.Protected{}, err
 		}
-		routes, err := mount(start, life, auth.Trust)
+		api, err := mount(start, life, auth.Trust)
 		if err != nil {
 			return managedhttp.Protected{}, err
 		}
-		mux, err := bearer.Protect(routes...)
+		mux, middleware, err := auth.Protect(api.Routes, api.PublicGET)
 		if err != nil {
 			return managedhttp.Protected{}, err
 		}
-		return managedhttp.Protected{Mux: mux, Middleware: auth.Middleware, TrustReady: auth.Ready}, nil
+		return managedhttp.Protected{Mux: mux, Middleware: middleware, TrustReady: auth.Ready}, nil
 	})
 }
