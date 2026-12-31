@@ -15,9 +15,13 @@ func TestEstimateOperations(t *testing.T) {
 			dir := copyEstimates(t, version)
 			required := []adoptiontest.RequiredTest{
 				{Package: pkg, Test: "TestApproval/approval_and_read"},
+				{Package: pkg, Test: "TestApproval/substitution_with_access"},
+				{Package: pkg, Test: "TestApproval/substitution_after_revocation"},
 				{Package: pkg, Test: "TestApproval/same_key"},
 				{Package: pkg, Test: "TestApproval/distinct_keys"},
 				{Package: pkg, Test: "TestApproval/caller_transaction"},
+				{Package: pkg, Test: "TestApproval/host_stages_approval"},
+				{Package: pkg, Test: "TestApproval/host_enqueue_failure"},
 				{Package: pkg, Test: "TestApproval/lost_commit"},
 				{Package: pkg, Test: "TestApproval/automatic_recovery"},
 			}
