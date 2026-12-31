@@ -54,10 +54,8 @@ var estimatePrivate = []string{probe.Marker, estimateKey, estimateEmployee, esti
 
 func estimateConfig(t *testing.T, cluster *postgrestest.Cluster, dir string) string {
 	t.Helper()
-	cfg := pgapi.LocalConfig{
-		LocalConfig: service.LocalConfig{Profile: "local", ListenOn: freeLoopbackAddr(t), TimeoutMillis: 2000, MaxBytes: 1024, MaxConcurrent: 4},
-		Postgres:    cluster.Config("estimates_app"),
-	}
+	cfg := pgapi.LocalConfig{Postgres: cluster.Config("estimates_app")}
+	cfg.LocalConfig = service.LocalConfig{Profile: "local", ListenOn: freeLoopbackAddr(t), TimeoutMillis: 2000, MaxBytes: 1024, MaxConcurrent: 4}
 	cfg.Postgres.LockTimeoutMillis = 350
 	data, err := yaml.Dump(cfg)
 	check(t, err)
