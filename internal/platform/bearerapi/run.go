@@ -7,7 +7,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/identity"
-	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/internal/bearerassembly"
 	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
@@ -136,14 +135,14 @@ func runPrepared[C Settings](ctx context.Context, opts Options, c C, prepareBefo
 }
 
 func (api API) server(ctx context.Context, cfg service.Server, auth bearerassembly.Bearer, tls web.Option) (*web.Server, error) {
-	mux, err := bearer.Protect(api.Routes...)
+	mux, authenticate, err := auth.Protect(api.Routes, api.PublicGET)
 	if err != nil {
 		return nil, err
 	}
 	if err := api.Startup(ctx); err != nil {
 		return nil, err
 	}
-	protected, err := api.withSignedPOST(ctx, auth.Middleware)
+	protected, err := api.withSignedPOST(ctx, authenticate)
 	if err != nil {
 		return nil, err
 	}

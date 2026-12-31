@@ -204,6 +204,24 @@ func TestProtectDocuments(t *testing.T) {
 			t.Fatalf("invalid pattern: mux present=%t, diagnostic=%v", mux != nil, d)
 		}
 	}
+	for _, pattern := range []string{
+		"GET /shop/hours", "POST /shop/hours", "GET /shop/{id}", "HEAD shop.test/shop/{id}",
+		"/shop/{rest...}", "GET /shop/", "GET /shop/hours/", "GET /shop/%68ours",
+	} {
+		mux, err := web.ProtectWithReservedPath(nil, "/shop/hours", card, document(pattern, "hours"))
+		if d, ok := configerr.Details(err); mux != nil || !ok || d.Reason != "reserved_path" {
+			t.Fatalf("overlap %q: mux present=%t, diagnostic=%v", pattern, mux != nil, d)
+		}
+	}
+	mux, err = web.ProtectWithReservedPath(nil, "/shop/hours", card, document("GET /shop/hours/{id}", "staff"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/shop/hours/private", nil))
+	if w.Code != http.StatusNoContent || w.Header().Get("X-Operation") != "staff" {
+		t.Fatal("reserving an exact read displaced a protected descendant")
+	}
 }
 
 func TestProtectCheckClonesScopesAndPassesBindingError(t *testing.T) {

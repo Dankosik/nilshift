@@ -29,6 +29,10 @@ func Handler(trust *identity.Trust, profile identity.Profile, routes ...web.Rout
 }
 
 func Protect(routes ...web.Routes) (*http.ServeMux, error) {
+	return ProtectWithReservedPath("", routes...)
+}
+
+func ProtectWithReservedPath(reserved string, routes ...web.Routes) (*http.ServeMux, error) {
 	for _, group := range routes {
 		for _, policy := range group.Policies {
 			for _, scope := range policy.Scopes {
@@ -38,10 +42,10 @@ func Protect(routes ...web.Routes) (*http.ServeMux, error) {
 			}
 		}
 	}
-	return web.Protect(func(ctx context.Context, scopes []string) error {
+	return web.ProtectWithReservedPath(func(ctx context.Context, scopes []string) error {
 		_, err := scopedCaller(ctx, scopes)
 		return err
-	}, routes...)
+	}, reserved, routes...)
 }
 
 func scopedCaller(ctx context.Context, required []string) (identity.Access, error) {

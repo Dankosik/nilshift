@@ -10,6 +10,8 @@ import (
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/internal/bearerassembly"
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/web"
 )
 
 func TestAttachedTrustClosesWithScope(t *testing.T) {
@@ -58,5 +60,72 @@ func TestAttachedTrustClosesWithScope(t *testing.T) {
 	}
 	if auth.Ready(t.Context()) {
 		t.Fatal("closed trust is still ready")
+	}
+}
+
+func TestPublicGETRegistration(t *testing.T) {
+	issuer := bearertest.NewIssuer(t)
+	var auth bearerassembly.Bearer
+	resources, err := proc.Assemble(func(life *proc.Scope) error {
+		var err error
+		auth, err = bearerassembly.Attach(life, identity.BearerConfig{
+			TrustSource: issuer.TrustSource(t), ClientID: "web", Audience: "shop",
+		}, "")
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := resources.Close(t.Context()); err != nil {
+			t.Error(err)
+		}
+	}()
+	policy := web.RoutePolicy{Scopes: []string{"read"}, Protect: func(h http.Handler) http.Handler { return h }}
+	routes := []web.Routes{{
+		Register: func(add web.RegisterRoute, _ web.BindingErrorHandler) {
+			add("GET /orders/{id}", "order", policy.Scopes, func(http.ResponseWriter, *http.Request) {
+				t.Fatal("public branch entered the protected operation")
+			})
+		},
+		Policies: map[string]web.RoutePolicy{"order": policy},
+	}}
+	hours := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
+	for _, invalid := range []web.PublicGET{
+		{Path: "/hours"},
+		{Handler: hours},
+		{Path: "/", Handler: hours},
+		{Path: "hours", Handler: hours},
+		{Path: "/hours/", Handler: hours},
+		{Path: "/%68ours", Handler: hours},
+		{Path: "/{id}", Handler: hours},
+		{Path: "/readyz", Handler: hours},
+		{Path: "/livez", Handler: hours},
+		{Path: "/orders/9", Handler: hours},
+	} {
+		mux, middleware, err := auth.Protect(routes, invalid)
+		if mux != nil || middleware != nil || !errors.Is(err, configerr.ErrInvalid) {
+			t.Fatalf("public GET %q: mux=%t middleware=%t err=%v", invalid.Path, mux != nil, middleware != nil, err)
+		}
+	}
+	for _, tc := range []struct {
+		public         web.PublicGET
+		method, target string
+		want           int
+	}{
+		{web.PublicGET{}, "GET", "/hours", 401},
+		{web.PublicGET{Path: "/hours", Handler: hours}, "GET", "/hours", 204},
+		{web.PublicGET{Path: "/hours", Handler: hours}, "HEAD", "/hours", 401},
+		{web.PublicGET{Path: "/hours", Handler: hours}, "GET", "/orders/9", 401},
+	} {
+		mux, middleware, err := auth.Protect(routes, tc.public)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		middleware(mux).ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), tc.method, tc.target, nil))
+		if w.Code != tc.want {
+			t.Fatalf("%s %s: got %d, want %d", tc.method, tc.target, w.Code, tc.want)
+		}
 	}
 }
