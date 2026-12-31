@@ -95,9 +95,15 @@ func (s *site) protected(t *testing.T) {
 	s.expect(t, p, get, 200, `{"title":"first","revision":"9007199254740993"}`)
 	rename := call{method: "POST", path: get.path + "/rename", token: alice, key: `"30000000-0000-4000-8000-0000000000AB"`, body: `{"expected":"9007199254740993","title":" exact-draft "}`}
 	t.Run("admission", func(t *testing.T) { s.admission(t, p, get, rename) })
-	invalid := rename
-	invalid.body = `{"expected":9007199254740993,"title":"draft"}`
-	s.expect(t, p, invalid, 400, "invalid_request")
+	for _, body := range []string{
+		`{"expected":9007199254740993,"title":"draft"}`,
+		`{"title":"draft"}`, `{"expected":"0","title":"draft"}`,
+		`{"expected":"9007199254740993"}`, `{"expected":"9007199254740993","title":""}`,
+	} {
+		invalid := rename
+		invalid.body = body
+		s.expect(t, p, invalid, 400, "invalid_request")
+	}
 	t.Run("upper_bound", func(t *testing.T) {
 		c := rename
 		c.path = "/v2/notes/9223372036854775807/rename"
@@ -181,17 +187,20 @@ func (s *site) replay(t *testing.T, p replica, get, rename call) {
 	other.path = "/v2/notes/45/rename"
 	s.expect(t, p, other, 404, "not_found")
 	other = rename
+	other.body = `{"title":" exact-draft ","expected":"9007199254740994"}`
+	s.expect(t, p, other, 422, "idempotency_payload_mismatch")
 	other.body = `{"title":"exact-draft","expected":"9007199254740993"}`
 	s.expect(t, p, other, 422, "idempotency_payload_mismatch")
 	s.exec(t, "UPDATE app.space_member SET can_edit=false WHERE actor=7 AND space_id=1")
 	s.expect(t, p, rename, 403, "forbidden")
+	s.expect(t, p, other, 403, "forbidden")
+	other.path = "/v2/notes/43/rename"
 	s.expect(t, p, other, 403, "forbidden")
 	s.exec(t, "UPDATE app.space_member SET can_read=false WHERE actor=7 AND space_id=1")
 	s.expect(t, p, get, 403, "forbidden")
 	s.exec(t, "UPDATE app.space_member SET can_read=true,can_edit=true WHERE actor=7 AND space_id=1")
 	s.expect(t, p, rename, 200, receipt)
 	s.exec(t, "DELETE FROM app.note WHERE space_id=1 AND id=42")
-	other.path = "/v2/notes/43/rename"
 	s.expect(t, p, other, 404, "not_found")
 	s.expect(t, p, get, 404, "not_found")
 }
@@ -256,6 +265,17 @@ func (s *site) commitLoss(t *testing.T, c call) {
 	check(t, p.Stop())
 	checkDiagnostics(t, p, c.token, c.key, "commit", "aborted", 503, "unavailable")
 	checkDiagnostics(t, p, c.token, c.key, "commit", "outcome_unknown", 500, "outcome_unknown")
+	s.config.Postgres = origPG
+	restarted := s.serve(t)
+	t.Cleanup(func() { check(t, restarted.Stop()) })
+	s.expect(t, restarted, c, 200, `{"savedRevision":"8","href":"/v2/notes/44","replayed":true}`)
+	check(t, s.admin.QueryRow(t.Context(), `SELECT revision=8 AND title=' exact-draft '
+		AND (SELECT count(*)=1 AND bool_and(expected=7 AND actor=7 AND op=$1 AND title=' exact-draft ')
+			FROM app.edit WHERE space_id=1 AND note_id=44)
+		FROM app.note WHERE space_id=1 AND id=44`, strings.Trim(c.key, `"`)).Scan(&saved))
+	if !saved {
+		t.Fatal("retry after a lost commit reply replaced the original edit")
+	}
 }
 
 func checkDiagnostics(t *testing.T, p replica, token, key, phase, outcome string, status int, code string) {

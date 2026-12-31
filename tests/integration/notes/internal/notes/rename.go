@@ -24,7 +24,6 @@ var (
 
 type Edit struct {
 	ID, Expected int64
-	Op           uuid.UUID
 	Title        string
 }
 
@@ -33,43 +32,31 @@ type EditResult struct {
 	Changed  bool
 }
 
-func (n Notes) Rename(parent context.Context, who Identity, edit Edit) (EditResult, error) {
-	db := n.db()
-	op, cancel := db.OperationContext(parent)
-	defer cancel()
-	scope := idempotency.Scope{TenantID: who.Issuer, PrincipalID: who.Subject, Operation: "notes.rename", Key: edit.Op.String()}
-	obs := command.Observation{LogMessage: "rename note", Denied: []error{ErrPermission}, Unknown: ErrOutcomeUnknown, TimedOut: ErrTimeout, Unavailable: ErrUnavailable}
-	result, _, err := command.Observe(op, scope, obs, func(op context.Context) (EditResult, idempotency.Outcome, error) {
-		result, err := db.Write(op, nil, func(ctx context.Context, tx pgx.Tx) (EditResult, postgres.Decision, error) {
+func (n Notes) Rename(parent context.Context, who Identity, key uuid.UUID, edit Edit) (EditResult, error) {
+	revision, outcome, err := command.RunHistory(parent, n.db(), command.History[int64]{
+		Scope: idempotency.Scope{TenantID: who.Issuer, PrincipalID: who.Subject, Operation: "notes.rename", Key: key.String()},
+		Observation: command.Observation{
+			LogMessage: "rename note", Denied: []error{ErrPermission}, Unknown: ErrOutcomeUnknown,
+			TimedOut: ErrTimeout, Unavailable: ErrUnavailable,
+		},
+		DecideTx: func(ctx context.Context, tx pgx.Tx) (int64, postgres.Decision, error) {
 			member, err := who.LockEditor(ctx, tx)
 			if err != nil {
-				return EditResult{}, 0, err
+				return 0, 0, err
 			}
-			result, err := save(ctx, tx, member, edit)
-			if err != nil {
-				return EditResult{}, 0, err
-			}
-			if result.Changed {
-				return result, postgres.CommitChanges, nil
-			}
-			return result, postgres.ReturnExisting, nil
-		})
-		outcome := idempotency.OutcomeReplayed
-		if result.Changed {
-			outcome = idempotency.OutcomeCreated
-		}
-		return result, outcome, commitFailure(err)
+			return save(ctx, tx, member, key, edit)
+		},
 	})
-	return result, err
+	return EditResult{Revision: revision, Changed: outcome == idempotency.OutcomeCreated}, commitFailure(err)
 }
 
-func save(ctx context.Context, tx pgx.Tx, member Member, edit Edit) (EditResult, error) {
+func save(ctx context.Context, tx pgx.Tx, member Member, key uuid.UUID, edit Edit) (int64, postgres.Decision, error) {
 	tag, err := tx.Exec(ctx, `INSERT INTO app.edit (space_id, actor, op, note_id, expected, title)
 		VALUES ($1, $2, $3, $4, $5, $6)
 		ON CONFLICT (space_id, actor, op) DO NOTHING`,
-		member.SpaceID, member.Actor, edit.Op, edit.ID, edit.Expected, edit.Title)
+		member.SpaceID, member.Actor, key, edit.ID, edit.Expected, edit.Title)
 	if err != nil {
-		return EditResult{}, err
+		return 0, 0, err
 	}
 	if tag.RowsAffected() == 0 {
 		var id, expected int64
@@ -79,44 +66,44 @@ func save(ctx context.Context, tx pgx.Tx, member Member, edit Edit) (EditResult,
 			EXISTS (SELECT FROM app.note WHERE space_id = $1 AND id = e.note_id)
 			AND EXISTS (SELECT FROM app.note WHERE space_id = $1 AND id = $4)
 			FROM app.edit e WHERE space_id = $1 AND actor = $2 AND op = $3`,
-			member.SpaceID, member.Actor, edit.Op, edit.ID).Scan(&id, &expected, &title, &visible)
+			member.SpaceID, member.Actor, key, edit.ID).Scan(&id, &expected, &title, &visible)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return EditResult{}, ErrOutcomeUnknown
+			return 0, 0, ErrOutcomeUnknown
 		}
 		if err != nil {
-			return EditResult{}, err
+			return 0, 0, err
 		}
 		if !visible {
-			return EditResult{}, ErrNotFound
+			return 0, 0, ErrNotFound
 		}
 		if id != edit.ID || expected != edit.Expected || title != edit.Title {
-			return EditResult{}, ErrPayloadMismatch
+			return 0, 0, ErrPayloadMismatch
 		}
-		return EditResult{Revision: expected + 1}, nil
+		return expected + 1, postgres.ReturnExisting, nil
 	}
 
 	err = tx.QueryRow(ctx, `SELECT 1 FROM app.note WHERE space_id = $1 AND id = $2 FOR KEY SHARE`,
 		member.SpaceID, edit.ID).Scan(nil)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return EditResult{}, ErrNotFound
+		return 0, 0, ErrNotFound
 	}
 	if err != nil {
-		return EditResult{}, err
+		return 0, 0, err
 	}
 	var revision int64
 	err = tx.QueryRow(ctx, `UPDATE app.note SET title = $3, revision = revision + 1
 		WHERE space_id = $1 AND id = $2 AND revision = $4
 		RETURNING revision`, member.SpaceID, edit.ID, edit.Title, edit.Expected).Scan(&revision)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return EditResult{}, ErrVersionConflict
+		return 0, 0, ErrVersionConflict
 	}
 	if err != nil {
-		return EditResult{}, err
+		return 0, 0, err
 	}
 	if revision != edit.Expected+1 {
-		return EditResult{}, ErrInvariant
+		return 0, 0, ErrInvariant
 	}
-	return EditResult{Revision: revision, Changed: true}, nil
+	return revision, postgres.CommitChanges, nil
 }
 
 func commandFailure(ctx context.Context, err error) error {

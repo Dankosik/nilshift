@@ -59,7 +59,7 @@ func (s *server) RenameNote(w http.ResponseWriter, r *http.Request, raw api.Note
 			if err != nil {
 				return EditResult{}, err
 			}
-			return s.notes.Rename(ctx, who, Edit{ID: id, Expected: expected, Title: body.Title, Op: op})
+			return s.notes.Rename(ctx, who, op, Edit{ID: id, Expected: expected, Title: body.Title})
 		},
 		func(w http.ResponseWriter, result EditResult) {
 			web.JSON(w, http.StatusOK, api.RenameReceipt{
