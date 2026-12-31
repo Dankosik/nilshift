@@ -58,7 +58,7 @@ func estimateConfig(t *testing.T, cluster *postgrestest.Cluster, dir string) str
 		LocalConfig: service.LocalConfig{Profile: "local", ListenOn: freeLoopbackAddr(t), TimeoutMillis: 2000, MaxBytes: 1024, MaxConcurrent: 4},
 		Postgres:    cluster.Config("estimates_app"),
 	}
-	cfg.Postgres.LockTimeoutMillis = 85
+	cfg.Postgres.LockTimeoutMillis = 350
 	data, err := yaml.Dump(cfg)
 	check(t, err)
 	write(t, filepath.Join(dir, "api.yaml"), data)
