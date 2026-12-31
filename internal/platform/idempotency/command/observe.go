@@ -50,7 +50,7 @@ func (obs Observation) classify(outcome idempotency.Outcome, err error) idempote
 	switch {
 	case IsOutcomeUnknown(err), errors.Is(err, obs.Unknown):
 		return idempotency.OutcomeUnknown
-	case errors.Is(err, postgres.ErrCommitAborted):
+	case errors.Is(err, postgres.ErrCommitAborted), errors.Is(err, ErrEffectFailed), outcome == idempotency.OutcomeAborted:
 		return idempotency.OutcomeAborted
 	case errors.Is(err, ErrDenied):
 		return idempotency.OutcomeDenied
@@ -65,8 +65,6 @@ func (obs Observation) classify(outcome idempotency.Outcome, err error) idempote
 		return idempotency.OutcomeMismatch
 	case errors.Is(err, idempotency.ErrInProgress):
 		return idempotency.OutcomeInProgress
-	case outcome == idempotency.OutcomeAborted:
-		return outcome
 	default:
 		return ""
 	}
