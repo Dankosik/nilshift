@@ -44,7 +44,10 @@ func copyEstimatesFrom(t *testing.T, root, version string) string {
 	producer := filepath.Join(platform, "jobs", "producer")
 	copyOperation(t, dir, producer, "estimates", "approval", "current", "service")
 	if version == "v1" || version == "v2" {
-		for _, path := range []string{"deploy/history.sql", "cmd/migrate/migrations/00006_history_access.sql", "estimates/history_test.go"} {
+		for _, path := range []string{
+			"deploy/history.sql", "cmd/migrate/migrations/00006_history_access.sql", "estimates/history_test.go",
+			"estimatehttp/history.go", "estimatehttp/internal/history", "cmd/host/history_test.go",
+		} {
 			check(t, os.RemoveAll(dir+"/"+path))
 		}
 	}

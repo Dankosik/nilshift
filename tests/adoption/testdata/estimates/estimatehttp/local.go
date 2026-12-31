@@ -22,7 +22,8 @@ func authenticate(next http.Handler) http.Handler {
 	employee := estimates.Employee{TenantID: tenant, ID: "22222222-2222-4222-8222-222222222222"}
 	manager := estimates.Employee{TenantID: tenant, ID: "55555555-5555-4555-8555-555555555555"}
 	local := map[string]access{
-		"Bearer employee": {employee, []string{"estimates.get", "estimates.approve"}},
+		"Bearer employee": {employee, []string{"estimates.get", "estimates.approve", "estimates.history"}},
+		"Bearer history":  {employee, []string{"estimates.history"}},
 		"Bearer viewer":   {employee, []string{"estimates.get"}},
 		"Bearer manager":  {manager, []string{"estimates.get", "estimates.manage"}},
 	}

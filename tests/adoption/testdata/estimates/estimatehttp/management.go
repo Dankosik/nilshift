@@ -16,13 +16,12 @@ type management struct {
 	revise, revoke *web.ActorPolicy[estimates.Employee]
 }
 
-func (s *server) routes(review web.Routes) []web.Routes {
+func (s *server) changes() web.Routes {
 	h := &management{server: s, revise: policy("estimates.manage"), revoke: policy("estimates.manage")}
-	changes := web.Routes{Register: manage.Register(h), Policies: map[string]web.RoutePolicy{
+	return web.Routes{Register: manage.Register(h), Policies: map[string]web.RoutePolicy{
 		manage.OperationRevise: h.revise.Route(),
 		manage.OperationRevoke: h.revoke.Route(),
 	}}
-	return []web.Routes{review, changes}
 }
 
 func (m *management) Revoke(w http.ResponseWriter, r *http.Request, _ manage.RevokeParams) {
