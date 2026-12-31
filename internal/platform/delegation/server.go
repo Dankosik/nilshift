@@ -16,9 +16,9 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
-	"example.com/backend/internal/platform/endpoint"
 	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/peer"
+	"example.com/backend/internal/platform/peer/rpctls"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 )
@@ -56,20 +56,22 @@ type frozenPeer struct {
 }
 
 type Server struct {
-	trust *identity.Trust
-	peers map[string]frozenPeer
+	trust   *identity.Trust
+	peers   map[string]frozenPeer
+	allowed *rpctls.PeerSet
 }
 
 func NewServer(trust *identity.Trust, cfg ServerConfig) (*Server, error) {
 	if len(cfg.Peers) == 0 {
 		return nil, identity.ErrConfig.Field("Peers", configerr.Required)
 	}
+	allowed, err := rpctls.NewPeerSet(slices.Collect(maps.Keys(cfg.Peers)))
+	if err != nil {
+		return nil, identity.ErrConfig.Field("Peers", configerr.Invalid)
+	}
 	peers := make(map[string]frozenPeer, len(cfg.Peers))
 	seenClients := make(map[string]bool)
 	for peerDNS, policy := range cfg.Peers {
-		if !endpoint.ValidDNSName(peerDNS) {
-			return nil, identity.ErrConfig.Field("Peers", configerr.Invalid)
-		}
 		frozen, err := cfg.freezePeer(policy)
 		if err != nil {
 			return nil, err
@@ -88,7 +90,7 @@ func NewServer(trust *identity.Trust, cfg ServerConfig) (*Server, error) {
 	if trust.Issuer() == "" {
 		return nil, fmt.Errorf("delegation requires an initialized trust source: %w", configerr.ErrAssembly)
 	}
-	return &Server{trust: trust, peers: peers}, nil
+	return &Server{trust: trust, peers: peers, allowed: allowed}, nil
 }
 
 func (cfg ServerConfig) freezePeer(policy PeerPolicy) (frozenPeer, error) {
@@ -152,8 +154,14 @@ func (s *Server) NewTLSServer(cfg service.Server, files peer.TLS, register func(
 
 func (s *Server) UnaryServerInterceptor() grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (any, error) {
+		if s == nil || s.allowed == nil {
+			return nil, status.Error(codes.PermissionDenied, "forbidden")
+		}
 		peerDNS, ok := peer.Identity(ctx)
-		if !ok || s == nil {
+		if !ok {
+			peerDNS, ok = s.allowed.MatchRPC(ctx)
+		}
+		if !ok {
 			return nil, status.Error(codes.PermissionDenied, "forbidden")
 		}
 		policy := s.peers[peerDNS]
