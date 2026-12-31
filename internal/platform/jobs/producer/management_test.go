@@ -34,28 +34,40 @@ func (r Revocation) valid() bool {
 	return strict.ValidUUID(r.EstimateID) && strict.ValidUUID(r.EmployeeID)
 }
 
-var revoke = command.JSON[Revocation, Revocation]{
-	Operation: "estimates.revoke",
-	Format:    idempotency.JSON[Revocation, Revocation]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: http.StatusOK},
-	Equal:     command.EqualValues[Revocation],
+func revokeCommand(operation string) command.JSON[Revocation, Revocation] {
+	return command.JSON[Revocation, Revocation]{
+		Operation: operation,
+		Format:    idempotency.JSON[Revocation, Revocation]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: http.StatusOK},
+		Equal:     command.EqualValues[Revocation],
+	}
 }
 
+var revoke = revokeCommand("estimates.revoke")
+
+const deleteMembership = `DELETE FROM app.estimate_access
+	WHERE tenant_id=$1 AND estimate_id=$2 AND employee_id=$3`
+
 func (s Service) Revoke(ctx context.Context, employee Employee, key string, target Revocation) (command.Result[Revocation], error) {
+	return s.revokeAccess(ctx, employee, key, target, revoke, deleteMembership)
+}
+
+func (s Service) revokeAccess(ctx context.Context, employee Employee, key string, target Revocation,
+	action command.JSON[Revocation, Revocation], statement string,
+) (command.Result[Revocation], error) {
 	if !employee.Valid() {
 		return command.Result[Revocation]{}, command.ErrDenied
 	}
 	if !target.valid() {
 		return command.Result[Revocation]{}, command.ErrInvalid
 	}
-	return revoke.Do(ctx, s.db, command.Attempt[Revocation, Revocation]{
+	return action.Do(ctx, s.db, command.Attempt[Revocation, Revocation]{
 		TenantID: employee.TenantID, PrincipalID: employee.ID, Key: key,
 		Intent: target, Candidate: target,
 		ApplyTx: func(ctx context.Context, tx pgx.Tx, input, _ Revocation, _ time.Time) error {
 			if err := requireManager(ctx, tx, employee, input.EstimateID); err != nil {
 				return err
 			}
-			_, err := tx.Exec(ctx, `DELETE FROM app.estimate_access
-				WHERE tenant_id=$1 AND estimate_id=$2 AND employee_id=$3`, employee.TenantID, input.EstimateID, input.EmployeeID)
+			_, err := tx.Exec(ctx, statement, employee.TenantID, input.EstimateID, input.EmployeeID)
 			return err
 		},
 		LoadAuthorizedIntent: func(ctx context.Context, q idempotency.RowQuerier, saved Revocation) (Revocation, error) {

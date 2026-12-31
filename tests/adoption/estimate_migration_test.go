@@ -44,7 +44,7 @@ func copyEstimatesFrom(t *testing.T, root, version string) string {
 	producer := filepath.Join(platform, "jobs", "producer")
 	copyOperation(t, dir, producer, "estimates", "approval", "current", "service")
 	if version == "v1" || version == "v2" {
-		for _, path := range []string{"deploy/history.sql", "cmd/migrate/migrations/00006_history_access.sql"} {
+		for _, path := range []string{"deploy/history.sql", "cmd/migrate/migrations/00006_history_access.sql", "estimates/history_test.go"} {
 			check(t, os.RemoveAll(dir+"/"+path))
 		}
 	}
@@ -68,7 +68,7 @@ func copyEstimatesFrom(t *testing.T, root, version string) string {
 	case "v3":
 		bootstrap := read(t, dir+"/deploy/postgres.sql")
 		write(t, dir+"/deploy/postgres.sql", append(bootstrap, read(t, dir+"/deploy/history.sql")...))
-		copyOperation(t, dir, producer, "estimates", "checks", "management", "history_checks")
+		copyOperation(t, dir, producer, "estimates", "checks", "management", "history_checks", "history")
 	default:
 		t.Fatal("unknown estimates release")
 	}
