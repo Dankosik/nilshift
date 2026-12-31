@@ -15,6 +15,9 @@ const historyAccess = `has_table_privilege('app.estimate_history_access', 'SELEC
 		@> ARRAY['tenant_id','employee_id','estimate_id']`
 
 func requirements(db postgres.Observer) (postgres.Checks, error) {
+	if err := revokeAll.Validate(); err != nil {
+		return postgres.Checks{}, err
+	}
 	const access = managementAccess + ` AND ` + historyAccess + `
 		AND has_table_privilege('app.estimate_history_access', 'DELETE')`
 	return managementChecks(db, func(ctx context.Context) error {
