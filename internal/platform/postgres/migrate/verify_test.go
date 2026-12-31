@@ -19,7 +19,7 @@ func TestPlanChecks(t *testing.T) {
 		Owner: "lab", Roles: []string{"app"},
 		Base:  input("00001_base.sql", "SELECT true"),
 		Extra: []migrate.Input{input("00002_extra.sql", " "), input("00003_extension.sql", "SELECT true")},
-	}.WithChecks(migrate.Check{Name: "catalog.keys", SQL: "SELECT true"})
+	}.WithChecks(migrate.Check{Name: "catalog.keys", SQL: "SELECT true"}, migrate.InsertColumns("app.trips", "metres"))
 	plan, err := opts.Plan()
 	invalid := opts
 	invalid.Owner = "redaction-canary\nsecret"
@@ -29,7 +29,7 @@ func TestPlanChecks(t *testing.T) {
 	if _, err := migrate.Run(t.Context(), invalid); !errors.Is(err, migrate.ErrSources) || strings.Contains(err.Error(), "redaction-canary") {
 		t.Fatalf("invalid owner run = %v, want redacted ErrSources", err)
 	}
-	if err != nil || plan.Owner != "lab" || !slices.Equal(plan.Checks, []string{"app_indexes", "runtime_roles", "Base.VerifySQL", "Extra[1].VerifySQL", "catalog.keys"}) {
+	if err != nil || plan.Owner != "lab" || !slices.Equal(plan.Checks, []string{"app_indexes", "runtime_roles", "Base.VerifySQL", "Extra[1].VerifySQL", "catalog.keys", "app.trips.insert_columns"}) {
 		t.Fatalf("plan: %+v, %v", plan, err)
 	}
 	for _, c := range []migrate.Check{
@@ -47,6 +47,9 @@ func TestPlanChecks(t *testing.T) {
 		migrate.TablePrivileges("app", postgres.TableAccess{Select: true}),
 		migrate.RequiredColumn("app.trips", "", "bigint"),
 		migrate.RequiredColumn("app.trips", "metres", " "),
+		migrate.InsertColumns("app.orders"),
+		migrate.InsertColumns("app.orders", "id", "id"),
+		migrate.InsertColumns("app.orders", " id"),
 		migrate.PrimaryKey("app.trips"),
 		migrate.PrimaryKey("app.trips", "id", ""),
 		migrate.PrimaryKey("app.trips", " id "),
