@@ -11,14 +11,31 @@ Start with one product method. A direct caller, an existing server and a nilshif
 
 ## Define the operation first
 
+Suppose the first reply was lost and a second edit has already committed. **What still proves the first decision?** The current record can tell you what to display today. Comparing it with the original request could reject a valid retry or return the wrong revision.
+
+| Evidence that survives the next change | Where to start in your editor |
+| --- | --- |
+| Business history binds the scoped key, original input and result | Find **estimate approval** in the job producer tests. The approval records the number and amount. Use that history for replay and read the current estimate separately |
+| A predictable result and retained facts let you reconstruct the original input | Find **revise and revoke** in the estimate tests. Use a typed receipt command. For a revision, the result gives the target and amount. If every change advances exactly one revision, the reviewed revision is the saved number minus one |
+| Recovery needs a specific order of checks | Find **rename** in the command tests. The hall keeps only its latest name. Use an explicit receipt command. Authorize the hall saved in the receipt before comparing intent. A viewer may recover an edit without permission to make another |
+
+Run the package tests from the product root. Open the reported test names in your editor and follow each action into its Go method. Tests without a pool, including **create, replay and get** for tickets, exercise only refusal. Use `go doc` for the public contracts.
+
+```sh
+go test -count=1 -v ./internal/platform/jobs/producer ./internal/platform/idempotency/command
+go doc -all ./internal/platform/postgres
+go doc -all ./internal/platform/jobs/producer
+go doc -all ./internal/platform/idempotency/command
+```
+
 1. **Identify the caller.** The trusted caller verifies credentials and required scopes, including for direct calls. Resolve the verified identity to a local account and tenant. Pass the resulting product member explicitly. When only the service can issue a membership grant, keep its fields private and reject empty grants and grants from another service. Recheck current rights on the object inside the operation.
 2. **Separate intent from identity.** Give a write its own request key and a typed input. Put the target ID in the input so callers cannot swap two positional strings. Keep generated wire types, token checks and response headers in the transport.
-3. **Choose one transaction owner.** Inside an existing transaction, use components that take that transaction. Otherwise let the [keyed command](#recover-a-write-by-key) or a product [write](#choose-the-transaction-boundary) own the entire decision. Enforce business uniqueness separately when two different keys compete for the same resource.
+3. **[Choose the transaction boundary](#choose-the-transaction-boundary).** Give one owner the entire decision, including required work. To [recover a write by key](#recover-a-write-by-key), define the scope and retention window before the first send. Enforce business uniqueness separately when two different keys compete for the same resource.
 4. **Return a decision.** After success, keep the confirmed ID. To open its details, check access again and read by ID. If that read fails, recover the read. A deliberate second action, such as a resend, has its own key and quota. A lost reply to either action uses that action's original key.
 
 Put the methods in an importable product package. Check its imports before wiring the server. An ordinary Go caller should be able to issue the command and read the result without importing a generated API, a Bearer adapter or the web package. Keep HTTP status errors and request decoding in a separate transport package. Share the saved success status through the receipt format.
 
-Start with the [transaction boundary](#choose-the-transaction-boundary). In your editor's test list for the command package, look for create, replay and get without a pool. Follow the ticket key through creation and recovery, then follow the confirmed ID into the status read. The package test checks failure without a pool. Verify the successful path against your own schema and grants.
+The package tests need no Docker. [Verify a write and its recovery](#verify-a-write-and-its-recovery) on PostgreSQL with your own schema and grants before relying on a successful commit.
 
 ## 1. Start from one shared platform copy per product
 
@@ -119,7 +136,7 @@ Keep the [host in charge](decisions/012-runtime.md#host-ownership) of trust, lis
 3. **Serve.** Wrap the whole protected branch, including authentication, in the API response handler. Managed servers already finalize responses. Authenticate before routing, including redirects and errors. A single unambiguous Bearer credential still needs token verification. Check scopes and membership before binding. Either forward the whole branch to the protected mux or bind once in the host route. Check the path, query, key and body contract, call the method and write one response. If the host cancels a child context while the outer request remains live, the host must finish that response.
 4. **Probe and stop.** Readiness combines open admission with the registered checks under a fresh deadline. Withdraw readiness, close admission, signal stopping and wait for handlers and probes. Close owned resources under a separate deadline. The pool owner releases it only after all users have stopped. If drain cannot be confirmed, keep dependencies alive until process exit.
 
-When replacing a server, [recover a write](#verify-a-write-and-its-recovery) from the previous entry point on the same database. Check the original ID, the published response headers and the identity of pending work. Confirm the host can still use its pool after closing the embedded service.
+When replacing a server, interrupt an approval reply after the managed API commits. [Recover the write](#verify-a-write-and-its-recovery) through the host and directly in Go with the same verified member, key, input and database. Check the original decision and pending job ID, plus status, body and replay indication over HTTP. Drain an admitted request while refusing new work. Confirm the host can still use its pool after closing the embedded service.
 
 ### Build the first HTTP operation
 
@@ -140,7 +157,7 @@ Check each published contract by directory. Automatic discovery covers only temp
 | [List](architecture/get-and-cursor-pagination.md) | Strict optional single-value queries or path-only checks for page headers. Paginated reads handle opaque continuation | Visibility, filters, order, position, binding and limits |
 | Keyed command | JSON and bodyless adapters reject unexpected queries and validate keys | Intent, [write and recovery](#recover-a-write-by-key), success and domain errors |
 
-Use the fresh value returned by strict decoding only on success. A rejected request already has a response. Validate required fields, ranges and combinations. Model omission separately from zero where relevant.
+On a protected route, authentication, policy and binding can each refuse before the operation runs. If a check writes the refusal, return immediately. The outer API handler finalizes the response once. On success use the fresh value from strict decoding. Validate required fields, ranges and combinations. Model omission separately from zero where relevant.
 
 For PostgreSQL combine receipt and database error handling with the domain fallback once. Preserve uncertain commit recovery through timeout or cancellation. Use safe defaults for unknown failures. Decide when to deny or conceal missing or inaccessible resources.
 
@@ -211,7 +228,9 @@ Test the mounted site with an isolated migrated database and test provider (logi
 
 Pass request context through calls and logs. Platform telemetry covers latency, status, trace correlation, transport spans, auth failures and pools. Add business metrics such as capacity refusals. Use standard technical responses and fixed public codes for actionable outcomes. Codes appear in logs, traces and metrics. Never derive them from requests, IDs or errors.
 
-Managed HTTP, PostgreSQL RPC and workers support optional OTLP export. Enable it per process with a trusted collector endpoint, CA bundle and sampling ratio. Remove inherited `OTEL_EXPORTER_OTLP_*` settings first. Enabled export rejects conflicting configuration sources before the SDK can read local files or override transport settings. Flush traces and metrics within the shutdown deadline. Missing traces cannot prove commit status.
+Give one process owner control of logging and telemetry. Follow an approval from the access log through the trace to the job metadata. A missing link alone cannot distinguish early refusal from lost correlation. Recheck access and ask the data owner to confirm the decision and linked work. Keep request keys, credentials, amounts, SQL and provider replies out of shared diagnostics.
+
+Managed HTTP, PostgreSQL RPC and workers support optional OTLP export. Enable it per process with a trusted collector endpoint, CA bundle and sampling ratio. Remove inherited `OTEL_EXPORTER_OTLP_*` settings first. Enabled export rejects conflicting configuration sources before the SDK can read local files or override transport settings. Flush traces and metrics within the shutdown deadline.
 
 ### Keep credentials out of diagnostics
 
@@ -239,14 +258,14 @@ Select features by writer from the tool’s usage message. Applications write re
 
 Add features together or in later releases. Adding mail after jobs reuses shared snapshots only when their names and contents match. A conflicting snapshot or a request with nothing new fails before writing files. Verify owner, roles, file order and checks against the plan. Commit [snapshots](decisions/011-postgres.md#reusing-platform-sql). Append corrections without changing released files.
 
-* **Docker.** The disposable PostgreSQL fixture runs the service migrator over loopback with TLS and SCRAM, grants runtime access after verification and handles cleanup. Use one role per pool. Rerun migrations on populated data.
+* **Docker.** The disposable PostgreSQL fixture needs the provisioning script at the product root. It runs the service migrator over loopback with TLS and SCRAM, grants runtime access after verification and handles cleanup. Use one role per pool. Rerunning the database's original migrator checks that release again. To [rehearse an upgrade](#verify-a-write-and-its-recovery), run the replacement from a separate service directory on the same data.
 * **Test data.** Use the application for user actions and the fixture’s migrator connection for setup and inspection. Grant membership, register a device, revoke access, retry with another device and check committed rows. Keep SQL in the product. Reserve explicit cluster provisioning and operator access for multiple databases or privileged faults.
 * **Deployment.** Operators provision logins and credentials, migrate separately and grant initial runtime access after verification. Provision readers separately. Verify rejection of missing and excess grants even on no-op runs.
 * **Example.** An exhibition editor atomically updates a reviewed title, records a receipt and queues mail. Visitors read only the public projection. Only workers receive sending credentials, recheck eligibility and render plain text and HTML.
 
 ### Choose what readiness promises
 
-Check only operations each binary promises. Invitation creation can omit resend-limit updates. Orders checks authorized receipt lookup on a primary even when transactions default to read-only. Exclude standbys.
+Check only operations each binary promises. A readable credential can still be rejected. Exercise required dependencies under the runtime identity before admission and on readiness. Keep optional providers out of local recovery. Orders checks authorized receipt lookup on a primary even when transactions default to read-only. Exclude standbys.
 
 | Boundary | Checks |
 | --- | --- |
@@ -254,10 +273,12 @@ Check only operations each binary promises. Invitation creation can omit resend-
 | Startup | Schema before access. Verify result types, validated constraints and conflict targets. Plan complex writes without execution |
 | Startup and readiness | Actual projections, locks and effective column rights. Use boolean SQL with writable primary checks for commands or primary read checks for authoritative reads. Skip historical queue scans |
 | Dedicated reader | Use the HTTP profile that declares one view. Direct server builders cannot select the reader role. The profile verifies restricted grants. Exercise the projection without rows and supply any additional access checks |
-| Receipts | Wrap access and optional schema checks once per pool. Startup requires an ordinary, logged table and verifies layout, constraints, immediate uniqueness and insert plan. Both phases check writability, insert grants and replay query. Export commands already cover shared pools |
+| Receipts | Combine both product checks, schema and access, with receipt checks once per pool. Startup requires an ordinary, logged table and verifies layout, constraints, immediate uniqueness and insert plan. Both phases check writability, insert grants and replay query. Export commands already cover shared pools |
 | Recovery | Business records proving outcomes need no receipts. For write outages require only lookup, necessary reads and current authorization |
 
-Reuse queue, delivery and messaging checks. Share probe deadline and pool, releasing connections before reacquiring. Probes cannot guarantee commits. Custom transports such as signed receivers without health routes own both checks.
+For a PostgreSQL RPC owner, check schema once after opening the pool. Attach producers during assembly. Verify product access and registered queue requirements before serving and repeat both on readiness. Check that removing an enqueue grant blocks cold startup and makes a running API unready until access returns.
+
+Reuse queue, delivery and messaging checks. Share one deadline per probe and release connections before reacquiring. Probes cannot guarantee commits. Custom transports such as signed receivers without health routes own both checks.
 
 Register job dependencies with handlers for both phases alongside process checks. Defer tolerable remote outages to readiness. Managed workers otherwise test only connectivity and session profile at launch. Borrowed pools follow owner policy. Bound startup stages within the process budget. Bind optional diagnostics under startup context before intake. Use fresh probe contexts. Readiness starts no earlier than job client startup or subscriber iterator opening.
 
@@ -320,13 +341,12 @@ Before rollout verify clocks, trailers and intermediary retries. Correlate trace
 
 | Need | Path |
 | --- | --- |
-| One current query or list | Pass the parent context and a read limit. The bounded read reserves response time once and caps pool acquisition within that limit. Use the callback context for every query |
-| Required work in an existing transaction | Pass the transaction to the [producer](#send-transactional-email). The caller handles conflicts, commit or rollback and recovery of the whole change |
+| One current query or list | Pass the parent context and a read limit. Use the callback context for the query. The bounded read reserves response time once and caps pool acquisition within that limit |
+| Several related queries | Share the callback context and connection. A common deadline gives no common snapshot. For one view of the data use a single statement or a transaction with suitable isolation |
+| Read or enqueue in an existing transaction | Pass its context and transaction directly to the query or [producer](#make-background-work-recoverable). The caller handles conflicts, commit or rollback and recovery of the whole change |
 | Atomic work with caller deadline | Transaction helper with session or longer write limits |
 | Ordinary change | Bind the write budget to the request timeout and pool at assembly. The update workflow commits when the callback succeeds and rolls back on error |
-| Business record proves the original decision | Enforce a scoped unique key and retain the original facts. Use an explicit write when a successful replay must roll back tentative changes |
-| Predictable response and recoverable original intent | Use a typed [receipt command](#recover-a-write-by-key). Supply the winning change and an authorized lookup |
-| Custom preparation or replay order | Use an explicit [receipt command](#recover-a-write-by-key). The product prepares a candidate without effects and decides what replay may reveal |
+| Recoverable write | Use the [evidence you chose](#define-the-operation-first). A receipt command owns lookup and transaction completion. With business history, use an explicit write to return a prior decision while rolling back tentative changes |
 
 Update and receipt commands reserve commit and response time from request context. For explicit writes create one operation context before lookup. Use supplied work context and transaction for all SQL and enqueues. Reacquisition risks pool exhaustion or partial commits.
 
@@ -342,27 +362,33 @@ Map PostgreSQL HTTP/RPC errors before business errors. Unknown commits outrank t
 
 Validate the write budget at startup and apply it once per operation. Leave work time after commit, response and portal reserves. Direct signed intake uses its own commit budget.
 
-| Decision | Recovery path |
-| --- | --- |
-| Business row proves outcome or mutation generates result | Transact directly with one authoritative record per scoped key |
-| New ID or predictable revision | Use the typed JSON command when the authorized original facts reconstruct the intent. Supply a candidate, a winning change and an authorized read of those facts |
-| Locks or original intent needed before the decision can be reconstructed | Use the explicit receipt command. Prepare the candidate without effects and control the order of replay checks |
-| Remote read for new decisions | Authorize stored results first. Release connection before calling, reserve persistence time and arbitrate locally |
+Prepare a candidate without effects. It can lose a race. If new decisions require a remote read, check for authorized replay first, release the connection before calling, reserve persistence time and arbitrate locally.
 
-Both receipt paths own lookup and transaction control. The typed path validates the stored response, calls the authorized read and compares the reconstructed facts with the stored intent before comparing the new request. Preserve the facts through cancellation and retention. Use one query for rights and facts when both must come from the same snapshot. Fast recovery can run outside a transaction.
+The typed command validates the stored response, calls the authorized read and compares the reconstructed facts with the stored intent before comparing the new request. Preserve the facts through cancellation and retention. Use one query for rights and facts when both must come from the same snapshot. With an explicit command, the product controls this sequence. Fast recovery can run outside a transaction.
 
 Both paths give the winning change the database time of receipt insertion. For a deadline measured from acceptance, add the product duration to that time and persist the deadline in the same transaction. Commit can still fail. Keep the enqueue clock for deadlines measured from enqueue. A product whose own row proves the decision can record its own acceptance time there.
 
 Return the confirmed result, which may replace the candidate. On error discard the result and check for an unknown outcome before handling timeouts. For a JSON response with a replay indicator, declare that header in the HTTP contract and send it only on authorized success. Keep a custom response writer for resource links, polling instructions or contracts without that indicator. A portal can only expose a replay decision confirmed by the owner.
+
+The saved success status belongs to the receipt format even for Go and RPC callers. If an invitation requires 201 and the stored status is 200, recovery is unresolved. An internal RPC error alone cannot establish rollback.
 
 Scope keys by tenant, caller and operation. Standard receipt commands require canonical lowercase, nonzero UUIDs for the tenant, caller and key. Accept a single quoted key on HTTP. Keep the input out of the key so a changed request conflicts. Define intent fields, equality, success status and format versions together for [readability across releases](architecture/conditional-editing.md#retention-and-release). Share status with the HTTP writer. Use value equality only for canonical fields. Exclude rollout settings.
 
 1. Validate common input before lookup. Concurrent inserts may wait within budget. Require evidence of matching execution for `409 idempotency_in_progress`. Lock timeout alone proves nothing.
 2. On hits and lost insert races verify the saved response, including its expected status. Authorize the original target before decoding intent. If the target cannot be established, preserve uncertainty. To detect a receipt pointing at another accessible object with identical inputs after an independent restore, persist and check the scoped key on the product row. Skip feature and quota checks.
 3. Only winners check revision, feature availability and quota. Protect access through commit. Atomically save receipt, quota, changes and required jobs with frozen choices, versions and inputs. Refusals leave keys unused unless explicitly recorded.
-4. Choose local delivery plus job or publication for independent subscribers at assembly. Check local queue and delivery access at startup and readiness. Mark a failed mandatory effect while preserving its underlying cause. Return the error so the entire write rolls back. Workers recheck expiry and eligibility per attempt. Keep provider and broker calls outside transactions and credentials with their users.
+4. Choose local delivery plus job or publication for independent subscribers at assembly. Check local queue and delivery access at startup and readiness. Return an enqueue failure to the transaction owner to roll back the entire write. The mandatory effect marker preserves both the failure category and the cause. Commit confirms the obligation. Check the worker's business result and any external effect separately. Workers recheck expiry and eligibility per attempt. Keep provider and broker calls outside transactions and credentials with their users.
 
-Preserve lookup during closure. Limits or overload may delay it. After lost replies or `500 outcome_unknown`, neither 429 nor 503 settles prior writes. Bound waits and retry identical requests under the same scoped key only within confirmed retention. Fresh attempts face current admission. Stop and [reconcile](decisions/004-contracts.md#client-recovery) on uncertain or expired windows or possible receipt loss.
+Preserve lookup during closure. Bound waits across attempts. An estimate client applies the [client recovery rules](decisions/004-contracts.md#client-recovery) to the status and problem code together.
+
+| Observation | Next action |
+| --- | --- |
+| Approval confirmed with 201, then GET returns 504 | Keep the approval number. Resume the read |
+| Lost HTTP reply or uncertain commit (`500 outcome_unknown`) | Check the original tenant, caller, operation, key, input and replay window. Repeat the identical authorized request only within guaranteed retention. Stop and reconcile if evidence may be lost or the window is uncertain or expired |
+| 409 `version_conflict` with a fresh key | Reread the estimate and reconsider the change |
+| 422 `idempotency_payload_mismatch` on a reused key | Find the original request. Never replace the key automatically |
+| 403 after revocation | Stop until access is confirmed. Denial can hide an earlier success |
+| 503 during required enqueue | Investigate the failure. Only confirmed rollback rules out acceptance of that attempt. Neither 503 nor 429 settles an earlier attempt |
 
 **Changing saved formats.** Check the stored intent, response and job input separately against records from the previous writer.
 
@@ -427,7 +453,7 @@ Use workers for execution and real brokers for redelivery. Verify production ing
 
 1. **Provision once.** With unchanged roles, start the test cluster at the product root and provision the previous service directory containing `cmd/migrate`. The built migrator's offline plan selects the database owner and runtime roles. Check the returned role configurations against the intended deployment.
 2. **Leave work pending.** Run the previous writer from its own tree with the returned application configuration. Save the request, reply, receipt and linked job ID and arguments. SQL fixtures on the old schema establish compatibility only with the supplied data.
-3. **Upgrade and repeat.** Run `cluster.Migration(t, currentService, owner).CombinedOutput()` twice with the new service directory. Require success with the expected migration count, then `applied=0`. After each run verify the expanded schema and confirm that the decision and pending job are unchanged.
+3. **Upgrade and repeat.** Build and run the new directory's migration command against the original owner. Check its exit status and expected migration count. Run it again and require success with no new migrations. After each run verify the expanded schema, grants and unchanged decision and pending job.
 4. **Replay and execute.** Retry the same key and input through the new API before and after running the new worker. Expect the original reply and a single job. Verify the business effect directly. For a delivery bonus, check one credit for the right shipment, courier and amount.
 5. **Rehearse the reverse path.** Pause new requests while keeping authorized recovery and processing available. Check the original job, its queue, arguments and final effect. Verify that every proposed rollback reader honors the latest permissions and decisions. Retire writers that could omit newly required work before enabling it. An old replay must never create that work retroactively.
 

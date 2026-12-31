@@ -1,0 +1,102 @@
+openapi: 3.0.3
+info:
+  title: Estimate reviews
+  version: 1.0.0
+  description: |
+    Only path parameters are accepted. Send one quoted nonzero UUID per action.
+    Keep the key, tenant, account, input and first send time. For 24 hours after
+    the first attempt, recover a lost reply or outcome_unknown with the exact
+    original request. After that, reconcile with the record owner. Stop on
+    forbidden or idempotency_payload_mismatch. Reread on version_conflict.
+    A failed read does not invalidate a confirmed approval.
+paths:
+  /approvals:
+    post:
+      operationId: approve
+      security:
+        - bearerAuth: [estimates.approve]
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [estimate_id, revision]
+              properties:
+                estimate_id: {type: string, format: uuid, x-go-type: string}
+                revision: {type: integer, format: int64, minimum: 1}
+      responses:
+        '201':
+          description: The original approval and its notice were committed together.
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+            Idempotency-Replayed:
+              description: True when returning a previous approval.
+              required: true
+              schema: {type: boolean}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [number, amount_minor]
+                properties:
+                  number: {type: integer, format: int64}
+                  amount_minor: {type: integer, format: int64}
+        default: {$ref: '#/components/responses/Problem'}
+  /estimates/{id}:
+    get:
+      operationId: current
+      security:
+        - bearerAuth: [estimates.get]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string, format: uuid, x-go-type: string}
+      responses:
+        '200':
+          description: The current card, which may have changed since approval.
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [estimate_id, revision, amount_minor, approved]
+                properties:
+                  estimate_id: {type: string, format: uuid, x-go-type: string}
+                  revision: {type: integer, format: int64}
+                  amount_minor: {type: integer, format: int64}
+                  approved: {type: boolean}
+        default: {$ref: '#/components/responses/Problem'}
+components:
+  securitySchemes:
+    bearerAuth:
+      type: openIdConnect
+      openIdConnectUrl: https://issuer.example.invalid/.well-known/openid-configuration
+  headers:
+    NoStore:
+      required: true
+      schema: {type: string, enum: [no-store]}
+  responses:
+    Problem:
+      description: Check status and code together. A server error alone never authorizes a retry.
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        WWW-Authenticate: {description: Required for 401, schema: {type: string}}
+        Allow: {description: Required for 405, schema: {type: string}}
+      content:
+        application/problem+json:
+          schema:
+            type: object
+            required: [status, code, title]
+            properties:
+              status: {type: integer}
+              code: {type: string}
+              title: {type: string}

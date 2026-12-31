@@ -25,7 +25,9 @@ Authenticate packages before promotion. Stop for missing scope, verification fai
 | Missing applied checksums | Stop. Restore verified backups or reconstruct under operator control from original release artifacts. Confirm versions and objects. Never trust incoming checksums for history |
 | Contention | Pause, inspect locks and blockers including idle transactions. Await release and bound retries of the same package to avoid delaying traffic. Reschedule persistent contention. Verify postconditions and traffic |
 
-Rehearse a [rolling schema change](../decisions/011-postgres.md#rolling-schema-changes) on populated data. Hold a representative write open and verify later reads meet budgets while migration waits. Measure successful migration through commit separately under load. Lock waits exclude subsequent updates.
+Rehearse a [rolling schema change](../decisions/011-postgres.md#rolling-schema-changes) on data written by the previous release. Run the new migrator against that database. A repeat of the old binary checks only its own plan. Verify required and excess grants with the new plan, then check actual reads, writes and recovery under the restricted runtime roles. [Readiness](../decisions/012-runtime.md#host-ownership) alone cannot detect every excess privilege.
+
+Hold a representative write open and verify later reads meet budgets while migration waits. Measure successful migration through commit separately under load. Lock waits exclude subsequent updates.
 
 Choose the [Payments settlement mode](README.md#payments-settlement-mode) before initialization. Inventory requires the event-producing profile, compatible maintenance leaders and a relay. Verify a reservation decision through the subscriber before reopening intake.
 
@@ -57,7 +59,9 @@ For each changed rule, identify the first decision or external action each prede
 
 A scheduled restriction can close rollback when it takes effect, even without a new write. Stop admitting affected reads early enough to finish or abort active transfers before the cutoff. At the last endpoint or proxy you control, verify that no restricted data leaves at or after the cutoff, including buffered responses.
 
-In isolation, run old backlog through the replacement and new work through the actual predecessor. Repeat the same request or delivery. Check the business effect even after a successful response, acknowledgement or completed job.
+**Test old clients separately from old servers.** Keep an original request, reply and pending job. Through each proposed server, use the old client to [recover the decision](../decisions/004-contracts.md#client-recovery) after a later edit. Check the original status and body, the replay indication and the same job ID, queue and arguments. Read current state separately. Revoke access and verify that both exact and changed retries hide the decision, even after restart. If a predecessor violates the new rule, retire it before activation and serve supported clients on a compatible replacement.
+
+In isolation, run old backlog through the replacement and new work through the actual predecessor. Check permission to finish pending work separately from permission to accept new work. Repeat the same request or delivery. Check the business effect even after a successful response, acknowledgement or completed job.
 
 1. **Keep the new operation closed.** If deploying a writer enables it, pause affected intake first. Where versions cannot overlap, stop and drain old executors and prevent restarts before migration. Otherwise keep healthy predecessors until replacements pass.
 2. **Upgrade readers first.** Expand schemas and grants. Deploy compatible readers, workers, relays, subscribers and potential leaders. Verify backlog and recovery under each role. Test routing probes against real operations on existing and fresh connections. Check failover, poolers and supervisor timing.

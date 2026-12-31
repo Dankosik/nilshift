@@ -139,7 +139,7 @@ func startHosts(t *testing.T, ctx context.Context, db postgres.Config, issuer *b
 			if err != nil {
 				return nil, err
 			}
-			checks := s.Checks()
+			checks := invitations.Checks(h.pool)
 			if err := checks.Schema(ctx); err != nil {
 				return nil, err
 			}

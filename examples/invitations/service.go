@@ -22,6 +22,10 @@ type Service struct {
 	enqueue func(context.Context, pgx.Tx, string) error
 }
 
+func observer(pool *pgxpool.Pool) postgres.Observer {
+	return postgres.Observer{Pool: pool, Message: "invitations", MapError: databaseError}
+}
+
 func Attach(life *proc.Scope, pool *pgxpool.Pool, teamID string, timeoutMillis int64) (*Service, error) {
 	if !strict.ValidUUID(teamID) {
 		return nil, command.ErrInvalid
@@ -29,8 +33,7 @@ func Attach(life *proc.Scope, pool *pgxpool.Pool, teamID string, timeoutMillis i
 	if err := create.Validate(); err != nil {
 		return nil, err
 	}
-	observer := postgres.Observer{Pool: pool, Message: "invitations", MapError: databaseError}
-	db, err := postgres.DefaultWriteBudget().Bind(timeoutMillis, observer)
+	db, err := postgres.DefaultWriteBudget().Bind(timeoutMillis, observer(pool))
 	if err != nil {
 		return nil, err
 	}

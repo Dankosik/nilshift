@@ -427,6 +427,86 @@ func TestRequiredCheckPanicReleasesPool(t *testing.T) {
 	}
 }
 
+func TestServerStartupWithUnfinishedChild(t *testing.T) {
+	for _, stage := range []string{"build", "access"} {
+		t.Run(stage, func(t *testing.T) {
+			oteltest.IsolateGlobals(t)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			spool, err := os.CreateTemp(t.TempDir(), "spool")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer spool.Close()
+			refused := errors.New("printer offline")
+			pending := errors.New("write pending")
+			resume := make(chan struct{})
+			written := make(chan error, 1)
+			var stopping <-chan struct{}
+			fail := func(startup context.Context) error {
+				select {
+				case <-stopping:
+					t.Error("stop before startup refusal")
+				default:
+				}
+				_, _, err := proc.Open(startup, time.Second, func(_ context.Context, child *proc.Scope) (int, error) {
+					if err := child.OnDrain(func(context.Context) error { return pending }); err != nil {
+						return 0, err
+					}
+					go func() {
+						<-resume
+						_, err := spool.WriteString("pallet-7\n")
+						written <- err
+					}()
+					return 0, refused
+				})
+				return err
+			}
+			var pool *pgxpool.Pool
+			opts := pgpeer.ServerOptions{
+				Name: "orders", Database: pgpeer.Application(postgres.DefaultWriteBudget()),
+				Postgres: postgrestest.WriteFixture(t, "private-password").Config("orders", "orders_app"),
+			}
+			ready := func(ctx context.Context, _ *pgxpool.Pool) error { return ctx.Err() }
+			mount := func(p *pgxpool.Pool, life *proc.Scope) (func(*grpc.Server), error) {
+				pool = p
+				t.Cleanup(p.Close)
+				if err := life.Require(fail); err != nil {
+					return nil, err
+				}
+				return func(*grpc.Server) { t.Error("registered after a failed access check") }, nil
+			}
+			err = pgpeer.RunServer(ctx, opts, ready, mount, func(life *proc.Scope, register func(*grpc.Server), options ...peer.ServerOption) (*peer.Server, error) {
+				stopping = life.Stopping()
+				if err := life.OwnCloser(spool); err != nil {
+					return nil, err
+				}
+				if stage == "build" {
+					return nil, fail(ctx)
+				}
+				return peer.NewServer(service.LocalConfig{
+					Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 500, MaxBytes: 4096, MaxConcurrent: 2,
+				}, register, options...)
+			})
+			close(resume)
+			if !errors.Is(err, refused) || !errors.Is(err, pending) || !errors.Is(err, proc.ErrDrain) || ctx.Err() != nil {
+				t.Fatalf("RPC startup = %v, parent = %v", err, ctx.Err())
+			}
+			select {
+			case <-stopping:
+			default:
+				t.Error("missing stop signal after startup refusal")
+			}
+			if err := <-written; err != nil {
+				t.Errorf("last write after startup failure: %v", err)
+			}
+			if (pool != nil) != (stage == "access") || pool != nil && postgrestest.IsClosedPool(ctx, pool) {
+				t.Fatalf("unexpected pool state after %s refusal", stage)
+			}
+		})
+	}
+}
+
 func TestServerBuildBeforePool(t *testing.T) {
 	opts := pgpeer.ServerOptions{
 		Name: "orders", Database: pgpeer.Application(postgres.DefaultWriteBudget()),

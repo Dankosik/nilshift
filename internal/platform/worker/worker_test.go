@@ -519,6 +519,53 @@ func TestBorrowedPoolKeepsAssemblyFailureOnCancel(t *testing.T) {
 	}
 }
 
+func TestBorrowedWorkerKeepsFileUntilChildStops(t *testing.T) {
+	pool := postgrestest.UnreachablePool(t)
+	spool, err := os.CreateTemp(t.TempDir(), "spool")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer spool.Close()
+	refused := errors.New("printer offline")
+	pending := errors.New("write pending")
+	resume := make(chan struct{})
+	written := make(chan error, 1)
+	var stopping <-chan struct{}
+	err = worker.RunWithPool(t.Context(), pool, func(startup context.Context, _ *pgxpool.Pool, life *proc.Scope) (worker.Launch, error) {
+		stopping = life.Stopping()
+		if err := life.OwnCloser(spool); err != nil {
+			return nil, err
+		}
+		_, _, err := proc.Open(startup, time.Second, func(_ context.Context, child *proc.Scope) (int, error) {
+			if err := child.OnDrain(func(context.Context) error { return pending }); err != nil {
+				return 0, err
+			}
+			go func() {
+				<-resume
+				_, err := spool.WriteString("pallet-7\n")
+				written <- err
+			}()
+			return 0, refused
+		})
+		return nil, fmt.Errorf("open printer: %w", err)
+	})
+	close(resume)
+	if !errors.Is(err, refused) || !errors.Is(err, pending) || !errors.Is(err, proc.ErrDrain) {
+		t.Fatalf("worker startup = %v", err)
+	}
+	select {
+	case <-stopping:
+	default:
+		t.Error("missing stop signal")
+	}
+	if err := <-written; err != nil {
+		t.Errorf("last write after startup failure: %v", err)
+	}
+	if postgrestest.IsClosedPool(t.Context(), pool) {
+		t.Error("worker closed the borrowed pool")
+	}
+}
+
 func TestStartupAccessPanicRefusesLaunchAndClosesResources(t *testing.T) {
 	pool := postgrestest.UnreachablePool(t)
 	released := 0

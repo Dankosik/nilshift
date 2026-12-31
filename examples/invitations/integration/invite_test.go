@@ -14,6 +14,7 @@ import (
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/examples/invitations"
 	"example.com/backend/examples/invitations/internal/api"
@@ -29,6 +30,98 @@ import (
 	"example.com/backend/internal/platform/web/webtest"
 )
 
+type team struct {
+	id, account string
+	db          postgres.Config
+	control     *pgx.Conn
+	pool        *pgxpool.Pool
+	direct      *invitations.Service
+	subject     invitations.Subject
+	handler     http.Handler
+	token       string
+}
+
+func openTeam(t *testing.T, ctx context.Context) team {
+	t.Helper()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	db := postgrestest.Start(t, "../cmd/migrate")
+	control := db.MigratorConn(t)
+	issuer := bearertest.NewIssuer(t)
+	id, account := uuid.New().String(), uuid.New().String()
+	_, err := control.Exec(ctx, "INSERT INTO app.invitation_accounts VALUES ($1,'admin',$2)", issuer.URL, account)
+	check(err)
+	_, err = control.Exec(ctx, "INSERT INTO app.team_members(team_id,account_id,active,can_invite,can_read_invitations) VALUES ($1,$2,true,true,true)", id, account)
+	check(err)
+	pool, err := postgres.NewPool(ctx, "invitations", db.App)
+	check(err)
+	t.Cleanup(pool.Close)
+	var cfg invitationshttp.Config
+	cfg.TeamID, cfg.MaxBytes, cfg.TimeoutMillis = id, 512, 2000
+	var app bearerapi.API
+	var direct *invitations.Service
+	resources, err := proc.Assemble(func(life *proc.Scope) error {
+		var buildErr error
+		direct, buildErr = invitations.Attach(life, pool, id, cfg.TimeoutMillis)
+		if buildErr != nil {
+			return buildErr
+		}
+		app, buildErr = invitationshttp.Mount(pool, cfg, life)
+		return buildErr
+	})
+	t.Cleanup(func() {
+		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		check(resources.Close(closeCtx))
+	})
+	check(err)
+	check(resources.CheckAccess(ctx))
+	check(invitations.Checks(pool).Startup(ctx))
+	check(app.Startup(ctx))
+
+	profile := identity.Profile{ClientID: "team-web", Audience: "team-api"}
+	handler := issuer.Handler(t, profile, app.Routes...)
+	token := issuer.AccessToken(t, profile, "admin", "invitations.get", "invitations.create")
+	return team{
+		id: id, account: account, db: db.App, control: control, pool: pool, direct: direct,
+		subject: invitations.Subject{Issuer: issuer.URL, Name: "admin"}, handler: handler, token: token,
+	}
+}
+
+type snapshot struct {
+	id, delivery string
+	job          int64
+}
+
+func (s team) state(t *testing.T, ctx context.Context, n int, key string) snapshot {
+	t.Helper()
+	var ok bool
+	var saved snapshot
+	err := s.control.QueryRow(ctx, `WITH linked AS (
+ SELECT r.idempotency_key, i.id, d.delivery_id, j.id AS job
+ FROM app.invitations i JOIN app.request_receipt r ON r.response=jsonb_build_object('id',i.id)
+ JOIN app.mail_deliveries d ON d.source_id=i.id AND d.source_kind='invitation'
+ AND d.delivery_key='invitation:'||i.id::text AND d.status='pending'
+ JOIN app.river_job j ON j.args=jsonb_build_object('delivery_id',d.delivery_id)
+ WHERE j.kind='mail_send_v1' AND j.queue='mail' AND j.state='available'
+ AND r.tenant_id=i.team_id AND r.principal_id=i.created_by AND r.operation='invitations.create'
+ AND r.http_status=201 AND r.response_version=1 AND r.tenant_id=$3 AND r.principal_id=$4
+ )
+ SELECT (SELECT count(*) FROM app.invitations)=$1 AND (SELECT count(*) FROM app.request_receipt)=$1
+ AND (SELECT count(*) FROM app.mail_deliveries)=$1 AND (SELECT count(*) FROM app.river_job)=$1
+ AND (SELECT count(DISTINCT idempotency_key) FROM linked)=$1 AND count(*)=least($1,1),
+ coalesce(min(id::text),''), coalesce(min(delivery_id::text),''), coalesce(min(job),0)
+ FROM linked WHERE idempotency_key=$2`, n, key, s.id, s.account).Scan(&ok, &saved.id, &saved.delivery, &saved.job)
+	if err != nil || !ok {
+		t.Fatalf("expected %d linked records, got ok=%v err=%v", n, ok, err)
+	}
+	return saved
+}
+
 func TestLostReply(t *testing.T) {
 	check := func(err error) {
 		t.Helper()
@@ -38,44 +131,10 @@ func TestLostReply(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
-	db := postgrestest.Start(t, "../cmd/migrate")
-	control := db.MigratorConn(t)
-	issuer := bearertest.NewIssuer(t)
-	team := uuid.New().String()
-	_, err := control.Exec(ctx, "INSERT INTO app.invitation_accounts VALUES ($1,'admin',$2)", issuer.URL, uuid.New().String())
-	check(err)
-	_, err = control.Exec(ctx, "INSERT INTO app.team_members(team_id,account_id,active,can_invite,can_read_invitations) SELECT $1,account_id,true,true,true FROM app.invitation_accounts", team)
-	check(err)
-	pool, err := postgres.NewPool(ctx, "invitations", db.App)
-	check(err)
-	defer pool.Close()
-	var cfg invitationshttp.Config
-	cfg.TeamID, cfg.MaxBytes, cfg.TimeoutMillis = team, 512, 2000
-	var app bearerapi.API
-	var direct *invitations.Service
-	resources, err := proc.Assemble(func(life *proc.Scope) error {
-		var buildErr error
-		direct, buildErr = invitations.Attach(life, pool, team, cfg.TimeoutMillis)
-		if buildErr != nil {
-			return buildErr
-		}
-		app, buildErr = invitationshttp.Mount(pool, cfg, life)
-		return buildErr
-	})
-	defer func() {
-		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		check(resources.Close(closeCtx))
-	}()
-	check(err)
-	check(resources.CheckAccess(ctx))
-	check(direct.Checks().Startup(ctx))
-	check(app.Startup(ctx))
-
+	s := openTeam(t, ctx)
+	pool, control, direct := s.pool, s.control, s.direct
+	handler, token := s.handler, s.token
 	reader := oteltest.RecordMetrics(t)
-	profile := identity.Profile{ClientID: "team-web", Audience: "team-api"}
-	handler := issuer.Handler(t, profile, app.Routes...)
-	token := issuer.AccessToken(t, profile, "admin", "invitations.get", "invitations.create")
 	invite := bearertest.Write{Method: http.MethodPost, Target: "https://team.test/v1/invitations", Key: uuid.New().String(), JSON: `{"email":"alex@example.test"}`}
 	send := func(req bearertest.Write, status int) string {
 		t.Helper()
@@ -85,36 +144,9 @@ func TestLostReply(t *testing.T) {
 		}
 		return r.Body.String()
 	}
-	type snapshot struct {
-		id, delivery string
-		job          int64
-	}
-	state := func(n int, key string) snapshot {
-		t.Helper()
-		var ok bool
-		var saved snapshot
-		check(control.QueryRow(ctx, `WITH linked AS (
- SELECT r.idempotency_key, i.id, d.delivery_id, j.id AS job
- FROM app.invitations i JOIN app.request_receipt r ON r.response=jsonb_build_object('id',i.id)
- JOIN app.mail_deliveries d ON d.source_id=i.id AND d.source_kind='invitation'
- AND d.delivery_key='invitation:'||i.id::text AND d.status='pending'
- JOIN app.river_job j ON j.args=jsonb_build_object('delivery_id',d.delivery_id)
- WHERE j.kind='mail_send_v1' AND j.queue='mail' AND j.state='available'
- AND r.tenant_id=i.team_id AND r.principal_id=i.created_by AND r.operation='invitations.create'
- AND r.http_status=201 AND r.response_version=1
- )
- SELECT (SELECT count(*) FROM app.invitations)=$1 AND (SELECT count(*) FROM app.request_receipt)=$1
- AND (SELECT count(*) FROM app.mail_deliveries)=$1 AND (SELECT count(*) FROM app.river_job)=$1
- AND (SELECT count(DISTINCT idempotency_key) FROM linked)=$1 AND count(*)=least($1,1),
- coalesce(min(id::text),''), coalesce(min(delivery_id::text),''), coalesce(min(job),0)
- FROM linked WHERE idempotency_key=$2`, n, key).Scan(&ok, &saved.id, &saved.delivery, &saved.job))
-		if !ok {
-			t.Fatalf("expected %d linked records", n)
-		}
-		return saved
-	}
+	state := func(n int, key string) snapshot { t.Helper(); return s.state(t, ctx, n, key) }
 
-	member, err := direct.Member(ctx, invitations.Subject{Issuer: issuer.URL, Name: "admin"})
+	member, err := direct.Member(ctx, s.subject)
 	check(err)
 	input := invitations.Invite{Email: "alex@example.test"}
 	if result, err := direct.Create(ctx, invitations.Member{}, invite.Key, input); !errors.Is(err, command.ErrDenied) || result.Body().ID != "" {

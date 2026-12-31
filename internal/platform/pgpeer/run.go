@@ -108,10 +108,15 @@ func RunServer(ctx context.Context, opts ServerOptions, readinessCheck Check, mo
 	server, err := p.assemble(ctx, opts, readinessCheck, mount, build)
 	if err == nil {
 		err = server.Serve(ctx)
+	}
+	if !proc.CanReleaseDependencies(err, peer.ErrDrainTimeout) {
+		p.resources.Stop()
 		if errors.Is(err, peer.ErrDrainTimeout) {
 			p.reportPool(ctx, "drain_timeout")
-			return err
+		} else {
+			p.reportPool(ctx, proc.ShutdownCause(err, peer.ErrDrainTimeout).Error())
 		}
+		return err
 	}
 	return proc.ServerResult(err, p.cleanup(ctx), peer.ErrServe)
 }
