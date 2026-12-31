@@ -36,8 +36,11 @@ func TestEstimateHostAdoption(t *testing.T) {
 	const revoke = "REVOKE USAGE ON SEQUENCE app.river_job_id_seq FROM estimates_app"
 	const grant = "GRANT USAGE ON SEQUENCE app.river_job_id_seq TO estimates_app"
 	sql(revoke)
-	checkColdEstimateHost(t, api, cluster)
-	checkColdEstimateHost(t, host, cluster)
+	for _, binary := range []string{api, host} {
+		if !strings.Contains(checkColdEstimateHost(t, binary, cluster), `"phase":"enqueue","outcome":"unavailable"`) {
+			t.Fatal("missing enqueue denial at startup")
+		}
+	}
 	sql(grant)
 	server := startEstimateHost(t, api, cluster)
 	if sql(`SELECT count(*)>0 AND bool_and(s.ssl) FROM pg_stat_activity a JOIN pg_stat_ssl s USING(pid)
@@ -111,7 +114,7 @@ func loseEstimateApproval(t *testing.T, base string) webtest.LostReply {
 	return original
 }
 
-func checkColdEstimateHost(t *testing.T, binary string, cluster *postgrestest.Cluster) {
+func checkColdEstimateHost(t *testing.T, binary string, cluster *postgrestest.Cluster) string {
 	t.Helper()
 	dir := t.TempDir()
 	base := estimateConfig(t, cluster, dir)
@@ -121,10 +124,11 @@ func checkColdEstimateHost(t *testing.T, binary string, cluster *postgrestest.Cl
 	err := denied.WaitContext(ctx)
 	assertLogsRedacted(t, denied.Output(), estimatePrivate...)
 	if err == nil || ctx.Err() != nil || !strings.Contains(denied.Stderr(), "phase=startup outcome=failed cause=postgres_target") ||
-		!strings.Contains(denied.Stdout(), `"phase":"enqueue","outcome":"unavailable"`) || strings.Contains(denied.Stdout(), `"role":"http"`) {
+		strings.Contains(denied.Stdout(), `"role":"http"`) {
 		t.Fatalf("expected rejection before HTTP startup, got %v, %s", err, denied.Output())
 	}
 	probe.WaitClosed(t, strings.TrimPrefix(base, "http://"), time.Second)
+	return denied.Stdout()
 }
 
 func checkEstimateReady(t *testing.T, base string, status int) {

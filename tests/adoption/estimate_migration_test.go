@@ -179,6 +179,41 @@ func TestEstimateMigration(t *testing.T) {
 	verifyEstimateUpgrade(t, admin, before)
 }
 
+func TestEstimateSchemaDrift(t *testing.T) {
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			dir := copyEstimates(t, version)
+			api := buildEstimateHost(t, dir, "api")
+			cluster, db := startEstimates(t, dir)
+			seedEstimate(t, cluster, estimateID)
+			server := startEstimateHost(t, api, cluster)
+			checkEstimateReady(t, server.base, 200)
+			admin := db.MigratorConn(t)
+			_, err := admin.Exec(t.Context(), "ALTER TABLE app.estimate_approvals RENAME COLUMN amount_minor TO saved_amount_minor")
+			check(t, err)
+			t.Run("readiness", func(t *testing.T) {
+				checkEstimateReady(t, server.base, 503)
+			})
+			t.Run("approval", func(t *testing.T) {
+				estimateRequest(t, server.base, "employee", "/approvals", estimateKey, estimateReview, 503, "")
+			})
+			t.Run("migrator", func(t *testing.T) {
+				expectEstimateMigration(t, cluster.Migration(t, dir, "estimates"),
+					`migration_postconditions check=app.estimate_approvals.amount_minor.required cause="expected true"`)
+			})
+			t.Run("startup", func(t *testing.T) {
+				checkColdEstimateHost(t, api, cluster)
+			})
+			_, err = admin.Exec(t.Context(), "ALTER TABLE app.estimate_approvals RENAME COLUMN saved_amount_minor TO amount_minor")
+			check(t, err)
+			expectEstimateMigration(t, cluster.Migration(t, dir, "estimates"), "applied=0")
+			checkEstimateReady(t, server.base, 200)
+			estimateRequest(t, server.base, "employee", "/approvals", estimateKey, estimateReview, 201, "false")
+			server.stop(t)
+		})
+	}
+}
+
 func TestEstimateMigrationFresh(t *testing.T) {
 	db := postgrestest.Start(t, "testdata/estimates/cmd/migrate")
 	admin := db.MigratorConn(t)
@@ -243,6 +278,15 @@ func TestEstimateMigrationPlan(t *testing.T) {
 	checks := []string{
 		"app_indexes", "runtime_roles", "river.app_producer",
 		"app.estimates.primary_key", "app.estimate_access.primary_key", "app.estimate_approvals.primary_key",
+		"app.estimates.tenant_id.required", "app.estimates.id.required",
+		"app.estimates.revision.required", "app.estimates.amount_minor.required",
+		"app.estimate_access.tenant_id.required", "app.estimate_access.estimate_id.required",
+		"app.estimate_access.employee_id.required", "app.estimate_access.can_approve.required",
+		"app.estimate_approvals.number.required", "app.estimate_approvals.tenant_id.required",
+		"app.estimate_approvals.employee_id.required", "app.estimate_approvals.request_key.required",
+		"app.estimate_approvals.estimate_id.required", "app.estimate_approvals.revision.required",
+		"app.estimate_approvals.amount_minor.required", "app.estimate_approvals.approved_at.required",
+		"lock_columns",
 		"app.estimate_approvals.app_privileges", "approval_history", "app.estimates.app_privileges",
 	}
 	for _, release := range []struct {
