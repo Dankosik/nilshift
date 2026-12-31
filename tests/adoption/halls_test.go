@@ -46,14 +46,16 @@ var hallChecks = []string{
 
 func TestHallsEditor(t *testing.T) {
 	dir := copyHalls(t)
-	checkHallPlan(t, dir, hallFiles, hallChecks)
+	checkHallPlan(t, dir, hallViewerFiles, hallViewerChecks)
 	cluster := postgrestest.StartCluster(t, dir, nil)
 	db := cluster.Provision(t, dir)
 	if got := db.Migrate(t); got != "applied=0" {
 		t.Fatalf("repeat migration returned %q", got)
 	}
+	control := db.MigratorConn(t)
+	assertHallHistory(t, control, hallViewerFiles)
 	runHallTest(t, cluster, dir, "TestEditor")
-	tag, err := db.MigratorConn(t).Exec(t.Context(), `DELETE FROM app.hall_editor
+	tag, err := control.Exec(t.Context(), `DELETE FROM app.hall_editor
 		WHERE tenant_id=$1 AND hall_id=$2 AND account_id=$3`, hallGrant(t, dir)...)
 	check(t, err)
 	if tag.RowsAffected() != 1 {
