@@ -90,9 +90,9 @@ func (p PeerSet) Match(state tls.ConnectionState) (string, bool) {
 	return matched, matched != ""
 }
 
-func (p *PeerSet) MatchRPC(ctx context.Context) (string, bool) {
+func (p PeerSet) MatchRPC(ctx context.Context) (string, bool) {
 	remote, ok := grpcpeer.FromContext(ctx)
-	if p == nil || !ok {
+	if !ok {
 		return "", false
 	}
 	info, ok := remote.AuthInfo.(credentials.TLSInfo)
