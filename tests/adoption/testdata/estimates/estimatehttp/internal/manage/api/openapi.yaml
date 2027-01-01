@@ -3,10 +3,10 @@ info:
   title: Estimate management
   version: 2.0.0
   description: |
-    No queries are accepted. Use separate keys to change an amount and to revoke
-    access. Recover a lost reply for up to 24 hours after first sending with
-    the original key, tenant, account and input. Recheck the latest card on
-    version_conflict. Stop on forbidden or idempotency_payload_mismatch.
+    No queries are accepted. Use separate keys to change an amount and to
+    revoke estimate membership. Recover a lost reply for up to 24 hours after
+    first sending with the original key, tenant, account and input. Recheck the
+    latest card on version_conflict. Stop on forbidden or idempotency_payload_mismatch.
 paths:
   /revisions:
     post:
@@ -47,6 +47,11 @@ paths:
   /revocations:
     post:
       operationId: revoke
+      description: |
+        Revoke membership for this estimate. An employee with a separate history
+        grant can still read their original approvals. For full revocation, ask
+        the record owner to remove both grants atomically through the Go operation
+        RevokeAll with a separate key.
       security:
         - bearerAuth: [estimates.manage]
       parameters:
@@ -58,7 +63,7 @@ paths:
             schema: {$ref: '#/components/schemas/Revocation'}
       responses:
         '200':
-          description: The original revocation. A replay leaves any subsequent grant in place.
+          description: Membership revocation only. A replay returns the original target and leaves later grants intact.
           headers:
             Cache-Control: {$ref: '#/components/headers/NoStore'}
             Idempotency-Replayed: {$ref: '#/components/headers/Replayed'}

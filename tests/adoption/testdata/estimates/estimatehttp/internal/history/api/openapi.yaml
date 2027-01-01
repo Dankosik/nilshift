@@ -9,7 +9,8 @@ paths:
       description: |
         Read your original approval using the tenant, account and key of the
         original request. Send no query or body. This requires a separate grant
-        for the original estimate. Compare the returned review with your intent.
+        for the original estimate. You can read a retained decision after the 24-hour
+        write replay window closes. Compare the returned review with your intent.
         A missing or hidden decision returns 403 forbidden. This does not rule
         out a committed approval. Never submit a replacement on that evidence.
       security:

@@ -3,7 +3,6 @@
 package adoption_test
 
 import (
-	"bytes"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -18,19 +17,21 @@ import (
 
 const originalApproval = "/approvals/original"
 
+var estimateHTTPProfiles = []string{"estimatehttp", "estimatehttp/internal/manage", "estimatehttp/internal/history"}
+
 func TestEstimateHistoryBindings(t *testing.T) {
 	root, err := filepath.Abs("../..")
 	check(t, err)
-	const profile = "tests/adoption/testdata/estimates/estimatehttp/internal/history"
-	const template = "dev/generate/bearer.tmpl"
-	stage := t.TempDir()
-	write(t, filepath.Join(stage, template), read(t, filepath.Join(root, template)))
-	service := filepath.Join(stage, profile)
-	check(t, os.CopyFS(service+"/api", os.DirFS(filepath.Join(root, profile, "api"))))
-	regenerateOpenAPI(t, root, service)
-	if !bytes.Equal(read(t, service+"/api.gen.go"), read(t, filepath.Join(root, profile, "api.gen.go"))) {
-		t.Fatal("regenerate the estimate history bindings from OpenAPI")
+	dir := copyEstimates(t, "v3")
+	t.Setenv("PATH", filepath.Join(root, ".tools", "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, profile := range estimateHTTPProfiles {
+		t.Run(filepath.Base(profile), func(t *testing.T) {
+			run(t, dir, "go", "run", "./dev/generate", "check", "http", profile+"/api")
+			regenerateOpenAPI(t, root, filepath.Join(dir, profile))
+		})
 	}
+	write(t, dir+"/estimatehttp/api/oapi-codegen.yaml", read(t, dir+"/dev/generate/bearer.yaml"))
+	run(t, dir, "go", "run", "./dev/generate", "check", "http", "estimatehttp/api")
 }
 
 func TestEstimateHistoryRollout(t *testing.T) {
@@ -90,7 +91,12 @@ func TestEstimateHistoryRollout(t *testing.T) {
 	}
 
 	const target = `{"estimate_id":"` + estimateID + `","employee_id":"` + estimateEmployee + `"}`
-	estimateRequest(t, api.base, "manager", "/revocations", uuid.NewV7().String(), target, 200, "false")
+	revokeKey := uuid.NewV7().String()
+	revoked := estimateRequest(t, api.base, "manager", "/revocations", revokeKey, target, 200, "false")
+	replayed := estimateRequest(t, host.base, "manager", "/revocations", revokeKey, target, 200, "true")
+	if revoked.Body.String() != target || replayed.Body.String() != target {
+		t.Fatal("membership revocation changed the original target")
+	}
 	for _, base := range bases {
 		checkOriginalApproval(t, base, "employee", want)
 		checkOriginalApproval(t, base, "history", want)
@@ -98,6 +104,20 @@ func TestEstimateHistoryRollout(t *testing.T) {
 		estimateRequest(t, base, "employee", "/approvals", estimateKey, estimateReview, 403, "")
 		estimateRequest(t, base, "employee", "/approvals", uuid.NewV7().String(),
 			`{"estimate_id":"`+estimateID+`","revision":4}`, 403, "")
+	}
+	if approvalSnapshot(t, control, estimateID, estimateKey, first, 1) != pending {
+		t.Fatal("upgrade or membership revocation changed the V2 approval or pending notice")
+	}
+	var outsideReplayWindow bool
+	check(t, control.QueryRow(t.Context(), `UPDATE app.estimate_approvals
+		SET approved_at=clock_timestamp()-interval '25 hours' WHERE number=$1
+		RETURNING approved_at < clock_timestamp()-interval '24 hours'`, pending.number).Scan(&outsideReplayWindow))
+	if !outsideReplayWindow {
+		t.Fatal("expected an approval older than the write replay window")
+	}
+	aged := approvalSnapshot(t, control, estimateID, estimateKey, first, 1)
+	for _, base := range bases {
+		checkOriginalApproval(t, base, "history", want)
 	}
 	estimateConfig(t, cluster, filepath.Join(current, "cmd", "host"))
 	adoptiontest.RunGoTest(t, current, []string{
@@ -109,10 +129,10 @@ func TestEstimateHistoryRollout(t *testing.T) {
 	}
 	api.stop(t)
 	host.stop(t)
-	if approvalSnapshot(t, control, estimateID, estimateKey, first, 1) != pending {
+	if approvalSnapshot(t, control, estimateID, estimateKey, first, 1) != aged {
 		t.Fatal("reading history replaced the V2 approval or pending notice")
 	}
-	t.Logf("V3 API, host and Go recovered the original decision, then denied it. Approval=%d job=%d unchanged", pending.number, pending.job)
+	t.Logf("V3 API, host and Go recovered an approval older than 24 hours, then denied it. Approval=%d job=%d unchanged", aged.number, aged.job)
 }
 
 func checkOriginalApproval(t *testing.T, base, actor, want string) {
