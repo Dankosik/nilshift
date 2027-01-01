@@ -15,7 +15,7 @@ Design APIs from the caller's side. Start with one user action and show the Go c
 * **Guardrails.** Never build custom engines such as routers, ORMs, DI containers, loggers or protocol parsers. Expose standard Go types to business code, including handlers, multiplexers, clients, structured loggers, contexts, native transactions and gRPC servers. Avoid framework-wide wrappers and mandatory nilshift contexts.
 * **Selection.** Prefer Go stdlib, then mature libraries and official SDKs including thin mail, storage and payment adapters. Add minimal glue only for missing guarantees. Challenge heavy workarounds and stdlib bans while protecting atomicity, idempotency, redaction, bounded waits and graceful shutdown.
 * **Overnight-agent test.** Can an agent with a brief, guide and platform deliver a usable feature and its recovery without `examples/` or rebuilding infrastructure? Build ahead when a concrete case shows what work or failure the next service avoids.
-* **Distribution.** Products own one source copy. Copy the full platform by default and wire only what each binary needs ([ADR 003](docs/decisions/003-distribution.md)). Remove obsolete paths completely. Independent copies have no compatibility guarantee.
+* **Distribution.** Products own one source copy. Copy the full platform by default and wire only what each binary needs ([ADR 003](docs/decisions/003-distribution.md)). Hand off the [generator inputs](docs/building-a-service.md#build-the-first-http-operation) with protected HTTP contracts and verify regeneration in the product copy. Remove obsolete paths completely. Independent copies have no compatibility guarantee.
 
 ## Where to read next
 

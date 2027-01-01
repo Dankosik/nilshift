@@ -69,6 +69,7 @@ func copyEstimatesFrom(t *testing.T, root, version string) string {
 		}
 		copyOperation(t, dir, producer, "estimates", "checks", "management")
 	case "v3":
+		copyEstimateGenerator(t, root, source, dir)
 		bootstrap := read(t, dir+"/deploy/postgres.sql")
 		write(t, dir+"/deploy/postgres.sql", append(bootstrap, read(t, dir+"/deploy/history.sql")...))
 		copyOperation(t, dir, producer, "estimates", "checks", "management", "history_checks", "history")
@@ -76,6 +77,24 @@ func copyEstimatesFrom(t *testing.T, root, version string) string {
 		t.Fatal("unknown estimates release")
 	}
 	return dir
+}
+
+func copyEstimateGenerator(t *testing.T, root, source, dir string) {
+	t.Helper()
+	const template = "dev/generate/bearer.tmpl"
+	for _, file := range []string{"dev/generate/main.go", template, "dev/generate/bearer.yaml"} {
+		write(t, filepath.Join(dir, file), read(t, filepath.Join(root, file)))
+	}
+	for _, profile := range estimateHTTPProfiles {
+		api := filepath.Join(profile, "api")
+		from, err := filepath.Rel(filepath.Join(source, api), filepath.Join(root, template))
+		check(t, err)
+		to, err := filepath.Rel(filepath.Join(dir, api), filepath.Join(dir, template))
+		check(t, err)
+		config := filepath.Join(dir, api, "oapi-codegen.yaml")
+		updated := strings.ReplaceAll(string(read(t, config)), filepath.ToSlash(from), filepath.ToSlash(to))
+		write(t, config, []byte(updated))
+	}
 }
 
 func startEstimates(t *testing.T, dir string) (*postgrestest.Cluster, *postgrestest.Database) {

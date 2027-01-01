@@ -7,7 +7,7 @@ Products own one source copy at the repository root, whether they start with nil
 * **Default.** Copy the full platform even for multiple services. Keep unused packages or delete them with their dependencies.
 * **Selective copy.** To minimize dependencies and CI, copy selected packages, their required dependencies and tests together.
 
-Include only necessary deployment templates, schemas and tests. Preserve license notices. Exclude synthetic identities, fault harnesses and nilshift-only fixtures.
+Include the generator configuration and templates needed to rebuild each adopted contract without access to the donor checkout. Include only necessary deployment templates, schemas and tests. Preserve license notices. Exclude synthetic identities, fault harnesses and nilshift-only fixtures.
 
 The amount of source copied and the amount of infrastructure adopted are separate choices. A product can copy the full platform and call one workflow from its own server. Embedding uses local imports. A separately released public module would require a decision about upgrades, API compatibility, migrations and pending work.
 

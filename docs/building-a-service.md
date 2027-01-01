@@ -46,7 +46,7 @@ The package tests need no Docker. [Verify a write and its recovery](#verify-a-wr
 
 At the product root, copy the platform once and use the product's module path. Share that copy across services. Include only needed build, deployment and observability templates. For a smaller dependency set, copy selected packages with their dependencies and tests ([ADR 003](decisions/003-distribution.md)). Unused components add no binary size, infrastructure, migrations or credentials.
 
-When moving a service, update configuration paths, Go imports, OpenAPI mappings and Protobuf package/output settings. Resolve copied generator templates relative to contracts. Regenerate bindings from scratch twice and compare. Verify outside the workspace without local replacements. Inspect dependencies and start each binary with role-specific credentials alone.
+When moving a service, update configuration paths, Go imports, OpenAPI mappings and Protobuf package/output settings. Include the [HTTP generator and Bearer template](#build-the-first-http-operation) when handing off a protected API. Regenerate bindings from scratch twice and compare. Verify outside the workspace without local replacements. Inspect dependencies and start each binary with role-specific credentials alone.
 
 **Check each Protobuf contract explicitly in CI.** Default discovery can miss product contracts and check only the platform envelope.
 
@@ -145,14 +145,17 @@ When replacing a server, interrupt an approval reply after the managed API commi
 
 ### Build the first HTTP operation
 
-Keep OpenAPI and generator settings in the service's `api` directory. Copy the HTTP generation tool and selected template. Install the generator and produce models and standard Go bindings from the product root, substituting your service directory.
+Keep OpenAPI and generator settings in the service's `api` directory. For a Bearer service, take `dev/generate/main.go`, `dev/generate/bearer.yaml` and `dev/generate/bearer.tmpl` together from the same revision. Preserve those paths in the product. The template registers handlers with their operation IDs and required scopes. Install `oapi-codegen` on your PATH.
+
+For a new contract at `orders/api/openapi.yaml`, start with the supplied profile. Run these commands from the product root.
 
 ```sh
-go run ./dev/generate generate http services/orders/api
-go run ./dev/generate check http services/orders/api
+cp dev/generate/bearer.yaml orders/api/oapi-codegen.yaml
+go run ./dev/generate generate http orders/api
+go run ./dev/generate check http orders/api
 ```
 
-Check each published contract by directory. Automatic discovery covers only template roots.
+For an existing service, keep its profile. Resolve the template path relative to the profile directory. For example, `services/orders/api` needs `../../../dev/generate/bearer.tmpl`. Check each published contract by directory in the independent copy. Automatic discovery covers only template roots.
 
 | Operation | Platform | Product |
 | --- | --- | --- |
@@ -201,7 +204,7 @@ Public endpoints authenticate no callers. Protected routes require an identity p
 Managed HTTPS with or without PostgreSQL handles trust, protected registration, discovery, [signing key rotation](operations/README.md) and readiness. Cached keys can sustain warm replicas.
 
 1. Configure the provider's [access token profile](decisions/004-contracts.md) with one HTTPS issuer, explicit system roots or private CA, requesting client and API audience. Test a real access token from that client. Login and opaque tokens cannot substitute.
-2. Copy the Bearer generator profile beside the contract with its template. Adjust nested paths. Give each operation a unique ID and explicit OpenID Connect or OAuth `bearerAuth` with nonempty scopes. Regenerate.
+2. Use the [Bearer generator profile](#build-the-first-http-operation). Give each operation a unique ID and explicit OpenID Connect or OAuth `bearerAuth` with nonempty scopes. Regenerate.
 3. Keep public reads outside the protected document. Exclude owner-only extensions from portals. Declare the required scopes independently for each operation. Registration checks complete agreement. Store one policy instance per operation and reuse it in the handler. Rebuilding it with identical scopes loses the grant. Required scopes precede product authorization and binding. PostgreSQL APIs can also require a service-wide scope. When configured, it applies before protected routing, even on unknown paths.
 4. Use issuer and subject directly in owner queries or resolve account or membership first. Check current tenant and resource access on reads, writes and replay. Test mounted access, one missing scope and a different tenant.
 
@@ -379,7 +382,9 @@ Validate the write budget at startup and apply it once per operation. Leave work
 
 **Business history.** Use the history command when the product preserves the original input and result under a unique key for the whole recovery window. Supply the tenant, principal, operation and key. The product defines the identifier formats, checks current access, compares intent and decides who wins. An optional lookup can resolve replay early. In the transaction, either commit a new decision with all required work or return an existing decision that survives rollback. Notes recovers a revision this way without a queue or a separate receipt table.
 
-**Read or replay.** Retrying a write can create a missing decision. A [history read](architecture/README.md#shared-vocabulary) by key only inspects an existing decision. To read their own approval, an employee needs an explicit grant for the tenant and original estimate. Current membership alone grants no history. Removing membership leaves an independent history grant intact. Full revocation removes both atomically. Upgrade every path that promises full revocation before issuing grants.
+**Read or replay.** Retrying a write can create a missing decision. Once the replay window closes, use an authorized [history read](architecture/README.md#shared-vocabulary) to inspect a retained decision by key. A refusal can hide a committed decision. Keep the original key and reconcile with the record owner.
+
+**Revocation.** To read their own approval, an employee needs an explicit grant for the tenant and original estimate. The estimate management HTTP operation revokes membership only. A separate history grant survives. The record owner can revoke both atomically through the Go operation for full revocation, with its own key. Upgrade every path that promises full revocation before issuing grants.
 
 **Separate receipt.** When business history is insufficient, choose a [standard receipt](#use-a-standard-receipt). History and receipt commands follow the same [lost reply rules](#recover-a-lost-reply).
 
