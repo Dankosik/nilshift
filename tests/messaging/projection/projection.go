@@ -12,7 +12,7 @@ import (
 	"example.com/backend/examples/audit/drafted"
 	v1 "example.com/backend/examples/audit/gen/events/orders/v1"
 	"example.com/backend/internal/platform/messaging/event"
-	"example.com/backend/internal/platform/messaging/inbox/consume"
+	"example.com/backend/internal/platform/messaging/inbox"
 	"example.com/backend/internal/platform/messaging/inbox/runner"
 )
 
@@ -51,10 +51,10 @@ func decode(m event.Message) (event.Identity, snapshot, error) {
 	return id, snapshot{product: p.GetProductId(), quantity: p.GetQuantity(), digest: hex.EncodeToString(digest[:])}, nil
 }
 
-func Subscriber() runner.Subscriber {
-	return runner.Subscriber{
+func Subscriber() runner.Subscriber[runner.Config] {
+	return runner.Subscriber[runner.Config]{
 		Owner: "snapshots", ServiceName: "snapshot-subscriber", Stream: drafted.Destination,
-		Subject: "orders.*.v1", CheckAccess: checkAccess, Apply: runner.Fixed(Handler()),
+		Subject: "orders.*.v1", CheckAccess: checkAccess, Apply: runner.Fixed[runner.Config](Handler()),
 	}
 }
 

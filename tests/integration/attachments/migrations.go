@@ -3,7 +3,7 @@ package attachments
 import (
 	"embed"
 
-	"example.com/backend/internal/platform/jobs/migrate"
+	"example.com/backend/internal/platform/jobs/jobsmigrate"
 	"example.com/backend/internal/platform/postgres/migrate"
 )
 

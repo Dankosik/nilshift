@@ -20,7 +20,7 @@ import (
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/web"
-	"example.com/backend/internal/platform/web/managed"
+	"example.com/backend/internal/platform/web/managedhttp"
 )
 
 func TestManagedTLSDependency(t *testing.T) {

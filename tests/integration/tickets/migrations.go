@@ -3,7 +3,7 @@ package tickets
 import (
 	"embed"
 
-	"example.com/backend/internal/platform/exports/migrate"
+	"example.com/backend/internal/platform/exports/exportmigrate"
 	"example.com/backend/internal/platform/postgres/migrate"
 )
 

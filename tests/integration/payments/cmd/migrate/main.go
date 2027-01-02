@@ -1,6 +1,6 @@
 package main
 
-import payments "example.com/backend/internal/platform/payments/schema"
+import payments "example.com/backend/internal/platform/payments/paymentschema"
 
 func main() {
 	payments.LocalMigrations().Main()

@@ -70,7 +70,7 @@ func TestDelegationAdoption(t *testing.T) {
 	const platform = "example.org/acme/internal/platform/"
 	const browser = platform + "identity/browser"
 	dependencies("./internal/platform/rpc/delegation/unary").Reject(t,
-		platform+"rpc/delegation/portal", platform+"web/bearerhttp", platform+"web/managed", platform+"telemetry", "go.opentelemetry.io/otel/exporters/")
+		platform+"rpc/delegation/portal", platform+"web/bearerhttp", platform+"web/managedhttp", platform+"telemetry", "go.opentelemetry.io/otel/exporters/")
 	dependencies("./internal/platform/identity/bearer").Reject(t,
 		browser, browser+"/", platform+"rpc/delegation", platform+"rpc/delegation/", platform+"rpc/peer", platform+"rpc/peer/")
 	dependencies("./internal/platform/rpc/peer", "./internal/platform/rpc/delegation", "./services/booking/rpc/...").Reject(t,

@@ -46,6 +46,18 @@ type LocalConfig struct {
 
 func (c Config) base() Config { return c }
 
+// Validate checks HTTPS server shutdown bounds and, when present, Telemetry
+// settings syntax without reading TLS, PostgreSQL, or CA files from disk.
+func (c Config) Validate() error {
+	if err := web.ValidateHTTPS(c.Server); err != nil {
+		return err
+	}
+	if c.Telemetry != nil {
+		return c.Telemetry.ValidateSettings()
+	}
+	return nil
+}
+
 func (c LocalConfig) local() LocalConfig { return c }
 
 // Validate checks local HTTP server bounds and, when present, Telemetry

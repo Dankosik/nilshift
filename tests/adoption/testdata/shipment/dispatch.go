@@ -9,8 +9,8 @@ import (
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"example.com/backend/internal/platform/messaging/event"
-	"example.com/backend/internal/platform/messaging/outbox/job"
-	"example.com/backend/internal/platform/messaging/outbox/record"
+	"example.com/backend/internal/platform/messaging/outbox/outboxjob"
+	"example.com/backend/internal/platform/messaging/outbox"
 	"example.com/backend/internal/platform/proc"
 )
 

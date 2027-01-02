@@ -1,7 +1,7 @@
 package main
 
 import (
-	"example.com/backend/internal/platform/jobs/migrate"
+	"example.com/backend/internal/platform/jobs/jobsmigrate"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/tests/integration/invitations"
 	"example.com/backend/tests/integration/invitations/events"

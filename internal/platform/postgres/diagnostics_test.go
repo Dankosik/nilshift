@@ -264,13 +264,31 @@ func TestTableAccessValidation(t *testing.T) {
 	}
 	defer pool.Close()
 	for _, spec := range []postgres.TableAccess{
+		{},
 		{Select: true},
 		{Table: " ", Select: true},
 		{Table: " app.trips ", Select: true},
 		{Table: "app.trips"},
+		{Table: "app.trips", SelectColumns: []string{}},
+		{Table: "app.trips", InsertColumns: []string{}},
+		{Table: "app.trips", Update: []string{}},
+		{Table: "app.trips", Select: true, SelectColumns: []string{"id"}},
+		{Table: "app.trips", Insert: true, InsertColumns: []string{"id"}},
+		{Table: "app.trips", SelectColumns: []string{""}},
+		{Table: "app.trips", SelectColumns: []string{"id", " "}},
+		{Table: "app.trips", SelectColumns: []string{" id "}},
+		{Table: "app.trips", SelectColumns: []string{"id", "status", "id"}},
+		{Table: "app.trips", InsertColumns: []string{""}},
+		{Table: "app.trips", InsertColumns: []string{"id", " "}},
+		{Table: "app.trips", InsertColumns: []string{" id "}},
+		{Table: "app.trips", InsertColumns: []string{"id", "id"}},
 		{Table: "app.trips", Update: []string{""}},
 		{Table: "app.trips", Update: []string{"metres", " "}},
 		{Table: "app.trips", Update: []string{" metres "}},
+		{Table: "app.trips", Update: []string{"metres", "metres"}},
+		{Table: "app.trips", Select: true, InsertColumns: []string{""}},
+		{Table: "app.trips", Insert: true, SelectColumns: []string{"id", "id"}},
+		{Table: "app.trips", SelectColumns: []string{"id"}, Update: []string{" "}},
 	} {
 		if spec.Valid() {
 			t.Errorf("TableAccess(%+v).Valid() = true, want false", spec)
@@ -279,13 +297,25 @@ func TestTableAccessValidation(t *testing.T) {
 			t.Errorf("TableAccess(%+v) = %v, want ErrTarget", spec, err)
 		}
 	}
-	valid := postgres.TableAccess{Table: "app.trips", Select: true}
-	if !valid.Valid() {
-		t.Fatal("valid TableAccess reported invalid")
+	for _, valid := range []postgres.TableAccess{
+		{Table: "app.trips", Select: true},
+		{Table: "app.trips", Insert: true},
+		{Table: "app.trips", SelectColumns: []string{"id", "status"}},
+		{Table: "app.trips", InsertColumns: []string{"id", "sku", "quantity"}},
+		{Table: "app.trips", Update: []string{"status"}},
+		{Table: "app.trips", Select: true, InsertColumns: []string{"id"}},
+		{Table: "app.trips", SelectColumns: []string{"id"}, Insert: true},
+		{Table: "app.trips", SelectColumns: []string{"id", "status"}, InsertColumns: []string{"id", "sku"}, Update: []string{"status"}},
+		{Table: "devices", SelectColumns: []string{"id"}},
+	} {
+		if !valid.Valid() {
+			t.Errorf("TableAccess(%+v).Valid() = false, want true", valid)
+		}
+		if err := valid.CheckAccess(ctx, nil); !errors.Is(err, postgres.ErrTarget) {
+			t.Errorf("TableAccess(%+v) with nil pool = %v, want ErrTarget", valid, err)
+		}
 	}
-	if err := valid.CheckAccess(ctx, nil); !errors.Is(err, postgres.ErrTarget) {
-		t.Errorf("TableAccess with nil pool = %v, want ErrTarget", err)
-	}
+	valid := postgres.TableAccess{Table: "app.trips", SelectColumns: []string{"id"}, InsertColumns: []string{"id"}, Update: []string{"status"}}
 	logs := oteltest.CaptureLogs(t)
 	probe, cancel := context.WithCancel(ctx)
 	cancel()

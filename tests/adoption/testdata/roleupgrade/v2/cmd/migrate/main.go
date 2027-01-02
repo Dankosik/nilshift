@@ -3,7 +3,7 @@ package main
 import (
 	"embed"
 
-	jobsmigrate "example.org/rolehandoff/internal/platform/jobs/migrate"
+	jobsmigrate "example.org/rolehandoff/internal/platform/jobs/jobsmigrate"
 	"example.org/rolehandoff/internal/platform/postgres"
 	"example.org/rolehandoff/internal/platform/postgres/migrate"
 )

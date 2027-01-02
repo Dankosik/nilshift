@@ -55,6 +55,12 @@ type moduleRun struct {
 	testArgs []string
 }
 
+type repoLayout struct {
+	hasExamples bool
+	hasTests    bool
+	testsSplit  bool
+}
+
 type shardPlan struct {
 	testArgs         []string
 	runs             []moduleRun
@@ -74,12 +80,12 @@ func run(ctx context.Context, argv []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	testsSplit := opts.dir == "" && hasSubmodule("tests")
+	layout := detectRepoLayout(opts.dir)
 	module, err := listModule(ctx, opts.dir)
 	if err != nil {
 		return err
 	}
-	plan, err := planRun(ctx, opts, module, testsSplit)
+	plan, err := planRun(ctx, opts, module, layout)
 	if err != nil {
 		return err
 	}
@@ -112,12 +118,37 @@ func run(ctx context.Context, argv []string, stdout, stderr io.Writer) error {
 	return err
 }
 
+func detectRepoLayout(dir string) repoLayout {
+	baseDir := dir
+	if baseDir == "" {
+		baseDir = "."
+	}
+	cleanDir := filepath.Clean(baseDir)
+	hasTestsDir := hasDir(filepath.Join(baseDir, "tests", "integration", "invitations")) &&
+		hasDir(filepath.Join(baseDir, "tests", "contract"))
+	if cleanDir == "tests" {
+		hasTestsDir = hasDir(filepath.Join(baseDir, "integration", "invitations")) &&
+			hasDir(filepath.Join(baseDir, "contract"))
+	}
+	return repoLayout{
+		hasExamples: hasDir(filepath.Join(baseDir, "examples", "invitations")) &&
+			hasDir(filepath.Join(baseDir, "examples", "http")),
+		hasTests:   hasTestsDir,
+		testsSplit: dir == "" && hasSubmodule("tests"),
+	}
+}
+
+func hasDir(dir string) bool {
+	info, err := os.Stat(dir)
+	return err == nil && info.IsDir()
+}
+
 func hasSubmodule(dir string) bool {
 	_, err := os.Stat(filepath.Join(dir, "go.mod"))
 	return err == nil
 }
 
-func planRun(ctx context.Context, opts cliOptions, module string, testsSplit bool) (shardPlan, error) {
+func planRun(ctx context.Context, opts cliOptions, module string, layout repoLayout) (shardPlan, error) {
 	if opts.shard == "" {
 		var base map[string]listedPkg
 		if slices.Contains(opts.testArgs, "./...") {
@@ -128,13 +159,13 @@ func planRun(ctx context.Context, opts cliOptions, module string, testsSplit boo
 			}
 		}
 		runs := []moduleRun{{dir: opts.dir, testArgs: opts.testArgs}}
-		if testsSplit {
+		if layout.testsSplit {
 			runs = splitArgsByModule(opts.testArgs)
 		}
 		return shardPlan{
 			testArgs:         opts.testArgs,
 			runs:             runs,
-			requiredPackages: requiredPackagesForArgs(opts.testArgs, opts.dir, module, base, testsSplit),
+			requiredPackages: requiredPackagesForArgs(opts.testArgs, opts.dir, module, base, layout),
 		}, nil
 	}
 	base, err := listPackages(ctx, "")
@@ -145,7 +176,7 @@ func planRun(ctx context.Context, opts cliOptions, module string, testsSplit boo
 	if err != nil {
 		return shardPlan{}, err
 	}
-	if testsSplit {
+	if layout.testsSplit {
 		testsBase, err := listPackages(ctx, "tests")
 		if err != nil {
 			return shardPlan{}, err
@@ -172,7 +203,7 @@ func planRun(ctx context.Context, opts cliOptions, module string, testsSplit boo
 	}
 	combined := append(slices.Clone(opts.testArgs), plan.testArgs...)
 	plan.testArgs = combined
-	if testsSplit {
+	if layout.testsSplit {
 		plan.runs = splitArgsByModule(combined)
 	} else {
 		plan.runs = []moduleRun{{dir: "", testArgs: combined}}

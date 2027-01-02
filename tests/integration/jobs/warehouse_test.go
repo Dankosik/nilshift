@@ -20,7 +20,7 @@ import (
 	"github.com/riverqueue/river"
 
 	"example.com/backend/internal/platform/jobs"
-	"example.com/backend/internal/platform/jobs/migrate"
+	"example.com/backend/internal/platform/jobs/jobsmigrate"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/telemetry/oteltest"
@@ -75,7 +75,7 @@ func warehouseRegistry(queue string) *jobs.Registry {
 func TestWarehouseLeaderScheduleAndStartup(t *testing.T) {
 	c := pgtest.Start(t)
 	c.Prepare(t, "warehouse", "worker")
-	schema, err := os.ReadFile("../../../internal/platform/jobs/migrate/schema.sql")
+	schema, err := os.ReadFile("../../../internal/platform/jobs/jobsmigrate/schema.sql")
 	check(t, err)
 	_, err = migrate.Run(t.Context(), migrate.Options{
 		Owner: "warehouse", Roles: []string{"worker"}, Config: c.Config("warehouse_migrator"),

@@ -2,7 +2,7 @@ package main
 
 import (
 	"example.com/backend/examples/worker/schema"
-	"example.com/backend/internal/platform/jobs/migrate"
+	"example.com/backend/internal/platform/jobs/jobsmigrate"
 	"example.com/backend/internal/platform/postgres/migrate"
 )
 

@@ -24,7 +24,7 @@ import (
 	"example.com/backend/examples/audit/drafted"
 	v1 "example.com/backend/examples/audit/gen/events/orders/v1"
 	"example.com/backend/internal/platform/messaging/event"
-	"example.com/backend/internal/platform/messaging/inbox/consume"
+	"example.com/backend/internal/platform/messaging/inbox"
 	"example.com/backend/internal/platform/messaging/inbox/runner"
 	"example.com/backend/internal/platform/messaging/jetstream"
 	"example.com/backend/internal/platform/postgres"
@@ -307,7 +307,7 @@ func TestRedelivery(t *testing.T) {
 		t.Fatal("unexpected first delivery")
 	}
 	d := inbox.Delivery{Message: event.Message{Subject: first.Subject(), Data: first.Data()}, Stream: md.Stream, Sequence: md.Sequence.Stream, Generation: cfg.Generation, LogicalConsumer: cfg.LogicalConsumer}
-	handler, err := audit.Subscriber().Apply(cfg.LogicalConsumer)
+	handler, err := audit.Subscriber().Apply(ctx, pool, cfg, nil)
 	check(err)
 	check(inbox.Process(ctx, pool, d, handler))
 	it.Stop()

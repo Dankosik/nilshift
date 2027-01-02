@@ -17,22 +17,25 @@ import (
 
 	"github.com/cenkalti/backoff/v7"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 	js "github.com/nats-io/nats.go/jetstream"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
 	jobenqueue "example.com/backend/internal/platform/jobs/enqueue"
+	"example.com/backend/internal/platform/messaging/inbox"
 	"example.com/backend/internal/platform/messaging/inbox/runner"
 	"example.com/backend/internal/platform/messaging/jetstream"
-	"example.com/backend/internal/platform/messaging/outbox/record"
+	"example.com/backend/internal/platform/messaging/outbox"
 	"example.com/backend/internal/platform/messaging/outbox/relay"
-	payenqueue "example.com/backend/internal/platform/payments/job"
-	"example.com/backend/internal/platform/payments/relay"
-	payments "example.com/backend/internal/platform/payments/schema"
-	"example.com/backend/internal/platform/payments/stripe/relay"
-	payworker "example.com/backend/internal/platform/payments/worker"
+	"example.com/backend/internal/platform/payments/payenqueue"
+	"example.com/backend/internal/platform/payments/paymentrelay"
+	payments "example.com/backend/internal/platform/payments/paymentschema"
+	"example.com/backend/internal/platform/payments/payworker"
+	"example.com/backend/internal/platform/payments/stripe/striperelay"
 	"example.com/backend/internal/platform/postgres/migrate"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/integration/inventory"
@@ -129,13 +132,15 @@ func TestPaymentsRelayLifecycleAndRecovery(t *testing.T) {
 		return eventID, pubJobID
 	}
 
-	invSub := runner.Subscriber{
+	invSub := runner.Subscriber[runner.Config]{
 		Owner:       "inventory",
 		ServiceName: "inventory-subscriber",
 		Stream:      subscriber.Stream,
 		Subject:     string(subscriber.PaymentOutcome),
 		CheckAccess: subscriber.CheckStockAccess,
-		Apply:       subscriber.NewConsumerApply,
+		Apply: func(_ context.Context, _ *pgxpool.Pool, cfg runner.Config, _ *proc.Scope) (inbox.Handler, error) {
+			return subscriber.NewConsumerApply(cfg.LogicalConsumer)
+		},
 	}
 	invSubCfg := func() runner.Config {
 		return runner.Config{

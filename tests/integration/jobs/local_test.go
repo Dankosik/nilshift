@@ -19,7 +19,7 @@ import (
 
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
-	"example.com/backend/internal/platform/jobs/migrate"
+	"example.com/backend/internal/platform/jobs/jobsmigrate"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/postgres/postgrestest"
@@ -60,8 +60,8 @@ func prepareStock(t *testing.T, c *pgtest.Cluster, owner string) stockDB {
 	t.Helper()
 	c.Prepare(t, owner, "app,worker")
 	opts := jobsmigrate.AppProducer(owner, migrate.Input{FS: fstest.MapFS{
-		"00001_river.sql":   {Data: []byte(pgtest.ReadSQL(t, "internal/platform/jobs/migrate/schema.sql"))},
-		"00002_enqueue.sql": {Data: []byte(pgtest.ReadSQL(t, "internal/platform/jobs/migrate/enqueue_app.sql"))},
+		"00001_river.sql":   {Data: []byte(pgtest.ReadSQL(t, "internal/platform/jobs/jobsmigrate/schema.sql"))},
+		"00002_enqueue.sql": {Data: []byte(pgtest.ReadSQL(t, "internal/platform/jobs/jobsmigrate/enqueue_app.sql"))},
 		"00003_stock.sql": {Data: []byte(fmt.Sprintf(`-- +goose Up
 			CREATE TABLE app.reservation(id integer PRIMARY KEY, releases integer NOT NULL DEFAULT 0);
 			GRANT INSERT(id) ON app.reservation TO %s;

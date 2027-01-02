@@ -16,8 +16,8 @@ import (
 
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/messaging/outbox/relay"
-	"example.com/backend/internal/platform/payments/relay"
-	payments "example.com/backend/internal/platform/payments/schema"
+	"example.com/backend/internal/platform/payments/paymentrelay"
+	payments "example.com/backend/internal/platform/payments/paymentschema"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/pgtest"

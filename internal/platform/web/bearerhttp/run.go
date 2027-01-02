@@ -4,6 +4,7 @@ package bearerhttp
 
 import (
 	"context"
+	"net/http"
 	"time"
 
 	"example.com/backend/internal/platform/identity"
@@ -14,7 +15,7 @@ import (
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/web"
-	"example.com/backend/internal/platform/web/managed"
+	"example.com/backend/internal/platform/web/managedhttp"
 )
 
 // Config is the base YAML configuration for a stateless bearer-authenticated
@@ -46,13 +47,31 @@ type Settings interface {
 
 func (c Config) base() Config { return c }
 
-// API describes the protected route groups and optional single unauthenticated
-// GET route mounted by a bearerhttp runner.
+// Validate checks HTTPS server shutdown bounds and, when present, Telemetry
+// settings syntax without reading TLS or CA files from disk.
+func (c Config) Validate() error {
+	if err := web.ValidateHTTPS(c.Server); err != nil {
+		return err
+	}
+	if c.Telemetry != nil {
+		return c.Telemetry.ValidateSettings()
+	}
+	return nil
+}
+
+// API describes the protected route groups, optional unauthenticated GET
+// routes, and optional HTTP middleware mounted by a bearerhttp runner.
 type API struct {
 	// Routes lists bearer-protected route groups verified via web.Protect.
 	Routes []web.Routes
-	// PublicGET optionally exposes one unauthenticated GET path.
-	PublicGET web.PublicGET
+	// PublicGETs optionally exposes unauthenticated literal GET paths.
+	PublicGETs []web.PublicGET
+	// Middleware optionally wraps the HTTP handler inside admission, /livez and
+	// /readyz probes, timeouts, body limits, panic recovery, and telemetry, and
+	// outside bearer authentication and PublicGETs (for example, CORS preflight
+	// handling or custom response headers). Returning a nil handler fails
+	// startup with configerr.ErrAssembly.
+	Middleware func(http.Handler) http.Handler
 }
 
 // Main is the CLI entry point for a stateless bearer-authenticated HTTPS API.
@@ -93,10 +112,10 @@ func Run(ctx context.Context, opts Options, c Config, mount Mount) error {
 		if err != nil {
 			return managedhttp.Protected{}, err
 		}
-		mux, middleware, err := auth.Protect(api.Routes, api.PublicGET)
+		mux, middleware, err := auth.Protect(api.Routes, api.PublicGETs)
 		if err != nil {
 			return managedhttp.Protected{}, err
 		}
-		return managedhttp.Protected{Mux: mux, Middleware: middleware, TrustReady: auth.Ready}, nil
+		return managedhttp.Protected{Mux: mux, Middleware: middleware, OuterMiddleware: api.Middleware, TrustReady: auth.Ready}, nil
 	})
 }

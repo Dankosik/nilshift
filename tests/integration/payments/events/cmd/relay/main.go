@@ -1,7 +1,7 @@
 package main
 
 import (
-	"example.com/backend/internal/platform/payments/relay"
+	"example.com/backend/internal/platform/payments/paymentrelay"
 	"example.com/backend/tests/integration/payments/events/outcome"
 )
 

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"example.com/backend/internal/platform/jobs/migrate"
+	"example.com/backend/internal/platform/jobs/jobsmigrate"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/tests/fixtures/adoptiontest"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -31,7 +31,7 @@ func TestOutboxAdoption(t *testing.T) {
 	defer migrator.Close()
 	check(t, jobsmigrate.Apply(ctx, migrator))
 	for _, name := range []string{"schema.sql", "enqueue_app.sql"} {
-		_, err := migrator.Exec(ctx, string(read(t, filepath.Join(dir, "internal", "platform", "jobs", "migrate", name))))
+		_, err := migrator.Exec(ctx, string(read(t, filepath.Join(dir, "internal", "platform", "jobs", "jobsmigrate", name))))
 		check(t, err)
 	}
 	_, err = migrator.Exec(ctx, `CREATE TABLE app.dispatched (

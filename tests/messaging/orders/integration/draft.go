@@ -9,7 +9,7 @@ import (
 
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
-	"example.com/backend/internal/platform/messaging/outbox/record"
+	"example.com/backend/internal/platform/messaging/outbox"
 	"example.com/backend/tests/messaging/orders/internal/expiry"
 	"example.com/backend/tests/messaging/orders/internal/expiryworker"
 	"example.com/backend/tests/messaging/orders/internal/relayworker"

@@ -8,7 +8,7 @@ import (
 	"example.com/backend/delivery"
 	"example.com/backend/delivery/mileage"
 	"example.com/backend/internal/platform/messaging/event"
-	"example.com/backend/internal/platform/messaging/inbox/consume"
+	"example.com/backend/internal/platform/messaging/inbox"
 	"example.com/backend/internal/platform/messaging/inbox/runner"
 )
 
@@ -19,9 +19,9 @@ func accumulate(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Ident
 }
 
 func main() {
-	runner.Subscriber{
+	runner.Subscriber[runner.Config]{
 		Owner: "mileage", ServiceName: "mileage", Stream: "SHIPMENTS", Subject: string(delivery.Move),
 		CheckAccess: mileage.Trips.CheckAccess,
-		Apply:       runner.Fixed(inbox.Handle("mileage", delivery.Decode, accumulate)),
+		Apply:       runner.Fixed[runner.Config](inbox.Handle("mileage", delivery.Decode, accumulate)),
 	}.Main("subscriber.yaml")
 }

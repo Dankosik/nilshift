@@ -1,7 +1,7 @@
 package main
 
 import (
-	payworker "example.com/backend/internal/platform/payments/worker"
+	"example.com/backend/internal/platform/payments/payworker"
 	"example.com/backend/tests/integration/payments/events/outcome"
 	"example.com/backend/tests/integration/payments/internal/demo"
 )

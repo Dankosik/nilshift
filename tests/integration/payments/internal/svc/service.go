@@ -12,8 +12,8 @@ import (
 
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/command"
-	payenqueue "example.com/backend/internal/platform/payments/job"
-	"example.com/backend/internal/platform/payments/state"
+	"example.com/backend/internal/platform/payments/payenqueue"
+	"example.com/backend/internal/platform/payments/paymentstate"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/tests/integration/payments/internal/api"

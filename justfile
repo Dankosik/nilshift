@@ -28,11 +28,11 @@ generate-typescript spec output:
     bash dev/typescript/run.sh "$1" "$2"
 
 check-typescript:
-    bash dev/typescript/run.sh
+    if [[ -d tests/integration/invitations/api ]]; then bash dev/typescript/run.sh; fi
 
 fmt:
     golangci-lint fmt ./...
-    (cd tests && golangci-lint fmt --config ../.golangci.yml ./... ./fixtures/probe/testdata/images ./integration/testdata/probe)
+    if [[ -f tests/go.mod ]]; then (cd tests && golangci-lint fmt --config ../.golangci.yml ./... ./fixtures/probe/testdata/images ./integration/testdata/probe); fi
     taplo fmt
     git ls-files --cached --others --exclude-standard -z '*.sh' | xargs -0 shfmt -w -i 2 -ci --
 
@@ -45,8 +45,7 @@ lint-docs:
 lint-static: lint-docs
     just --fmt --unstable --check
     editorconfig-checker -disable-indentation
-    actionlint
-    zizmor --offline --persona=pedantic .github/workflows
+    if [[ -d .github/workflows ]]; then actionlint && zizmor --offline --persona=pedantic .github/workflows; fi
     git ls-files --cached --others --exclude-standard -z '*.sh' | xargs -0 shellcheck --enable=check-extra-masked-returns,check-set-e-suppressed,deprecate-which,require-double-brackets --
     git ls-files --cached --others --exclude-standard -z '*.sh' | xargs -0 shfmt -d -i 2 -ci --
     taplo check
@@ -56,21 +55,18 @@ lint-static: lint-docs
     promtool test rules deploy/observability/prometheus-rules-test.yaml
     go run ./dev/checkconfigs
     git ls-files --cached --others --exclude-standard -z -- '*.sql' ':!deploy/postgres.sql' | xargs -0 sqruff lint --
-    buf lint
-    buf format -d --exit-code
+    if [[ -f buf.yaml ]]; then buf lint && buf format -d --exit-code; fi
     go mod tidy -diff
     go mod verify
-    go -C tests mod tidy -diff
-    go -C tests mod verify
-    go -C dev/tools mod tidy -diff
-    go -C dev/tools mod verify
+    if [[ -f tests/go.mod ]]; then go -C tests mod tidy -diff && go -C tests mod verify; fi
+    if [[ -f dev/tools/go.mod ]]; then go -C dev/tools mod tidy -diff && go -C dev/tools mod verify; fi
 
 lint-go:
     golangci-lint config verify
     @diff=$(golangci-lint fmt --diff ./...); if [[ -n "$diff" ]]; then printf 'Run just fmt to format\n%s\n' "$diff" >&2; exit 1; fi
-    @diff=$(cd tests && golangci-lint fmt --config ../.golangci.yml --diff ./... ./fixtures/probe/testdata/images ./integration/testdata/probe); if [[ -n "$diff" ]]; then printf 'Run just fmt to format\n%s\n' "$diff" >&2; exit 1; fi
+    @if [[ -f tests/go.mod ]]; then diff=$(cd tests && golangci-lint fmt --config ../.golangci.yml --diff ./... ./fixtures/probe/testdata/images ./integration/testdata/probe); if [[ -n "$diff" ]]; then printf 'Run just fmt to format\n%s\n' "$diff" >&2; exit 1; fi; fi
     golangci-lint run --allow-parallel-runners --timeout=6m --build-tags=integration,keycloak,typescript ./...
-    (cd tests && golangci-lint run --config ../.golangci.yml --disable=gomoddirectives --allow-parallel-runners --timeout=6m --build-tags=integration,keycloak,typescript ./... ./fixtures/probe/testdata/images ./integration/testdata/probe)
+    if [[ -f tests/go.mod ]]; then (cd tests && golangci-lint run --config ../.golangci.yml --disable=gomoddirectives --allow-parallel-runners --timeout=6m --build-tags=integration,keycloak,typescript ./... ./fixtures/probe/testdata/images ./integration/testdata/probe); fi
 
 lint: lint-static lint-go
 
@@ -78,20 +74,20 @@ boundaries:
     go run ./dev/checkboundaries
 
 check-migrations:
-    bash dev/migrations.sh lint examples tests internal/platform
-    bash dev/migrations.sh check examples/invitations/schema/migrations
-    bash dev/migrations.sh check examples/worker/schema/migrations
+    shopt -s nullglob; roots=(internal); for dir in */; do dir="${dir%/}"; case "$dir" in build|deploy|dev|docs|internal) ;; *) roots+=("$dir") ;; esac; done; bash dev/migrations.sh lint "${roots[@]}"
+    if [[ -d examples/invitations/schema/migrations ]]; then bash dev/migrations.sh check examples/invitations/schema/migrations; fi
+    if [[ -d examples/worker/schema/migrations ]]; then bash dev/migrations.sh check examples/worker/schema/migrations; fi
 
 check-gen: boundaries check-migrations
     go run ./dev/generate check
 
 build-linux:
     GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build ./...
-    GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go -C tests build ./...
+    if [[ -f tests/go.mod ]]; then GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go -C tests build ./...; fi
 
 test:
     GOFLAGS=-race go run ./dev/checknoskip -- go test -race -count=1 ./...
-    GOFLAGS=-race go run ./dev/checknoskip --dir tests -- go test -race -count=1 ./...
+    if [[ -f tests/go.mod ]]; then GOFLAGS=-race go run ./dev/checknoskip --dir tests -- go test -race -count=1 ./...; fi
 
 # Review changed platform lines and packages with test-only changes.
 mutate-diff base="origin/main":
@@ -111,9 +107,9 @@ mutate-platform:
 
 test-integration:
     go mod tidy -diff
-    go -C tests mod tidy -diff
+    if [[ -f tests/go.mod ]]; then go -C tests mod tidy -diff; fi
     go run ./dev/checknoskip -- go test -race -count=1 -p=2 -parallel=1 -tags=integration -timeout=20m ./...
-    go run ./dev/checknoskip --dir tests -- go test -race -count=1 -p=2 -parallel=1 -tags=integration -timeout=20m ./...
+    if [[ -f tests/go.mod ]]; then go run ./dev/checknoskip --dir tests -- go test -race -count=1 -p=2 -parallel=1 -tags=integration -timeout=20m ./...; fi
 
 test-integration-shard shard:
     go mod download
@@ -127,7 +123,7 @@ test-keycloak:
 
 audit:
     go tool -modfile=dev/tools/go.mod govulncheck -tags=integration,keycloak,typescript ./...
-    go -C tests tool -modfile=../dev/tools/go.mod govulncheck -tags=integration,keycloak,typescript ./...
+    if [[ -f tests/go.mod ]]; then go -C tests tool -modfile=../dev/tools/go.mod govulncheck -tags=integration,keycloak,typescript ./...; fi
     go -C dev/tools list tool | xargs go -C dev/tools tool govulncheck
     bash dev/audit-osv.sh
 
@@ -136,4 +132,4 @@ check: test lint _build
 
 _build: check-gen build-linux
     go build ./...
-    go -C tests build ./...
+    if [[ -f tests/go.mod ]]; then go -C tests build ./...; fi

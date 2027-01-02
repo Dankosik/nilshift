@@ -15,8 +15,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"example.com/backend/internal/platform/jobs"
-	"example.com/backend/internal/platform/payments/stripe/pay"
-	payworker "example.com/backend/internal/platform/payments/worker"
+	"example.com/backend/internal/platform/payments/payworker"
+	"example.com/backend/internal/platform/payments/stripe/stripepay"
 	"example.com/backend/internal/platform/service/configerr"
 	stripehook "example.com/backend/internal/platform/webhook/stripe"
 )

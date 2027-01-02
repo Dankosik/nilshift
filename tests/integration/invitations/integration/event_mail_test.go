@@ -30,15 +30,15 @@ import (
 	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/jobs"
+	"example.com/backend/internal/platform/mail/mailtemplate"
+	"example.com/backend/internal/platform/mail/mailworker"
 	"example.com/backend/internal/platform/mail/resend"
 	"example.com/backend/internal/platform/mail/resendremote"
-	mailtemplate "example.com/backend/internal/platform/mail/template"
-	mailworker "example.com/backend/internal/platform/mail/worker"
 	"example.com/backend/internal/platform/messaging/event"
-	"example.com/backend/internal/platform/messaging/inbox/consume"
+	"example.com/backend/internal/platform/messaging/inbox"
 	"example.com/backend/internal/platform/messaging/inbox/runner"
 	"example.com/backend/internal/platform/messaging/jetstream"
-	"example.com/backend/internal/platform/messaging/outbox/record"
+	"example.com/backend/internal/platform/messaging/outbox"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/rpc/peer"
@@ -81,7 +81,7 @@ type eventMailSuite struct {
 	publisher      *jetstream.Client
 	recovery       *jetstream.Client
 	resendClient   *resend.Client
-	mailRunner     runner.Subscriber
+	mailRunner     runner.Subscriber[runner.Config]
 	generation     string
 }
 

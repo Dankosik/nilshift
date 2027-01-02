@@ -8,8 +8,8 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"example.com/backend/internal/platform/messaging/event"
-	"example.com/backend/internal/platform/messaging/outbox/record"
-	payworker "example.com/backend/internal/platform/payments/worker"
+	"example.com/backend/internal/platform/messaging/outbox"
+	"example.com/backend/internal/platform/payments/payworker"
 	"example.com/backend/tests/integration/payments/events/contract"
 	v1 "example.com/backend/tests/integration/payments/events/gen/events/payments/v1"
 )

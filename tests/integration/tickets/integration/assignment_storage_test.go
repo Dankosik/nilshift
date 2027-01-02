@@ -9,7 +9,7 @@ import (
 	"uuid"
 
 	"example.com/backend/internal/platform/idempotency"
-	"example.com/backend/internal/platform/jobs/migrate"
+	"example.com/backend/internal/platform/jobs/jobsmigrate"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/tickettest"

@@ -18,26 +18,28 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/messaging/event"
-	"example.com/backend/internal/platform/messaging/inbox/consume"
+	"example.com/backend/internal/platform/messaging/inbox"
 	"example.com/backend/internal/platform/messaging/jetstream"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/worker"
 )
 
 func noopCheckAccess(context.Context, *pgxpool.Pool) error { return nil }
 
-func noopApply(string) (inbox.Handler, error) {
+func noopApply(context.Context, *pgxpool.Pool, Config, *proc.Scope) (inbox.Handler, error) {
 	return inbox.Handle("orders.created", func(m event.Message) (event.Identity, struct{}, error) {
 		id, err := event.Parse(m)
 		return id, struct{}{}, err
 	}, func(context.Context, pgx.Tx, inbox.Delivery, event.Identity, struct{}) error { return nil }), nil
 }
 
-func validSpec() Subscriber {
-	return Subscriber{
+func validSpec() Subscriber[Config] {
+	return Subscriber[Config]{
 		Owner:       "orders",
 		ServiceName: "orders-subscriber",
 		Stream:      "ORDERS",
@@ -74,23 +76,30 @@ Generation: g1
 }
 
 func TestSubscriberValidation(t *testing.T) {
+	oteltest.IsolateGlobals(t)
+	fix := postgrestest.WriteFixture(t, "worker-pass-canary\n")
 	applyCalls := 0
-	countingApply := func(string) (inbox.Handler, error) {
+	countingApply := func(ctx context.Context, pool *pgxpool.Pool, cfg Config, life *proc.Scope) (inbox.Handler, error) {
 		applyCalls++
-		return noopApply("")
+		return noopApply(ctx, pool, cfg, life)
 	}
-	validCfg := Config{LogicalConsumer: "orders.created", Durable: "ORDERS_CREATED", Generation: "g1"}
+	validCfg := Config{
+		Postgres:        fix.Config("orders", "orders_worker"),
+		LogicalConsumer: "orders.created",
+		Durable:         "ORDERS_CREATED",
+		Generation:      "g1",
+	}
 
-	for name, mutate := range map[string]func(*Subscriber){
-		"missing_owner":        func(s *Subscriber) { s.Owner = "" },
-		"padded_owner":         func(s *Subscriber) { s.Owner = " orders " },
-		"invalid_service_name": func(s *Subscriber) { s.ServiceName = "Bad Name" },
-		"missing_stream":       func(s *Subscriber) { s.Stream = "" },
-		"padded_stream":        func(s *Subscriber) { s.Stream = " ORDERS " },
-		"missing_subject":      func(s *Subscriber) { s.Subject = "" },
-		"padded_subject":       func(s *Subscriber) { s.Subject = " orders.created.v1 " },
-		"missing_check_access": func(s *Subscriber) { s.CheckAccess = nil },
-		"missing_apply":        func(s *Subscriber) { s.Apply = nil },
+	for name, mutate := range map[string]func(*Subscriber[Config]){
+		"missing_owner":        func(s *Subscriber[Config]) { s.Owner = "" },
+		"padded_owner":         func(s *Subscriber[Config]) { s.Owner = " orders " },
+		"invalid_service_name": func(s *Subscriber[Config]) { s.ServiceName = "Bad Name" },
+		"missing_stream":       func(s *Subscriber[Config]) { s.Stream = "" },
+		"padded_stream":        func(s *Subscriber[Config]) { s.Stream = " ORDERS " },
+		"missing_subject":      func(s *Subscriber[Config]) { s.Subject = "" },
+		"padded_subject":       func(s *Subscriber[Config]) { s.Subject = " orders.created.v1 " },
+		"missing_check_access": func(s *Subscriber[Config]) { s.CheckAccess = nil },
+		"missing_apply":        func(s *Subscriber[Config]) { s.Apply = nil },
 	} {
 		t.Run("spec/"+name, func(t *testing.T) {
 			spec := validSpec()
@@ -108,17 +117,34 @@ func TestSubscriberValidation(t *testing.T) {
 		"empty_logical_consumer": func(c *Config) { c.LogicalConsumer = "" },
 		"padded_durable":         func(c *Config) { c.Durable = " ORDERS_CREATED " },
 		"empty_generation":       func(c *Config) { c.Generation = "" },
+		"invalid_telemetry":      func(c *Config) { c.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "bad"} },
 	} {
 		t.Run("config/"+name, func(t *testing.T) {
 			cfg := validCfg
 			mutate(&cfg)
-			if err := spec.Run(t.Context(), cfg); !errors.Is(err, ErrConfig) {
+			err := spec.Run(t.Context(), cfg)
+			if name == "invalid_telemetry" {
+				if !errors.Is(err, telemetry.ErrConfig) {
+					t.Fatalf("Run(%s) = %v, want telemetry.ErrConfig", name, err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrConfig) {
 				t.Fatalf("Run(%s) = %v, want ErrConfig", name, err)
 			}
 		})
 	}
 	if applyCalls != 0 {
 		t.Fatalf("Apply called %d times on invalid specs/configs", applyCalls)
+	}
+
+	noPG := validCfg
+	noPG.Postgres = postgres.Config{}
+	if err := spec.Run(t.Context(), noPG); !errors.Is(err, postgres.ErrConfig) {
+		t.Fatalf("missing postgres config = %v, want postgres.ErrConfig", err)
+	}
+	if applyCalls != 0 {
+		t.Fatalf("Apply called %d times before opening pool", applyCalls)
 	}
 
 	wrong := validCfg
@@ -128,34 +154,169 @@ func TestSubscriberValidation(t *testing.T) {
 		t.Fatalf("reassigned handler = %v", err)
 	}
 
-	fixedHandler, err := noopApply("")
+	fixedHandler, err := noopApply(t.Context(), nil, validCfg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	fixedSpec := validSpec()
-	fixedSpec.Apply = Fixed(fixedHandler)
+	fixedSpec.Apply = Fixed[Config](fixedHandler)
 	if err := fixedSpec.Run(t.Context(), wrong); !errors.Is(err, ErrConfig) {
 		t.Fatalf("fixed handler with mismatched consumer = %v", err)
 	}
-	if err := fixedSpec.Run(t.Context(), validCfg); !errors.Is(err, postgres.ErrConfig) {
-		t.Fatalf("fixed handler with matching consumer = %v, want postgres.ErrConfig", err)
-	}
 
 	nilApplySpec := validSpec()
-	nilApplySpec.Apply = func(string) (inbox.Handler, error) { return inbox.Handler{}, nil }
+	nilApplySpec.Apply = func(context.Context, *pgxpool.Pool, Config, *proc.Scope) (inbox.Handler, error) {
+		return inbox.Handler{}, nil
+	}
 	if err := nilApplySpec.Run(t.Context(), validCfg); !errors.Is(err, configerr.ErrAssembly) {
 		t.Fatalf("nil apply return = %v, want ErrAssembly", err)
 	}
 
 	var gotConsumer string
 	errApplySpec := validSpec()
-	errApplySpec.Apply = func(logical string) (inbox.Handler, error) {
-		gotConsumer = logical
+	errApplySpec.Apply = func(_ context.Context, _ *pgxpool.Pool, cfg Config, _ *proc.Scope) (inbox.Handler, error) {
+		gotConsumer = cfg.LogicalConsumer
 		return inbox.Handler{}, ErrAccess
 	}
 	if err := errApplySpec.Run(t.Context(), validCfg); !errors.Is(err, ErrAccess) || gotConsumer != validCfg.LogicalConsumer {
 		t.Fatalf("apply error got err=%v consumer=%q", err, gotConsumer)
 	}
+}
+
+type customSubscriberConfig struct {
+	Config `yaml:",inline"`
+	Batch  int `yaml:"Batch"`
+}
+
+func (c customSubscriberConfig) Validate() error {
+	if c.Batch < 1 {
+		return configerr.New("orders").Field("Batch", configerr.OutOfRange)
+	}
+	return nil
+}
+
+func TestSubscriberCustomConfigPoolAndScopeCleanup(t *testing.T) {
+	oteltest.IsolateGlobals(t)
+	fix := postgrestest.WriteFixture(t, "worker-pass-canary\n")
+	base := Config{
+		Postgres:        fix.Config("orders", "orders_worker"),
+		LogicalConsumer: "orders.created",
+		Durable:         "ORDERS_CREATED",
+		Generation:      "g1",
+	}
+	cfg := customSubscriberConfig{Config: base, Batch: 5}
+
+	makeSpec := func(apply func(context.Context, *pgxpool.Pool, customSubscriberConfig, *proc.Scope) (inbox.Handler, error)) Subscriber[customSubscriberConfig] {
+		return Subscriber[customSubscriberConfig]{
+			Owner:       "orders",
+			ServiceName: "orders-subscriber",
+			Stream:      "ORDERS",
+			Subject:     "orders.created.v1",
+			CheckAccess: noopCheckAccess,
+			Apply:       apply,
+		}
+	}
+
+	badBatch := cfg
+	badBatch.Batch = 0
+	if d, ok := configerr.Details(makeSpec(func(context.Context, *pgxpool.Pool, customSubscriberConfig, *proc.Scope) (inbox.Handler, error) {
+		t.Fatal("invalid custom config reached Apply")
+		return inbox.Handler{}, nil
+	}).Run(t.Context(), badBatch)); !ok || d.Component != "orders" || d.Field != "Batch" {
+		t.Fatalf("invalid product field = %+v", d)
+	}
+
+	badBase := cfg
+	badBase.Durable = ""
+	if d, ok := configerr.Details(makeSpec(func(context.Context, *pgxpool.Pool, customSubscriberConfig, *proc.Scope) (inbox.Handler, error) {
+		t.Fatal("invalid embedded base config reached Apply")
+		return inbox.Handler{}, nil
+	}).Run(t.Context(), badBase)); !ok || d.Component != "inbox" || d.Field != "Durable" {
+		t.Fatalf("shadowed base config validation skipped: %+v", d)
+	}
+
+	reqFailed := errors.New("outbound dependency down")
+	for _, tc := range []struct {
+		name    string
+		outcome string
+		wantErr error
+	}{
+		{"apply_error", "apply_err", ErrAccess},
+		{"invalid_handler", "invalid", configerr.ErrAssembly},
+		{"mismatched_consumer", "mismatch", ErrConfig},
+		{"scope_require_failed", "require", reqFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotBatch int
+			var gotPool *pgxpool.Pool
+			var gotDeadline bool
+			var closed int
+			spec := makeSpec(func(startup context.Context, pool *pgxpool.Pool, c customSubscriberConfig, life *proc.Scope) (inbox.Handler, error) {
+				_, gotDeadline = startup.Deadline()
+				gotBatch = c.Batch
+				gotPool = pool
+				if err := life.OnClose(func(context.Context) error {
+					closed++
+					if postgrestest.IsClosedPool(t.Context(), pool) {
+						t.Error("pool closed before scope resource cleanup")
+					}
+					return nil
+				}); err != nil {
+					return inbox.Handler{}, err
+				}
+				switch tc.outcome {
+				case "apply_err":
+					return inbox.Handler{}, ErrAccess
+				case "invalid":
+					return inbox.Handler{}, nil
+				case "mismatch":
+					return inbox.Handle("other.consumer", func(m event.Message) (event.Identity, struct{}, error) {
+						id, err := event.Parse(m)
+						return id, struct{}{}, err
+					}, func(context.Context, pgx.Tx, inbox.Delivery, event.Identity, struct{}) error { return nil }), nil
+				default:
+					if err := life.Require(func(context.Context) error { return reqFailed }); err != nil {
+						return inbox.Handler{}, err
+					}
+					return inbox.Handle(c.LogicalConsumer, func(m event.Message) (event.Identity, struct{}, error) {
+						id, err := event.Parse(m)
+						return id, struct{}{}, err
+					}, func(context.Context, pgx.Tx, inbox.Delivery, event.Identity, struct{}) error { return nil }), nil
+				}
+			})
+			err := spec.Run(t.Context(), cfg)
+			if !errors.Is(err, tc.wantErr) || !gotDeadline || gotBatch != 5 || gotPool == nil || closed != 1 || !postgrestest.IsClosedPool(t.Context(), gotPool) {
+				t.Fatalf("%s: err=%v deadline=%t batch=%d pool=%v closed=%d", tc.name, err, gotDeadline, gotBatch, gotPool != nil, closed)
+			}
+		})
+	}
+
+	t.Run("yaml_loads_custom_config", func(t *testing.T) {
+		yamlData, err := os.ReadFile(validYAMLFile(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		customFile := filepath.Join(t.TempDir(), "custom.yaml")
+		if err := os.WriteFile(customFile, append(yamlData, []byte("Batch: 9\n")...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var loaded customSubscriberConfig
+		var stderr bytes.Buffer
+		spec := makeSpec(func(context.Context, *pgxpool.Pool, customSubscriberConfig, *proc.Scope) (inbox.Handler, error) {
+			return inbox.Handler{}, nil
+		})
+		code := spec.execute(t.Context(), execEnv[customSubscriberConfig]{
+			defaultConfig: customFile,
+			stderr:        &stderr,
+			run: func(_ context.Context, c customSubscriberConfig) error {
+				loaded = c
+				return nil
+			},
+		})
+		if code != 0 || stderr.Len() != 0 || loaded.Batch != 9 || loaded.LogicalConsumer != "orders.created" {
+			t.Fatalf("custom YAML execute: code=%d stderr=%q loaded=%+v", code, stderr.String(), loaded)
+		}
+	})
 }
 
 type delayedCancellation struct {
@@ -195,7 +356,7 @@ func TestStopBeforeCancellationReachesSubscriber(t *testing.T) {
 					close(release)
 				}()
 				var stderr bytes.Buffer
-				code := validSpec().execute(ctx, execEnv{
+				code := validSpec().execute(ctx, execEnv[Config]{
 					defaultConfig: cfg,
 					stderr:        &stderr,
 					run: func(context.Context, Config) error {
@@ -226,8 +387,8 @@ func TestExecuteReleasesStopAndClassifiesReasons(t *testing.T) {
 
 	runExec := func(
 		t *testing.T,
-		s Subscriber,
-		env execEnv,
+		s Subscriber[Config],
+		env execEnv[Config],
 		runFn func(context.Context, context.CancelFunc, Config) error,
 	) (code int, wrapped bool, stderr string) {
 		t.Helper()
@@ -244,17 +405,17 @@ func TestExecuteReleasesStopAndClassifiesReasons(t *testing.T) {
 	const secretMarker = "SECRET_SUBSCRIBER_FLAG_CANARY"
 	for _, tc := range []struct {
 		name     string
-		spec     Subscriber
+		spec     Subscriber[Config]
 		file     string
 		args     []string
 		wantLine string
 	}{
-		{"invalid_spec", Subscriber{}, cfgPath, nil, "subscriber failed assembly_invalid\n"},
+		{"invalid_spec", Subscriber[Config]{}, cfgPath, nil, "subscriber failed assembly_invalid\n"},
 		{"missing_config", spec, filepath.Join(t.TempDir(), "missing.yaml"), nil, "orders subscriber failed configuration_invalid component=config reason=unreadable\n"},
 		{"invalid_flag_redacted", spec, cfgPath, []string{"--" + secretMarker + "=leak"}, "orders subscriber failed configuration_invalid component=config reason=invalid_flags\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			code, wrapped, stderr := runExec(t, tc.spec, execEnv{defaultConfig: tc.file, args: tc.args}, func(context.Context, context.CancelFunc, Config) error {
+			code, wrapped, stderr := runExec(t, tc.spec, execEnv[Config]{defaultConfig: tc.file, args: tc.args}, func(context.Context, context.CancelFunc, Config) error {
 				t.Fatal("runFn must not run")
 				return nil
 			})
@@ -266,7 +427,7 @@ func TestExecuteReleasesStopAndClassifiesReasons(t *testing.T) {
 
 	t.Run("flag_f_overrides_invalid_default_config", func(t *testing.T) {
 		var loaded Config
-		env := execEnv{defaultConfig: filepath.Join(t.TempDir(), "missing.yaml"), args: []string{"-f", cfgPath}}
+		env := execEnv[Config]{defaultConfig: filepath.Join(t.TempDir(), "missing.yaml"), args: []string{"-f", cfgPath}}
 		code, wrapped, stderr := runExec(t, spec, env, func(_ context.Context, _ context.CancelFunc, cfg Config) error {
 			loaded = cfg
 			return nil
@@ -301,7 +462,7 @@ func TestExecuteReleasesStopAndClassifiesReasons(t *testing.T) {
 		{"unexpected_error_redacted", errors.New("raw sql secret"), "orders_subscriber_failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			code, wrapped, stderr := runExec(t, spec, execEnv{defaultConfig: cfgPath}, func(context.Context, context.CancelFunc, Config) error {
+			code, wrapped, stderr := runExec(t, spec, execEnv[Config]{defaultConfig: cfgPath}, func(context.Context, context.CancelFunc, Config) error {
 				return tc.runErr
 			})
 			wantLine := "orders subscriber failed " + tc.wantReason + "\n"
@@ -312,7 +473,7 @@ func TestExecuteReleasesStopAndClassifiesReasons(t *testing.T) {
 	}
 
 	t.Run("startup_cancellation_distinct_from_clean_drain", func(t *testing.T) {
-		code, wrapped, stderr := runExec(t, spec, execEnv{defaultConfig: cfgPath}, func(_ context.Context, cancel context.CancelFunc, _ Config) error {
+		code, wrapped, stderr := runExec(t, spec, execEnv[Config]{defaultConfig: cfgPath}, func(_ context.Context, cancel context.CancelFunc, _ Config) error {
 			cancel()
 			return context.Canceled
 		})
@@ -324,7 +485,7 @@ func TestExecuteReleasesStopAndClassifiesReasons(t *testing.T) {
 
 	t.Run("clean_stop_during_processing_exits_zero_after_wrapup", func(t *testing.T) {
 		var loaded Config
-		code, wrapped, stderr := runExec(t, spec, execEnv{defaultConfig: cfgPath}, func(_ context.Context, cancel context.CancelFunc, cfg Config) error {
+		code, wrapped, stderr := runExec(t, spec, execEnv[Config]{defaultConfig: cfgPath}, func(_ context.Context, cancel context.CancelFunc, cfg Config) error {
 			loaded = cfg
 			cancel()
 			return nil
@@ -346,16 +507,16 @@ func TestExecuteReleasesStopAndClassifiesReasons(t *testing.T) {
 		for _, tc := range []struct {
 			name     string
 			ctx      context.Context
-			spec     Subscriber
+			spec     Subscriber[Config]
 			wantLine string
 		}{
-			{"missing_wiring", canceled, Subscriber{}, "subscriber failed assembly_invalid\n"},
+			{"missing_wiring", canceled, Subscriber[Config]{}, "subscriber failed assembly_invalid\n"},
 			{"canceled", canceled, spec, "orders subscriber failed startup_canceled\n"},
 			{"expired", expired, spec, "orders subscriber failed startup_timeout\n"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				var buf bytes.Buffer
-				code := tc.spec.execute(tc.ctx, execEnv{
+				code := tc.spec.execute(tc.ctx, execEnv[Config]{
 					defaultConfig: missingConfig,
 					run: func(context.Context, Config) error {
 						t.Fatal("runFn must not run when context is already done")

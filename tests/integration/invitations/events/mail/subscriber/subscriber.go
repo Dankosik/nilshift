@@ -1,8 +1,8 @@
 package subscriber
 
 import (
-	"example.com/backend/internal/platform/mail/enqueue"
-	"example.com/backend/internal/platform/messaging/inbox/mail"
+	"example.com/backend/internal/platform/mail/mailenqueue"
+	"example.com/backend/internal/platform/messaging/inbox/inboxmail"
 	"example.com/backend/internal/platform/messaging/inbox/runner"
 	"example.com/backend/tests/integration/invitations/events/contract"
 	"example.com/backend/tests/integration/invitations/jobs/intent"
@@ -20,6 +20,6 @@ func New() (inboxmail.Delivery, error) {
 	})
 }
 
-func Runner() runner.Subscriber {
+func Runner() runner.Subscriber[runner.Config] {
 	return inboxmail.Subscriber("mail", "mail-subscriber", contract.Stream, string(contract.Created), New)
 }

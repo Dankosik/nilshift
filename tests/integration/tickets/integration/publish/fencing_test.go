@@ -17,8 +17,8 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertest"
 
-	"example.com/backend/internal/platform/exports/job"
-	"example.com/backend/internal/platform/exports/worker"
+	"example.com/backend/internal/platform/exports/exportjob"
+	"example.com/backend/internal/platform/exports/exportworker"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/tests/fixtures/pgtest"

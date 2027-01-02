@@ -17,8 +17,8 @@ import (
 	js "github.com/nats-io/nats.go/jetstream"
 
 	"example.com/backend/internal/platform/messaging/event"
-	"example.com/backend/internal/platform/messaging/inbox/consume"
-	"example.com/backend/internal/platform/messaging/outbox/record"
+	"example.com/backend/internal/platform/messaging/inbox"
+	"example.com/backend/internal/platform/messaging/outbox"
 	"example.com/backend/internal/platform/rpc/peer/rpcclient"
 	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/integration/invitations/events/contract"

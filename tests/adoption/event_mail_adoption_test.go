@@ -19,7 +19,7 @@ import (
 
 	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/messaging/event"
-	outbox "example.com/backend/internal/platform/messaging/outbox/record"
+	"example.com/backend/internal/platform/messaging/outbox"
 	"example.com/backend/tests/fixtures/adoptiontest"
 	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -33,8 +33,8 @@ func TestInvitationEventMailAdoption(t *testing.T) {
 	dir := t.TempDir()
 	binDir := t.TempDir()
 	platform := append(invitationPlatform(),
-		"messaging/event", "messaging/outbox/record", "messaging/outbox/job", "messaging/outbox/relay",
-		"messaging/inbox/consume", "messaging/inbox/runner", "messaging/inbox/mail", "messaging/jetstream", "jobs", "mail",
+		"messaging/event", "messaging/outbox", "messaging/outbox/relay",
+		"messaging/inbox", "messaging/jetstream", "jobs", "mail",
 		"rpc/peerapi", "rpc/peerclient", "rpc/pgpeer", "rpc/pgrpc", "worker",
 	)
 	product := []string{
@@ -115,10 +115,10 @@ func TestInvitationEventMailAdoption(t *testing.T) {
 			reqMods:    []string{"github.com/nats-io/nats.go", "github.com/riverqueue/river"},
 			forbidMods: []string{"github.com/pressly/goose/v3"},
 			forbidPkgs: []string{
-				"example.org/acme/internal/platform/mail/worker",
+				"example.org/acme/internal/platform/mail/mailworker",
 				"example.org/acme/internal/platform/mail/resend",
 				"example.org/acme/internal/platform/mail/smtp",
-				"example.org/acme/internal/platform/mail/template",
+				"example.org/acme/internal/platform/mail/mailtemplate",
 				"example.org/acme/internal/platform/rpc/peer",
 				"example.org/acme/internal/platform/rpc/delegation",
 			},

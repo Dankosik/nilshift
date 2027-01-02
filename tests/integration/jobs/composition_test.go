@@ -16,15 +16,15 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/internal/platform/exports/job"
-	"example.com/backend/internal/platform/exports/worker"
+	"example.com/backend/internal/platform/exports/exportjob"
+	"example.com/backend/internal/platform/exports/exportworker"
 	"example.com/backend/internal/platform/jobs"
-	"example.com/backend/internal/platform/jobs/migrate"
+	"example.com/backend/internal/platform/jobs/jobsmigrate"
+	"example.com/backend/internal/platform/mail/mailtemplate"
+	"example.com/backend/internal/platform/mail/mailworker"
 	"example.com/backend/internal/platform/mail/smtp"
 	"example.com/backend/internal/platform/mail/smtp/smtptest"
 	"example.com/backend/internal/platform/mail/smtpworker"
-	"example.com/backend/internal/platform/mail/template"
-	"example.com/backend/internal/platform/mail/worker"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -37,10 +37,10 @@ func TestExportAndMail(t *testing.T) {
 		return &fstest.MapFile{Data: []byte(pgtest.ReadSQL(t, "internal/platform/"+path))}
 	}
 	opts := jobsmigrate.AppProducer("reports", migrate.Input{FS: fstest.MapFS{
-		"00001_river.sql":   schema("jobs/migrate/schema.sql"),
-		"00002_enqueue.sql": schema("jobs/migrate/enqueue_app.sql"),
-		"00003_exports.sql": schema("exports/job/schema.sql"),
-		"00004_mail.sql":    schema("mail/enqueue/schema.sql"),
+		"00001_river.sql":   schema("jobs/jobsmigrate/schema.sql"),
+		"00002_enqueue.sql": schema("jobs/jobsmigrate/enqueue_app.sql"),
+		"00003_exports.sql": schema("exports/exportjob/schema.sql"),
+		"00004_mail.sql":    schema("mail/mailenqueue/schema.sql"),
 	}})
 	opts.Config = c.Config("reports_migrator")
 	_, err := migrate.Run(t.Context(), opts)

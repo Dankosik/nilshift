@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -61,6 +62,7 @@ var ErrTrust = service.ErrTrust
 type options struct {
 	identity       *tls.Certificate
 	ready          []func(context.Context) bool
+	middlewares    []func(http.Handler) http.Handler
 	withoutProbes  bool
 	meterProvider  metric.MeterProvider
 	tracerProvider trace.TracerProvider
@@ -90,6 +92,23 @@ func WithReady(checks ...func(context.Context) bool) Option {
 		for _, check := range checks {
 			if check != nil {
 				o.ready = append(o.ready, check)
+			}
+		}
+	}
+}
+
+// WithMiddleware wraps the server's handler inside /livez and /readyz probes,
+// concurrency admission, drain rejection, timeouts, body limits, panic
+// recovery, and OpenTelemetry instrumentation, and outside authentication
+// middleware registered through NewWithAuth. Multiple middlewares execute in
+// registration order (first outermost). Nil middlewares are ignored; a
+// middleware returning a nil handler fails New or NewWithAuth with
+// configerr.ErrAssembly.
+func WithMiddleware(middlewares ...func(http.Handler) http.Handler) Option {
+	return func(o *options) {
+		for _, mw := range middlewares {
+			if mw != nil {
+				o.middlewares = append(o.middlewares, mw)
 			}
 		}
 	}
@@ -173,6 +192,29 @@ func checkAuthStartup(ctx context.Context, middleware func(http.Handler) http.Ha
 	return nil
 }
 
+func trackRouted(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if state, ok := r.Context().Value(requestKey{}).(*requestState); ok {
+			state.routed = r
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func applyMiddlewares(handler http.Handler, middlewares []func(http.Handler) http.Handler) (http.Handler, error) {
+	if len(middlewares) == 0 {
+		return handler, nil
+	}
+	wrapped := trackRouted(handler)
+	for _, mw := range slices.Backward(middlewares) {
+		wrapped = mw(wrapped)
+		if missingHandler(wrapped) {
+			return nil, configerr.ErrAssembly
+		}
+	}
+	return wrapped, nil
+}
+
 // New validates cfg and handler and returns an initialized Server.
 // Non-loopback ListenOn addresses require TLS via PrepareTLS; cfg must satisfy
 // shutdown budget bounds, and handler must be non-nil (otherwise returns
@@ -182,7 +224,11 @@ func New(cfg service.Server, handler http.Handler, opts ...Option) (*Server, err
 	if err := validateBase(cfg, handler, o.identity != nil); err != nil {
 		return nil, err
 	}
-	return finishServer(cfg, handler, o), nil
+	wrapped, err := applyMiddlewares(handler, o.middlewares)
+	if err != nil {
+		return nil, err
+	}
+	return finishServer(cfg, wrapped, o), nil
 }
 
 // NewWithAuth validates cfg, handler, middleware, and ready, verifies ready(ctx)
@@ -205,16 +251,15 @@ func NewWithAuth(
 		return nil, err
 	}
 	o.ready = append([]func(context.Context) bool{ready}, o.ready...)
-	protected := middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if state, ok := r.Context().Value(requestKey{}).(*requestState); ok {
-			state.routed = r
-		}
-		handler.ServeHTTP(w, r)
-	}))
+	protected := middleware(trackRouted(handler))
 	if missingHandler(protected) {
 		return nil, configerr.ErrAssembly
 	}
-	return finishServer(cfg, protected, o), nil
+	wrapped, err := applyMiddlewares(protected, o.middlewares)
+	if err != nil {
+		return nil, err
+	}
+	return finishServer(cfg, wrapped, o), nil
 }
 
 func finishServer(cfg service.Server, handler http.Handler, o options) *Server {

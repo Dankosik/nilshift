@@ -23,7 +23,7 @@ import (
 	"example.com/backend/examples/audit/drafted"
 	v1 "example.com/backend/examples/audit/gen/events/orders/v1"
 	"example.com/backend/internal/platform/messaging/event"
-	"example.com/backend/internal/platform/messaging/inbox/consume"
+	"example.com/backend/internal/platform/messaging/inbox"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/tests/fixtures/pgtest"
 )

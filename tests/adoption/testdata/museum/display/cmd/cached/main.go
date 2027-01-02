@@ -6,7 +6,7 @@ import (
 
 	"example.org/museum/display"
 	"example.org/museum/internal/platform/cache/redis"
-	"example.org/museum/internal/platform/cache/valkey"
+	"example.org/museum/internal/platform/cache/valkeyview"
 	"example.org/museum/internal/platform/postgres"
 	"example.org/museum/internal/platform/proc"
 	"example.org/museum/internal/platform/web/pgapi"

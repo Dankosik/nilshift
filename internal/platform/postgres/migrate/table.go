@@ -20,15 +20,26 @@ func TablePrivileges(role string, access postgres.TableAccess) Check {
 		Name:     name,
 		Requires: role,
 		SQL:      tablePrivilegesSQL,
-		args:     []any{access.Table, role, access.Select, access.Insert, slices.Clone(access.Update)},
+		args: []any{
+			access.Table,
+			role,
+			access.Select,
+			slices.Clone(access.SelectColumns),
+			access.Insert,
+			slices.Clone(access.InsertColumns),
+			slices.Clone(access.Update),
+		},
 	}
 }
 
 const tablePrivilegesSQL = `WITH target AS (
     SELECT c.oid AS relation, c.relowner, c.relacl,
         (current_database() || '_' || $2::text)::regrole AS login,
-        $3::boolean AS can_select, $4::boolean AS can_insert,
-        coalesce($5::text[], '{}') AS update_columns
+        $3::boolean AS can_select,
+        coalesce($4::text[], '{}') AS select_columns,
+        $5::boolean AS can_insert,
+        coalesce($6::text[], '{}') AS insert_columns,
+        coalesce($7::text[], '{}') AS update_columns
     FROM pg_catalog.pg_class c
     WHERE c.oid = $1::regclass AND c.relnamespace = 'app'::regnamespace
         AND ` + tablecheck.OwnedSQL + `
@@ -44,10 +55,12 @@ SELECT NOT EXISTS (SELECT FROM aclexplode(relacl)
     AND NOT has_any_column_privilege(login, relation, 'REFERENCES')
     AND has_table_privilege(login, relation, 'SELECT') = can_select
     AND has_table_privilege(login, relation, 'INSERT') = can_insert
+    AND ARRAY(SELECT attname::text FROM columns) @> select_columns
+    AND ARRAY(SELECT attname::text FROM columns) @> insert_columns
     AND ARRAY(SELECT attname::text FROM columns) @> update_columns
     AND NOT EXISTS (SELECT FROM columns
-        WHERE has_column_privilege(login, relation, attnum, 'SELECT') <> can_select
-           OR has_column_privilege(login, relation, attnum, 'INSERT') <> can_insert
+        WHERE has_column_privilege(login, relation, attnum, 'SELECT') <> (can_select OR attname = ANY(select_columns))
+           OR has_column_privilege(login, relation, attnum, 'INSERT') <> (can_insert OR attname = ANY(insert_columns))
            OR has_column_privilege(login, relation, attnum, 'UPDATE') <> (attname = ANY(update_columns)))
 FROM target`
 

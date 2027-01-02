@@ -8,8 +8,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/messaging/event"
-	"example.com/backend/internal/platform/messaging/outbox/job"
-	"example.com/backend/internal/platform/messaging/outbox/record"
+	"example.com/backend/internal/platform/messaging/outbox"
+	"example.com/backend/internal/platform/messaging/outbox/outboxjob"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/tests/integration/invitations/events/contract"
 	v1 "example.com/backend/tests/integration/invitations/events/internal/gen/events/invitations/v1"

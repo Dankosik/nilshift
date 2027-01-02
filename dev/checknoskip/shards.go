@@ -214,51 +214,57 @@ func packageShardSpec(shard string) (pred func(string) bool, flags []string, ok 
 	}
 }
 
-func requiredPackagesForArgs(args []string, dir, module string, base map[string]listedPkg, testsSplit bool) []string {
+func requiredPackagesForArgs(args []string, dir, module string, base map[string]listedPkg, layout repoLayout) []string {
 	cleanDir := filepath.ToSlash(filepath.Clean(dir))
 	if dir == "" {
 		cleanDir = "."
 	}
 	if cleanDir == "tests" {
-		return requiredTestsModulePackages(args)
+		return requiredTestsModulePackages(args, module, base, layout)
 	}
-	return requiredRootModulePackages(args, module, base, testsSplit)
+	return requiredRootModulePackages(args, module, base, layout)
 }
 
-func requiredTestsModulePackages(args []string) []string {
+func requiredTestsModulePackages(args []string, module string, base map[string]listedPkg, layout repoLayout) []string {
 	req := map[string]struct{}{}
 	if slices.Contains(args, "./...") {
-		req["contract"] = struct{}{}
-		req["integration/invitations/internal/svc"] = struct{}{}
-		if hasBuildTag(args, "integration") {
-			req["adoption"] = struct{}{}
-			req["authentication"] = struct{}{}
-			req["e2e"] = struct{}{}
-			req["integration/jetstream"] = struct{}{}
+		if layout.hasTests {
+			req["contract"] = struct{}{}
+			req["integration/invitations/internal/svc"] = struct{}{}
+			if hasBuildTag(args, "integration") {
+				req["adoption"] = struct{}{}
+				req["authentication"] = struct{}{}
+				req["e2e"] = struct{}{}
+				req["integration/jetstream"] = struct{}{}
+			}
+		} else {
+			addListedRequiredPackages(req, module, base)
 		}
 	}
-	if hasBuildTag(args, "keycloak") {
+	if layout.hasTests && hasBuildTag(args, "keycloak") {
 		req["authentication/keycloak"] = struct{}{}
 	}
 	return slices.Sorted(maps.Keys(req))
 }
 
-func requiredRootModulePackages(args []string, module string, base map[string]listedPkg, testsSplit bool) []string {
+func requiredRootModulePackages(args []string, module string, base map[string]listedPkg, layout repoLayout) []string {
 	req := map[string]struct{}{}
 	if slices.Contains(args, "./...") {
 		addListedRequiredPackages(req, module, base)
-		req["examples/http/cmd/api"] = struct{}{}
-		req["examples/rpc"] = struct{}{}
-		req["examples/worker"] = struct{}{}
-		if !testsSplit {
+		if layout.hasExamples {
+			req["examples/http/cmd/api"] = struct{}{}
+			req["examples/rpc"] = struct{}{}
+			req["examples/worker"] = struct{}{}
+		}
+		if layout.hasTests && !layout.testsSplit {
 			req["tests/contract"] = struct{}{}
 			req["tests/integration/invitations/internal/svc"] = struct{}{}
 		}
 		if hasBuildTag(args, "integration") {
-			addRootIntegrationRequiredPackages(req, testsSplit)
+			addRootIntegrationRequiredPackages(req, layout)
 		}
 	}
-	if hasBuildTag(args, "keycloak") {
+	if layout.hasTests && hasBuildTag(args, "keycloak") {
 		req["tests/authentication/keycloak"] = struct{}{}
 	}
 	return slices.Sorted(maps.Keys(req))
@@ -271,21 +277,21 @@ func addListedRequiredPackages(req map[string]struct{}, module string, base map[
 		if !ok {
 			continue
 		}
-		if strings.HasPrefix(rel, "internal/platform/") &&
-			(pkg.hasTests() || !strings.HasSuffix(path.Base(rel), "test")) {
-			req[rel] = struct{}{}
-		}
-		if strings.HasPrefix(rel, "dev/") {
+		if pkg.hasTests() ||
+			strings.HasPrefix(rel, "dev/") ||
+			(strings.HasPrefix(rel, "internal/platform/") && !strings.HasSuffix(path.Base(rel), "test")) {
 			req[rel] = struct{}{}
 		}
 	}
 }
 
-func addRootIntegrationRequiredPackages(req map[string]struct{}, testsSplit bool) {
-	req["examples/invitations/integration"] = struct{}{}
-	req["examples/audit/integration"] = struct{}{}
-	req["examples/worker/integration"] = struct{}{}
-	if testsSplit {
+func addRootIntegrationRequiredPackages(req map[string]struct{}, layout repoLayout) {
+	if layout.hasExamples {
+		req["examples/invitations/integration"] = struct{}{}
+		req["examples/audit/integration"] = struct{}{}
+		req["examples/worker/integration"] = struct{}{}
+	}
+	if !layout.hasTests || layout.testsSplit {
 		return
 	}
 	req["tests/adoption"] = struct{}{}

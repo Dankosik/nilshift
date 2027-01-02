@@ -18,22 +18,25 @@ import (
 
 	"github.com/cenkalti/backoff/v7"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
+	"example.com/backend/internal/platform/messaging/inbox"
 	"example.com/backend/internal/platform/messaging/inbox/runner"
 	"example.com/backend/internal/platform/messaging/jetstream"
 	"example.com/backend/internal/platform/messaging/outbox/relay"
-	payenqueue "example.com/backend/internal/platform/payments/job"
-	payments "example.com/backend/internal/platform/payments/schema"
-	"example.com/backend/internal/platform/payments/stripe/notice"
-	"example.com/backend/internal/platform/payments/stripe/pay"
+	"example.com/backend/internal/platform/payments/payenqueue"
+	payments "example.com/backend/internal/platform/payments/paymentschema"
+	"example.com/backend/internal/platform/payments/payworker"
 	"example.com/backend/internal/platform/payments/stripe/receiver"
-	"example.com/backend/internal/platform/payments/stripe/relay"
-	payworker "example.com/backend/internal/platform/payments/worker"
+	"example.com/backend/internal/platform/payments/stripe/stripenotice"
+	"example.com/backend/internal/platform/payments/stripe/stripepay"
+	"example.com/backend/internal/platform/payments/stripe/striperelay"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/internal/platform/webhook/ingest"
 	"example.com/backend/internal/platform/webhook/ingest/schema"
@@ -277,10 +280,13 @@ func (f *webhookFlow) verifyInventory(t *testing.T, spec payenqueue.Spec, eventI
 		`SELECT state='completed' AND metadata->'publication'->>'stream'='PAYMENTS'
 		FROM app.river_job WHERE queue='publish' AND args->>'event_id'=$1`, eventID)
 	check(t, stop())
-	sub := runner.Subscriber{
+	sub := runner.Subscriber[runner.Config]{
 		Owner: "inventory", ServiceName: "inventory-subscriber",
 		Stream: subscriber.Stream, Subject: string(subscriber.PaymentOutcome),
-		CheckAccess: subscriber.CheckStockAccess, Apply: subscriber.NewConsumerApply,
+		CheckAccess: subscriber.CheckStockAccess,
+		Apply: func(_ context.Context, _ *pgxpool.Pool, cfg runner.Config, _ *proc.Scope) (inbox.Handler, error) {
+			return subscriber.NewConsumerApply(cfg.LogicalConsumer)
+		},
 	}
 	admin, err := jetstream.Open(ctx, brk.Config(broker.Provisioner))
 	check(t, err)

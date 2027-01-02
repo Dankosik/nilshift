@@ -23,17 +23,17 @@ import (
 
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/mail"
-	"example.com/backend/internal/platform/mail/enqueue"
+	"example.com/backend/internal/platform/mail/mailenqueue"
 	"example.com/backend/internal/platform/mail/mailjob"
-	"example.com/backend/internal/platform/mail/migrate"
+	"example.com/backend/internal/platform/mail/mailmigrate"
+	"example.com/backend/internal/platform/mail/mailtemplate"
+	"example.com/backend/internal/platform/mail/mailworker"
 	"example.com/backend/internal/platform/mail/resend"
 	"example.com/backend/internal/platform/mail/resendremote"
 	"example.com/backend/internal/platform/mail/resendworker"
-	mailtemplate "example.com/backend/internal/platform/mail/template"
-	mailworker "example.com/backend/internal/platform/mail/worker"
 	"example.com/backend/internal/platform/messaging/event"
-	"example.com/backend/internal/platform/messaging/inbox/consume"
-	"example.com/backend/internal/platform/messaging/inbox/mail"
+	"example.com/backend/internal/platform/messaging/inbox"
+	"example.com/backend/internal/platform/messaging/inbox/inboxmail"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/proc"
@@ -62,8 +62,8 @@ func TestParcelMailOwnership(t *testing.T) {
 	}
 	base := func() fstest.MapFS {
 		return fstest.MapFS{
-			"00001_river.sql": snapshot("jobs/migrate/schema.sql"),
-			"00002_mail.sql":  snapshot("mail/enqueue/schema.sql"),
+			"00001_river.sql": snapshot("jobs/jobsmigrate/schema.sql"),
+			"00002_mail.sql":  snapshot("mail/mailenqueue/schema.sql"),
 		}
 	}
 	parcel := uuid.NewV7().String()
@@ -82,8 +82,8 @@ func TestParcelMailOwnership(t *testing.T) {
 	t.Run("local_requires_new_delivery", func(t *testing.T) {
 		cluster.Prepare(t, "warehouse", "app,worker")
 		plan := mailmigrate.AppProducer("warehouse", migrate.Input{FS: base()}, migrate.Input{FS: fstest.MapFS{
-			"00003_jobs_app.sql": snapshot("jobs/migrate/enqueue_app.sql"),
-			"00004_mail_app.sql": snapshot("mail/enqueue/enqueue_app.sql"),
+			"00003_jobs_app.sql": snapshot("jobs/jobsmigrate/enqueue_app.sql"),
+			"00004_mail_app.sql": snapshot("mail/mailenqueue/enqueue_app.sql"),
 		}})
 		plan.Config = cluster.Config("warehouse_migrator")
 		_, err := migrate.Run(ctx, plan)
@@ -128,8 +128,8 @@ func TestParcelMailOwnership(t *testing.T) {
 	t.Run("split_accepts_matching_delivery", func(t *testing.T) {
 		cluster.Prepare(t, "dispatch", "worker")
 		files := base()
-		files["00003_inbox.sql"] = snapshot("messaging/inbox/consume/schema.sql")
-		files["00004_mail_worker.sql"] = snapshot("mail/enqueue/enqueue_worker.sql")
+		files["00003_inbox.sql"] = snapshot("messaging/inbox/schema.sql")
+		files["00004_mail_worker.sql"] = snapshot("mail/mailenqueue/enqueue_worker.sql")
 		plan := mailmigrate.WorkerProducer("dispatch", migrate.Input{FS: files}).WithChecks(migrate.Inbox())
 		plan.Config = cluster.Config("dispatch_migrator")
 		_, err := migrate.Run(ctx, plan)

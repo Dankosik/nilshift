@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"example.com/backend/internal/platform/messaging/event"
-	"example.com/backend/internal/platform/messaging/inbox/consume"
+	"example.com/backend/internal/platform/messaging/inbox"
 )
 
 func TestLatestSnapshot(t *testing.T) {

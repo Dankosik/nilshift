@@ -65,7 +65,7 @@ func adoptInvitations(t *testing.T, profile string) *invitations {
 		want = append(want, "jobs/enqueue", "jobs/privileges", "jobs/producer")
 	}
 	if profile == "jobs" {
-		want = append(want, "mail", "mail/enqueue", "mail/internal/privileges", "mail/internal/reason", "mail/mailjob")
+		want = append(want, "mail", "mail/mailenqueue", "mail/internal/privileges", "mail/internal/reason", "mail/mailjob")
 	}
 	slices.Sort(producers)
 	if !slices.Equal(producers, want) {
@@ -110,7 +110,7 @@ func (l *lab) copyInvitations(t *testing.T, profile string) {
 		platform = append(platform, "jobs", "mail", "worker")
 	case "events":
 		product = append(product, "events/cmd/api", "events/cmd/migrate", "events/api", "events/contract", "events/producer", "events/migrations")
-		platform = append(platform, "messaging/event", "messaging/outbox/record", "messaging/outbox/job", "jobs/enqueue", "jobs/producer", "jobs/migrate", "jobs/privileges")
+		platform = append(platform, "messaging/event", "messaging/outbox", "jobs/enqueue", "jobs/producer", "jobs/jobsmigrate", "jobs/privileges")
 		files = append(files, "events/buf.gen.yaml", "events/migrations.go", "events/verify.sql")
 	}
 	copyInvitationSources(t, l.root, l.checkout, platform, product, files)
@@ -128,8 +128,15 @@ func copyInvitationSources(t *testing.T, root, dst string, platform, product, fi
 	copyBearerSources(t, root, dst)
 	adoptiontest.CopyTreeSkipTests(t, root+"/internal/platform/web", dst+"/internal/platform/web", map[string]bool{"browserapi": true, "testdata": true})
 	hasRPCClient := slices.Contains(platform, "rpc/peerclient")
+	hasOutboxRelay := slices.Contains(platform, "messaging/outbox/relay")
 	for _, dir := range platform {
+		if dir == "messaging/outbox/relay" && slices.Contains(platform, "messaging/outbox") {
+			continue
+		}
 		skip := map[string]bool{"testdata": true}
+		if dir == "messaging/outbox" && !hasOutboxRelay {
+			skip["relay"] = true
+		}
 		if dir == "mail" {
 			skip["resenddelivery"] = true
 			if !hasRPCClient {

@@ -8,7 +8,7 @@ import (
 	"example.com/backend/delivery"
 	"example.com/backend/delivery/journal"
 	"example.com/backend/internal/platform/messaging/event"
-	"example.com/backend/internal/platform/messaging/inbox/consume"
+	"example.com/backend/internal/platform/messaging/inbox"
 	"example.com/backend/internal/platform/messaging/inbox/runner"
 )
 
@@ -18,8 +18,8 @@ func appendMove(ctx context.Context, tx pgx.Tx, _ inbox.Delivery, id event.Ident
 }
 
 func main() {
-	runner.Subscriber{Owner: "journal", ServiceName: "journal", Stream: "SHIPMENTS", Subject: string(delivery.Move),
+	runner.Subscriber[runner.Config]{Owner: "journal", ServiceName: "journal", Stream: "SHIPMENTS", Subject: string(delivery.Move),
 		CheckAccess: journal.Moves.CheckAccess,
-		Apply:       runner.Fixed(inbox.Handle("journal", delivery.Decode, appendMove)),
+		Apply:       runner.Fixed[runner.Config](inbox.Handle("journal", delivery.Decode, appendMove)),
 	}.Main("subscriber.yaml")
 }

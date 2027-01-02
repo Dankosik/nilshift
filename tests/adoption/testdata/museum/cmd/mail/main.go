@@ -11,8 +11,8 @@ import (
 	"example.org/museum/internal/platform/jobs"
 	"example.org/museum/internal/platform/mail"
 	"example.org/museum/internal/platform/mail/resendworker"
-	"example.org/museum/internal/platform/mail/template"
-	"example.org/museum/internal/platform/mail/worker"
+	"example.org/museum/internal/platform/mail/mailtemplate"
+	"example.org/museum/internal/platform/mail/mailworker"
 )
 
 func main() {

@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/jobs/producer"
-	"example.com/backend/internal/platform/mail/enqueue"
+	"example.com/backend/internal/platform/mail/mailenqueue"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 )

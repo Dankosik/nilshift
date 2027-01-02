@@ -9,7 +9,7 @@ import (
 
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/mail"
-	"example.com/backend/internal/platform/mail/enqueue"
+	"example.com/backend/internal/platform/mail/mailenqueue"
 	"example.com/backend/internal/platform/mail/mailjob"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"

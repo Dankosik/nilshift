@@ -3,7 +3,7 @@ package main
 import (
 	"embed"
 
-	"example.org/museum/internal/platform/mail/migrate"
+	"example.org/museum/internal/platform/mail/mailmigrate"
 	"example.org/museum/internal/platform/postgres"
 	"example.org/museum/internal/platform/postgres/migrate"
 )

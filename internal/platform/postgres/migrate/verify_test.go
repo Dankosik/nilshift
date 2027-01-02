@@ -19,7 +19,16 @@ func TestPlanChecks(t *testing.T) {
 		Owner: "lab", Roles: []string{"app"},
 		Base:  input("00001_base.sql", "SELECT true"),
 		Extra: []migrate.Input{input("00002_extra.sql", " "), input("00003_extension.sql", "SELECT true")},
-	}.WithChecks(migrate.Check{Name: "catalog.keys", SQL: "SELECT true"}, migrate.InsertColumns("app.trips", "metres"))
+	}.WithChecks(
+		migrate.Check{Name: "catalog.keys", SQL: "SELECT true"},
+		migrate.InsertColumns("app.trips", "metres"),
+		migrate.TablePrivileges("app", postgres.TableAccess{
+			Table:         "app.holds",
+			SelectColumns: []string{"id", "status"},
+			InsertColumns: []string{"id", "sku"},
+			Update:        []string{"status"},
+		}),
+	)
 	plan, err := opts.Plan()
 	invalid := opts
 	invalid.Owner = "redaction-canary\nsecret"
@@ -29,7 +38,7 @@ func TestPlanChecks(t *testing.T) {
 	if _, err := migrate.Run(t.Context(), invalid); !errors.Is(err, migrate.ErrSources) || strings.Contains(err.Error(), "redaction-canary") {
 		t.Fatalf("invalid owner run = %v, want redacted ErrSources", err)
 	}
-	if err != nil || plan.Owner != "lab" || !slices.Equal(plan.Checks, []string{"app_indexes", "runtime_roles", "Base.VerifySQL", "Extra[1].VerifySQL", "catalog.keys", "app.trips.insert_columns"}) {
+	if err != nil || plan.Owner != "lab" || !slices.Equal(plan.Checks, []string{"app_indexes", "runtime_roles", "Base.VerifySQL", "Extra[1].VerifySQL", "catalog.keys", "app.trips.insert_columns", "app.holds.app_privileges"}) {
 		t.Fatalf("plan: %+v, %v", plan, err)
 	}
 	for _, c := range []migrate.Check{
@@ -43,7 +52,16 @@ func TestPlanChecks(t *testing.T) {
 		migrate.TablePrivileges("", postgres.TableAccess{Table: "app.trips", Select: true}),
 		migrate.TablePrivileges("worker", postgres.TableAccess{Table: "app.trips", Select: true}),
 		migrate.TablePrivileges("app", postgres.TableAccess{Table: "app.trips"}),
+		migrate.TablePrivileges("app", postgres.TableAccess{Table: "app.trips", Select: true, SelectColumns: []string{"id"}}),
+		migrate.TablePrivileges("app", postgres.TableAccess{Table: "app.trips", Insert: true, InsertColumns: []string{"id"}}),
+		migrate.TablePrivileges("app", postgres.TableAccess{Table: "app.trips", SelectColumns: []string{""}}),
+		migrate.TablePrivileges("app", postgres.TableAccess{Table: "app.trips", SelectColumns: []string{"id", "id"}}),
+		migrate.TablePrivileges("app", postgres.TableAccess{Table: "app.trips", SelectColumns: []string{" id "}}),
+		migrate.TablePrivileges("app", postgres.TableAccess{Table: "app.trips", InsertColumns: []string{""}}),
+		migrate.TablePrivileges("app", postgres.TableAccess{Table: "app.trips", InsertColumns: []string{"id", "id"}}),
+		migrate.TablePrivileges("app", postgres.TableAccess{Table: "app.trips", InsertColumns: []string{" id "}}),
 		migrate.TablePrivileges("app", postgres.TableAccess{Table: "app.trips", Update: []string{""}}),
+		migrate.TablePrivileges("app", postgres.TableAccess{Table: "app.trips", Update: []string{"metres", "metres"}}),
 		migrate.TablePrivileges("app", postgres.TableAccess{Select: true}),
 		migrate.RequiredColumn("app.trips", "", "bigint"),
 		migrate.RequiredColumn("app.trips", "metres", " "),

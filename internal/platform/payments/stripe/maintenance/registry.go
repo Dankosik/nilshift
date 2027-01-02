@@ -4,8 +4,8 @@ package maintenance
 
 import (
 	"example.com/backend/internal/platform/jobs"
-	payenqueue "example.com/backend/internal/platform/payments/job"
-	payworker "example.com/backend/internal/platform/payments/worker"
+	"example.com/backend/internal/platform/payments/payenqueue"
+	"example.com/backend/internal/platform/payments/payworker"
 	"example.com/backend/internal/platform/webhook/ingest"
 )
 

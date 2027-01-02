@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"example.com/backend/internal/platform/payments/state"
+	"example.com/backend/internal/platform/payments/paymentstate"
 	"example.com/backend/internal/platform/payments/stripe/receiver"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/webhook/ingest"

@@ -6,7 +6,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	mailworker "example.com/backend/internal/platform/mail/worker"
+	"example.com/backend/internal/platform/mail/mailworker"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/tests/integration/invitations/jobs/prepare"
 	invmailv1 "example.com/backend/tests/integration/invitations/rpc/gen/invitationsmailv1"

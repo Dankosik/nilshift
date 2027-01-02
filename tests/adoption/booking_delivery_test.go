@@ -223,8 +223,8 @@ func TestBookingAdoption(t *testing.T) {
 				"example.org/acme/internal/platform/identity/browser",
 				"example.org/acme/internal/platform/mail/resend",
 				"example.org/acme/internal/platform/mail/smtp",
-				"example.org/acme/internal/platform/mail/worker",
-				"example.org/acme/internal/platform/mail/template",
+				"example.org/acme/internal/platform/mail/mailworker",
+				"example.org/acme/internal/platform/mail/mailtemplate",
 			},
 		},
 		{

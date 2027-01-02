@@ -11,9 +11,9 @@ import (
 	"uuid"
 
 	"example.com/backend/internal/platform/jobs"
-	"example.com/backend/internal/platform/payments/stripe/notice"
-	"example.com/backend/internal/platform/payments/stripe/pay"
-	payworker "example.com/backend/internal/platform/payments/worker"
+	"example.com/backend/internal/platform/payments/payworker"
+	"example.com/backend/internal/platform/payments/stripe/stripenotice"
+	"example.com/backend/internal/platform/payments/stripe/stripepay"
 	"example.com/backend/internal/platform/webhook/ingest"
 	"example.com/backend/tests/fixtures/pgtest"
 )

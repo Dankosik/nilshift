@@ -11,7 +11,7 @@ import (
 )
 
 func TestWritePrivilegesMatchInstalledSchema(t *testing.T) {
-	ddl, err := os.ReadFile("../../job/schema.sql")
+	ddl, err := os.ReadFile("../../exportjob/schema.sql")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -17,7 +17,7 @@ import (
 	"github.com/cenkalti/backoff/v7"
 	"github.com/jackc/pgx/v5"
 
-	"example.com/backend/internal/platform/exports/job"
+	"example.com/backend/internal/platform/exports/exportjob"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 	"example.com/backend/tests/fixtures/tickettest"

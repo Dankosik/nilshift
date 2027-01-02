@@ -16,11 +16,11 @@ Build every HTTP or worker binary in four steps:
 | Need | Runner package | Product supplies |
 | --- | --- | --- |
 | Loopback routes without database or export | `internal/platform/web/httpapi` (`httpapi.Main`) | Service name, default configuration path, and routes receiving configured limits |
-| Managed local HTTP or public HTTPS without PostgreSQL | `internal/platform/web/managed` (`managedhttp.MainLocal`, `managedhttp.MainPublicHTTPS`) | Product settings, outbound clients, or OTLP export; add startup deadline, TLS certificate/key, and required dependencies for public HTTPS |
+| Managed local HTTP or public HTTPS without PostgreSQL | `internal/platform/web/managedhttp` (`managedhttp.MainLocal`, `managedhttp.MainPublicHTTPS`) | Product settings, outbound clients, or OTLP export; add startup deadline, TLS certificate/key, and required dependencies for public HTTPS |
 | Local or public HTTP/HTTPS API with PostgreSQL | `internal/platform/web/pgapi` (`pgapi.MainLocal`, `pgapi.MainPublicHTTPS`, `pgapi.MainPublicHTTPSPrepared`) | Role (`pgapi.App`, `pgapi.Webhook`, or `pgapi.Reader` with `ReaderView`), settings, routes on the supplied pool, write budgets, and schema/access checks |
-| Bearer API without PostgreSQL | `internal/platform/web/bearerhttp` (`bearerhttp.Main`) | Token profile, protected routes, optional `PublicGET`, and required dependencies |
-| Bearer API with PostgreSQL | `internal/platform/web/bearerapi` (`bearerapi.Main`, `bearerapi.MainPrepared`) | Permissions policy, protected routes, optional `PublicGET` or `SignedPOST`, write budgets, and storage checks |
-| Browser BFF site with PostgreSQL | `internal/platform/web/browserapi` (`browserapi.Main`) | Account lookup/login hooks, protected routes, optional `Home` handler, and product access checks |
+| Bearer API without PostgreSQL | `internal/platform/web/bearerhttp` (`bearerhttp.Main`) | Token profile, protected routes, optional `PublicGETs` / `Middleware`, and required dependencies |
+| Bearer API with PostgreSQL | `internal/platform/web/bearerapi` (`bearerapi.Main`, `bearerapi.MainPrepared`) | Permissions policy, protected routes, optional `PublicGETs`, `SignedPOSTs`, `Middleware`, write budgets, and storage checks |
+| Browser BFF site with PostgreSQL | `internal/platform/web/browserapi` (`browserapi.Main`) | Optional custom product `Config` embedding `browserapi.Config`, account lookup/login hooks, protected routes mounted with `*proc.Scope`, optional `Home` / `Middleware`, and product access checks |
 
 Public endpoints authenticate no callers. Protected routes require an identity profile even over TLS.
 
@@ -31,14 +31,14 @@ Public endpoints authenticate no callers. Protected routes require an identity p
 
 ## OpenAPI generation and HTTP operations
 
-Keep OpenAPI specifications and generator settings in the service's `api` directory. For a Bearer service, copy `dev/generate/main.go`, `dev/generate/bearer.yaml`, and `dev/generate/bearer.tmpl` together from the same revision and preserve those paths in the product repository. The Bearer template registers handlers with their operation IDs and required scopes. Install `oapi-codegen` on your `PATH` (for example with `just tools`).
+Keep OpenAPI specifications and generator settings in the service's `api` directory. For a Bearer service, copy `dev/generate/main.go`, `dev/generate/bearer.yaml`, and `dev/generate/bearer.tmpl` together from the same revision and preserve those paths in the product repository. The Bearer template registers handlers with their operation IDs and required scopes. Run `just tools` to install pinned `oapi-codegen` into `.tools/bin` (used automatically by `just generate`, `just check-http`, and `just check-proto`; prepend `.tools/bin` to `PATH` when invoking `go run ./dev/generate` directly).
 
 For a new contract at `approvals/api/openapi.yaml`, run from the product root:
 
 ```sh
 cp dev/generate/bearer.yaml approvals/api/oapi-codegen.yaml
-go run ./dev/generate generate http approvals/api
-go run ./dev/generate check http approvals/api
+just generate http approvals/api
+just check-http approvals/api
 ```
 
 For an existing service, keep its profile and resolve `server-handler.tmpl` relative to the profile directory (for example `services/approvals/api` needs `../../../dev/generate/bearer.tmpl`). In an independent product copy, `go run ./dev/generate check` automatically discovers `oapi-codegen.yaml` and `buf.gen.yaml` across the repository (skipping dotfiles, `vendor`, `node_modules`, `testdata`, and top-level `dev/`); pass `check http <dir>` to target one contract. Regenerate bindings from scratch twice and compare before handoff.
@@ -83,19 +83,21 @@ func Mount(pool *pgxpool.Pool, c Config, life *proc.Scope) (bearerapi.API, error
 }
 ```
 
-### Optional single public GET and signed POST routes
+### Optional public GET, signed POST, and middleware hooks
 
-Both `bearerhttp.API` and `bearerapi.API` protect application routes by default and allow at most one optional `PublicGET` (`web.PublicGET`) on one literal path below `/`, without percent-escaping or a trailing slash (for example `/v1/hours`):
+Both `bearerhttp.API` and `bearerapi.API` protect application routes by default and allow optional literal `PublicGETs` (`[]web.PublicGET`) on paths below `/`, without percent-escaping or trailing slashes (for example `/v1/hours`, `/v1/catalog`):
 
-* Only `GET` on that exact escaped path bypasses Bearer authentication. `HEAD`, other methods, trailing slashes, encoded alternatives, redirects, and unknown paths remain protected.
-* The handler owns query validation and safe public content. The mixed service still requires issuer trust at startup and readiness.
-* `PublicGET.Path` must not overlap protected patterns, health probes, or signed notification routes; any overlap fails startup.
+* Only `GET` on each exact escaped path bypasses Bearer authentication. `HEAD`, other methods, trailing slashes, encoded alternatives, redirects, and unknown paths remain protected.
+* Each handler owns query validation and safe public content. The mixed service still requires issuer trust at startup and readiness.
+* Paths across `PublicGETs`, `SignedPOSTs`, protected patterns, and health probes (`/livez`, `/readyz`) must be distinct; duplicates or overlaps fail startup.
 
-`bearerapi.API.SignedPOST` additionally lets a PostgreSQL Bearer API reserve one exact literal `POST <path>` endpoint outside Bearer authentication (such as a Svix-signed webhook receiver). Verify provider signatures on the bounded body before accepting any payload.
+`bearerapi.API.SignedPOSTs` (`[]bearerapi.SignedPOST`) additionally lets a PostgreSQL Bearer API reserve one or more exact literal `POST <path>` endpoints outside Bearer authentication (such as Svix- and Stripe-signed webhook receivers on the same API). Verify provider signatures on the bounded body before accepting any payload.
+
+`bearerapi.API.Middleware`, `bearerhttp.API.Middleware`, and `browserapi.Site.Middleware` (built on `web.WithMiddleware`) accept an optional outer `func(http.Handler) http.Handler` hook for cross-cutting concerns such as custom headers or CORS preflights. It runs inside `/livez`, `/readyz`, admission slots (`503`), timeouts, `MaxBytesReader`, panic recovery, OpenTelemetry, access logs, and `Cache-Control: no-store`, and outside authentication, `PublicGETs`, `SignedPOSTs`, and `Home`.
 
 ## Sign in with a browser session
 
-Use `internal/platform/web/browserapi` to mount a Go `*http.ServeMux` behind HTTPS OIDC session authentication backed by local PostgreSQL accounts. Generate frontend bindings from browser and product OpenAPI contracts. The runner owns authentication routes, encrypted cookies, and sign-out. Never forward browser cookies to downstream services.
+Use `internal/platform/web/browserapi` to mount a Go `*http.ServeMux` behind HTTPS OIDC session authentication backed by local PostgreSQL accounts. Product configs may embed `browserapi.Config` to add typed YAML fields (`browserapi.Site[Config]` or `browserapi.Site[browserapi.Config]`), and `Site.Mount` receives `*proc.Scope` so routes can attach scoped clients or job producers. Generate frontend bindings from browser and product OpenAPI contracts. The runner owns authentication routes, encrypted cookies, and sign-out. Never forward browser cookies to downstream services.
 
 ```go
 func main() {
@@ -104,13 +106,15 @@ func main() {
 		ServiceName:    "portal",
 		StartupTimeout: 5 * time.Second,
 	}
-	site := browserapi.Site{
+	site := browserapi.Site[browserapi.Config]{
 		Accounts: browser.Accounts{
-			Lookup: lookupActiveAccount,
+			Lookup:  lookupActiveAccount,
 			OnLogin: provisionAccountIfNeeded,
 		},
 		CheckAccess: checkProductAccess,
-		Mount:       mountProtectedRoutes,
+		Mount: func(mux *http.ServeMux, pool *pgxpool.Pool, cfg browserapi.Config, life *proc.Scope) error {
+			return mountProtectedRoutes(mux, pool, cfg, life)
+		},
 	}
 	browserapi.Main(opts, site)
 }
@@ -138,7 +142,7 @@ Test the mounted site against an isolated migrated database and test OIDC provid
 
 An HTTP server holds one admission slot for the full lifetime of each handler, including replay. Full or draining servers return `503` before authentication. Readiness requires open admission; liveness bypasses it.
 
-When one caller measurably degrades others, apply a token-bucket rate limiter per operation and verified identity. Never trust client-supplied identity headers or `Idempotency-Key` values as rate-limit keys.
+When one caller measurably degrades others, apply a product-supplied token-bucket rate limiter per operation and verified identity (nilshift supplies `429 rate_limited` problem mapping and server concurrency admission, not a rate-limiter implementation). Never trust client-supplied identity headers or `Idempotency-Key` values as rate-limit keys.
 
 | Scope | Verified identity |
 | --- | --- |
@@ -169,9 +173,9 @@ func (c Config) Validate() error {
 }
 ```
 
-* **Validation rules.** Strict YAML decoding rejects unknown fields and bad shapes. Only the root `Validate()` method runs (including embedded validators unless overridden), so override it for product rules and call any nested validators there. Runners enforce infrastructure invariants independently. Keep `Validate()` free of network or filesystem I/O, report errors with fixed `configerr` component, field, and reason labels, and unit-test both valid configs and rejections before client creation.
+* **Validation rules.** Strict YAML decoding rejects unknown fields and bad shapes. `service.ValidateConfig` runs `Validate()` on every embedded anonymous config struct inner-to-outer before running the root struct's own `Validate()`, so adding product validation never shadows base server or telemetry checks. Keep `Validate()` free of network or filesystem I/O, report errors with fixed `configerr` component, field, and reason labels, and unit-test both valid configs and rejections before client creation.
 * **Addresses and endpoints.** Use lowercase DNS names, bracketed IPv6 literals, and nonzero decimal ports without leading zeros. JetStream requires a single TLS target such as `tls://broker.internal:4222`. Configure path-style S3 endpoint, signing region, and bucket separately; buckets occupy one path segment and may end in digits (`archive.2026`), while the storage provider decides bucket validity and availability.
-* **Mounted files and rotation.** Mount configuration, credentials, and trust bundles as operator-controlled regular files and replace them atomically (`rename`). Length checks catch some partial writes but can miss in-place edits. `internal/platform/service/secretfile` strips one trailing line ending from passwords and tokens while preserving surrounding spaces (validate token format separately) and bounds binary reads for fixed-size keys. Trust bundles verify peers; supply a separate certificate and private key for local TLS identity. Every certificate in a mounted bundle or identity chain must parse cleanly, including during [rotation with overlapping trust](../operations/README.md).
+* **Mounted files and rotation.** Mount configuration, credentials, and trust bundles as operator-controlled regular files and replace them atomically (`rename`). Mounted TLS certificates, database passwords, cookie keys, and provider keys are read at startup and take effect via rolling restart (except OIDC JWKS auto-rotation and JetStream reconnects). Length checks catch some partial writes but can miss in-place edits. `internal/platform/service/secretfile` strips one trailing line ending from passwords and tokens while preserving surrounding spaces (validate token format separately) and bounds binary reads for fixed-size keys. Trust bundles verify peers; supply a separate certificate and private key for local TLS identity. Every certificate in a mounted bundle or identity chain must parse cleanly, including during [rotation with overlapping trust](../operations/README.md).
 * **Sizing.** Size HTTP admission, worker concurrency, and PostgreSQL pools around the real bottleneck, counting overlapping deployment replicas, workers, maintenance leaders, migrations, and operator connections. Keep telemetry and shutdown hooks at process boundaries and exclude secrets and personal data from diagnostics.
 * **Custom lifecycle hooks.** If you supply low-level worker or RPC lifecycle hooks directly, preserve runner handoffs:
   * **Worker:** invoke the `started()` callback synchronously once before waiting for shutdown—this closes startup and controls cleanup error reporting. Return startup errors without calling `started()`.
@@ -205,7 +209,7 @@ With Node and npm installed, generate typed definitions from your OpenAPI contra
 just generate-typescript approvals/api/openapi.yaml web/src/api/approvals.d.ts
 ```
 
-Regenerate whenever the OpenAPI contract changes. Generator and compiler installs are temporary; Go builds and checks require no Node installation. Run `just check-typescript` with local Docker to verify the generated client against the example HTTP services.
+Regenerate whenever the OpenAPI contract changes. Generator and compiler installs are temporary; Go builds and checks require no Node installation. Inside nilshift itself, run `just check-typescript` with local Docker to verify the generated client against the repository's integration HTTP contracts in `tests/`.
 
 Client recovery rules for browser and TypeScript callers:
 

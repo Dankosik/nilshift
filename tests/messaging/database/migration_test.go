@@ -20,8 +20,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/jobs"
-	"example.com/backend/internal/platform/jobs/migrate"
-	"example.com/backend/internal/platform/mail/migrate"
+	"example.com/backend/internal/platform/jobs/jobsmigrate"
+	"example.com/backend/internal/platform/mail/mailmigrate"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
@@ -415,7 +415,7 @@ func testLostSessionBetweenRiverAndGoose(t *testing.T, c *pgtest.Cluster) {
 	o := migrate.Options{
 		Owner: "lostsession", Roles: []string{"worker"}, Config: c.Config("lostsession_migrator"),
 		Base: migrate.Input{FS: fstest.MapFS{
-			"00001_river.sql": &fstest.MapFile{Data: []byte(platformSchema(t, "jobs/migrate/schema.sql"))},
+			"00001_river.sql": &fstest.MapFile{Data: []byte(platformSchema(t, "jobs/jobsmigrate/schema.sql"))},
 		}},
 		River: jobsmigrate.WorkerOnly(),
 	}
@@ -443,7 +443,7 @@ func testWorkerOnlyRiver(t *testing.T, c *pgtest.Cluster) {
 	o := migrate.Options{
 		Owner: "workeronly", Roles: []string{"app", "worker"}, Config: c.Config("workeronly_migrator"),
 		Base: migrate.Input{FS: fstest.MapFS{
-			"00001_river.sql": &fstest.MapFile{Data: []byte(platformSchema(t, "jobs/migrate/schema.sql"))},
+			"00001_river.sql": &fstest.MapFile{Data: []byte(platformSchema(t, "jobs/jobsmigrate/schema.sql"))},
 		}},
 		River: jobsmigrate.WorkerOnly(),
 	}
@@ -473,7 +473,7 @@ func testWorkerOnlyRiver(t *testing.T, c *pgtest.Cluster) {
 		t.Fatalf("missing producer grants: applied=%d err=%v", n, err)
 	}
 	o.Extra = []migrate.Input{{FS: fstest.MapFS{
-		"00002_enqueue_app.sql": &fstest.MapFile{Data: []byte(platformSchema(t, "jobs/migrate/enqueue_app.sql"))},
+		"00002_enqueue_app.sql": &fstest.MapFile{Data: []byte(platformSchema(t, "jobs/jobsmigrate/enqueue_app.sql"))},
 	}}}
 	if n, err := migrate.Run(t.Context(), o); n != 1 || err != nil {
 		t.Fatalf("add producer: applied=%d err=%v", n, err)
@@ -489,7 +489,7 @@ func testPlatformSnapshots(t *testing.T, c *pgtest.Cluster) {
 	}
 	files := fstest.MapFS{
 		"00001_receipt.sql":      snapshot("idempotency/schema.sql"),
-		"00002_inbox.sql":        snapshot("messaging/inbox/consume/schema.sql"),
+		"00002_inbox.sql":        snapshot("messaging/inbox/schema.sql"),
 		"00003_sessions.sql":     snapshot("identity/browser/schema.sql"),
 		"00004_sessions_app.sql": snapshot("identity/browser/grant_app.sql"),
 	}
@@ -519,8 +519,8 @@ func testPlatformSnapshots(t *testing.T, c *pgtest.Cluster) {
 		opts.River = river
 		return opts
 	}
-	files["00005_river.sql"] = snapshot("jobs/migrate/schema.sql")
-	files["00006_mail.sql"] = snapshot("mail/enqueue/schema.sql")
+	files["00005_river.sql"] = snapshot("jobs/jobsmigrate/schema.sql")
+	files["00006_mail.sql"] = snapshot("mail/mailenqueue/schema.sql")
 	o := mailProfile(jobsmigrate.WorkerOnly(), mailmigrate.VerifyMailDeliveryOnlySQL)
 	if n, err := migrate.Run(t.Context(), o); n != 2 || err != nil {
 		t.Fatalf("add worker: applied=%d err=%v", n, err)
@@ -529,8 +529,8 @@ func testPlatformSnapshots(t *testing.T, c *pgtest.Cluster) {
 	deny(t, app, "INSERT INTO app.mail_deliveries(delivery_id) VALUES (gen_random_uuid())")
 	deny(t, worker, "INSERT INTO app.mail_deliveries(delivery_id) VALUES (gen_random_uuid())")
 	sql(t, worker, "SELECT * FROM app.mail_deliveries")
-	files["00007_enqueue_app.sql"] = snapshot("jobs/migrate/enqueue_app.sql")
-	files["00008_mail_app.sql"] = snapshot("mail/enqueue/enqueue_app.sql")
+	files["00007_enqueue_app.sql"] = snapshot("jobs/jobsmigrate/enqueue_app.sql")
+	files["00008_mail_app.sql"] = snapshot("mail/mailenqueue/enqueue_app.sql")
 	o = mailProfile(jobsmigrate.AppEnqueue(), mailmigrate.VerifyMailWithAppEnqueueSQL)
 	if n, err := migrate.Run(t.Context(), o); n != 2 || err != nil {
 		t.Fatalf("add API producer: applied=%d err=%v", n, err)
@@ -542,7 +542,7 @@ func testPlatformSnapshots(t *testing.T, c *pgtest.Cluster) {
 	deny(t, worker, enqueue)
 	deny(t, app, "SELECT * FROM app.mail_deliveries")
 	deny(t, app, "CREATE TABLE app.unexpected(id integer)")
-	files["00009_mail_worker.sql"] = snapshot("mail/enqueue/enqueue_worker.sql")
+	files["00009_mail_worker.sql"] = snapshot("mail/mailenqueue/enqueue_worker.sql")
 	o = mailProfile(jobsmigrate.AppEnqueue(), mailmigrate.VerifyMailWithAppAndWorkerEnqueueSQL)
 	if n, err := migrate.Run(t.Context(), o); n != 1 || err != nil {
 		t.Fatalf("add worker producer: applied=%d err=%v", n, err)

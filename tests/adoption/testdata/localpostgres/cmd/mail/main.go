@@ -3,7 +3,7 @@ package main
 import (
 	"embed"
 
-	"example.com/backend/internal/platform/mail/migrate"
+	"example.com/backend/internal/platform/mail/mailmigrate"
 	"example.com/backend/internal/platform/postgres/migrate"
 )
 

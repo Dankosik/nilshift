@@ -6,7 +6,7 @@ import (
 	"time"
 	"uuid"
 
-	payworker "example.com/backend/internal/platform/payments/worker"
+	"example.com/backend/internal/platform/payments/payworker"
 	"example.com/backend/tests/integration/payments/events/contract"
 	"example.com/backend/tests/integration/payments/events/outcome"
 )

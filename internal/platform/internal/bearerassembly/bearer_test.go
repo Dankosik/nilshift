@@ -91,41 +91,54 @@ func TestPublicGETRegistration(t *testing.T) {
 		Policies: map[string]web.RoutePolicy{"order": policy},
 	}}
 	hours := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
-	for _, invalid := range []web.PublicGET{
-		{Path: "/hours"},
-		{Handler: hours},
-		{Path: "/", Handler: hours},
-		{Path: "hours", Handler: hours},
-		{Path: "/hours/", Handler: hours},
-		{Path: "/%68ours", Handler: hours},
-		{Path: "/{id}", Handler: hours},
-		{Path: "/readyz", Handler: hours},
-		{Path: "/livez", Handler: hours},
-		{Path: "/orders/9", Handler: hours},
+	status := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }
+	for _, invalid := range [][]web.PublicGET{
+		{{}},
+		{{Path: "/hours"}},
+		{{Handler: hours}},
+		{{Path: "/", Handler: hours}},
+		{{Path: "hours", Handler: hours}},
+		{{Path: "/hours/", Handler: hours}},
+		{{Path: "/%68ours", Handler: hours}},
+		{{Path: "/{id}", Handler: hours}},
+		{{Path: "/readyz", Handler: hours}},
+		{{Path: "/livez", Handler: hours}},
+		{{Path: "/orders/9", Handler: hours}},
+		{{Path: "/hours", Handler: hours}, {Path: "/hours", Handler: status}},
+		{{Path: "/hours", Handler: hours}, {Path: "/orders/9", Handler: status}},
+		{{Path: "/hours", Handler: hours}, {Path: "/livez", Handler: status}},
 	} {
 		mux, middleware, err := auth.Protect(routes, invalid)
 		if mux != nil || middleware != nil || !errors.Is(err, configerr.ErrInvalid) {
-			t.Fatalf("public GET %q: mux=%t middleware=%t err=%v", invalid.Path, mux != nil, middleware != nil, err)
+			t.Fatalf("public GETs %+v: mux=%t middleware=%t err=%v", invalid, mux != nil, middleware != nil, err)
 		}
 	}
+	multiple := []web.PublicGET{
+		{Path: "/hours", Handler: hours},
+		{Path: "/status", Handler: status},
+	}
 	for _, tc := range []struct {
-		public         web.PublicGET
+		public         []web.PublicGET
 		method, target string
 		want           int
+		wantPattern    string
 	}{
-		{web.PublicGET{}, "GET", "/hours", 401},
-		{web.PublicGET{Path: "/hours", Handler: hours}, "GET", "/hours", 204},
-		{web.PublicGET{Path: "/hours", Handler: hours}, "HEAD", "/hours", 401},
-		{web.PublicGET{Path: "/hours", Handler: hours}, "GET", "/orders/9", 401},
+		{nil, "GET", "/hours", 401, ""},
+		{multiple, "GET", "/hours", 204, "GET /hours"},
+		{multiple, "GET", "/status", 200, "GET /status"},
+		{multiple, "HEAD", "/hours", 401, ""},
+		{multiple, "GET", "/%68ours", 401, ""},
+		{multiple, "GET", "/orders/9", 401, ""},
 	} {
 		mux, middleware, err := auth.Protect(routes, tc.public)
 		if err != nil {
 			t.Fatal(err)
 		}
+		req := httptest.NewRequestWithContext(t.Context(), tc.method, tc.target, nil)
 		w := httptest.NewRecorder()
-		middleware(mux).ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), tc.method, tc.target, nil))
-		if w.Code != tc.want {
-			t.Fatalf("%s %s: got %d, want %d", tc.method, tc.target, w.Code, tc.want)
+		middleware(mux).ServeHTTP(w, req)
+		if w.Code != tc.want || req.Pattern != tc.wantPattern {
+			t.Fatalf("%s %s: got %d pattern=%q, want %d pattern=%q", tc.method, tc.target, w.Code, req.Pattern, tc.want, tc.wantPattern)
 		}
 	}
 }

@@ -94,7 +94,7 @@ func TestRecipientKeyStartupDiagnostics(t *testing.T) {
 				}
 			})
 			if tc.cause == nil {
-				if apiErr != nil || checks.SignedPOST == nil {
+				if apiErr != nil || len(checks.SignedPOSTs) != 1 || checks.SignedPOSTs[0] == nil {
 					t.Fatalf("valid source did not mount: %v", apiErr)
 				}
 			} else {

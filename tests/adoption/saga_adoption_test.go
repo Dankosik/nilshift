@@ -33,8 +33,8 @@ func TestInventoryPaymentsSagaAdoption(t *testing.T) {
 		write(t, filepath.Join(dir, file), read(t, filepath.Join(root, file)))
 	}
 	platformDirs := []string{
-		"payments", "messaging/event", "messaging/inbox/consume", "messaging/inbox/runner",
-		"messaging/jetstream", "messaging/outbox/record", "messaging/outbox/relay",
+		"payments", "messaging/event",
+		"messaging/jetstream", "messaging/outbox",
 		"idempotency", "internal/httpassembly", "internal/pgrun",
 		"jobs", "proc", "postgres",
 		"service", "telemetry", "webhook/ingest", "webhook/stripe", "worker",
@@ -43,6 +43,9 @@ func TestInventoryPaymentsSagaAdoption(t *testing.T) {
 	for _, rel := range platformDirs {
 		adoptiontest.CopyTreeSkipTests(t, filepath.Join(root, "internal", "platform", rel), filepath.Join(dir, "internal", "platform", rel), nil)
 	}
+	adoptiontest.CopyTreeSkipTests(t, filepath.Join(root, "internal", "platform", "messaging", "inbox"), filepath.Join(dir, "internal", "platform", "messaging", "inbox"), map[string]bool{
+		"inboxmail": true,
+	})
 	adoptiontest.CopyTreeSkipTests(t, filepath.Join(root, "internal", "platform", "web"), filepath.Join(dir, "internal", "platform", "web"), map[string]bool{
 		"bearerapi": true, "bearerhttp": true, "browserapi": true,
 	})
@@ -80,7 +83,7 @@ func TestInventoryPaymentsSagaAdoption(t *testing.T) {
 		write(t, filepath.Join(paymentDir, "testworker", name, "main.go"), []byte(fmt.Sprintf(`package main
  import (
  "example.org/acme/services/payments/testgateway"
- payworker "example.org/acme/internal/platform/payments/worker"
+ payworker "example.org/acme/internal/platform/payments/payworker"
  %s
  )
  func main(){payworker.WorkerCommand("",testgateway.Open,%s).Main()}`, imports, assembly)))
@@ -92,7 +95,7 @@ func TestInventoryPaymentsSagaAdoption(t *testing.T) {
 			reqMods:    []string{"github.com/riverqueue/river"},
 			forbidMods: []string{"github.com/nats-io/", "github.com/pressly/goose/v3"},
 			forbidPkgs: []string{
-				"example.org/acme/internal/platform/payments/worker",
+				"example.org/acme/internal/platform/payments/payworker",
 				"example.org/acme/services/inventory",
 			},
 		},
@@ -123,8 +126,8 @@ func TestInventoryPaymentsSagaAdoption(t *testing.T) {
 			reqMods:    []string{"github.com/riverqueue/river", "github.com/nats-io/nats.go"},
 			forbidMods: []string{"github.com/pressly/goose/v3", "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"},
 			forbidPkgs: []string{
-				"example.org/acme/internal/platform/payments/stripe/pay",
-				"example.org/acme/internal/platform/payments/stripe/relay",
+				"example.org/acme/internal/platform/payments/stripe/stripepay",
+				"example.org/acme/internal/platform/payments/stripe/striperelay",
 				"example.org/acme/internal/platform/webhook",
 				"example.org/acme/services/inventory",
 			},
@@ -156,8 +159,8 @@ func TestInventoryPaymentsSagaAdoption(t *testing.T) {
 			reqMods:    []string{"github.com/nats-io/nats.go"},
 			forbidMods: []string{"github.com/riverqueue/", "github.com/pressly/goose/v3"},
 			forbidPkgs: []string{
-				"example.org/acme/internal/platform/payments/worker",
-				"example.org/acme/internal/platform/payments/job",
+				"example.org/acme/internal/platform/payments/payworker",
+				"example.org/acme/internal/platform/payments/payenqueue",
 			},
 		},
 	})
