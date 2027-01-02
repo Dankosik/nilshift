@@ -226,17 +226,21 @@ func checkExampleImports(modulePrefix, importPath, from string, imports []string
 }
 
 func checkCommandDeps(modulePrefix, name, from string, deps []string) error {
-	if !strings.Contains(from, "/cmd/") {
+	if !isCommandPath(from) {
 		return nil
 	}
+	migrate := isMigrateCommand(from)
 	serving := isServingCommand(from)
-	_, integration := serviceRoot(from)
-	if !integration && !strings.HasSuffix(from, "/cmd/migrate") &&
-		!serving && !isBackgroundCommand(from) {
-		return fmt.Errorf("unclassified command %s", name)
+	background := isBackgroundCommand(from)
+	owner, integration := serviceRoot(from)
+	if !integration && !migrate && !serving && !background {
+		if owner != "" {
+			return fmt.Errorf("unclassified command %s", name)
+		}
+		serving = true
 	}
 	for _, dep := range deps {
-		if !strings.HasSuffix(from, "/cmd/migrate") && matchesPrefix(dep, "github.com/pressly/goose") {
+		if !migrate && matchesPrefix(dep, "github.com/pressly/goose") {
 			return fmt.Errorf("%s links %s: only migration commands may link Goose", name, dep)
 		}
 		if !serving {
@@ -346,13 +350,21 @@ func isPlatformTestHelper(rel string) bool {
 	return strings.HasPrefix(rel, "internal/platform/") && strings.HasSuffix(path.Base(rel), "test")
 }
 
+func isCommandPath(from string) bool {
+	return strings.HasPrefix(from, "cmd/") || strings.Contains(from, "/cmd/")
+}
+
+func isMigrateCommand(from string) bool {
+	return from == "cmd/migrate" || strings.HasSuffix(from, "/cmd/migrate")
+}
+
 func isServingCommand(from string) bool {
-	return strings.HasSuffix(from, "/cmd/api") || slices.Contains(servingCommands, from)
+	return from == "cmd/api" || strings.HasSuffix(from, "/cmd/api") || slices.Contains(servingCommands, from)
 }
 
 func isBackgroundCommand(from string) bool {
 	return slices.ContainsFunc(backgroundSuffixes, func(suffix string) bool {
-		return strings.HasSuffix(from, suffix)
+		return strings.HasSuffix(from, suffix) || from == strings.TrimPrefix(suffix, "/")
 	})
 }
 

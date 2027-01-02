@@ -381,29 +381,46 @@ func TestCheckCommandAndServingDepsPrefixBoundaries(t *testing.T) {
 		name    string
 		from    string
 		dep     string
-		wantErr bool
+		wantErr string
 	}{
-		{"worker_exact_goose_rejected", worker, "github.com/pressly/goose", true},
-		{"worker_subpath_goose_rejected", worker, "github.com/pressly/goose/v3", true},
-		{"worker_goose_prefix_non_collision_allowed", worker, "github.com/pressly/goose-extra", false},
-		{"prune_goose_rejected", "tests/integration/payments/cmd/prune", "github.com/pressly/goose/v3", true},
-		{"prune_jobs_allowed", "tests/integration/payments/cmd/prune", testModulePrefix + "internal/platform/jobs", false},
-		{"serving_subpath_goose_rejected", serving, "github.com/pressly/goose/v3", true},
-		{"serving_exact_nats_rejected", serving, "github.com/nats-io/nats.go", true},
-		{"serving_subpath_nats_rejected", serving, "github.com/nats-io/nats.go/jetstream", true},
-		{"serving_nats_prefix_non_collision_allowed", serving, "github.com/nats-io/nats.go2", false},
-		{"serving_payments_worker_prefix_non_collision_allowed", serving, testModulePrefix + "tests/integration/payments/worker_extra", false},
-		{"serving_exact_payments_worker_rejected", serving, testModulePrefix + "tests/integration/payments/worker", true},
-		{"ticket_server_rejects_background_dependencies", "tests/integration/tickets/cmd/api", testModulePrefix + "tests/integration/tickets/worker", true},
-		{"serving_exact_resendworker_rejected", serving, testModulePrefix + "internal/platform/mail/resendworker", true},
-		{"serving_exact_smtpworker_rejected", serving, testModulePrefix + "internal/platform/mail/smtpworker", true},
-		{"protected_notes_excludes_display_store", "tests/integration/notes/cmd/notes", "github.com/redis/go-redis/v9", true},
-		{"immutable_notes_can_cache", "tests/integration/notes/cmd/display", "github.com/redis/go-redis/v9", false},
+		{"worker_exact_goose_rejected", worker, "github.com/pressly/goose", "only migration commands may link Goose"},
+		{"worker_subpath_goose_rejected", worker, "github.com/pressly/goose/v3", "only migration commands may link Goose"},
+		{"worker_goose_prefix_non_collision_allowed", worker, "github.com/pressly/goose-extra", ""},
+		{"prune_goose_rejected", "tests/integration/payments/cmd/prune", "github.com/pressly/goose/v3", "only migration commands may link Goose"},
+		{"prune_jobs_allowed", "tests/integration/payments/cmd/prune", testModulePrefix + "internal/platform/jobs", ""},
+		{"serving_subpath_goose_rejected", serving, "github.com/pressly/goose/v3", "only migration commands may link Goose"},
+		{"serving_exact_nats_rejected", serving, "github.com/nats-io/nats.go", "serving commands cannot link background dependencies"},
+		{"serving_subpath_nats_rejected", serving, "github.com/nats-io/nats.go/jetstream", "serving commands cannot link background dependencies"},
+		{"serving_nats_prefix_non_collision_allowed", serving, "github.com/nats-io/nats.go2", ""},
+		{"serving_payments_worker_prefix_non_collision_allowed", serving, testModulePrefix + "tests/integration/payments/worker_extra", ""},
+		{"serving_exact_payments_worker_rejected", serving, testModulePrefix + "tests/integration/payments/worker", "serving commands cannot link background dependencies"},
+		{"ticket_server_rejects_background_dependencies", "tests/integration/tickets/cmd/api", testModulePrefix + "tests/integration/tickets/worker", "serving commands cannot link background dependencies"},
+		{"serving_exact_resendworker_rejected", serving, testModulePrefix + "internal/platform/mail/resendworker", "serving commands cannot link background dependencies"},
+		{"serving_exact_smtpworker_rejected", serving, testModulePrefix + "internal/platform/mail/smtpworker", "serving commands cannot link background dependencies"},
+		{"protected_notes_excludes_display_store", "tests/integration/notes/cmd/notes", "github.com/redis/go-redis/v9", "protected notes cannot use public display storage"},
+		{"immutable_notes_can_cache", "tests/integration/notes/cmd/display", "github.com/redis/go-redis/v9", ""},
+		{"nilshift_unclassified_command_rejected", "examples/http/cmd/mystery", testModulePrefix + "internal/platform/web", "unclassified command"},
+		{"product_custom_serving_command_allowed", "services/approvals/cmd/approvals", testModulePrefix + "internal/platform/web", ""},
+		{"product_custom_serving_command_rejects_nats", "services/approvals/cmd/approvals", "github.com/nats-io/nats.go", "serving commands cannot link background dependencies"},
+		{"product_custom_serving_command_rejects_smtpworker", "services/approvals/cmd/approvals", testModulePrefix + "internal/platform/mail/smtpworker", "serving commands cannot link background dependencies"},
+		{"product_custom_serving_command_rejects_goose", "services/approvals/cmd/approvals", "github.com/pressly/goose/v3", "only migration commands may link Goose"},
+		{"product_root_serving_command_allowed", "cmd/approvals", testModulePrefix + "internal/platform/web", ""},
+		{"product_root_serving_command_rejects_nats", "cmd/approvals", "github.com/nats-io/nats.go", "serving commands cannot link background dependencies"},
+		{"product_root_serving_command_rejects_goose", "cmd/approvals", "github.com/pressly/goose/v3", "only migration commands may link Goose"},
+		{"product_root_worker_allows_nats", "cmd/worker", "github.com/nats-io/nats.go", ""},
+		{"product_root_worker_rejects_goose", "cmd/worker", "github.com/pressly/goose/v3", "only migration commands may link Goose"},
+		{"product_root_migrate_allows_goose", "cmd/migrate", "github.com/pressly/goose/v3", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := checkCommandDeps(testModulePrefix, testModulePrefix+tc.from, tc.from, []string{tc.dep})
-			if (err != nil) != tc.wantErr {
-				t.Fatalf("checkCommandDeps(%q, [%q]) = %v, wantErr=%t", tc.from, tc.dep, err, tc.wantErr)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("checkCommandDeps(%q, [%q]) = %v, want nil", tc.from, tc.dep, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("checkCommandDeps(%q, [%q]) = %v, want substring %q", tc.from, tc.dep, err, tc.wantErr)
 			}
 		})
 	}
