@@ -4,10 +4,12 @@ package s3store
 
 import (
 	"crypto/tls"
+	"crypto/x509"
 	"log/slog"
 	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -25,6 +27,13 @@ import (
 	"example.com/backend/internal/platform/web/httpclient"
 )
 
+const (
+	maxControlBodyBytes     = 64 << 10
+	maxTLSHandshakeTimeout  = 5 * time.Second
+	idleConnTimeout         = time.Minute
+	maxRequestTimeoutMillis = math.MaxInt64 / int64(time.Millisecond)
+)
+
 // ErrConfig categorizes invalid s3store configuration fields and files.
 var ErrConfig = configerr.New("s3store")
 
@@ -35,9 +44,11 @@ var bucketName = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
 type Config struct {
 	// Endpoint must be an HTTPS base URL without a non-root path.
 	Endpoint string `json:"Endpoint" yaml:"Endpoint"`
-	Region   string `json:"Region" yaml:"Region"`
-	Bucket   string `json:"Bucket" yaml:"Bucket"`
-	// CAFile points to a PEM root CA bundle for TLS 1.2+ verification.
+	// Region is the S3 signing region; must be a valid DNS host label without leading or trailing hyphens.
+	Region string `json:"Region" yaml:"Region"`
+	// Bucket is the target S3 bucket name; must be 3-63 lowercase ASCII letters, digits, dots, or hyphens.
+	Bucket string `json:"Bucket" yaml:"Bucket"`
+	// CAFile points to a PEM root CA bundle (or "system") for TLS 1.2+ verification.
 	CAFile string `json:"CAFile" yaml:"CAFile"`
 	// AccessKeyIDFile and SecretAccessKeyFile point to secret files holding static credentials.
 	AccessKeyIDFile     string `json:"AccessKeyIDFile" yaml:"AccessKeyIDFile"`
@@ -78,72 +89,71 @@ func (*Store) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 // path-style HTTPS Store with no automatic retries, no redirects, and 64 KiB
 // caps on error and write-acknowledgment bodies.
 func New(cfg Config) (*Store, error) {
-	u, err := httpclient.ParseBaseURL(cfg.Endpoint)
-	if err != nil || (u.Path != "" && u.Path != "/") {
-		return nil, ErrConfig.Field("Endpoint", configerr.Invalid)
+	endpoint, timeout, err := parseConfig(cfg)
+	if err != nil {
+		return nil, err
 	}
-	if !smithyhttp.ValidHostLabel(cfg.Region) || strings.Trim(cfg.Region, "-") != cfg.Region {
-		return nil, ErrConfig.Field("Region", configerr.Invalid)
-	}
-	if !bucketName.MatchString(cfg.Bucket) {
-		return nil, ErrConfig.Field("Bucket", configerr.Invalid)
-	}
-	if cfg.RequestTimeoutMillis <= 0 || cfg.RequestTimeoutMillis > time.Duration(math.MaxInt64).Milliseconds() {
-		return nil, ErrConfig.Field("RequestTimeoutMillis", configerr.OutOfRange)
-	}
-	timeout := time.Duration(cfg.RequestTimeoutMillis) * time.Millisecond
 	roots, err := tlsroots.Load(cfg.CAFile)
 	if err != nil {
 		return nil, ErrConfig.File("CAFile", err, tlsroots.ErrInvalid)
 	}
-	access, err := readCredentialToken(cfg.AccessKeyIDFile)
+	accessKey, secretKey, err := loadCredentials(cfg)
 	if err != nil {
-		return nil, ErrConfig.File("AccessKeyIDFile", err, secretfile.ErrInvalid)
+		return nil, err
 	}
-	secret, err := readCredentialToken(cfg.SecretAccessKeyFile)
-	if err != nil {
-		return nil, ErrConfig.File("SecretAccessKeyFile", err, secretfile.ErrInvalid)
-	}
-	transport := &http.Transport{
-		DialContext:           (&net.Dialer{Timeout: timeout}).DialContext,
-		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots},
-		IdleConnTimeout:       time.Minute,
-		TLSHandshakeTimeout:   min(timeout, 5*time.Second),
-		ResponseHeaderTimeout: timeout,
-		DisableCompression:    true,
-	}
-	pinned, err := httpclient.StreamingTransport(*u, transport)
+	transport := newTransport(timeout, roots)
+	pinned, err := httpclient.StreamingTransport(*endpoint, transport)
 	if err != nil {
 		return nil, ErrConfig.Field("Endpoint", configerr.Invalid)
 	}
 	sdk := s3.New(s3.Options{
-		BaseEndpoint: aws.String("https://" + u.Host),
+		BaseEndpoint: aws.String("https://" + endpoint.Host),
 		Region:       cfg.Region,
 		UsePathStyle: true,
-		Credentials:  credentials.NewStaticCredentialsProvider(access, secret, ""),
+		Credentials:  credentials.NewStaticCredentialsProvider(accessKey, secretKey, ""),
 		Retryer:      aws.NopRetryer{},
 		Logger:       logging.Nop{},
 		HTTPClient: &http.Client{
-			Transport:     boundedResponses{pinned},
+			Transport:     boundedResponses{base: pinned},
 			Timeout:       timeout,
 			CheckRedirect: httpclient.NoRedirect,
 		},
 	})
-	return &Store{sdk: sdk, transport: transport, bucket: cfg.Bucket, timeout: timeout}, nil
+	return &Store{
+		sdk:       sdk,
+		transport: transport,
+		bucket:    cfg.Bucket,
+		timeout:   timeout,
+	}, nil
 }
 
-type boundedResponses struct{ base http.RoundTripper }
+func parseConfig(cfg Config) (*url.URL, time.Duration, error) {
+	endpoint, err := httpclient.ParseBaseURL(cfg.Endpoint)
+	if err != nil || (endpoint.Path != "" && endpoint.Path != "/") {
+		return nil, 0, ErrConfig.Field("Endpoint", configerr.Invalid)
+	}
+	if !smithyhttp.ValidHostLabel(cfg.Region) || strings.Trim(cfg.Region, "-") != cfg.Region {
+		return nil, 0, ErrConfig.Field("Region", configerr.Invalid)
+	}
+	if !bucketName.MatchString(cfg.Bucket) {
+		return nil, 0, ErrConfig.Field("Bucket", configerr.Invalid)
+	}
+	if cfg.RequestTimeoutMillis <= 0 || cfg.RequestTimeoutMillis > maxRequestTimeoutMillis {
+		return nil, 0, ErrConfig.Field("RequestTimeoutMillis", configerr.OutOfRange)
+	}
+	return endpoint, time.Duration(cfg.RequestTimeoutMillis) * time.Millisecond, nil
+}
 
-func (t boundedResponses) RoundTrip(req *http.Request) (*http.Response, error) {
-	resp, err := t.base.RoundTrip(req)
+func loadCredentials(cfg Config) (accessKey, secretKey string, err error) {
+	accessKey, err = readCredentialToken(cfg.AccessKeyIDFile)
 	if err != nil {
-		return nil, err
+		return "", "", ErrConfig.File("AccessKeyIDFile", err, secretfile.ErrInvalid)
 	}
-	writeAck := req.Method == http.MethodPut || req.Method == http.MethodDelete
-	if writeAck || resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		resp.Body = http.MaxBytesReader(nil, resp.Body, 64<<10)
+	secretKey, err = readCredentialToken(cfg.SecretAccessKeyFile)
+	if err != nil {
+		return "", "", ErrConfig.File("SecretAccessKeyFile", err, secretfile.ErrInvalid)
 	}
-	return resp, nil
+	return accessKey, secretKey, nil
 }
 
 func readCredentialToken(path string) (string, error) {
@@ -157,11 +167,53 @@ func readCredentialToken(path string) (string, error) {
 	return token, nil
 }
 
-// Client returns the underlying AWS SDK v2 S3 client.
-func (s *Store) Client() *s3.Client { return s.sdk }
+func newTransport(timeout time.Duration, roots *x509.CertPool) *http.Transport {
+	return &http.Transport{
+		DialContext:           (&net.Dialer{Timeout: timeout}).DialContext,
+		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots},
+		IdleConnTimeout:       idleConnTimeout,
+		TLSHandshakeTimeout:   min(timeout, maxTLSHandshakeTimeout),
+		ResponseHeaderTimeout: timeout,
+		DisableCompression:    true,
+	}
+}
 
-// RequestTimeout returns the configured per-request timeout.
-func (s *Store) RequestTimeout() time.Duration { return s.timeout }
+type boundedResponses struct {
+	base http.RoundTripper
+}
+
+func (t boundedResponses) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	writeAck := req.Method == http.MethodPut || req.Method == http.MethodDelete
+	nonSuccess := resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices
+	if writeAck || nonSuccess {
+		resp.Body = http.MaxBytesReader(nil, resp.Body, maxControlBodyBytes)
+	}
+	return resp, nil
+}
+
+func (s *Store) ready() bool {
+	return s != nil && s.sdk != nil
+}
+
+// Client returns the underlying AWS SDK v2 S3 client, or nil if s is nil or unopened.
+func (s *Store) Client() *s3.Client {
+	if s == nil {
+		return nil
+	}
+	return s.sdk
+}
+
+// RequestTimeout returns the configured per-request timeout, or zero if s is nil or unopened.
+func (s *Store) RequestTimeout() time.Duration {
+	if s == nil {
+		return 0
+	}
+	return s.timeout
+}
 
 // CloseIdleConnections closes idle HTTP connections on the store's transport.
 func (s *Store) CloseIdleConnections() {

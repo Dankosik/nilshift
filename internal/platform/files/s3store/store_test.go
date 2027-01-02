@@ -100,6 +100,12 @@ func TestLocalConfig(t *testing.T) {
 			t.Fatal("New contacted storage")
 		}
 	})
+	maxTimeoutMillis := time.Duration(math.MaxInt64).Milliseconds()
+	maxCfg := cfg
+	maxCfg.RequestTimeoutMillis = maxTimeoutMillis
+	if store := openStore(t, maxCfg); store.RequestTimeout() != time.Duration(maxTimeoutMillis)*time.Millisecond {
+		t.Fatalf("max RequestTimeout = %v", store.RequestTimeout())
+	}
 	for name, change := range map[string]func(*s3store.Config){
 		"http":             func(c *s3store.Config) { c.Endpoint = "http://localhost" },
 		"userinfo":         func(c *s3store.Config) { c.Endpoint = "https://user@localhost" },
@@ -118,7 +124,8 @@ func TestLocalConfig(t *testing.T) {
 		"access":           func(c *s3store.Config) { c.AccessKeyIDFile = c.CAFile },
 		"secret":           func(c *s3store.Config) { c.SecretAccessKeyFile = "" },
 		"timeout":          func(c *s3store.Config) { c.RequestTimeoutMillis = 0 },
-		"overflow":         func(c *s3store.Config) { c.RequestTimeoutMillis = math.MaxInt64 },
+		"negative timeout": func(c *s3store.Config) { c.RequestTimeoutMillis = -1 },
+		"overflow":         func(c *s3store.Config) { c.RequestTimeoutMillis = maxTimeoutMillis + 1 },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -295,6 +302,12 @@ func TestZeroStoreRejectsOperations(t *testing.T) {
 	t.Parallel()
 	for _, store := range []*s3store.Store{nil, {}} {
 		store.CloseIdleConnections()
+		if store.Client() != nil {
+			t.Fatalf("unopened Client = %v, want nil", store.Client())
+		}
+		if store.RequestTimeout() != 0 {
+			t.Fatalf("unopened RequestTimeout = %v, want 0", store.RequestTimeout())
+		}
 		if _, err := store.PutVerified(t.Context(), "key", []byte("abc")); !errors.Is(err, s3store.ErrConfig) {
 			t.Fatalf("unopened PutVerified = %v, want ErrConfig", err)
 		}

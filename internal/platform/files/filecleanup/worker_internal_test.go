@@ -10,7 +10,8 @@ import (
 )
 
 func TestBoundWorkerRejectsNonPositiveLimit(t *testing.T) {
-	w := &Worker{
+	t.Parallel()
+	w := &boundWorker{
 		pool:   postgrestest.UnreachablePool(t),
 		policy: Policy{PreviewSQL: "SELECT 0"},
 	}

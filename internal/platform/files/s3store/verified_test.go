@@ -1,6 +1,7 @@
 package s3store_test
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"io"
@@ -11,6 +12,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 
 	"example.com/backend/internal/platform/files/s3store"
 )
@@ -148,11 +152,70 @@ func TestRejectInvalidReferenceBeforeNetwork(t *testing.T) {
 	if obj, err := store.PutVerified(t.Context(), "", nil); obj != (s3store.Object{}) || !errors.Is(err, s3store.ErrInvalid) {
 		t.Fatalf("invalid PUT key: %v", err)
 	}
-	if err := store.Delete(t.Context(), "."); !errors.Is(err, s3store.ErrInvalid) {
+	if err := store.Delete(t.Context(), "."); !errors.Is(err, s3store.ErrInvalid) || !strings.Contains(err.Error(), "s3 delete") {
 		t.Fatalf("invalid DELETE key: %v", err)
 	}
 	if calls.Load() != 0 {
 		t.Fatal("invalid input reached storage")
+	}
+}
+
+func TestCanceledContextRejectedBeforeNetwork(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	store := openStore(t, config(t, func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if _, err := store.PutVerified(canceled, "files/key", []byte("abc")); !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "s3 put") {
+		t.Errorf("canceled PutVerified = %v", err)
+	}
+	if _, err := store.ReadVerified(canceled, reference(), 10); !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "s3 read") {
+		t.Errorf("canceled ReadVerified = %v", err)
+	}
+	if _, err := store.ReadVersionVerified(canceled, reference(), "v1", 10); !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "s3 read") {
+		t.Errorf("canceled ReadVersionVerified = %v", err)
+	}
+	if err := store.Delete(canceled, "files/key"); !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "s3 delete") {
+		t.Errorf("canceled Delete = %v", err)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("canceled operations reached storage: %d calls", calls.Load())
+	}
+}
+
+func TestClassify(t *testing.T) {
+	t.Parallel()
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	forbidden := &smithyhttp.ResponseError{
+		Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusForbidden}},
+		Err:      errors.New("access denied"),
+	}
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		err  error
+		want error
+	}{
+		{"nil", t.Context(), nil, nil},
+		{"nil with canceled context", canceled, nil, nil},
+		{"canceled context", canceled, errors.New("other"), context.Canceled},
+		{"deadline error", t.Context(), context.DeadlineExceeded, context.DeadlineExceeded},
+		{"forbidden", t.Context(), forbidden, fs.ErrPermission},
+		{"no such key", t.Context(), &smithy.GenericAPIError{Code: "NoSuchKey"}, s3store.ErrNotFound},
+		{"no such version", t.Context(), &smithy.GenericAPIError{Code: "NoSuchVersion"}, s3store.ErrNotFound},
+		{"bad digest", t.Context(), &smithy.GenericAPIError{Code: "BadDigest"}, s3store.ErrIntegrity},
+		{"fallback", t.Context(), errors.New("boom"), s3store.ErrUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := s3store.Classify(tc.ctx, tc.err)
+			if !errors.Is(got, tc.want) || (got != nil && got.Error() != tc.want.Error()) {
+				t.Fatalf("Classify = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -265,7 +328,7 @@ func TestDeleteFailures(t *testing.T) {
 		t.Fatalf("expected redacted permission denial, got %v", err)
 	}
 	for _, key := range []string{"version_id", "delete_marker"} {
-		if err := store.Delete(t.Context(), key); !errors.Is(err, s3store.ErrIntegrity) {
+		if err := store.Delete(t.Context(), key); !errors.Is(err, s3store.ErrIntegrity) || !strings.Contains(err.Error(), "s3 delete") {
 			t.Fatalf("%s: accepted versioned deletion: %v", key, err)
 		}
 	}
