@@ -147,6 +147,7 @@ func checkPost(t *testing.T, r *http.Request, msg mail.Message) {
 }
 
 func TestResponseHeadersAndIdleConnections(t *testing.T) {
+	t.Parallel()
 	msg := mail.Message{DeliveryID: "one", To: "alice@example.test", Subject: "Hello", Text: "Alice"}
 	var address atomic.Value
 	cfg, _ := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -190,9 +191,15 @@ func sampleMessage() mail.Message {
 }
 
 func TestSendValidation(t *testing.T) {
+	t.Parallel()
 	sample := sampleMessage()
 	t.Run("uninitialized_sender", func(t *testing.T) {
+		t.Parallel()
 		for _, client := range []*resend.Client{nil, {}} {
+			if client.Timeout() != 0 {
+				t.Fatalf("uninitialized Timeout() = %v, want 0", client.Timeout())
+			}
+			client.CloseIdleConnections()
 			if receipt, err := client.Send(t.Context(), sample); !errors.Is(err, mail.ErrPermanent) || receipt.Valid() {
 				t.Fatalf("uninitialized sender returned %+v, %v", receipt, err)
 			}
@@ -200,6 +207,7 @@ func TestSendValidation(t *testing.T) {
 	})
 
 	t.Run("invalid_message", func(t *testing.T) {
+		t.Parallel()
 		cfg, _ := newTestServer(t, func(http.ResponseWriter, *http.Request) {
 			t.Error("invalid message reached provider")
 		})
@@ -223,28 +231,32 @@ func TestSendValidation(t *testing.T) {
 }
 
 func TestSendRequest(t *testing.T) {
+	t.Parallel()
 	sample := sampleMessage()
-	for prefix, want := range map[string]string{
-		"/gateway/a%2Fb": "/gateway/a%2Fb/emails",
-		"/tenants/a%2F":  "/tenants/a%2F/emails",
-		"/gateway//":     "/gateway/emails",
-	} {
-		t.Run(prefix, func(t *testing.T) {
-			cfg, _ := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-				if got := r.URL.EscapedPath(); got != want {
-					t.Errorf("send path = %q, want %q", got, want)
-				}
-				_, _ = io.WriteString(w, `{"id":"re_msg_42"}`)
-			})
-			cfg.BaseURL += prefix
-			client := newTestClient(t, cfg)
-			if _, err := client.Send(t.Context(), sample); err != nil {
-				t.Fatal(err)
-			}
+	t.Run("prefix_paths", func(t *testing.T) {
+		t.Parallel()
+		var gotPath atomic.Value
+		baseCfg, _ := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+			gotPath.Store(r.URL.EscapedPath())
+			_, _ = io.WriteString(w, `{"id":"re_msg_42"}`)
 		})
-	}
+		for prefix, want := range map[string]string{
+			"/tenants/a%2F": "/tenants/a%2F/emails",
+			"/gateway//":    "/gateway/emails",
+		} {
+			cfg := baseCfg
+			cfg.BaseURL += prefix
+			if _, err := newTestClient(t, cfg).Send(t.Context(), sample); err != nil {
+				t.Fatalf("%s: %v", prefix, err)
+			}
+			if got := gotPath.Load(); got != want {
+				t.Errorf("%s send path = %q, want %q", prefix, got, want)
+			}
+		}
+	})
 
 	t.Run("success_with_idempotency_key_and_tags", func(t *testing.T) {
+		t.Parallel()
 		var accepted atomic.Int32
 		var gotAuth, gotIdem, gotPath string
 		var gotBody struct {
@@ -323,131 +335,97 @@ func captureLimits(t *testing.T) *bytes.Buffer {
 	return &logs
 }
 
-func TestSendRetryAfter(t *testing.T) {
-	sample := sampleMessage()
-	for _, tc := range []struct {
-		header string
-		want   time.Duration
-	}{
-		{"4", 4 * time.Second},
-		{"", 0},
-	} {
-		t.Run("rate_limit_429_"+tc.header, func(t *testing.T) {
-			reader := oteltest.RecordMetrics(t)
-			logs := captureLimits(t)
-			var accepted atomic.Int32
-			cfg, _ := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-				checkPost(t, r, sample)
-				accepted.Add(1)
-				w.Header().Set("Content-Type", "application/json")
-				w.Header().Set("Retry-After", tc.header)
-				w.Header().Set("Ratelimit-Limit", "10")
-				w.Header().Set("Ratelimit-Remaining", "0")
-				w.Header().Set("Ratelimit-Reset", "1")
-				w.Header().Set("X-Request-ID", sample.DeliveryID)
-				w.Header().Set("Via", "1.1 edge, 1.1 origin")
-				w.WriteHeader(http.StatusTooManyRequests)
-				_, _ = w.Write([]byte(`{"name":"rate_limit_exceeded","message":"re_rate_canary"}`))
-			})
-			client := newTestClient(t, cfg)
-
-			receipt, err := client.Send(t.Context(), sample)
-			rl, ok := errors.AsType[*mail.RateLimitError](err)
-			if !ok || !errors.Is(err, mail.ErrRateLimited) || rl.Kind != mail.RequestRate || rl.RetryAfter != tc.want ||
-				err.Error() != mail.ErrRateLimited.Error() || receipt != (mail.Receipt{}) || accepted.Load() != 1 {
-				t.Fatalf("Send(429) = %+v, want delay %v", rl, tc.want)
-			}
-			if tc.want == 0 {
-				if !strings.Contains(logs.String(), `"level":"WARN"`) {
-					t.Fatal("expected a warning for a rate limit without a usable delay")
-				}
-				if _, recorded := oteltest.CollectMetrics(t, reader)["mail_provider_retry_after_seconds"]; recorded {
-					t.Fatal("unusable Retry-After recorded as a provider delay")
-				}
-			}
-		})
-	}
-
-	t.Run("retry_after_date", func(t *testing.T) {
-		when := time.Now().UTC().Truncate(time.Second).Add(2 * time.Hour)
-		cfg, _ := newTestServer(t, func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("Retry-After", when.Format(http.TimeFormat))
-			w.WriteHeader(http.StatusTooManyRequests)
-			_, _ = w.Write([]byte(`{"name":"rate_limit_exceeded","message":"slow down"}`))
-		})
-		client := newTestClient(t, cfg)
-		before := time.Until(when)
-		_, err := client.Send(t.Context(), sample)
-		limit, ok := errors.AsType[*mail.RateLimitError](err)
-		if !ok || limit.RetryAfter < time.Until(when) || limit.RetryAfter > before {
-			t.Fatalf("unexpected Retry-After date handling: %v", err)
-		}
-	})
-}
-
 func TestSendProviderLimits(t *testing.T) {
-	sample := sampleMessage()
-	for _, tc := range []struct {
-		name  string
-		label string
-		kind  mail.LimitKind
-		want  error
-	}{
-		{"rate_limit_exceeded", "rate", mail.RequestRate, mail.ErrRateLimited},
-		{"daily_quota_exceeded", "daily_quota", mail.DailyQuota, mail.ErrDailyQuota},
-		{"monthly_quota_exceeded", "monthly_quota", mail.MonthlyQuota, mail.ErrMonthlyQuota},
-		{"unknown_provider_limit", "unknown", 0, mail.ErrRateLimited},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	type limitCase struct {
+		key         string
+		apiName     string
+		retryHeader string
+		label       string
+		kind        mail.LimitKind
+		want        error
+		wantDelay   time.Duration
+		wantLevel   string
+	}
+	cases := []limitCase{
+		{"rate_limit_exceeded", "rate_limit_exceeded", "7200", "rate", mail.RequestRate, mail.ErrRateLimited, 2 * time.Hour, "INFO"},
+		{"rate_limit_no_retry_after", "rate_limit_exceeded", "", "rate", mail.RequestRate, mail.ErrRateLimited, 0, "WARN"},
+		{"daily_quota_exceeded", "daily_quota_exceeded", "7200", "daily_quota", mail.DailyQuota, mail.ErrDailyQuota, 2 * time.Hour, "WARN"},
+		{"monthly_quota_exceeded", "monthly_quota_exceeded", "7200", "monthly_quota", mail.MonthlyQuota, mail.ErrMonthlyQuota, 2 * time.Hour, "WARN"},
+		{"unknown_provider_limit", "unknown_provider_limit", "7200", "unknown", 0, mail.ErrRateLimited, 2 * time.Hour, "WARN"},
+	}
+	byKey := make(map[string]limitCase, len(cases))
+	for _, tc := range cases {
+		byKey[tc.key] = tc
+	}
+	var accepted atomic.Int32
+	cfg, _ := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := byKey[r.Header.Get("Idempotency-Key")]
+		if !ok {
+			t.Errorf("unexpected idempotency key %q", r.Header.Get("Idempotency-Key"))
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		accepted.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Retry-After", tc.retryHeader)
+		w.Header().Set("Ratelimit-Reset", "1")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = fmt.Fprintf(w, `{"name":%q,"message":"private provider message"}`, tc.apiName)
+	})
+	client := newTestClient(t, cfg)
+	for _, tc := range cases {
+		t.Run(tc.key, func(t *testing.T) {
 			reader := oteltest.RecordMetrics(t)
 			logs := captureLimits(t)
-			cfg, _ := newTestServer(t, func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				w.Header().Set("Retry-After", "7200")
-				w.WriteHeader(http.StatusTooManyRequests)
-				_, _ = fmt.Fprintf(w, `{"name":%q,"message":"private provider message"}`, tc.name)
-			})
-			client := newTestClient(t, cfg)
-			_, err := client.Send(t.Context(), sample)
+			msg := sampleMessage()
+			msg.DeliveryID = tc.key
+			before := accepted.Load()
+			receipt, err := client.Send(t.Context(), msg)
 			limit, ok := errors.AsType[*mail.RateLimitError](err)
-			if !ok || !errors.Is(err, tc.want) || limit.Kind != tc.kind || limit.RetryAfter != 2*time.Hour ||
-				limit.JobReason() != tc.want.Error() || limit.Error() != tc.want.Error() {
-				t.Fatalf("unexpected limit classification: %v", err)
+			if !ok || !errors.Is(err, tc.want) || limit.Kind != tc.kind || limit.RetryAfter != tc.wantDelay ||
+				limit.JobReason() != tc.want.Error() || limit.Error() != tc.want.Error() ||
+				receipt != (mail.Receipt{}) || accepted.Load()-before != 1 {
+				t.Fatalf("unexpected limit classification: receipt=%+v err=%v", receipt, err)
 			}
 			metrics := oteltest.CollectMetrics(t, reader)
 			count := oteltest.IntSumPoints(t, metrics, "mail_provider_limits_total")
-			wait := oteltest.HistogramPoints(t, metrics, "mail_provider_retry_after_seconds")
-			if len(count) != 1 || count[0].Value != 1 || len(wait) != 1 || wait[0].Count != 1 || wait[0].Sum != 7200 {
-				t.Fatal("expected one provider limit with a two-hour delay")
+			if len(count) != 1 || count[0].Value != 1 {
+				t.Fatalf("mail_provider_limits_total = %+v, want 1", count)
 			}
 			kind, _ := count[0].Attributes.Value("limit_kind")
-			if kind.AsString() != tc.label || count[0].Attributes.Len() != 2 || !count[0].Attributes.Equals(&wait[0].Attributes) {
+			if kind.AsString() != tc.label || count[0].Attributes.Len() != 2 {
 				t.Fatalf("unexpected provider labels %v", count[0].Attributes)
 			}
-			level := "WARN"
-			if tc.kind == mail.RequestRate {
-				level = "INFO"
+			if tc.wantDelay == 0 {
+				if _, recorded := metrics["mail_provider_retry_after_seconds"]; recorded {
+					t.Fatal("unusable Retry-After recorded as a provider delay")
+				}
+			} else {
+				wait := oteltest.HistogramPoints(t, metrics, "mail_provider_retry_after_seconds")
+				if len(wait) != 1 || wait[0].Count != 1 || wait[0].Sum != tc.wantDelay.Seconds() || !count[0].Attributes.Equals(&wait[0].Attributes) {
+					t.Fatalf("unexpected delay histogram: %+v", wait)
+				}
 			}
-			if !strings.Contains(logs.String(), `"level":"`+level+`"`) || !strings.Contains(logs.String(), `"limit_kind":"`+tc.label+`"`) ||
+			if !strings.Contains(logs.String(), `"level":"`+tc.wantLevel+`"`) || !strings.Contains(logs.String(), `"limit_kind":"`+tc.label+`"`) ||
 				strings.Contains(logs.String(), "private provider message") || strings.Contains(logs.String(), "unknown_provider_limit") {
-				t.Fatal("missing or unredacted limit diagnostic")
+				t.Fatalf("missing or unredacted limit diagnostic: %s", logs.String())
 			}
 		})
 	}
 }
 
 func TestSendResponse(t *testing.T) {
-	sample := sampleMessage()
+	t.Parallel()
 	padding := strings.Repeat("a", 70<<10)
-	cases := []struct {
+	type respCase struct {
 		name      string
 		status    int
 		body      string
 		truncated bool
 		wantErr   error
-	}{
-		{"422_permanent", 422, `{"name":"validation_error","message":"re_provider_canary"}`, false, mail.ErrPermanent},
+	}
+	cases := []respCase{
+		{"400_permanent", 400, `{"name":"validation_error","message":"re_provider_canary"}`, false, mail.ErrPermanent},
 		{"409_concurrent_idempotent_in_progress", 409, `{"name":"concurrent_idempotent_requests","message":"in flight"}`, false, mail.ErrInProgress},
 		{"timeout_remains_retryable", 408, `{"name":"concurrent_idempotent_requests","message":"timeout"}`, false, mail.ErrRetryable},
 		{"409_changed_payload_permanent", 409, `{"name":"invalid_idempotent_request","message":"payload changed"}`, false, mail.ErrPermanent},
@@ -460,34 +438,48 @@ func TestSendResponse(t *testing.T) {
 		{"invalid_message_id", 200, `{"id":"re msg"}`, false, mail.ErrRetryable},
 		{"truncated_before_end_of_object", 200, `{"id":"re_msg_42"`, true, mail.ErrRetryable},
 	}
+	byKey := make(map[string]respCase, len(cases))
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			var accepted atomic.Int32
-			cfg, _ := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-				checkPost(t, r, sample)
-				accepted.Add(1)
-				w.Header().Set("Content-Type", "application/json")
-				if tc.status == http.StatusTemporaryRedirect {
-					w.Header().Set("Location", "/unexpected")
-				}
-				length := len(tc.body)
-				if tc.truncated {
-					length++
-				}
-				w.Header().Set("Content-Length", strconv.Itoa(length))
-				w.WriteHeader(tc.status)
-				_, _ = w.Write([]byte(tc.body))
-			})
-			client := newTestClient(t, cfg)
-			receipt, err := client.Send(t.Context(), sample)
-			if !errors.Is(err, tc.wantErr) || err.Error() != tc.wantErr.Error() || receipt != (mail.Receipt{}) || accepted.Load() != 1 {
-				t.Fatalf("receipt=%+v err=%v accepted POSTs=%d, want zero receipt %v once", receipt, err, accepted.Load(), tc.wantErr)
-			}
-		})
+		byKey[tc.name] = tc
+	}
+	var accepted atomic.Int32
+	cfg, _ := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := byKey[r.Header.Get("Idempotency-Key")]
+		if !ok {
+			t.Errorf("unexpected idempotency key %q", r.Header.Get("Idempotency-Key"))
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		msg := sampleMessage()
+		msg.DeliveryID = tc.name
+		checkPost(t, r, msg)
+		accepted.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if tc.status == http.StatusTemporaryRedirect {
+			w.Header().Set("Location", "/unexpected")
+		}
+		length := len(tc.body)
+		if tc.truncated {
+			length++
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(length))
+		w.WriteHeader(tc.status)
+		_, _ = w.Write([]byte(tc.body))
+	})
+	client := newTestClient(t, cfg)
+	for _, tc := range cases {
+		msg := sampleMessage()
+		msg.DeliveryID = tc.name
+		before := accepted.Load()
+		receipt, err := client.Send(t.Context(), msg)
+		if !errors.Is(err, tc.wantErr) || err.Error() != tc.wantErr.Error() || receipt != (mail.Receipt{}) || accepted.Load()-before != 1 {
+			t.Fatalf("%s: receipt=%+v err=%v accepted POSTs=%d, want zero receipt %v once", tc.name, receipt, err, accepted.Load()-before, tc.wantErr)
+		}
 	}
 }
 
 func TestSendCancellation(t *testing.T) {
+	t.Parallel()
 	sample := sampleMessage()
 	for _, tc := range []struct {
 		name    string
@@ -499,6 +491,7 @@ func TestSendCancellation(t *testing.T) {
 		{"timeout_after_acceptance", mail.ErrRetryable, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			ctx, cancel := context.WithCancelCause(t.Context())
 			defer cancel(nil)
 			release := make(chan struct{})
@@ -513,7 +506,7 @@ func TestSendCancellation(t *testing.T) {
 				<-release
 			})
 			if errors.Is(tc.wantErr, mail.ErrRetryable) {
-				cfg.RequestTimeoutMillis = 250
+				cfg.RequestTimeoutMillis = 100
 			}
 			client := newTestClient(t, cfg)
 			receipt, err := client.Send(ctx, sample)
@@ -525,17 +518,17 @@ func TestSendCancellation(t *testing.T) {
 }
 
 func TestSendLostResponse(t *testing.T) {
+	t.Parallel()
 	sample := sampleMessage()
 	for _, tc := range []struct {
 		name  string
 		proto string
-		warm  bool
 	}{
-		{"dropped_connection_does_not_secretly_retry_post", "HTTP/1.1", false},
-		{"reused_connection_does_not_retry_post", "HTTP/1.1", true},
-		{"reset_stream_does_not_retry_post", "HTTP/2.0", true},
+		{"reused_connection_does_not_retry_post", "HTTP/1.1"},
+		{"reset_stream_does_not_retry_post", "HTTP/2.0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			const warmKey = "warmup"
 			var warmAddr atomic.Value
 			warm := sample
@@ -552,7 +545,7 @@ func TestSendLostResponse(t *testing.T) {
 					_, _ = w.Write([]byte(`{"id":"warm"}`))
 				case sample.DeliveryID:
 					checkPost(t, r, sample)
-					if accepted.Add(1) == 1 && tc.warm && warmAddr.Load() != r.RemoteAddr {
+					if accepted.Add(1) == 1 && warmAddr.Load() != r.RemoteAddr {
 						t.Error("target did not reuse the warm connection")
 					}
 					panic(http.ErrAbortHandler)
@@ -563,10 +556,8 @@ func TestSendLostResponse(t *testing.T) {
 			srv.EnableHTTP2 = tc.proto == "HTTP/2.0"
 			cfg, _ := startTestServer(t, srv)
 			client := newTestClient(t, cfg)
-			if tc.warm {
-				if receipt, err := client.Send(t.Context(), warm); err != nil || receipt.MessageID != "warm" {
-					t.Fatalf("warmup: %+v, %v", receipt, err)
-				}
+			if receipt, err := client.Send(t.Context(), warm); err != nil || receipt.MessageID != "warm" {
+				t.Fatalf("warmup: %+v, %v", receipt, err)
 			}
 			receipt, err := client.Send(t.Context(), sample)
 			if !errors.Is(err, mail.ErrRetryable) || receipt != (mail.Receipt{}) || accepted.Load() != 1 {

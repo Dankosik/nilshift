@@ -67,24 +67,29 @@ func TestQuotaResetUsesUTCCalendar(t *testing.T) {
 }
 
 func TestParseRetryAfter(t *testing.T) {
-	for _, tc := range []struct {
-		raw  string
-		want time.Duration
-	}{
-		{"4", 4 * time.Second},
-		{" 7200\t", 2 * time.Hour},
-		{"9223372036", 9223372036 * time.Second},
-		{"9223372037", math.MaxInt64},
-		{"184467440737095516160", math.MaxInt64},
-		{"184467440737095516160x", 0},
-		{"0", 0},
-		{"-4", 0},
-		{"+4", 0},
-		{"invalid", 0},
-		{"", 0},
-	} {
-		if got := parseRetryAfter(tc.raw); got != tc.want {
-			t.Errorf("parseRetryAfter(%q) = %v, want %v", tc.raw, got, tc.want)
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Now().UTC()
+		for _, tc := range []struct {
+			raw  string
+			want time.Duration
+		}{
+			{"4", 4 * time.Second},
+			{" 7200\t", 2 * time.Hour},
+			{"9223372036", 9223372036 * time.Second},
+			{"9223372037", math.MaxInt64},
+			{"184467440737095516160", math.MaxInt64},
+			{"184467440737095516160x", 0},
+			{now.Add(2 * time.Hour).Format(http.TimeFormat), 2 * time.Hour},
+			{now.Add(-time.Hour).Format(http.TimeFormat), 0},
+			{"0", 0},
+			{"-4", 0},
+			{"+4", 0},
+			{"invalid", 0},
+			{"", 0},
+		} {
+			if got := parseRetryAfter(tc.raw); got != tc.want {
+				t.Errorf("parseRetryAfter(%q) = %v, want %v", tc.raw, got, tc.want)
+			}
 		}
-	}
+	})
 }

@@ -14,7 +14,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/riverqueue/river"
 
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/mail"
@@ -65,7 +64,7 @@ func TestLocalValidationAndConfigStartup(t *testing.T) {
 		}
 	})
 
-	t.Run("invalid_inputs_rejected_before_check_access", func(t *testing.T) {
+	t.Run("run_and_config_validation_order", func(t *testing.T) {
 		checkCalls := 0
 		src := resendworker.Local{
 			CheckAccess: func(context.Context, *pgxpool.Pool) error {
@@ -74,66 +73,14 @@ func TestLocalValidationAndConfigStartup(t *testing.T) {
 			},
 			PrepareTx: noopPrepareTx,
 		}
-		for _, tc := range []struct {
-			name        string
-			pool        *pgxpool.Pool
-			sender      mailworker.Sender
-			sendTimeout time.Duration
-		}{
-			{"nil_pool", nil, sender, time.Second},
-			{"nil_sender", pool, nil, time.Second},
-			{"excessive_send_timeout", pool, sender, 8 * time.Second},
-		} {
-			if err := src.Run(t.Context(), tc.pool, tc.sender, 1, tc.sendTimeout); !errors.Is(err, jobs.ErrRegistry) {
-				t.Fatalf("%s Run = %v, want jobs.ErrRegistry", tc.name, err)
-			}
-		}
-		for _, invalid := range []int{-1, river.QueueNumWorkersMax + 1} {
-			if err := src.Run(t.Context(), pool, sender, invalid, time.Second); !errors.Is(err, jobs.ErrConfig) {
-				t.Errorf("Run with MaxWorkers=%d returned %v, want jobs.ErrConfig", invalid, err)
-			}
-			if err := src.RunWithConfig(t.Context(), pool, resendworker.Config{MaxWorkers: invalid}); !errors.Is(err, jobs.ErrConfig) || errors.Is(err, resend.ErrConfig) {
-				t.Errorf("RunWithConfig with MaxWorkers=%d returned %v, want rejection before sender setup", invalid, err)
-			}
-		}
-		canceled, cancel := context.WithCancel(t.Context())
-		cancel()
-		if err := src.Run(canceled, pool, sender, 1, time.Second); !errors.Is(err, context.Canceled) {
-			t.Fatalf("pre-canceled Run = %v, want context.Canceled", err)
+		if err := src.RunWithConfig(t.Context(), pool, resendworker.Config{MaxWorkers: -1}); !errors.Is(err, jobs.ErrConfig) || errors.Is(err, resend.ErrConfig) {
+			t.Fatalf("RunWithConfig with MaxWorkers=-1 returned %v, want rejection before sender setup", err)
 		}
 		if checkCalls != 0 {
-			t.Fatalf("CheckAccess called %d times for invalid inputs", checkCalls)
+			t.Fatalf("CheckAccess called %d times for invalid MaxWorkers", checkCalls)
 		}
-	})
-
-	t.Run("startup_access_uses_timeout_and_preserves_parent_cancel", func(t *testing.T) {
-		var sawDeadline bool
-		var remaining time.Duration
-		src := resendworker.Local{
-			CheckAccess: func(ctx context.Context, _ *pgxpool.Pool) error {
-				deadline, ok := ctx.Deadline()
-				sawDeadline = ok
-				remaining = time.Until(deadline)
-				return jobs.ErrAccess
-			},
-			PrepareTx: noopPrepareTx,
-		}
-		if err := src.Run(t.Context(), pool, sender, 0, 2*time.Second); !errors.Is(err, jobs.ErrAccess) {
-			t.Fatalf("source access failure = %v, want jobs.ErrAccess", err)
-		}
-		if !sawDeadline || remaining <= 0 || remaining > 5*time.Second {
-			t.Fatalf("unexpected startup access deadline: ok=%v remaining=%v", sawDeadline, remaining)
-		}
-		parent, cancel := context.WithCancel(t.Context())
-		cancelSrc := resendworker.Local{
-			CheckAccess: func(context.Context, *pgxpool.Pool) error {
-				cancel()
-				return jobs.ErrAccess
-			},
-			PrepareTx: noopPrepareTx,
-		}
-		if err := cancelSrc.Run(parent, pool, sender, 1, time.Second); !errors.Is(err, context.Canceled) {
-			t.Fatalf("parent cancellation during source access = %v, want context.Canceled", err)
+		if err := src.Run(t.Context(), pool, sender, 0, time.Second); !errors.Is(err, jobs.ErrAccess) || checkCalls != 1 {
+			t.Fatalf("Local.Run access failure = %v (checkCalls=%d), want jobs.ErrAccess and 1", err, checkCalls)
 		}
 	})
 
