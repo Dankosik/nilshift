@@ -39,6 +39,7 @@ import (
 	"example.com/backend/internal/platform/rpc/peer/rpcclient"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/budget"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/web"
 )
@@ -121,6 +122,19 @@ func TestOpen(t *testing.T) {
 				}
 			})
 		}
+		t.Run("max_duration_reaches_peer_validation", func(t *testing.T) {
+			cand := d
+			cand.Peer.TimeoutMillis = math.MaxInt64 / int64(time.Millisecond)
+			cand.MinWriteBudget = 0
+			target, conn, err := unary.Open(ex, cand, health.NewHealthClient)
+			if conn != nil {
+				_ = conn.Close()
+			}
+			detail, ok := configerr.Details(err)
+			if target != nil || conn != nil || !ok || detail.Component != "peer" || detail.Field != "TimeoutMillis" || detail.Reason != "out_of_range" {
+				t.Fatalf("Open(max duration) = (%v, %v, %v, detail=%+v), want peer TimeoutMillis out_of_range", target, conn, err, detail)
+			}
+		})
 	})
 	if _, _, err := unary.Open(ex, d, func(grpc.ClientConnInterface) health.HealthClient { return nil }); err == nil {
 		t.Fatal("accepted missing client")

@@ -196,12 +196,14 @@ func TestProtectRoutesAndMountPOSTs(t *testing.T) {
 			add("DELETE /{y}/b", "deleteB", policy.Scopes, func(http.ResponseWriter, *http.Request) {})
 			add("GET /orders/{id}", "getOrder", policy.Scopes, func(http.ResponseWriter, *http.Request) {})
 			add("POST /orders/{id}", "postOrder", policy.Scopes, func(http.ResponseWriter, *http.Request) {})
+			add("/shared/item/{id}", "shared", policy.Scopes, func(http.ResponseWriter, *http.Request) {})
 		},
 		Policies: map[string]web.RoutePolicy{
 			"getA":      policy,
 			"deleteB":   policy,
 			"getOrder":  policy,
 			"postOrder": policy,
+			"shared":    policy,
 		},
 	}}
 	auth := bearerassembly.Bearer{
@@ -238,7 +240,7 @@ func TestProtectRoutesAndMountPOSTs(t *testing.T) {
 		t.Fatalf("builder error = %v, want %v", err, boom)
 	}
 
-	for _, colliding := range []string{"POST /a/1", "POST /1/b", "POST /orders/9"} {
+	for _, colliding := range []string{"POST /a/1", "POST /1/b", "POST /orders/9", "POST /shared/item/9"} {
 		err := bearerassembly.MountPOSTs(t.Context(), &protected, []builder{
 			func(context.Context) (string, http.Handler, error) { return "POST /notice", postOK, nil },
 			func(context.Context) (string, http.Handler, error) { return colliding, postOK, nil },
@@ -258,8 +260,28 @@ func TestProtectRoutesAndMountPOSTs(t *testing.T) {
 	}, fail); !errors.Is(err, errTest) {
 		t.Fatalf("duplicate across MountPOSTs calls = %v, want conflict", err)
 	}
-	if registerCalls != 1 || protectCalls != 4 {
-		t.Fatalf("single-pass violated: registerCalls=%d protectCalls=%d, want 1 and 4", registerCalls, protectCalls)
+	if err := bearerassembly.MountPOSTs(t.Context(), &protected, []builder{
+		func(context.Context) (string, http.Handler, error) { return "POST /hours", postOK, nil },
+	}, fail); !errors.Is(err, errTest) {
+		t.Fatalf("MountPOSTs overlapping prior PublicGET = %v, want conflict", err)
+	}
+	if registerCalls != 1 || protectCalls != 5 {
+		t.Fatalf("single-pass violated: registerCalls=%d protectCalls=%d, want 1 and 5", registerCalls, protectCalls)
+	}
+
+	noPublic, err := auth.ProtectRoutes(routes, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bearerassembly.MountPOSTs(t.Context(), &noPublic, []builder{
+		func(context.Context) (string, http.Handler, error) { return "POST /notice", postOK, nil },
+	}, fail); err != nil {
+		t.Fatalf("MountPOSTs without PublicGETs = %v", err)
+	}
+	if err := bearerassembly.MountPOSTs(t.Context(), &noPublic, []builder{
+		func(context.Context) (string, http.Handler, error) { return "POST /notice", postOK, nil },
+	}, fail); !errors.Is(err, errTest) {
+		t.Fatalf("duplicate MountPOSTs without PublicGETs = %v, want conflict", err)
 	}
 
 	handler := protected.Middleware(protected.Mux)

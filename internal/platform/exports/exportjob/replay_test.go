@@ -149,6 +149,20 @@ func TestSubmissionReplayOrderingAndInvariants(t *testing.T) {
 		}
 	})
 
+	t.Run("authoritative_filter_drift_returns_unresolved", func(t *testing.T) {
+		driftedSaved, err := format.Encode(sampleFilter{Warehouse: "west"}, acceptance{ID: runID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sub := makeSub(sampleFilter{Warehouse: "west"}, func(context.Context, idempotency.RowQuerier, Actor, sampleFilter) error {
+			return nil
+		})
+		got, err := sub.replay(t.Context(), storedQuerier(storedRaw), driftedSaved)
+		if !errors.Is(err, idempotency.ErrUnresolved) || got != (acceptance{}) {
+			t.Fatalf("replay(authoritative drift) = (%+v, %v), want ErrUnresolved", got, err)
+		}
+	})
+
 	t.Run("incoming_mismatch", func(t *testing.T) {
 		sub := makeSub(sampleFilter{Warehouse: "south"}, func(context.Context, idempotency.RowQuerier, Actor, sampleFilter) error {
 			return nil

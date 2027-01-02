@@ -186,6 +186,28 @@ func TestStartReplaySecurityOrderingAndLegacyOrderID(t *testing.T) {
 		}
 	})
 
+	t.Run("saved_intent_inconsistent_with_accepted_returns_unresolved", func(t *testing.T) {
+		allow := func(context.Context, idempotency.RowQuerier, Intent) error { return nil }
+		for _, tc := range []struct {
+			name   string
+			mutate func(*Intent)
+		}{
+			{"reservation_mismatch", func(in *Intent) { in.ReservationID = otherOrderID }},
+			{"order_mismatch", func(in *Intent) { in.OrderID = otherOrderID }},
+			{"invalid_amount", func(in *Intent) { in.AmountMinor = 0 }},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				badIntent := baseIntent
+				tc.mutate(&badIntent)
+				saved := encode(t, badIntent, baseAccepted)
+				got, err := baseStart(baseIntent, allow).replay(t.Context(), paymentRow(badIntent), saved)
+				if !errors.Is(err, idempotency.ErrUnresolved) || got != (Accepted{}) {
+					t.Fatalf("replay(%s) = (%+v, %v), want ErrUnresolved", tc.name, got, err)
+				}
+			})
+		}
+	})
+
 	t.Run("incoming_mismatch", func(t *testing.T) {
 		saved := encode(t, baseIntent, baseAccepted)
 		different := baseIntent
