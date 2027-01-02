@@ -20,6 +20,16 @@ import (
 	"example.com/backend/internal/platform/service/strict"
 )
 
+const (
+	// ProjectionVersion is the current schema version of Stripe Notice projections.
+	ProjectionVersion = 1
+
+	// EventProcessing is the Stripe v2 event type for payment intents entering processing.
+	EventProcessing = "v1.payment_intent.processing"
+	// EventSucceeded is the Stripe v2 event type for succeeded payment intents.
+	EventSucceeded = "v1.payment_intent.succeeded"
+)
+
 var (
 	// ErrConfig categorizes invalid Stripe webhook source or signing-secret file settings.
 	ErrConfig = configerr.New("stripe")
@@ -33,19 +43,17 @@ var (
 	ErrProjection = errors.New("unsupported Stripe payment intent projection")
 )
 
+var (
+	accountIDPattern       = regexp.MustCompile(`^acct_[a-zA-Z0-9_]+$`)
+	paymentIntentIDPattern = regexp.MustCompile(`^pi_[a-zA-Z0-9_]+$`)
+)
+
 // Source identifies one Stripe account, scope, and mode (test or live) webhook
 // stream.
 type Source struct {
 	AccountID string `json:"AccountID" yaml:"AccountID"`
 	Scope     string `json:"Scope" yaml:"Scope"`
 	LiveMode  bool   `json:"LiveMode" yaml:"LiveMode"`
-}
-
-// Config configures a Stripe webhook Verifier from a Source and one or more
-// whsec_ signing-secret files.
-type Config struct {
-	Source      Source   `json:"Source" yaml:"Source"`
-	SecretFiles []string `json:"SecretFiles" yaml:"SecretFiles"`
 }
 
 // ID returns the canonical source identifier "stripe:<test|live>:<account>:<scope>".
@@ -57,30 +65,60 @@ func (s Source) ID() string {
 	return "stripe:" + mode + ":" + s.AccountID + ":" + s.Scope
 }
 
-var (
-	accountID       = regexp.MustCompile(`^acct_[a-zA-Z0-9_]+$`)
-	paymentIntentID = regexp.MustCompile(`^pi_[a-zA-Z0-9_]+$`)
-)
+// Config configures a Stripe webhook Verifier from a Source and one or more
+// whsec_ signing-secret files.
+type Config struct {
+	Source      Source   `json:"Source" yaml:"Source"`
+	SecretFiles []string `json:"SecretFiles" yaml:"SecretFiles"`
+}
 
 // ValidAccountID reports whether id matches Stripe's acct_ identifier format.
-func ValidAccountID(id string) bool { return accountID.MatchString(id) }
+func ValidAccountID(id string) bool { return accountIDPattern.MatchString(id) }
 
 // ValidPaymentIntentID reports whether id is a Stripe pi_ identifier and not a
 // client secret containing "_secret_".
 func ValidPaymentIntentID(id string) bool {
-	return paymentIntentID.MatchString(id) && !strings.Contains(id, "_secret_")
+	return paymentIntentIDPattern.MatchString(id) && !strings.Contains(id, "_secret_")
+}
+
+// SupportsEventType reports whether eventType is subscribed by this verifier.
+func SupportsEventType(eventType string) bool {
+	return eventType == EventProcessing || eventType == EventSucceeded
+}
+
+// Notice is a verified Stripe v2 thin-event payment-intent notification.
+type Notice struct {
+	Source          Source
+	EventID         string
+	Type            string
+	Created         time.Time
+	Version         int
+	PaymentIntentID string
+}
+
+// Equivalent reports whether n and other have ProjectionVersion and identical
+// source, event ID, type, and payment intent ID.
+func (n Notice) Equivalent(other Notice) bool {
+	return n.Version == ProjectionVersion && other.Version == ProjectionVersion &&
+		n.Source == other.Source && n.EventID == other.EventID &&
+		n.Type == other.Type && n.PaymentIntentID == other.PaymentIntentID
 }
 
 // Verifier validates Stripe-Signature headers and decodes v2.core.event
-// payloads for one Source. Its formatted and logged representations are
-// redacted.
+// payloads for one Source. Its zero value and nil pointer fail closed, and its
+// formatted and logged representations are redacted.
 type Verifier struct {
 	source  Source
 	secrets []string
 }
 
-// Source returns the Source configured on v.
-func (v *Verifier) Source() Source { return v.source }
+// Source returns the Source configured on v, or the zero Source if v is nil.
+func (v *Verifier) Source() Source {
+	if v == nil {
+		return Source{}
+	}
+	return v.source
+}
 
 // String redacts Verifier when formatted.
 func (Verifier) String() string { return "[redacted]" }
@@ -100,7 +138,7 @@ func New(cfg Config) (*Verifier, error) {
 	if len(cfg.SecretFiles) == 0 {
 		return nil, ErrConfig.Field("SecretFiles", configerr.Required)
 	}
-	v := &Verifier{source: cfg.Source}
+	secrets := make([]string, 0, len(cfg.SecretFiles))
 	for _, path := range cfg.SecretFiles {
 		secret, err := secretfile.Read(path)
 		if err != nil {
@@ -110,42 +148,9 @@ func New(cfg Config) (*Verifier, error) {
 		if !ok || !strict.CleanToken(key) {
 			return nil, ErrConfig.Field("SecretFiles", configerr.Invalid)
 		}
-		v.secrets = append(v.secrets, secret)
+		secrets = append(secrets, secret)
 	}
-	return v, nil
-}
-
-// Notice is a verified Stripe v2 thin-event payment-intent notification.
-type Notice struct {
-	Source          Source
-	EventID         string
-	Type            string
-	Created         time.Time
-	Version         int
-	PaymentIntentID string
-}
-
-// ProjectionVersion is the current schema version of Stripe Notice projections.
-const ProjectionVersion = 1
-
-const (
-	// EventProcessing is the Stripe v2 event type for payment intents entering processing.
-	EventProcessing = "v1.payment_intent.processing"
-	// EventSucceeded is the Stripe v2 event type for succeeded payment intents.
-	EventSucceeded = "v1.payment_intent.succeeded"
-)
-
-// SupportsEventType reports whether eventType is subscribed by this verifier.
-func SupportsEventType(eventType string) bool {
-	return eventType == EventProcessing || eventType == EventSucceeded
-}
-
-// Equivalent reports whether n and other have ProjectionVersion and identical
-// source, event ID, type, and payment intent ID.
-func (n Notice) Equivalent(other Notice) bool {
-	return n.Version == ProjectionVersion && other.Version == ProjectionVersion &&
-		n.Source == other.Source && n.EventID == other.EventID && n.Type == other.Type &&
-		n.PaymentIntentID == other.PaymentIntentID
+	return &Verifier{source: cfg.Source, secrets: secrets}, nil
 }
 
 // Verify checks the single Stripe-Signature header (rejecting duplicate or
@@ -154,27 +159,34 @@ func (n Notice) Equivalent(other Notice) bool {
 // related_object. On ErrUnsubscribed or ErrProjection, Notice still carries
 // the verified Source, EventID, Type, and Created fields.
 func (v *Verifier) Verify(header http.Header, body []byte) (Notice, error) {
-	values := header.Values("Stripe-Signature")
-	if len(values) != 1 || !validTimestamp(values[0]) {
+	if v == nil || len(v.secrets) == 0 {
 		return Notice{}, ErrUntrusted
 	}
-	for _, key := range v.secrets {
-		if sdk.ValidatePayload(body, values[0], key) == nil {
+	values := header.Values("Stripe-Signature")
+	if len(values) != 1 || !hasValidTimestamp(values[0]) {
+		return Notice{}, ErrUntrusted
+	}
+	for _, secret := range v.secrets {
+		if sdk.ValidatePayload(body, values[0], secret) == nil {
 			return v.source.decode(body)
 		}
 	}
 	return Notice{}, ErrUntrusted
 }
 
-func validTimestamp(signature string) bool {
+func hasValidTimestamp(signature string) bool {
+	maxTimestampSeconds := time.Now().Add(sdk.WebhookDefaultTolerance).Unix()
 	found := false
 	for part := range strings.SplitSeq(signature, ",") {
-		key, value, _ := strings.Cut(strings.TrimSpace(part), "=")
+		key, value, ok := strings.Cut(strings.TrimSpace(part), "=")
 		if key != "t" {
 			continue
 		}
+		if !ok || found {
+			return false
+		}
 		seconds, err := strconv.ParseInt(value, 10, 64)
-		if found || err != nil || seconds > time.Now().Add(sdk.WebhookDefaultTolerance).Unix() {
+		if err != nil || seconds > maxTimestampSeconds {
 			return false
 		}
 		found = true
@@ -182,36 +194,51 @@ func validTimestamp(signature string) bool {
 	return found
 }
 
+type thinEventEnvelope struct {
+	ID       string         `json:"id"`
+	Object   string         `json:"object"`
+	Type     string         `json:"type"`
+	Created  time.Time      `json:"created"`
+	LiveMode *bool          `json:"livemode"`
+	Context  *string        `json:"context"`
+	Account  *string        `json:"account"`
+	Related  jsontext.Value `json:"related_object"`
+}
+
+type relatedObject struct {
+	ID   string `json:"id"`
+	Type string `json:"type"`
+}
+
 func (s Source) decode(body []byte) (Notice, error) {
-	var envelope struct {
-		ID       string         `json:"id"`
-		Object   string         `json:"object"`
-		Type     string         `json:"type"`
-		Created  time.Time      `json:"created"`
-		LiveMode *bool          `json:"livemode"`
-		Context  *string        `json:"context"`
-		Account  *string        `json:"account"`
-		Related  jsontext.Value `json:"related_object"`
-	}
-	if json.Unmarshal(body, &envelope) != nil || envelope.Object != "v2.core.event" ||
-		!strict.CleanToken(envelope.ID) || !strict.CleanToken(envelope.Type) || envelope.Created.IsZero() || envelope.LiveMode == nil {
+	var envelope thinEventEnvelope
+	if json.Unmarshal(body, &envelope) != nil ||
+		envelope.Object != "v2.core.event" ||
+		!strict.CleanToken(envelope.ID) ||
+		!strict.CleanToken(envelope.Type) ||
+		envelope.Created.IsZero() ||
+		envelope.LiveMode == nil {
 		return Notice{}, ErrEnvelope
 	}
 	if *envelope.LiveMode != s.LiveMode || envelope.Context != nil || envelope.Account != nil {
 		return Notice{}, ErrUntrusted
 	}
-	n := Notice{Source: s, EventID: envelope.ID, Type: envelope.Type, Created: envelope.Created.UTC()}
-	if !SupportsEventType(n.Type) {
-		return n, ErrUnsubscribed
+	notice := Notice{
+		Source:  s,
+		EventID: envelope.ID,
+		Type:    envelope.Type,
+		Created: envelope.Created.UTC(),
 	}
-	var related struct {
-		ID   string `json:"id"`
-		Type string `json:"type"`
+	if !SupportsEventType(notice.Type) {
+		return notice, ErrUnsubscribed
 	}
-	if json.Unmarshal(envelope.Related, &related) != nil || related.Type != "payment_intent" || !ValidPaymentIntentID(related.ID) {
-		return n, ErrProjection
+	var related relatedObject
+	if json.Unmarshal(envelope.Related, &related) != nil ||
+		related.Type != "payment_intent" ||
+		!ValidPaymentIntentID(related.ID) {
+		return notice, ErrProjection
 	}
-	n.PaymentIntentID = related.ID
-	n.Version = ProjectionVersion
-	return n, nil
+	notice.PaymentIntentID = related.ID
+	notice.Version = ProjectionVersion
+	return notice, nil
 }

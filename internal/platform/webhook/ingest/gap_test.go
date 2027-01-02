@@ -17,11 +17,21 @@ func TestGapRequiresVerifiedHistory(t *testing.T) {
 		t.Fatalf("restore handoff missing affected interval: %v", err)
 	}
 	g.HistoryVerified = true
-	if err := g.Check(t.Context(), nil, "other"); err == nil {
-		t.Fatal("accepted a different source")
+	if err := g.Check(t.Context(), nil, "other"); !errors.Is(err, ingest.ErrSourceMismatch) {
+		t.Fatalf("accepted a different source: %v", err)
+	}
+	emptySource := g
+	emptySource.SourceID = ""
+	if err := emptySource.Check(t.Context(), nil, ""); !errors.Is(err, ingest.ErrSourceMismatch) {
+		t.Fatalf("accepted empty source: %v", err)
 	}
 	if err := g.Check(t.Context(), nil, "shop"); err != nil {
 		t.Fatalf("status-only inquiry rejected: %v", err)
+	}
+	withEvent := g
+	withEvent.EventID = "evt_1"
+	if err := withEvent.Check(t.Context(), nil, "shop"); !errors.Is(err, ingest.ErrConfig) {
+		t.Fatalf("missing pool with event ID = %v, want ErrConfig", err)
 	}
 	g.End = g.Start
 	err = g.Check(t.Context(), nil, "shop")

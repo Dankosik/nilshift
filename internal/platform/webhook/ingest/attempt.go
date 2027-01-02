@@ -20,6 +20,8 @@ const (
 	Kind = "webhook_v1"
 	// Queue is the River queue dedicated to webhook processing jobs.
 	Queue = "webhook"
+
+	attemptGuardKey = "webhook_attempt"
 )
 
 type reasonError string
@@ -47,15 +49,36 @@ func (Args) InsertOpts() river.InsertOpts { return river.InsertOpts{Queue: Queue
 // Receipt holds the persisted webhook envelope and serialized JSON projection
 // loaded for an active worker attempt.
 type Receipt struct {
-	ID, SourceID, EventID, Type string
-	OccurredAt                  time.Time
-	Version                     int
-	Projection                  []byte
+	ID         string
+	SourceID   string
+	EventID    string
+	Type       string
+	OccurredAt time.Time
+	Version    int
+	Projection []byte
 }
+
+type receiptState string
+
+const (
+	statePending   receiptState = "pending"
+	stateCompleted receiptState = "completed"
+	stateBlocked   receiptState = "blocked"
+)
+
+type decisionKind uint8
+
+const (
+	decisionInvalid decisionKind = iota
+	decisionCompleted
+	decisionBlocked
+	decisionRetryAfterCommit
+)
 
 // Decision instructs Attempt.Run how to finalize app.webhook_events and the
 // River job: Completed, Blocked, or RetryAfterCommit.
 type Decision struct {
+	kind          decisionKind
 	outcome       string
 	blockedReason string
 	reference     string
@@ -65,32 +88,73 @@ type Decision struct {
 // Completed finalizes the receipt as completed with outcome code and optional
 // domain reference, and completes the River job in the same transaction.
 func Completed(code, reference string) Decision {
-	return Decision{outcome: code, reference: reference}
+	if code == "" {
+		return Decision{}
+	}
+	return Decision{kind: decisionCompleted, outcome: code, reference: reference}
 }
 
 // Blocked finalizes the receipt as blocked with reason and optional domain
 // reference for operator review, and completes the River job in the same
 // transaction.
 func Blocked(reason, reference string) Decision {
-	return Decision{blockedReason: reason, reference: reference}
+	if reason == "" {
+		return Decision{}
+	}
+	return Decision{kind: decisionBlocked, blockedReason: reason, reference: reference}
 }
 
 // RetryAfterCommit commits work performed in tx while leaving the receipt
 // pending and returning err to River for retry.
 func RetryAfterCommit(err error) Decision {
-	return Decision{retryErr: err}
+	if err == nil {
+		return Decision{}
+	}
+	return Decision{kind: decisionRetryAfterCommit, retryErr: err}
 }
 
 const (
-	jobMatch       = `kind=@kind AND queue=@queue AND args=jsonb_build_object('receipt_id',@receipt::uuid)`
-	runningAttempt = `id=@job AND ` + jobMatch + `
-        AND state='running' AND attempt=@attempt AND attempted_at=@started`
+	jobIdentitySQL = `kind = @kind AND queue = @queue
+		AND args = jsonb_build_object('receipt_id', @receipt::uuid)`
+
+	runningAttemptSQL = `id = @job AND ` + jobIdentitySQL + `
+		AND state = 'running' AND attempt = @attempt AND attempted_at = @started`
+
+	selectRunningReceiptSQL = `SELECT id, source_id, provider_event_id, event_type, occurred_at, projection_version, projection
+		FROM app.webhook_events
+		WHERE id = @receipt AND river_job_id = @job AND state = 'pending'
+			AND EXISTS (SELECT FROM app.river_job WHERE ` + runningAttemptSQL + `)`
+
+	lockReceiptForAttemptSQL = `SELECT state
+		FROM app.webhook_events
+		WHERE id = $1 AND river_job_id = $2
+		FOR UPDATE`
+
+	checkActiveAttemptConflictFreeSQL = `SELECT NOT EXISTS (
+			SELECT FROM app.webhook_conflicts
+			WHERE receipt_id = @receipt AND resolved_at IS NULL
+		)
+		FROM app.river_job
+		WHERE ` + runningAttemptSQL + `
+		FOR UPDATE`
+
+	finalizeReceiptSQL = `UPDATE app.webhook_events
+		SET state = $3,
+			outcome = nullif($4, ''),
+			blocked_reason = nullif($5, ''),
+			reference = nullif($6, ''),
+			completed_at = CASE WHEN $3 = 'completed' THEN clock_timestamp() END
+		WHERE id = $1 AND river_job_id = $2 AND state = 'pending'`
 )
 
 func attemptArgs(job *river.Job[Args]) pgx.StrictNamedArgs {
 	return pgx.StrictNamedArgs{
-		"job": job.ID, "kind": Kind, "queue": Queue, "receipt": job.Args.ReceiptID,
-		"attempt": job.Attempt, "started": job.AttemptedAt,
+		"job":     job.ID,
+		"kind":    Kind,
+		"queue":   Queue,
+		"receipt": job.Args.ReceiptID,
+		"attempt": job.Attempt,
+		"started": job.AttemptedAt,
 	}
 }
 
@@ -108,7 +172,7 @@ func LoadForAttempt(ctx context.Context, pool *pgxpool.Pool, job *river.Job[Args
 	if job == nil || job.JobRow == nil {
 		return Attempt{}, ErrAttempt
 	}
-	if err := enqueue.GuardAttemptForKey(ctx, job.JobRow, "webhook_attempt"); err != nil {
+	if err := enqueue.GuardAttemptForKey(ctx, job.JobRow, attemptGuardKey); err != nil {
 		if errors.Is(err, enqueue.ErrInactive) {
 			return Attempt{}, ErrAttempt
 		}
@@ -117,23 +181,29 @@ func LoadForAttempt(ctx context.Context, pool *pgxpool.Pool, job *river.Job[Args
 	if pool == nil || job.State != rivertype.JobStateRunning || job.Kind != Kind {
 		return Attempt{}, ErrAttempt
 	}
-	var r Receipt
-	err := pool.QueryRow(ctx, `SELECT id,source_id,provider_event_id,event_type,occurred_at,projection_version,projection
-        FROM app.webhook_events
-        WHERE id=@receipt AND river_job_id=@job AND state='pending'
-            AND EXISTS (SELECT FROM app.river_job WHERE `+runningAttempt+`)`, attemptArgs(job)).
-		Scan(&r.ID, &r.SourceID, &r.EventID, &r.Type, &r.OccurredAt, &r.Version, &r.Projection)
+
+	var receipt Receipt
+	err := pool.QueryRow(ctx, selectRunningReceiptSQL, attemptArgs(job)).Scan(
+		&receipt.ID,
+		&receipt.SourceID,
+		&receipt.EventID,
+		&receipt.Type,
+		&receipt.OccurredAt,
+		&receipt.Version,
+		&receipt.Projection,
+	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Attempt{}, river.JobCancel(ErrAttempt)
 	}
 	if err != nil {
 		return Attempt{}, err
 	}
-	var started atomic.Bool
+
+	var executed atomic.Bool
 	return Attempt{
-		Receipt: r,
+		Receipt: receipt,
 		run: func(apply func(pgx.Tx) (Decision, error)) error {
-			if started.Swap(true) {
+			if executed.Swap(true) {
 				return ErrAttempt
 			}
 			return runAttempt(ctx, pool, job, apply)
@@ -151,42 +221,21 @@ func (a Attempt) Run(apply func(pgx.Tx) (Decision, error)) error {
 	return a.run(apply)
 }
 
-func checkAttemptTx(ctx context.Context, tx pgx.Tx, job *river.Job[Args]) error {
-	var state string
-	err := tx.QueryRow(ctx, `SELECT state FROM app.webhook_events
-        WHERE id=$1 AND river_job_id=$2 FOR UPDATE`, job.Args.ReceiptID, job.ID).Scan(&state)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && state != "pending") {
-		return river.JobCancel(ErrAttempt)
-	}
-	if err != nil {
-		return err
-	}
-
-	var conflictFree bool
-	err = tx.QueryRow(ctx, `SELECT NOT EXISTS (
-            SELECT FROM app.webhook_conflicts WHERE receipt_id=@receipt AND resolved_at IS NULL
-        ) FROM app.river_job WHERE `+runningAttempt+` FOR UPDATE`, attemptArgs(job)).Scan(&conflictFree)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !conflictFree) {
-		return river.JobCancel(ErrAttempt)
-	}
-	return err
-}
-
 func runAttempt(ctx context.Context, pool *pgxpool.Pool, job *river.Job[Args], apply func(pgx.Tx) (Decision, error)) error {
 	var retryErr error
 	err := postgres.Transact(ctx, pool, func(tx pgx.Tx) error {
-		if err := checkAttemptTx(ctx, tx, job); err != nil {
+		if err := lockActiveAttemptTx(ctx, tx, job); err != nil {
 			return err
 		}
-		d, err := apply(tx)
+		decision, err := apply(tx)
 		if err != nil {
 			return err
 		}
-		if d.retryErr == nil {
-			return finalizeAttemptTx(ctx, tx, job, d)
+		if decision.kind == decisionRetryAfterCommit {
+			retryErr = decision.retryErr
+			return nil
 		}
-		retryErr = d.retryErr
-		return nil
+		return finalizeAttemptTx(ctx, tx, job, decision)
 	})
 	if err != nil {
 		return err
@@ -194,21 +243,37 @@ func runAttempt(ctx context.Context, pool *pgxpool.Pool, job *river.Job[Args], a
 	return retryErr
 }
 
-func finalizeAttemptTx(ctx context.Context, tx pgx.Tx, job *river.Job[Args], d Decision) error {
+func lockActiveAttemptTx(ctx context.Context, tx pgx.Tx, job *river.Job[Args]) error {
 	var state string
-	switch {
-	case d.outcome != "":
-		state = "completed"
-	case d.blockedReason != "":
-		state = "blocked"
+	err := tx.QueryRow(ctx, lockReceiptForAttemptSQL, job.Args.ReceiptID, job.ID).Scan(&state)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && receiptState(state) != statePending) {
+		return river.JobCancel(ErrAttempt)
+	}
+	if err != nil {
+		return err
+	}
+
+	var conflictFree bool
+	err = tx.QueryRow(ctx, checkActiveAttemptConflictFreeSQL, attemptArgs(job)).Scan(&conflictFree)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !conflictFree) {
+		return river.JobCancel(ErrAttempt)
+	}
+	return err
+}
+
+func finalizeAttemptTx(ctx context.Context, tx pgx.Tx, job *river.Job[Args], decision Decision) error {
+	var nextState receiptState
+	switch decision.kind {
+	case decisionCompleted:
+		nextState = stateCompleted
+	case decisionBlocked:
+		nextState = stateBlocked
 	default:
 		return errInvalidDecision
 	}
-	tag, err := tx.Exec(ctx, `UPDATE app.webhook_events SET
-        state=$3, outcome=nullif($4,''), blocked_reason=nullif($5,''), reference=nullif($6,''),
-        completed_at=CASE WHEN $3='completed' THEN clock_timestamp() END
-        WHERE id=$1 AND river_job_id=$2 AND state='pending'`,
-		job.Args.ReceiptID, job.ID, state, d.outcome, d.blockedReason, d.reference)
+
+	tag, err := tx.Exec(ctx, finalizeReceiptSQL,
+		job.Args.ReceiptID, job.ID, string(nextState), decision.outcome, decision.blockedReason, decision.reference)
 	if err != nil {
 		return err
 	}

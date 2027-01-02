@@ -43,19 +43,14 @@ func Endpoint(ctx context.Context, pool *pgxpool.Pool, verifier *stripe.Verifier
 	if !paymentSource(source) {
 		return nil, ingest.ErrConfig
 	}
-	receive, err := ingest.New(ctx, pool, maxBytes, commitReserve, func(header http.Header, body []byte) ingest.Notice[stripe.Notice] {
-		n, err := verifier.Verify(header, body)
-		notice := ingest.Notice[stripe.Notice]{SourceID: n.Source.ID(), EventID: n.EventID, Type: n.Type, OccurredAt: n.Created, Version: n.Version, Projection: n}
-		switch {
-		case err == nil:
-			notice.Status = ingest.Supported
-		case errors.Is(err, stripe.ErrUnsubscribed):
-			notice.Status = ingest.Unsubscribed
-		case errors.Is(err, stripe.ErrProjection):
-			notice.Status = ingest.Incompatible
-		}
-		return notice
-	}, stripe.Notice.Equivalent)
+	receive, err := ingest.New(ctx, pool, ingest.Config[stripe.Notice]{
+		MaxBytes:      maxBytes,
+		CommitReserve: commitReserve,
+		Verify: func(header http.Header, body []byte) ingest.Notice[stripe.Notice] {
+			return verifyStripeNotice(verifier, header, body)
+		},
+		Equivalent: stripe.Notice.Equivalent,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -75,4 +70,28 @@ func Endpoint(ctx context.Context, pool *pgxpool.Pool, verifier *stripe.Verifier
 		}
 		mux.ServeHTTP(w, r)
 	}), nil
+}
+
+func verifyStripeNotice(verifier *stripe.Verifier, header http.Header, body []byte) ingest.Notice[stripe.Notice] {
+	n, err := verifier.Verify(header, body)
+	var status ingest.Status
+	switch {
+	case err == nil:
+		status = ingest.Supported
+	case errors.Is(err, stripe.ErrUnsubscribed):
+		status = ingest.Unsubscribed
+	case errors.Is(err, stripe.ErrProjection):
+		status = ingest.Incompatible
+	default:
+		return ingest.Notice[stripe.Notice]{}
+	}
+	return ingest.Notice[stripe.Notice]{
+		SourceID:   n.Source.ID(),
+		EventID:    n.EventID,
+		Type:       n.Type,
+		OccurredAt: n.Created,
+		Version:    n.Version,
+		Projection: n,
+		Status:     status,
+	}
 }

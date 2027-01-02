@@ -30,7 +30,8 @@ func (Witness) GoString() string { return "resendhook.Witness{[redacted]}" }
 func (Witness) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 // Recipients computes and matches versioned HMAC-SHA256 witnesses for one
-// webhook source. Its formatted and logged representations are redacted.
+// webhook source. Its zero value and nil pointer fail closed, and its formatted
+// and logged representations are redacted.
 type Recipients struct {
 	sourceID string
 	keys     map[string][]byte
@@ -51,25 +52,30 @@ func NewRecipients(sourceID string, keys map[string][]byte) (*Recipients, error)
 	if !strict.CleanTrimmed(sourceID) || len(keys) == 0 {
 		return nil, ErrRecipients
 	}
-	r := &Recipients{sourceID: sourceID, keys: make(map[string][]byte, len(keys))}
+	cloned := make(map[string][]byte, len(keys))
 	for version, key := range keys {
 		if !strict.CleanTrimmed(version) || len(key) < sha256.Size {
 			return nil, ErrRecipients
 		}
-		r.keys[version] = bytes.Clone(key)
+		cloned[version] = bytes.Clone(key)
 	}
-	return r, nil
+	return &Recipients{sourceID: sourceID, keys: cloned}, nil
 }
 
-// SourceID returns the configured source identifier.
-func (r *Recipients) SourceID() string { return r.sourceID }
+// SourceID returns the configured source identifier, or empty if r is nil.
+func (r *Recipients) SourceID() string {
+	if r == nil {
+		return ""
+	}
+	return r.sourceID
+}
 
 // Witness computes a versioned HMAC-SHA256 witness for bare email address.
 func (r *Recipients) Witness(address string) (Witness, error) {
 	if r == nil || len(r.keys) == 0 || !strict.ValidBareEmail(address) {
 		return nil, ErrRecipients
 	}
-	return r.witness(address), nil
+	return r.sign(address), nil
 }
 
 type requestV1 struct {
@@ -87,14 +93,17 @@ type requestV1 struct {
 // RequestWitness computes a versioned HMAC-SHA256 witness over the canonical
 // JSON encoding of msg to detect request mutations across retry attempts.
 func (r *Recipients) RequestWitness(msg mail.Message) (Witness, error) {
+	if r == nil || len(r.keys) == 0 {
+		return nil, ErrRecipients
+	}
 	data, err := json.Marshal(requestV1(msg))
 	if err != nil {
 		return nil, ErrRecipients
 	}
-	return r.witness("request-v1\x00" + string(data)), nil
+	return r.sign("request-v1\x00" + string(data)), nil
 }
 
-func (r *Recipients) witness(value string) Witness {
+func (r *Recipients) sign(value string) Witness {
 	w := make(Witness, len(r.keys))
 	for version, key := range r.keys {
 		mac := hmac.New(sha256.New, key)
@@ -108,7 +117,7 @@ func (r *Recipients) witness(value string) Witness {
 // present in both a and b. It returns true only when at least one common
 // version exists and every common version matches.
 func (r *Recipients) Match(a, b Witness) bool {
-	if r == nil {
+	if r == nil || len(r.keys) == 0 {
 		return false
 	}
 	matched := false

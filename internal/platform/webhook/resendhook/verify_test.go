@@ -64,14 +64,35 @@ func TestDelivery(t *testing.T) {
 		t.Fatal("equivalent delivery lost")
 	}
 	var logs bytes.Buffer
-	slog.New(slog.NewJSONHandler(&logs, nil)).Info("diagnostic", "notice", n, "delivery", d, "recipient", d.Recipient, "config", r)
-	diagnostic := logs.String() + fmt.Sprintf("%+v %#v %#v %v %v", n, d, r, e, d.Recipient)
+	slog.New(slog.NewJSONHandler(&logs, nil)).Info("diagnostic", "notice", n, "delivery", d, "recipient", d.Recipient, "config", r, "endpoint", e)
+	if got := fmt.Sprintf("%v|%+v|%#v", e, e, e); got != "[redacted]|[redacted]|resendhook.Endpoint{[redacted]}" {
+		t.Fatalf("endpoint formatting = %q", got)
+	}
+	diagnostic := logs.String() + fmt.Sprintf("%+v %#v %#v %v %#v %v", n, d, r, e, e, d.Recipient)
+	if !strings.Contains(logs.String(), `"endpoint":"[redacted]"`) {
+		t.Fatalf("endpoint not explicitly redacted in logs: %s", logs.String())
+	}
 	if strings.Contains(diagnostic, base64.StdEncoding.EncodeToString(d.Recipient["one"])) {
 		t.Fatal("witness disclosed")
 	}
 	for _, canary := range []string{address, "confidential subject", key, "111-222-333", "private"} {
 		if strings.Contains(diagnostic, canary) || bytes.Contains(encoded, []byte(canary)) {
 			t.Fatal("sensitive content retained")
+		}
+	}
+	var nilEndpoint *resendhook.Endpoint
+	for _, uninit := range []*resendhook.Endpoint{nilEndpoint, {}} {
+		if got, err := verify(uninit, delivered); !errors.Is(err, svix.ErrInvalid) || got.SourceID != "" || got.EventID != "" || got.Type != "" || got.Delivery.Recipient != nil {
+			t.Fatalf("uninitialized endpoint Verify() = (%+v, %v), want svix.ErrInvalid", got, err)
+		}
+		if uninit.Equivalent(d, d) {
+			t.Fatal("uninitialized endpoint accepted equivalent delivery")
+		}
+	}
+	validSecret := "whsec_" + base64.StdEncoding.EncodeToString([]byte(key))
+	for _, badRecipients := range []*resendhook.Recipients{nil, {}} {
+		if got, err := resendhook.New(badRecipients, validSecret); got != nil || !errors.Is(err, resendhook.ErrRecipients) {
+			t.Fatalf("resendhook.New(%v) = (%v, %v), want ErrRecipients", badRecipients, got, err)
 		}
 	}
 }

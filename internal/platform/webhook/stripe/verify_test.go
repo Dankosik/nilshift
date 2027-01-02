@@ -91,9 +91,19 @@ func TestSignatureAndRotation(t *testing.T) {
 			"two timestamps":   {"Stripe-Signature": {"t=1," + newValue}},
 			"combined headers": {"Stripe-Signature": {newValue + ", " + newValue}},
 			"changed byte":     signed(processing+" ", next, now),
+			"bare timestamp":   {"Stripe-Signature": {"t," + newValue}},
 		} {
 			if got, err := current.Verify(h, []byte(processing)); !errors.Is(err, stripe.ErrUntrusted) || got != (stripe.Notice{}) {
 				t.Errorf("%s yielded %+v, %v", name, got, err)
+			}
+		}
+		var nilVerifier *stripe.Verifier
+		if got := nilVerifier.Source(); got != (stripe.Source{}) {
+			t.Errorf("nil verifier Source() = %+v, want zero", got)
+		}
+		for _, v := range []*stripe.Verifier{nilVerifier, {}} {
+			if got, err := v.Verify(newHeader, []byte(processing)); !errors.Is(err, stripe.ErrUntrusted) || got != (stripe.Notice{}) {
+				t.Errorf("uninitialized verifier Verify() = (%+v, %v), want ErrUntrusted", got, err)
 			}
 		}
 	})

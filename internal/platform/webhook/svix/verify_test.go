@@ -3,8 +3,11 @@ package svix_test
 import (
 	"encoding/base64"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -120,4 +123,31 @@ func TestRotation(t *testing.T) {
 		t.Fatal(err)
 	}
 	reject(t, &svix.Verifier{}, second, body)
+	reject(t, nil, second, body)
+
+	wh, err := sdk.NewWebhook(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, badID := range []string{"msg\u00a0123", "msg_1,msg_2"} {
+		badSig, err := wh.Sign(badID, now, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reject(t, overlap, http.Header{
+			"Svix-Id":        {badID},
+			"Svix-Timestamp": {strconv.FormatInt(now.Unix(), 10)},
+			"Svix-Signature": {badSig},
+		}, body)
+	}
+
+	var log strings.Builder
+	slog.New(slog.NewJSONHandler(&log, nil)).Info("configured", "verifier", overlap)
+	if got := fmt.Sprintf("%v|%+v|%#v", overlap, overlap, overlap); got != "[redacted]|[redacted]|svix.Verifier{[redacted]}" {
+		t.Fatalf("verifier formatting = %q", got)
+	}
+	if !strings.Contains(log.String(), `"verifier":"[redacted]"`) ||
+		strings.Contains(log.String(), source) || strings.Contains(log.String(), old) || strings.Contains(log.String(), current) {
+		t.Fatalf("verifier log not redacted: %s", log.String())
+	}
 }
