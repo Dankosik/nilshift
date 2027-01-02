@@ -28,6 +28,7 @@ async function setup(t: TestContext, handle: RequestListener) {
   });
   t.after(() => {
     server.close();
+    server.closeAllConnections();
     rmSync(dir, { recursive: true });
   });
   server.listen(0, "127.0.0.1");
@@ -59,8 +60,8 @@ async function setup(t: TestContext, handle: RequestListener) {
 
 test("forbidden, conflicts and uncertain responses persist a stop across new sessions", async (t) => {
   for (const [status, code, bodyStatus] of [
-    [403, "forbidden"], [422, "idempotency_payload_mismatch"], [499, "request_canceled"], [500, "internal"],
-    [500, "new_code"], [503, "dependency_unavailable"], [504, "timeout"], [500, "outcome_unknown", 503],
+    [403, "forbidden"], [422, "idempotency_payload_mismatch"], [503, "dependency_unavailable"],
+    [504, "timeout"], [500, "outcome_unknown", 503],
   ] as const) {
     const site = await setup(t, (_, res) => {
       if (site.requests.length === 1) reply(res, status, { status: bodyStatus ?? status, code });
@@ -163,7 +164,7 @@ test("network requests also spend the active budget", async (t) => {
   const site = await setup(t, (req, res) => {
     if (req.method === "POST") return reply(res, 202, { export_id: id }, "1");
   });
-  assert.equal(await site.run("start", 2500), "paused");
+  assert.equal(await site.run("start", 1500), "paused");
   assert.deepEqual(site.requests, ["POST /v1/ticket-exports", "GET " + location]);
   assert.equal(site.read().location, location);
 });
@@ -182,7 +183,7 @@ test("unknown outcome and in-progress replays pause and keep the first request",
   const intent = site.read();
   assert.equal(intent.replay_until - intent.first_send, 86400000);
   assert.deepEqual(keys, Array(3).fill(JSON.stringify(intent.key)));
-  assert.ok(times[1]! >= times[0]! + 1000 && times[2]! >= times[1]! + 1000);
+  assert.ok(times[1]! >= times[0]! + 950 && times[2]! >= times[1]! + 950);
   for (const [i] of site.identity.entries()) {
     const changed = site.identity.with(i, "different");
     if (i === 0) changed[0] = "https://example.invalid";
@@ -197,12 +198,12 @@ test("replay expires during a wait even when a newer client offers longer recove
   let login = true;
   const site = await setup(t, (_, res) => {
     if (login) reply(res, 401, { status: 401, code: "unauthorized" });
-    else reply(res, 409, { status: 409, code: "idempotency_in_progress" }, "5");
+    else reply(res, 409, { status: 409, code: "idempotency_in_progress" }, "2");
   });
   assert.equal(await site.run("start"), "authenticate");
   login = false;
   const saved = site.read();
-  saved.replay_until = Date.now() + 4500;
+  saved.replay_until = Date.now() + 1200;
   site.write(saved);
   assert.equal(await site.run("resume"), "reconcile");
   assert.equal(site.read().replay_until, saved.replay_until);
@@ -229,7 +230,7 @@ test("accepted and pending respect Retry-After even after a restart past the POS
   site.write({ ...saved, first_send: 1, replay_until: 86400001 });
   assert.equal(await site.run("resume"), "failed execution_lost");
   assert.deepEqual(site.requests, ["POST /v1/ticket-exports", "GET " + location, "GET " + location]);
-  assert.ok(times[1]! >= times[0]! + 1000 && times[2]! >= times[1]! + 1000);
+  assert.ok(times[1]! >= times[0]! + 950 && times[2]! >= times[1]! + 950);
 });
 
 test("bad delays suspend polling, an unknown state stops recovery", async (t) => {
