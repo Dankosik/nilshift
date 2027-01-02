@@ -105,11 +105,13 @@ type Attempt struct {
 // pending app.webhook_events row bound to this running River attempt. Missing
 // or non-pending rows cancel the job with ErrAttempt.
 func LoadForAttempt(ctx context.Context, pool *pgxpool.Pool, job *river.Job[Args]) (Attempt, error) {
-	if job == nil || job.JobRow == nil || job.AttemptedAt == nil {
+	if job == nil || job.JobRow == nil {
 		return Attempt{}, ErrAttempt
 	}
-	marker := [2]int64{int64(job.Attempt), job.AttemptedAt.UnixMicro()}
-	if err := river.MetadataSet(ctx, "webhook_attempt", marker); err != nil {
+	if err := enqueue.GuardAttemptForKey(ctx, job.JobRow, "webhook_attempt"); err != nil {
+		if errors.Is(err, enqueue.ErrInactive) {
+			return Attempt{}, ErrAttempt
+		}
 		return Attempt{}, err
 	}
 	if pool == nil || job.State != rivertype.JobStateRunning || job.Kind != Kind {

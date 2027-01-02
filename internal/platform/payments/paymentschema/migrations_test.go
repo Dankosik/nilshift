@@ -41,6 +41,15 @@ func TestSettlementProfiles(t *testing.T) {
 					t.Errorf("want %s present=%t in %v", file, want, plan.Files)
 				}
 			}
+			for check, want := range map[string]bool{
+				"app.stripe_intents.worker_privileges":  stripe,
+				"app.stripe_dispatch.worker_privileges": stripe,
+				"stripe":                                stripe,
+			} {
+				if slices.Contains(plan.Checks, check) != want {
+					t.Errorf("want check %s present=%t in %v", check, want, plan.Checks)
+				}
+			}
 		})
 	}
 }

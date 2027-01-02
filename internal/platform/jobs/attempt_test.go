@@ -301,11 +301,13 @@ func TestAttemptMiddlewareOutcomesAndRedaction(t *testing.T) {
 	})
 
 	t.Run("guard_attempt_requires_attempted_at", func(t *testing.T) {
-		if err := guardAttempt(t.Context(), &rivertype.JobRow{ID: 1, Attempt: 1}, func(context.Context) error {
-			t.Fatal("next entered without AttemptedAt")
-			return nil
-		}); !errors.Is(err, ErrAttempt) {
-			t.Fatalf("guardAttempt(nil AttemptedAt) = %v, want ErrAttempt", err)
+		for _, row := range []*rivertype.JobRow{nil, {ID: 1, Attempt: 1}} {
+			if err := guardAttempt(t.Context(), row, func(context.Context) error {
+				t.Fatal("next entered without active AttemptedAt")
+				return nil
+			}); !errors.Is(err, ErrAttempt) {
+				t.Fatalf("guardAttempt(%+v) = %v, want ErrAttempt", row, err)
+			}
 		}
 	})
 }

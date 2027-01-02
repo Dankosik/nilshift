@@ -24,4 +24,15 @@ func TestTrackedMailRetainsProductHistory(t *testing.T) {
 		!slices.Equal(plan.Files, []string{"00001_river.sql", "00002_letters.sql", "00003_tracking.sql"}) {
 		t.Fatalf("tracking plan %+v: %v", plan, err)
 	}
+	for _, want := range []string{
+		"app.resend_attempts.worker_privileges",
+		"app.resend_bindings.worker_privileges",
+		"app.mail_delivered.worker_privileges",
+		"app.resend_attempts.authorized_at.required",
+		"app.resend_attempts.authorized_at.default",
+	} {
+		if !slices.Contains(plan.Checks, want) {
+			t.Errorf("missing check %q in %v", want, plan.Checks)
+		}
+	}
 }

@@ -163,3 +163,24 @@ func TestWithChecks(t *testing.T) {
 		}
 	}
 }
+
+func TestBuiltInACLChecksIgnoreDroppedColumns(t *testing.T) {
+	for _, check := range []migrate.Check{migrate.Receipts(), migrate.Sessions(), migrate.Inbox()} {
+		_, after, ok := strings.Cut(check.SQL, "aclexplode(")
+		if !ok {
+			t.Fatalf("%s missing aclexplode", check.Name)
+		}
+		_, attACL, ok := strings.Cut(after, "aclexplode(")
+		if !ok {
+			t.Fatalf("%s missing column attacl check", check.Name)
+		}
+		where, _, _ := strings.Cut(attACL, "AND (")
+		normalized := strings.Join(strings.Fields(where), " ")
+		if !strings.Contains(normalized, "attnum > 0 AND NOT") || !strings.Contains(normalized, "attisdropped") {
+			t.Errorf("%s column ACL check must filter attnum > 0 AND NOT attisdropped: %s", check.Name, normalized)
+		}
+	}
+	if !strings.Contains(migrate.Inbox().SQL, "privilege_type <> 'SELECT'") {
+		t.Error("inbox worker table check lost diagnostic column SELECT exception")
+	}
+}

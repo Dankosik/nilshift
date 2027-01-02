@@ -73,49 +73,28 @@ func AttachCommand[T any](life *proc.Scope, db postgres.Operation, c Command[T])
 	}
 
 	return func(ctx context.Context, actor Actor, key string, filter T) (string, idempotency.Outcome, error) {
-		if !c.Profile.Validate(filter) {
-			return "", "", command.ErrInvalid
-		}
 		s := submission[T]{
-			command: &c, insert: insert, actor: actor, filter: filter,
+			command: &c, format: format, insert: insert, actor: actor, filter: filter,
 			binding: request{Operation: c.Operation, Key: key},
 		}
 		result, outcome, err := command.Run(ctx, db, command.Op[acceptance]{
 			Scope: idempotency.Scope{
 				TenantID: actor.TenantID, PrincipalID: actor.UserID, Operation: c.Operation, Key: key,
 			},
-			Observation:       c.Observation,
-			CheckBeforeLookup: format.Validate,
+			Observation: c.Observation,
+			CheckBeforeLookup: func() error {
+				if !c.Profile.Validate(filter) {
+					return command.ErrInvalid
+				}
+				return format.Validate()
+			},
 			PrepareCandidateTx: func(context.Context, pgx.Tx) (acceptance, idempotency.Receipt, error) {
 				candidate := acceptance{ID: uuid.NewV7().String()}
 				receipt, err := format.Encode(filter, candidate)
 				return candidate, receipt, err
 			},
 			ApplyWinnerTx: s.applyWinner,
-			Replay: func(ctx context.Context, q idempotency.RowQuerier, saved idempotency.Receipt) (acceptance, error) {
-				reply, err := format.DecodeResponse(saved)
-				if err != nil {
-					return acceptance{}, err
-				}
-				in, err := c.Profile.replayInput(ctx, q, actor, reply.ID)
-				if err != nil {
-					return acceptance{}, err
-				}
-				if in.Request == nil || *in.Request != s.binding {
-					return acceptance{}, idempotency.ErrUnresolved
-				}
-				if err := c.AuthorizeReplay(ctx, q, actor, in.Filter); err != nil {
-					return acceptance{}, err
-				}
-				original, err := format.DecodeIntent(saved)
-				if err != nil || !c.Profile.Validate(original) || !c.Equal(in.Filter, original) {
-					return acceptance{}, idempotency.ErrUnresolved
-				}
-				if !c.Equal(original, filter) {
-					return acceptance{}, idempotency.ErrMismatch
-				}
-				return reply, nil
-			},
+			Replay:        s.replay,
 		})
 		return result.ID, outcome, err
 	}, nil
@@ -123,10 +102,33 @@ func AttachCommand[T any](life *proc.Scope, db postgres.Operation, c Command[T])
 
 type submission[T any] struct {
 	command *Command[T]
+	format  idempotency.JSON[T, acceptance]
 	insert  insertRun[T]
 	actor   Actor
 	filter  T
 	binding request
+}
+
+func (s *submission[T]) replay(ctx context.Context, q idempotency.RowQuerier, saved idempotency.Receipt) (acceptance, error) {
+	c := s.command
+	return s.format.Replay(saved,
+		func(reply acceptance) (func(T) bool, error) {
+			in, err := c.Profile.replayInput(ctx, q, s.actor, reply.ID)
+			if err != nil {
+				return nil, err
+			}
+			if in.Request == nil || *in.Request != s.binding {
+				return nil, idempotency.ErrUnresolved
+			}
+			if err := c.AuthorizeReplay(ctx, q, s.actor, in.Filter); err != nil {
+				return nil, err
+			}
+			return func(original T) bool {
+				return c.Profile.Validate(original) && c.Equal(in.Filter, original)
+			}, nil
+		},
+		func(original T) bool { return c.Equal(original, s.filter) },
+	)
 }
 
 func (s *submission[T]) applyWinner(ctx context.Context, tx pgx.Tx, result acceptance, _ time.Time) error {
@@ -149,19 +151,7 @@ func (s *submission[T]) applyWinner(ctx context.Context, tx pgx.Tx, result accep
 }
 
 func requireReceipts(life *proc.Scope, pool *pgxpool.Pool) error {
-	db := postgres.Observer{Pool: pool}
-	checks := postgres.Checks{
-		Schema: func(ctx context.Context) error {
-			start := time.Now()
-			err := command.CheckSchema(ctx, pool)
-			return postgres.RequiredAccessError(ctx, db.Observe(ctx, "schema", start, err))
-		},
-		Access: func(ctx context.Context) error {
-			start := time.Now()
-			err := command.CheckAccess(ctx, pool)
-			return postgres.RequiredAccessError(ctx, db.Observe(ctx, "ready", start, err))
-		},
-	}
+	checks := command.ReceiptChecks(postgres.Observer{Pool: pool})
 	var started atomic.Bool
 	return life.Require(func(ctx context.Context) error {
 		if started.Load() {

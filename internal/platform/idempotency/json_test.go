@@ -58,3 +58,163 @@ func TestInvalidReceiptFormat(t *testing.T) {
 		}
 	}
 }
+
+func TestJSONReplay(t *testing.T) {
+	type intent struct {
+		Action string `json:"action"`
+	}
+	type response struct {
+		ID int `json:"id"`
+	}
+	format := idempotency.JSON[intent, response]{ComparisonVersion: 2, ResponseVersion: 3, HTTPStatus: 201}
+	saved, err := format.Encode(intent{Action: "ship"}, response{ID: 7})
+	if err != nil {
+		t.Fatal(err)
+	}
+	errDenied := errors.New("access denied")
+	same := func(want intent) func(intent) bool {
+		return func(got intent) bool { return got == want }
+	}
+	authorizeMatch := func(authoritative intent) func(response) (func(intent) bool, error) {
+		return func(got response) (func(intent) bool, error) {
+			if got.ID != 7 {
+				t.Errorf("authorize saw response %+v, want ID=7", got)
+			}
+			return same(authoritative), nil
+		}
+	}
+
+	t.Run("positive_control", func(t *testing.T) {
+		var order []string
+		got, err := format.Replay(saved,
+			func(resp response) (func(intent) bool, error) {
+				order = append(order, "authorize")
+				if resp.ID != 7 {
+					t.Fatalf("authorize saw %+v", resp)
+				}
+				return func(savedIntent intent) bool {
+					order = append(order, "authoritative")
+					return savedIntent == (intent{Action: "ship"})
+				}, nil
+			},
+			func(savedIntent intent) bool {
+				order = append(order, "incoming")
+				return savedIntent == (intent{Action: "ship"})
+			},
+		)
+		if err != nil || got != (response{ID: 7}) {
+			t.Fatalf("Replay = (%+v, %v), want ({ID:7}, nil)", got, err)
+		}
+		wantOrder := []string{"authorize", "authoritative", "incoming"}
+		if len(order) != len(wantOrder) || order[0] != wantOrder[0] || order[1] != wantOrder[1] || order[2] != wantOrder[2] {
+			t.Fatalf("order = %v, want %v", order, wantOrder)
+		}
+	})
+
+	t.Run("unauthorized_precedes_mismatch_and_intent_decode", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			receipt idempotency.Receipt
+		}{
+			{"different_incoming_intent", saved},
+			{"wrong_comparison_version", func() idempotency.Receipt { r := saved; r.ComparisonVersion++; return r }()},
+			{"corrupt_saved_intent", func() idempotency.Receipt { r := saved; r.Intent = []byte(`{"action":"ship","extra":1}`); return r }()},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				got, err := format.Replay(tc.receipt,
+					func(response) (func(intent) bool, error) {
+						return nil, errDenied
+					},
+					func(intent) bool {
+						t.Fatal("matchIncoming ran after authorize denied replay")
+						return false
+					},
+				)
+				if !errors.Is(err, errDenied) || errors.Is(err, idempotency.ErrMismatch) || errors.Is(err, idempotency.ErrUnresolved) || got != (response{}) {
+					t.Fatalf("Replay = (%+v, %v), want %v", got, err, errDenied)
+				}
+			})
+		}
+	})
+
+	t.Run("corrupt_response_fails_before_authorize", func(t *testing.T) {
+		bad := saved
+		bad.Response = []byte(`{"id":7,"extra":1}`)
+		got, err := format.Replay(bad,
+			func(response) (func(intent) bool, error) {
+				t.Fatal("authorize ran on corrupt response")
+				return nil, nil
+			},
+			func(intent) bool {
+				t.Fatal("matchIncoming ran on corrupt response")
+				return true
+			},
+		)
+		if !errors.Is(err, idempotency.ErrUnresolved) || got != (response{}) {
+			t.Fatalf("Replay(bad response) = (%+v, %v), want ErrUnresolved", got, err)
+		}
+	})
+
+	t.Run("nil_callbacks_fail_closed", func(t *testing.T) {
+		if got, err := format.Replay(saved, nil, same(intent{Action: "ship"})); !errors.Is(err, idempotency.ErrUnresolved) || got != (response{}) {
+			t.Fatalf("nil authorize = (%+v, %v), want ErrUnresolved", got, err)
+		}
+		if got, err := format.Replay(saved, func(response) (func(intent) bool, error) {
+			t.Fatal("authorize ran with nil matchIncoming")
+			return same(intent{Action: "ship"}), nil
+		}, nil); !errors.Is(err, idempotency.ErrUnresolved) || got != (response{}) {
+			t.Fatalf("nil matchIncoming = (%+v, %v), want ErrUnresolved", got, err)
+		}
+		if got, err := format.Replay(saved, func(response) (func(intent) bool, error) {
+			return nil, nil
+		}, func(intent) bool {
+			t.Fatal("matchIncoming ran with nil authoritative matcher")
+			return true
+		}); !errors.Is(err, idempotency.ErrUnresolved) || got != (response{}) {
+			t.Fatalf("nil authoritative matcher = (%+v, %v), want ErrUnresolved", got, err)
+		}
+	})
+
+	t.Run("corrupt_intent_fails_before_matchers", func(t *testing.T) {
+		bad := saved
+		bad.Intent = []byte(`null`)
+		got, err := format.Replay(bad,
+			func(response) (func(intent) bool, error) {
+				return func(intent) bool {
+					t.Fatal("authoritative matcher ran on corrupt intent")
+					return true
+				}, nil
+			},
+			func(intent) bool {
+				t.Fatal("matchIncoming ran on corrupt intent")
+				return true
+			},
+		)
+		if !errors.Is(err, idempotency.ErrUnresolved) || got != (response{}) {
+			t.Fatalf("Replay(bad intent) = (%+v, %v), want ErrUnresolved", got, err)
+		}
+	})
+
+	t.Run("authoritative_mismatch_precedes_incoming_mismatch", func(t *testing.T) {
+		got, err := format.Replay(saved,
+			authorizeMatch(intent{Action: "cancel"}),
+			func(intent) bool {
+				t.Fatal("matchIncoming ran after authoritative mismatch")
+				return false
+			},
+		)
+		if !errors.Is(err, idempotency.ErrUnresolved) || errors.Is(err, idempotency.ErrMismatch) || got != (response{}) {
+			t.Fatalf("Replay(authoritative drift) = (%+v, %v), want ErrUnresolved", got, err)
+		}
+	})
+
+	t.Run("incoming_mismatch", func(t *testing.T) {
+		got, err := format.Replay(saved,
+			authorizeMatch(intent{Action: "ship"}),
+			same(intent{Action: "cancel"}),
+		)
+		if !errors.Is(err, idempotency.ErrMismatch) || got != (response{}) {
+			t.Fatalf("Replay(incoming mismatch) = (%+v, %v), want ErrMismatch", got, err)
+		}
+	})
+}
