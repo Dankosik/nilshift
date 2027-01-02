@@ -1,6 +1,7 @@
 package inbox_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -10,10 +11,13 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+	"uuid"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"example.com/backend/internal/platform/messaging/event"
 	"example.com/backend/internal/platform/messaging/inbox"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
@@ -70,9 +74,19 @@ func (s *pgStub) serve(conn net.Conn) {
 	if _, err := io.CopyN(io.Discard, conn, int64(n-4)); err != nil {
 		return
 	}
+	paramMsg := func(k, v string) []byte {
+		body := k + "\x00" + v + "\x00"
+		msg := append([]byte{'S'}, binary.BigEndian.AppendUint32(nil, uint32(4+len(body)))...)
+		return append(msg, body...)
+	}
 	authOK := []byte{'R', 0, 0, 0, 8, 0, 0, 0, 0}
 	readyIdle := []byte{'Z', 0, 0, 0, 5, 'I'}
-	if _, err := conn.Write(append(authOK, readyIdle...)); err != nil {
+	var startup []byte
+	startup = append(startup, authOK...)
+	startup = append(startup, paramMsg("standard_conforming_strings", "on")...)
+	startup = append(startup, paramMsg("client_encoding", "UTF8")...)
+	startup = append(startup, readyIdle...)
+	if _, err := conn.Write(startup); err != nil {
 		return
 	}
 	inTx := false
@@ -257,4 +271,45 @@ func TestTransactGuardsAndCommitContract(t *testing.T) {
 			t.Fatalf("dropped commit = %v, want ErrUncertain + ErrCommitUnknown", err)
 		}
 	})
+}
+
+func TestApplyTxIsolatesEffectFromMutatingDecoder(t *testing.T) {
+	stub := startPGStub(t, "")
+	pool := openStubPool(t, stub.addr, transactTracer{})
+	subject := event.Subject("orders.created.v1")
+	msg, err := subject.Encode(uuid.NewV7().String(), event.Occurrence{Entity: "order-1", OccurredAt: time.Now().UTC()}, []byte("payload"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := bytes.Clone(msg.Data)
+	d := inbox.Delivery{
+		LogicalConsumer: "audit",
+		Stream:          "ORDERS",
+		Generation:      "g1",
+		Sequence:        1,
+		Message:         msg,
+	}
+	var seenInEffect []byte
+	h := inbox.Handle("audit", func(m event.Message) (event.Identity, []byte, error) {
+		defer clear(m.Data)
+		return subject.Decode(m)
+	}, func(_ context.Context, _ pgx.Tx, got inbox.Delivery, _ event.Identity, _ []byte) error {
+		seenInEffect = bytes.Clone(got.Message.Data)
+		clear(got.Message.Data)
+		return nil
+	})
+	if err := inbox.Process(t.Context(), pool, d, h); err != nil {
+		t.Fatalf("Process = %v", err)
+	}
+	if !bytes.Equal(seenInEffect, original) || !bytes.Equal(d.Message.Data, original) {
+		t.Fatalf("mutating decoder or effect corrupted bytes: effect=%x caller=%x want=%x", seenInEffect, d.Message.Data, original)
+	}
+
+	transient := errors.New("temporary downstream failure")
+	failing := inbox.Handle("audit", subject.Decode, func(context.Context, pgx.Tx, inbox.Delivery, event.Identity, []byte) error {
+		return transient
+	})
+	if err := inbox.Process(t.Context(), pool, d, failing); !errors.Is(err, transient) {
+		t.Fatalf("Process(retryable effect error) = %v, want %v", err, transient)
+	}
 }

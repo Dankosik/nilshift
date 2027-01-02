@@ -203,6 +203,18 @@ func testMailMatchReadCommittedAndConflictAdmission(t *testing.T, cluster *pgtes
 		if !delivered {
 			t.Fatal("concurrent delivery hook did not run")
 		}
+		otherMsg, err := contract.EncodeCreated(uuid.NewV7().String(), invID, time.Now().UTC())
+		check(t, err)
+		otherDelivery := d
+		otherDelivery.Sequence = 999
+		otherDelivery.Message = otherMsg
+		check(t, inbox.Transact(ctx, pool, func(tx pgx.Tx) error {
+			matched, matchErr := deliveries.Match(ctx, tx, otherDelivery)
+			if matchErr != nil || matched {
+				t.Fatalf("Match for distinct event without receipt = (%v, %v), want (false, nil)", matched, matchErr)
+			}
+			return nil
+		}))
 	})
 
 	t.Run("conflicting_delivery_rolls_back_redrive", func(t *testing.T) {

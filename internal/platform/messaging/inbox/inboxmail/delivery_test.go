@@ -1,12 +1,14 @@
 package inboxmail_test
 
 import (
+	"bytes"
 	"errors"
 	"testing"
 	"time"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/mail/mailenqueue"
 	"example.com/backend/internal/platform/messaging/event"
@@ -41,8 +43,11 @@ func TestSubscriptionRequiresDecoderAndIntent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Match(t.Context(), nil, inbox.Delivery{LogicalConsumer: "receipts"}); !errors.Is(err, configerr.ErrAssembly) {
-		t.Fatalf("nil tx match returned %v", err)
+	var nilTx *pgxpool.Tx
+	for _, tx := range []pgx.Tx{nil, nilTx} {
+		if _, err := d.Match(t.Context(), tx, inbox.Delivery{LogicalConsumer: "receipts"}); !errors.Is(err, configerr.ErrAssembly) {
+			t.Fatalf("nil tx (%T) match returned %v", tx, err)
+		}
 	}
 	if _, err := d.Match(t.Context(), stubTx{}, inbox.Delivery{LogicalConsumer: "other"}); !errors.Is(err, configerr.ErrAssembly) {
 		t.Fatalf("mismatched consumer match returned %v", err)
@@ -67,5 +72,26 @@ func TestSubscriptionRequiresDecoderAndIntent(t *testing.T) {
 	}
 	if err := sub.CheckAccess(t.Context(), nil); !errors.Is(err, inbox.ErrAccess) {
 		t.Fatalf("missing database returned %v", err)
+	}
+	nilOpen := inboxmail.Subscriber("mail", "mail-subscriber", "PARCELS", "parcels.issued.v1", nil)
+	if h, err := nilOpen.Apply(t.Context(), nil, runner.Config{LogicalConsumer: "receipts"}, nil); h.Valid() || !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("nil open returned (%v, %v), want ErrAssembly", h.Valid(), err)
+	}
+
+	subject := event.Subject("parcels.issued.v1")
+	validMsg, err := subject.Encode(uuid.NewV7().String(), event.Occurrence{Entity: "parcel-1", OccurredAt: time.Now().UTC()}, []byte("ok"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := bytes.Clone(validMsg.Data)
+	mutating, err := inboxmail.New("receipts", func(m event.Message) (event.Identity, string, error) {
+		clear(m.Data)
+		return event.Identity{}, "", event.ErrInvalid
+	}, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mutating.Match(t.Context(), stubTx{}, inbox.Delivery{LogicalConsumer: "receipts", Message: validMsg}); !errors.Is(err, event.ErrInvalid) || !bytes.Equal(validMsg.Data, original) {
+		t.Fatalf("Match allowed mutating decoder to corrupt caller bytes: err=%v mutated=%t", err, !bytes.Equal(validMsg.Data, original))
 	}
 }

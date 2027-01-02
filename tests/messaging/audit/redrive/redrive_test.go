@@ -463,6 +463,20 @@ func TestRedrive(t *testing.T) {
 
 	t.Run("grant_check", func(t *testing.T) {
 		check(t, inbox.CheckRedriveAccess(ctx, pool))
+		roCfg, err := pgxpool.ParseConfig(cluster.DSN("audit_worker"))
+		check(t, err)
+		roCfg.MaxConns = 1
+		roPool, err := pgxpool.NewWithConfig(ctx, roCfg)
+		check(t, err)
+		defer roPool.Close()
+		_, err = roPool.Exec(ctx, "SET default_transaction_read_only = on")
+		check(t, err)
+		if err := inbox.CheckRedriveAccess(ctx, roPool); !errors.Is(err, inbox.ErrAccess) {
+			t.Fatalf("read-only CheckRedriveAccess = %v, want ErrAccess", err)
+		}
+		_, err = roPool.Exec(ctx, "RESET default_transaction_read_only")
+		check(t, err)
+		check(t, inbox.CheckRedriveAccess(ctx, roPool))
 		admin, err := pgx.Connect(ctx, cluster.AdminDSN("audit"))
 		check(t, err)
 		defer func() { check(t, admin.Close(ctx)) }()

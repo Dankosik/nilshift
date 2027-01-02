@@ -271,7 +271,7 @@ func TestSubscriberCustomConfigPoolAndScopeCleanup(t *testing.T) {
 		spec := makeSpec(func(context.Context, *pgxpool.Pool, customSubscriberConfig, *proc.Scope) (inbox.Handler, error) {
 			return inbox.Handler{}, nil
 		})
-		cmd := spec.command(customFile, defaultStartupTimeout)
+		cmd := spec.command(customFile)
 		cmd.RunValidated = func(_ context.Context, c customSubscriberConfig) error {
 			loaded = c
 			return nil
@@ -320,7 +320,7 @@ func TestStopBeforeCancellationReachesSubscriber(t *testing.T) {
 					close(release)
 				}()
 				var stderr bytes.Buffer
-				cmd := validSpec().command(cfg, defaultStartupTimeout)
+				cmd := validSpec().command(cfg)
 				cmd.RunValidated = func(context.Context, Config) error {
 					cancel()
 					return nil
@@ -359,7 +359,7 @@ func TestExecuteReleasesStopAndClassifiesReasons(t *testing.T) {
 		defer cancel()
 		var buf bytes.Buffer
 		logs := oteltest.CaptureLogs(t)
-		cmd := s.command(defaultConfig, defaultStartupTimeout)
+		cmd := s.command(defaultConfig)
 		cmd.RunValidated = func(runCtx context.Context, cfg Config) error { return runFn(runCtx, cancel, cfg) }
 		code = cmd.Execute(ctx, args, &buf)
 		return code, strings.Contains(logs.String(), "_stopping"), buf.String()

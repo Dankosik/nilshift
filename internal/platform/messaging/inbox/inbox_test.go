@@ -14,6 +14,7 @@ import (
 	"example.com/backend/internal/platform/messaging/event"
 	"example.com/backend/internal/platform/messaging/inbox"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 )
 
 func TestVerifyTxRejectsBeforeReceiptLookup(t *testing.T) {
@@ -61,5 +62,79 @@ func TestVerifyTxRejectsBeforeReceiptLookup(t *testing.T) {
 	}, effect, verify)
 	if err := substitute.VerifyTx(ctx, tx, d); !errors.Is(err, inbox.ErrConflict) || !bytes.Equal(msg.Data, original) {
 		t.Fatalf("substituted identity accepted or original delivery changed: %v", err)
+	}
+}
+
+func TestCaptureTxAndMatchFailClosed(t *testing.T) {
+	ctx := t.Context()
+	subject := event.Subject("orders.created.v1")
+	msg, err := subject.Encode(uuid.NewV7().String(), event.Occurrence{Entity: "order-1", OccurredAt: time.Now()}, []byte("order"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := event.Parse(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := inbox.Delivery{
+		LogicalConsumer: "audit",
+		Stream:          "ORDERS",
+		Generation:      "g1",
+		Sequence:        1,
+		Message:         msg,
+	}
+
+	if err := inbox.CaptureTx(ctx, nil, d, inbox.Reason("bogus")); err == nil || errors.Is(err, inbox.ErrAccess) {
+		t.Fatalf("CaptureTx(invalid reason) = %v, want invalid reason error", err)
+	}
+	var nilTx *pgxpool.Tx
+	for _, reason := range []inbox.Reason{inbox.Invalid, inbox.Incompatible, inbox.Conflict, inbox.Exhausted, inbox.Missing} {
+		for _, tx := range []pgx.Tx{nil, nilTx} {
+			if err := inbox.CaptureTx(ctx, tx, d, reason); !errors.Is(err, inbox.ErrAccess) {
+				t.Fatalf("CaptureTx(nil tx %T, %s) = %v, want ErrAccess", tx, reason, err)
+			}
+		}
+	}
+	var nilPool *pgxpool.Pool
+	for _, db := range []inbox.RowQuerier{nil, nilPool, nilTx} {
+		if found, err := d.Match(ctx, db, id); found || !errors.Is(err, inbox.ErrAccess) {
+			t.Fatalf("Match(nil db %T) = (%t, %v), want (false, ErrAccess)", db, found, err)
+		}
+	}
+
+	h := inbox.HandleVerified("audit", func(event.Message) (event.Identity, []byte, error) {
+		t.Fatal("nil tx reached decoder")
+		return event.Identity{}, nil, nil
+	}, func(context.Context, pgx.Tx, inbox.Delivery, event.Identity, []byte) error {
+		t.Fatal("nil tx reached effect")
+		return nil
+	}, func(context.Context, pgx.Tx, []byte) (bool, error) {
+		t.Fatal("nil tx reached verifier")
+		return false, nil
+	})
+	if err := h.ApplyTx(ctx, nilTx, d); !errors.Is(err, inbox.ErrAccess) {
+		t.Fatalf("ApplyTx(typed nil tx) = %v, want ErrAccess", err)
+	}
+	if err := h.VerifyTx(ctx, nilTx, d); !errors.Is(err, inbox.ErrAccess) {
+		t.Fatalf("VerifyTx(typed nil tx) = %v, want ErrAccess", err)
+	}
+	spans := oteltest.RecordSpans(t)
+	if err := inbox.RedriveTx(ctx, nilTx, uuid.NewV7(), h); !errors.Is(err, inbox.ErrAccess) {
+		t.Fatalf("RedriveTx(typed nil tx) = %v, want ErrAccess", err)
+	}
+	if err := inbox.RedriveTx(ctx, nil, uuid.Nil(), h); !errors.Is(err, inbox.ErrInvalid) {
+		t.Fatalf("RedriveTx(nil uuid) = %v, want ErrInvalid", err)
+	}
+	if err := inbox.Redrive(ctx, nil, uuid.Nil(), h); !errors.Is(err, inbox.ErrInvalid) {
+		t.Fatalf("Redrive(nil uuid) = %v, want ErrInvalid", err)
+	}
+	if err := inbox.Redrive(ctx, nil, uuid.NewV7(), inbox.Handler{}); !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("Redrive(invalid handler) = %v, want ErrAssembly", err)
+	}
+	if err := inbox.Redrive(ctx, nil, uuid.NewV7(), h); !errors.Is(err, inbox.ErrAccess) {
+		t.Fatalf("Redrive(nil pool) = %v, want ErrAccess", err)
+	}
+	if len(spans.Ended()) != 0 {
+		t.Fatalf("invalid redrive arguments emitted %d spans, want 0", len(spans.Ended()))
 	}
 }

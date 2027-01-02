@@ -104,6 +104,13 @@ func TestSubscriberUsesValidatedConsumerInfo(t *testing.T) {
 		}
 	}
 
+	var nilConsumer *cachedConsumer
+	for _, c := range []js.Consumer{nil, nilConsumer} {
+		if err := subscriber.Run(ctx, c, "orders.created", "g1", apply); !errors.Is(err, configerr.ErrAssembly) || errors.Is(err, configerr.ErrInvalid) {
+			t.Fatalf("Run(nil consumer %T) = %v, want configerr.ErrAssembly", c, err)
+		}
+	}
+
 	consumer := &cachedConsumer{info: valid, next: unlimited}
 	if err := subscriber.Run(ctx, consumer, "orders.created", "g1", apply); err != nil {
 		t.Fatalf("Run with a valid first snapshot = %v, want nil", err)
@@ -154,15 +161,14 @@ func (it *stagedIterator) Next(...js.NextOpt) (js.Msg, error) {
 
 func (it *stagedIterator) Stop() { it.stopped = true }
 
-type mismatchedMessage struct{ js.Msg }
+type stubMetadataMessage struct {
+	js.Msg
+	md  *js.MsgMetadata
+	err error
+}
 
-func (mismatchedMessage) Metadata() (*js.MsgMetadata, error) {
-	return &js.MsgMetadata{
-		Stream:       "OTHER",
-		Consumer:     "ORDERS_CREATED",
-		Sequence:     js.SequencePair{Stream: 1},
-		NumDelivered: 1,
-	}, nil
+func (m stubMetadataMessage) Metadata() (*js.MsgMetadata, error) {
+	return m.md, m.err
 }
 
 func TestSubscriberClassifiesPullFailures(t *testing.T) {
@@ -179,8 +185,8 @@ func TestSubscriberClassifiesPullFailures(t *testing.T) {
 			MaxRequestExpires:  time.Second,
 		},
 	}
-	subscriber := &Subscriber{pool: &pgxpool.Pool{}}
 
+	validMD := &js.MsgMetadata{Stream: "ORDERS", Consumer: "ORDERS_CREATED", Sequence: js.SequencePair{Stream: 1}, NumDelivered: 1}
 	for _, tc := range []struct {
 		name string
 		iter *stagedIterator
@@ -190,9 +196,15 @@ func TestSubscriberClassifiesPullFailures(t *testing.T) {
 		{"pull", nil, brokerErr, ErrPull},
 		{"fetch", &stagedIterator{err: brokerErr}, nil, ErrFetch},
 		{"deleted", &stagedIterator{err: js.ErrConsumerDeleted}, nil, jetstream.ErrConsumer},
-		{"metadata", &stagedIterator{msg: mismatchedMessage{}}, nil, ErrMetadataMismatch},
+		{"metadata_err", &stagedIterator{msg: stubMetadataMessage{md: validMD, err: brokerErr}}, nil, ErrMetadataMismatch},
+		{"metadata_nil", &stagedIterator{msg: stubMetadataMessage{}}, nil, ErrMetadataMismatch},
+		{"metadata_stream", &stagedIterator{msg: stubMetadataMessage{md: &js.MsgMetadata{Stream: "OTHER", Consumer: "ORDERS_CREATED", Sequence: js.SequencePair{Stream: 1}, NumDelivered: 1}}}, nil, ErrMetadataMismatch},
+		{"metadata_consumer", &stagedIterator{msg: stubMetadataMessage{md: &js.MsgMetadata{Stream: "ORDERS", Consumer: "OTHER", Sequence: js.SequencePair{Stream: 1}, NumDelivered: 1}}}, nil, ErrMetadataMismatch},
+		{"metadata_zero_seq", &stagedIterator{msg: stubMetadataMessage{md: &js.MsgMetadata{Stream: "ORDERS", Consumer: "ORDERS_CREATED", Sequence: js.SequencePair{Stream: 0}, NumDelivered: 1}}}, nil, ErrMetadataMismatch},
+		{"metadata_zero_delivered", &stagedIterator{msg: stubMetadataMessage{md: &js.MsgMetadata{Stream: "ORDERS", Consumer: "ORDERS_CREATED", Sequence: js.SequencePair{Stream: 1}, NumDelivered: 0}}}, nil, ErrMetadataMismatch},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			subscriber := &Subscriber{pool: &pgxpool.Pool{}}
 			consumer := &stagedConsumer{info: info, iter: tc.iter, err: tc.err}
 			apply := unexpectedDelivery(t, "orders.created")
 			started, stopped := false, false
