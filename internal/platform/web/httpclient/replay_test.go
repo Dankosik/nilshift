@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
@@ -18,6 +19,13 @@ import (
 	"example.com/backend/internal/platform/web/httpclient"
 )
 
+type zeroReader struct{}
+
+func (zeroReader) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
+}
+
 func TestHTTP2StalledUploadReleasesWriter(t *testing.T) {
 	release := make(chan struct{})
 	defer close(release)
@@ -25,6 +33,9 @@ func TestHTTP2StalledUploadReleasesWriter(t *testing.T) {
 	server.EnableHTTP2 = true
 	server.Config.TLSNextProto = map[string]func(*http.Server, *tls.Conn, http.Handler){
 		"h2": func(_ *http.Server, conn *tls.Conn, _ http.Handler) {
+			if tcp, ok := conn.NetConn().(*net.TCPConn); ok {
+				_ = tcp.SetReadBuffer(4096)
+			}
 			if _, err := io.CopyN(io.Discard, conn, int64(len(http2.ClientPreface))); err != nil {
 				t.Error(err)
 				return
@@ -42,12 +53,12 @@ func TestHTTP2StalledUploadReleasesWriter(t *testing.T) {
 		},
 	}
 	server.StartTLS()
-	c := newClient(t, parseURL(t, server.URL), trust(server), httpclient.Limits{Timeout: 200 * time.Millisecond, MaxResponseBytes: 1024})
+	c := newClient(t, parseURL(t, server.URL), trust(server), httpclient.Limits{Timeout: 400 * time.Millisecond, MaxResponseBytes: 1024})
 	wrote := make(chan error, 1)
 	ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{
 		WroteRequest: func(info httptrace.WroteRequestInfo) { wrote <- info.Err },
 	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL, strings.NewReader(strings.Repeat("x", 16<<20)))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL, io.LimitReader(zeroReader{}, 64<<20))
 	if err != nil {
 		t.Fatal(err)
 	}
