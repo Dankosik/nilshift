@@ -9,15 +9,12 @@ import (
 	"example.com/backend/internal/platform/web"
 )
 
-// Command runs a PostgreSQL-backed HTTP binary via service.RunConfigured,
-// requiring an explicit -f <config.yaml> flag and formatting failures with
-// proc.FormatFailure and Failure.
-func Command[C any](owner string, run func(context.Context, C) error) {
-	command(owner, "", run)
-}
-
-func command[C any](owner, file string, run func(context.Context, C) error) {
-	service.RunConfigured(owner, file, run, func(err error) string {
+// Command runs a PostgreSQL-backed HTTP binary via service.RunConfigured
+// using defaultFile unless overridden via -f <config.yaml>, formatting failures
+// with proc.FormatFailure and Failure. When defaultFile is empty, -f is
+// required.
+func Command[C any](owner, defaultFile string, run func(context.Context, C) error) {
+	service.RunConfigured(owner, defaultFile, run, func(err error) string {
 		return proc.FormatFailure(err, Failure)
 	})
 }

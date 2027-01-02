@@ -64,7 +64,7 @@ func profile(owner string) pgapi.Profile {
 }
 
 func Main() {
-	pgapi.MainLocal(profile(paymentstate.Owner), "", mount)
+	pgapi.MainLocal(profile(paymentstate.Owner), mount)
 }
 
 func Run(ctx context.Context, c Config) error {

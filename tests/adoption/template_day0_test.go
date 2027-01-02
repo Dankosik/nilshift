@@ -168,6 +168,7 @@ package approvals
 
 // Decide approves positive amounts.
 func Decide(amountCents int64) bool {
+	// Product packages may keep normal explanatory comments.
 	return amountCents > 0
 }
 `
@@ -180,6 +181,7 @@ import (
 	"example.org/acme/services/approvals"
 )
 
+// Test comments are permitted in product repositories.
 func TestDecide(t *testing.T) {
 	if !approvals.Decide(100) || approvals.Decide(0) {
 		t.Fatal("unexpected decision")

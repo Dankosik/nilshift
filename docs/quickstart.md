@@ -106,17 +106,8 @@ Seed a local dev member, launch the loopback TLS 1.3 OIDC issuer (`dev/localoidc
 ```sh
 bash deploy/dev/setup.sh seed-invitations
 
-# Terminal 1: start the loopback TLS 1.3 dev OIDC issuer and mint a Bearer token
-go run ./dev/localoidc \
-  -listen 127.0.0.1:9443 \
-  -cert deploy/dev/.local/certs/server.crt \
-  -key deploy/dev/.local/certs/server.key \
-  -issuer https://127.0.0.1:9443/realms/local \
-  -audience invitations \
-  -client-id invitations-local \
-  -subject alice \
-  -scope "invitations.get invitations.create" \
-  -token-file deploy/dev/.local/secrets/invitations.token
+# Terminal 1: start the loopback TLS 1.3 dev OIDC issuer (writes 0600 Bearer token)
+bash deploy/dev/setup.sh oidc
 
 # Terminal 2: start the invitations HTTPS API
 go run ./examples/invitations/cmd/api -f deploy/dev/.local/invitations.yaml

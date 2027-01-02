@@ -18,11 +18,12 @@ bash dev/migrations.sh check cmd/migrate/migrations
 go run ./cmd/migrate --plan
 ```
 
-Select features by writer (`receipts`, `sessions`, `inbox`, `jobs-worker`, `jobs-app`, `mail-app`, `mail-worker`, `exports`):
+Select features by writer (`receipts`, `sessions`, `inbox`, `jobs-worker`, `jobs-app`, `mail-app`, `mail-worker`, `mail-status`, `mail-resend-delivery`, `webhooks`, `exports`):
 
-* Applications write `receipts` and `sessions`.
+* Applications write `receipts`, `sessions`, and `webhooks` intake receipts.
 * Workers write `inbox` receipts.
 * Grant enqueue and delivery creation to whichever role produces the work (`jobs-app` / `mail-app` for APIs, `jobs-worker` / `mail-worker` for workers).
+* Add `mail-status` for acceptance-only status views, or `mail-resend-delivery` for tracked local Resend delivery tables, webhooks, and status views together.
 * Export commands also require `receipts`.
 
 You can add features together or in later releases. Adding mail after jobs reuses shared snapshots only when filenames and contents match; a conflicting snapshot or a no-op request fails before writing files. Verify owner, roles, file order, and checks against `--plan`, commit [platform SQL snapshots](../decisions/011-postgres.md#reusing-platform-sql), and append corrections in new migration files without editing released files.

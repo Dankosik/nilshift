@@ -15,6 +15,7 @@ func inventorySubscriber() runner.Subscriber[runner.Config] {
 	return runner.Subscriber[runner.Config]{
 		Owner:       "inventory",
 		ServiceName: "inventory-subscriber",
+		ConfigFile:  "tests/integration/inventory/events/cmd/subscriber/subscriber.yaml",
 		Stream:      subscriber.Stream,
 		Subject:     string(subscriber.PaymentOutcome),
 		CheckAccess: subscriber.CheckStockAccess,
@@ -25,5 +26,5 @@ func inventorySubscriber() runner.Subscriber[runner.Config] {
 }
 
 func main() {
-	inventorySubscriber().Main("tests/integration/inventory/events/cmd/subscriber/subscriber.yaml")
+	inventorySubscriber().Main()
 }

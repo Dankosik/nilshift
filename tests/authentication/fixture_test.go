@@ -21,6 +21,7 @@ import (
 	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/browser"
 	"example.com/backend/internal/platform/identity/identitytest"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
 	browserconfirm "example.com/backend/tests/authentication/confirm"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -144,10 +145,17 @@ func (f *fixture) replica(t *testing.T) http.Handler {
 		Profile: "local", ListenOn: "127.0.0.1:8080",
 		TimeoutMillis: 2000, MaxBytes: 65536, MaxConcurrent: 8,
 	}
-	server, err := browserconfirm.New(c, f.cfg, f.trust(t), f.pool)
+	server, res, err := browserconfirm.New(c, f.cfg, f.trust(t), f.pool)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		cleanup, cancel := proc.CleanupContext(t.Context(), time.Time{}, time.Second)
+		defer cancel()
+		if err := res.Close(cleanup); err != nil {
+			t.Errorf("close browserapi resources: %v", err)
+		}
+	})
 	return server
 }
 

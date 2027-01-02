@@ -37,17 +37,20 @@ type Config struct {
 // [Main]. At least one peer in Peers must enable CheckHealth, and
 // grpc.health.v1.Health/Check must not be listed in PeerPolicy.Methods.
 type Options struct {
-	Name      string
-	Writes    postgres.WriteBudget
-	Peers     map[string]delegation.PeerPolicy
-	Scopes    map[string][]string
-	Preflight pgpeer.Check
+	Name string
+	// ConfigFile optionally sets the default YAML config path for [Main]
+	// (overridable via -f). When empty, -f is required.
+	ConfigFile string
+	Writes     postgres.WriteBudget
+	Peers      map[string]delegation.PeerPolicy
+	Scopes     map[string][]string
+	Preflight  pgpeer.Check
 }
 
-// Main loads YAML [Config] from file (or CLI flags) and executes [Run] through
-// [pgpeer.MainConfig].
-func Main(file string, opts Options, readinessCheck pgpeer.Check, mount pgpeer.Mount) {
-	pgpeer.MainConfig(file, opts.Name, func(ctx context.Context, cfg Config) error {
+// Main loads YAML [Config] using opts.ConfigFile (overridable via -f; required
+// when empty) and executes [Run] through [pgpeer.MainConfig].
+func Main(opts Options, readinessCheck pgpeer.Check, mount pgpeer.Mount) {
+	pgpeer.MainConfig(opts.ConfigFile, opts.Name, func(ctx context.Context, cfg Config) error {
 		return Run(ctx, cfg, opts, readinessCheck, mount)
 	})
 }

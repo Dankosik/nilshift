@@ -120,6 +120,96 @@ func TestProductProblem(t *testing.T) {
 	}
 }
 
+func TestValidationProblem(t *testing.T) {
+	validField := web.FieldError{Field: "email", Code: "invalid_format"}
+	for _, tc := range []struct {
+		name        string
+		status      int
+		code, title string
+		fields      []web.FieldError
+	}{
+		{"status_ok", 200, "invalid_request", "Invalid request", []web.FieldError{validField}},
+		{"status_conflict", 409, "conflict", "Conflict", []web.FieldError{validField}},
+		{"status_internal", 500, "internal", "Internal", []web.FieldError{validField}},
+		{"empty_code", 400, "", "Invalid request", []web.FieldError{validField}},
+		{"empty_title", 400, "invalid_request", "", []web.FieldError{validField}},
+		{"whitespace_title", 400, "invalid_request", "   ", []web.FieldError{validField}},
+		{"padded_title", 400, "invalid_request", " Invalid request ", []web.FieldError{validField}},
+		{"control_title", 400, "invalid_request", "Invalid\nrequest", []web.FieldError{validField}},
+		{"space_code", 400, "invalid request", "Invalid request", []web.FieldError{validField}},
+		{"control_code", 400, "invalid\nrequest", "Invalid request", []web.FieldError{validField}},
+		{"invalid_utf8_code", 400, "invalid\xff", "Invalid request", []web.FieldError{validField}},
+		{"bad_utf8_title", 422, "validation_failed", "truncated \xc3", []web.FieldError{validField}},
+		{"empty_fields", 422, "validation_failed", "Validation failed", nil},
+		{"empty_field_name", 422, "validation_failed", "Validation failed", []web.FieldError{{Field: "", Code: "required"}}},
+		{"empty_field_code", 422, "validation_failed", "Validation failed", []web.FieldError{{Field: "email", Code: ""}}},
+		{"space_in_field", 422, "validation_failed", "Validation failed", []web.FieldError{{Field: "user email", Code: "required"}}},
+		{"space_in_code", 422, "validation_failed", "Validation failed", []web.FieldError{{Field: "email", Code: "too long"}}},
+		{"control_in_field", 422, "validation_failed", "Validation failed", []web.FieldError{{Field: "email\n", Code: "required"}}},
+		{"control_in_field_code", 422, "validation_failed", "Validation failed", []web.FieldError{{Field: "email", Code: "req\t"}}},
+		{"invalid_utf8_field", 422, "validation_failed", "Validation failed", []web.FieldError{{Field: "email\xff", Code: "required"}}},
+		{"invalid_utf8_field_code", 422, "validation_failed", "Validation failed", []web.FieldError{{Field: "email", Code: "bad\xff"}}},
+		{"second_field_invalid", 422, "validation_failed", "Validation failed", []web.FieldError{validField, {Field: "name", Code: ""}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			w.Header().Set("X-Private", "secret")
+			web.WriteValidationProblem(w, tc.status, tc.code, tc.title, tc.fields...)
+			checkProblem(t, w, 500, "internal")
+			if w.Result().Header.Get("X-Private") != "" {
+				t.Errorf("invalid validation problem retained pending headers")
+			}
+		})
+	}
+
+	for _, status := range []int{http.StatusBadRequest, http.StatusUnprocessableEntity} {
+		w := httptest.NewRecorder()
+		w.Header().Set("Location", "/stale")
+		fields := []web.FieldError{
+			{Field: "email", Code: "invalid_format"},
+			{Field: "items[0].quantity", Code: "out_of_range"},
+		}
+		web.WriteValidationProblem(w, status, "validation_failed", "Validation failed", fields...)
+		if w.Code != status || w.Header().Get("Content-Type") != "application/problem+json" || w.Result().Header.Get("Location") != "" {
+			t.Fatalf("status %d headers=%v", w.Code, w.Header())
+		}
+		var doc struct {
+			Status int              `json:"status"`
+			Code   string           `json:"code"`
+			Title  string           `json:"title"`
+			Errors []web.FieldError `json:"errors"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &doc, json.RejectUnknownMembers(true)); err != nil {
+			t.Fatalf("decode validation problem: %v", err)
+		}
+		if doc.Status != status || doc.Code != "validation_failed" || doc.Title != "Validation failed" ||
+			len(doc.Errors) != 2 || doc.Errors[0] != fields[0] || doc.Errors[1] != fields[1] {
+			t.Fatalf("unexpected validation problem doc: %+v", doc)
+		}
+	}
+
+	api, err := web.APIHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/validate" {
+			web.WriteValidationProblem(w, http.StatusUnprocessableEntity, "validation_failed", "Validation failed", validField)
+			return
+		}
+		web.Problem(w, http.StatusForbidden)
+		web.WriteValidationProblem(w, http.StatusUnprocessableEntity, "validation_failed", "Validation failed", validField)
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	api.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/", http.NoBody))
+	checkProblem(t, w, http.StatusForbidden, "forbidden")
+
+	w422 := httptest.NewRecorder()
+	api.ServeHTTP(w422, httptest.NewRequest(http.MethodPost, "/validate", http.NoBody))
+	if w422.Code != http.StatusUnprocessableEntity || w422.Header().Get("Cache-Control") != "no-store" || w422.Header().Get("Content-Type") != "application/problem+json" {
+		t.Fatalf("APIHandler 422 = %d headers=%v", w422.Code, w422.Header())
+	}
+}
+
 type input struct {
 	Count *int    `json:"count"`
 	Label *string `json:"label"`

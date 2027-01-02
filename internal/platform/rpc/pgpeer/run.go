@@ -51,10 +51,13 @@ type (
 // Options configures a standard mutual TLS PostgreSQL peer service for [Run]
 // and [Main].
 type Options struct {
-	Name      string
-	Database  Database
-	Methods   peerapi.Methods
-	Preflight Check
+	Name string
+	// ConfigFile optionally sets the default YAML config path for [Main]
+	// (overridable via -f). When empty, -f is required.
+	ConfigFile string
+	Database   Database
+	Methods    peerapi.Methods
+	Preflight  Check
 }
 
 // Database selects the PostgreSQL role opened by [Run] or [RunServer].

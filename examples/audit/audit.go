@@ -31,17 +31,13 @@ func Handler(logical string) inbox.Handler {
 }
 
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
-	err := postgres.TableAccess{
+	return postgres.TableAccess{
 		Table: "app.audit_entry",
 		InsertColumns: []string{
 			"logical_consumer", "event_id", "draft_id", "product_id",
 			"quantity", "amount_minor", "currency", "offer_revision",
 		},
 	}.CheckAccess(ctx, pool)
-	if postgres.IsAccessDenied(err) {
-		return inbox.ErrAccess
-	}
-	return err
 }
 
 func Record(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, payload *v1.OrderDrafted) error {

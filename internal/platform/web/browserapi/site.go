@@ -26,24 +26,34 @@ import (
 	"example.com/backend/internal/platform/web/pgapi"
 )
 
-// Options configures process identity and startup timeout for Main and Run.
+// Options configures process identity, optional default configuration path,
+// startup timeout, and write timeout budgets for Main and Run.
 type Options struct {
 	// Owner identifies the executable in stderr lifecycle diagnostics.
 	Owner string
 	// ServiceName is the OpenTelemetry service name.
 	ServiceName string
+	// ConfigFile optionally sets the default YAML config path for Main
+	// (overridable via -f). When empty, -f is required.
+	ConfigFile string
 	// StartupTimeout bounds startup assembly, OIDC discovery, and DB checks.
 	StartupTimeout time.Duration
+	// Writes lists write budgets that must fit within Config.TimeoutMillis.
+	Writes []postgres.WriteBudget
 }
 
 // Site supplies the product handlers, account adapter, optional HTTP
-// middleware, and database access check wired into a browserapi server.
+// middleware, optional startup schema check, and database access check wired
+// into a browserapi server.
 type Site[C Settings] struct {
 	// Home optionally serves unauthenticated GET and HEAD requests to "/" with
 	// Cache-Control: no-store, Referrer-Policy: no-referrer, and no body.
 	Home http.Handler
 	// Accounts maps verified OIDC subjects to product accounts during login.
 	Accounts browser.Accounts
+	// CheckSchema optionally verifies product schema state once at startup
+	// before CheckAccess and OIDC discovery; it is not repeated on /readyz.
+	CheckSchema func(context.Context, *pgxpool.Pool) error
 	// CheckAccess verifies required product database access at startup and on
 	// /readyz alongside browser.CheckAccess; must be non-nil.
 	CheckAccess func(context.Context, *pgxpool.Pool) error
@@ -62,16 +72,21 @@ type Site[C Settings] struct {
 }
 
 // Main is the CLI entry point for a browser-session HTTPS application backed
-// by PostgreSQL. It loads strict YAML configuration C via -f and handles
+// by PostgreSQL. It loads strict YAML configuration C (defaulting to
+// opts.ConfigFile when non-empty, overridable via -f) and handles
 // SIGINT/SIGTERM.
 func Main[C Settings](opts Options, site Site[C]) {
-	pgapi.Command(opts.Owner, func(ctx context.Context, c C) error { return site.run(ctx, opts, c) })
+	pgapi.Command(opts.Owner, opts.ConfigFile, func(ctx context.Context, c C) error { return site.run(ctx, opts, c) })
 }
 
-// Run validates c (including service.ValidateConfig and embedded Config
-// checks), loads secret and cookie key files, verifies OIDC discovery and
-// PostgreSQL access, and serves HTTPS until ctx is canceled or an error occurs.
+// Run validates c (including service.ValidateConfig, embedded Config checks,
+// and opts.Writes), loads secret and cookie key files, verifies OIDC discovery
+// and PostgreSQL schema/access, and serves HTTPS until ctx is canceled or an
+// error occurs.
 func Run[C Settings](ctx context.Context, opts Options, c C, site Site[C]) error {
+	if site.Mount == nil || site.CheckAccess == nil {
+		return configerr.ErrAssembly
+	}
 	if err := service.ValidateConfig(&c); err != nil {
 		return err
 	}
@@ -83,6 +98,9 @@ func (s Site[C]) run(ctx context.Context, opts Options, c C) error {
 		return configerr.ErrAssembly
 	}
 	base := c.base()
+	if err := pgapi.ValidateWrites(base.TimeoutMillis, opts.Writes); err != nil {
+		return err
+	}
 	cfg, err := base.loadSessionConfig()
 	if err != nil {
 		return err
@@ -104,6 +122,11 @@ func (s Site[C]) run(ctx context.Context, opts Options, c C) error {
 			return nil, err
 		}
 		return func(start context.Context, pool *pgxpool.Pool, life *proc.Scope) (*web.Server, error) {
+			if s.CheckSchema != nil {
+				if err := postgres.RequiredAccessError(start, s.CheckSchema(start, pool)); err != nil {
+					return nil, err
+				}
+			}
 			server, err := s.server(c, cfg, trust, pool, life, tls)
 			if err != nil {
 				return nil, err
@@ -116,21 +139,31 @@ func (s Site[C]) run(ctx context.Context, opts Options, c C) error {
 	})
 }
 
-// Local constructs a loopback-only *web.Server wired with browser sessions and
-// combined browser + product PostgreSQL readiness checks for local development
-// and integration tests. Callers own the lifecycle of trust, pool, and serving;
-// site.Mount receives a Config populated with the resolved local Server and a
-// nil *proc.Scope.
-func Local(c service.LocalConfig, cfg browser.Config, trust *identity.Trust, pool *pgxpool.Pool, site Site[Config]) (*web.Server, error) {
+// Local constructs a loopback-only *web.Server and its *proc.Resources wired
+// with browser sessions and combined scoped resource, browser, and product
+// readiness checks for local development and integration tests. Callers own
+// closing the returned *proc.Resources alongside trust and pool; site.Mount
+// receives a Config populated with the resolved local Server and a live
+// *proc.Scope. Site.CheckSchema runs only in Main and Run and is not invoked
+// by synchronous Local.
+func Local(c service.LocalConfig, cfg browser.Config, trust *identity.Trust, pool *pgxpool.Pool, site Site[Config]) (*web.Server, *proc.Resources, error) {
 	if err := c.Validate(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	server, err := site.server(Config{Server: web.LocalServer(c)}, cfg, trust, pool, nil)
+	var server *web.Server
+	resources, err := proc.Assemble(func(life *proc.Scope) error {
+		var buildErr error
+		server, buildErr = site.server(Config{Server: web.LocalServer(c)}, cfg, trust, pool, life)
+		return buildErr
+	})
 	if err != nil {
-		return nil, err
+		cleanup, cancel := proc.CleanupContext(context.Background(), time.Time{}, web.CleanupTimeout)
+		defer cancel()
+		return nil, nil, proc.StartupResult(err, resources.Close(cleanup))
 	}
+	server.AddReadinessCheck(resources.CheckAccess)
 	server.AddReadinessCheck(site.access(pool))
-	return server, nil
+	return server, resources, nil
 }
 
 func (s Site[C]) access(pool *pgxpool.Pool) func(context.Context) error {

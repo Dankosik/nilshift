@@ -5,6 +5,8 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"net/http"
+
+	"example.com/backend/internal/platform/service/strict"
 )
 
 var problemCodes = map[int]string{
@@ -155,6 +157,15 @@ func resetProblemHeaders(h http.Header) {
 	}
 }
 
+// FieldError describes one redacted field-level validation failure using
+// developer-defined Field and Code tokens (never raw user input or error text).
+type FieldError struct {
+	// Field identifies the invalid input field or path using a non-whitespace token.
+	Field string `json:"field"`
+	// Code identifies the validation failure reason using a non-whitespace token.
+	Code string `json:"code"`
+}
+
 // WriteProblem writes a JSON problem document ({"status", "code", "title"})
 // with Content-Type: application/problem+json, removing Location,
 // Content-Length, and Transfer-Encoding headers. It is a no-op if a status was
@@ -180,6 +191,56 @@ func WriteProblem(w http.ResponseWriter, status int, code, title string) {
 		Problem(w, http.StatusInternalServerError)
 		return
 	}
+	writeProblemBody(w, rw, status, code, body)
+}
+
+// WriteValidationProblem writes an RFC 9457 application/problem+json response
+// with status, code, title, and a non-empty errors array for 400 Bad Request or
+// 422 Unprocessable Entity validation failures.
+//
+// It is a no-op if a status was already written on an observed response, and
+// fails closed with 500 Internal Server Error if status is not 400 or 422,
+// code is not a clean non-whitespace token, title is not clean trimmed
+// non-empty text, fields is empty, or any FieldError carries empty, whitespace,
+// control, or invalid UTF-8 tokens.
+func WriteValidationProblem(w http.ResponseWriter, status int, code, title string, fields ...FieldError) {
+	rw := observedResponse(w)
+	if rw != nil && rw.status != 0 {
+		return
+	}
+	if !validValidationProblem(status, code, title, fields) {
+		resetProblemHeaders(w.Header())
+		Problem(w, http.StatusInternalServerError)
+		return
+	}
+	body, err := json.Marshal(struct {
+		Status int          `json:"status"`
+		Code   string       `json:"code"`
+		Title  string       `json:"title"`
+		Errors []FieldError `json:"errors"`
+	}{Status: status, Code: code, Title: title, Errors: fields})
+	if err != nil {
+		resetProblemHeaders(w.Header())
+		Problem(w, http.StatusInternalServerError)
+		return
+	}
+	writeProblemBody(w, rw, status, code, body)
+}
+
+func validValidationProblem(status int, code, title string, fields []FieldError) bool {
+	if (status != http.StatusBadRequest && status != http.StatusUnprocessableEntity) ||
+		!strict.CleanToken(code) || !strict.CleanTrimmed(title) || len(fields) == 0 {
+		return false
+	}
+	for _, f := range fields {
+		if !strict.CleanToken(f.Field) || !strict.CleanToken(f.Code) {
+			return false
+		}
+	}
+	return true
+}
+
+func writeProblemBody(w http.ResponseWriter, rw *response, status int, code string, body []byte) {
 	if status == http.StatusRequestTimeout {
 		resetHeaders(w)
 	}

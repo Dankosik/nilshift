@@ -15,10 +15,10 @@ import (
 	"example.com/backend/tests/authentication/confirm/internal/svc"
 )
 
-func New(c service.LocalConfig, cfg browser.Config, trust *identity.Trust, pool *pgxpool.Pool) (*web.Server, error) {
+func New(c service.LocalConfig, cfg browser.Config, trust *identity.Trust, pool *pgxpool.Pool) (*web.Server, *proc.Resources, error) {
 	confirmation, err := svc.New(pool, c.MaxBytes, c.TimeoutMillis)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	site := browserapi.Site[browserapi.Config]{
 		Accounts:    browser.Accounts{Lookup: svc.LookupEmployee},

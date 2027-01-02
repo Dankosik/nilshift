@@ -122,21 +122,49 @@ func (c HTTPSConfig) prepare(timeout time.Duration) (web.Option, error) {
 	return httpassembly.PrepareHTTPS(c.Server, c.TLS)
 }
 
+// HTTPSSettings constrains configuration types accepted by MainPublicHTTPS and
+// RunPublicHTTPS. Embed HTTPSConfig in a product configuration struct to
+// satisfy HTTPSSettings.
+type HTTPSSettings interface {
+	https() HTTPSConfig
+}
+
 // MainPublicHTTPS is the CLI entry point for an unauthenticated TLS 1.3 HTTPS
-// service. Product configs satisfy the constraint by embedding HTTPSConfig.
+// service. Product configs satisfy HTTPSSettings by embedding HTTPSConfig.
 // startupTimeout must be positive.
-func MainPublicHTTPS[C interface{ https() HTTPSConfig }](name, file string, startupTimeout time.Duration, mount Mount[C]) {
+func MainPublicHTTPS[C HTTPSSettings](name, file string, startupTimeout time.Duration, mount Mount[C]) {
 	httpassembly.Command(name, file, func(ctx context.Context, c C) error {
-		if mount == nil {
-			return configerr.ErrAssembly
-		}
-		base := c.https()
-		secure, err := base.prepare(startupTimeout)
-		if err != nil {
-			return err
-		}
-		return run(ctx, name, startupTimeout, base.Telemetry, mount.build(c, base.Server, secure))
+		return publicHTTPS(ctx, name, startupTimeout, c, mount)
 	})
+}
+
+// RunPublicHTTPS validates c (including service.ValidateConfig and embedded
+// HTTPSConfig checks), prepares TLS 1.3 certificates, starts optional
+// telemetry when enabled, runs mount to wire routes and resources onto
+// *proc.Scope, and serves HTTPS until ctx is canceled or an error occurs.
+func RunPublicHTTPS[C HTTPSSettings](ctx context.Context, name string, startupTimeout time.Duration, c C, mount Mount[C]) error {
+	if mount == nil {
+		return configerr.ErrAssembly
+	}
+	if err := service.ValidateConfig(&c); err != nil {
+		return err
+	}
+	return publicHTTPS(ctx, name, startupTimeout, c, mount)
+}
+
+func publicHTTPS[C HTTPSSettings](ctx context.Context, name string, startupTimeout time.Duration, c C, mount Mount[C]) error {
+	if mount == nil {
+		return configerr.ErrAssembly
+	}
+	base := c.https()
+	if err := base.Validate(); err != nil {
+		return err
+	}
+	secure, err := base.prepare(startupTimeout)
+	if err != nil {
+		return err
+	}
+	return run(ctx, name, startupTimeout, base.Telemetry, mount.build(c, base.Server, secure))
 }
 
 // Options configures RunProtectedHTTPS with HTTPS server settings, TLS

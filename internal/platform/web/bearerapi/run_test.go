@@ -39,8 +39,14 @@ func (*commandConfig) Validate() error {
 
 func TestCommandValidatesProductOnceBeforeOpeningPool(t *testing.T) {
 	if file := os.Getenv("BEARERAPI_TEST_CONFIG"); file != "" {
-		os.Args = []string{"orders", "-f", file}
-		bearerapi.Main(bearerapi.Options{Owner: "orders", ServiceName: "orders-api", Scope: "orders.read", StartupTimeout: time.Second},
+		opts := bearerapi.Options{Owner: "orders", ServiceName: "orders-api", Scope: "orders.read", StartupTimeout: time.Second}
+		if os.Getenv("BEARERAPI_TEST_DEFAULT_FILE") == "1" {
+			os.Args = []string{"orders"}
+			opts.ConfigFile = file
+		} else {
+			os.Args = []string{"orders", "-f", file}
+		}
+		bearerapi.Main(opts,
 			func(*pgxpool.Pool, commandConfig, *proc.Scope) (bearerapi.API, error) {
 				t.Fatal("mounted without database configuration")
 				return bearerapi.API{}, nil
@@ -59,12 +65,16 @@ Identity: {Issuer: "https://127.0.0.1:9443", CAFile: issuer.pem, ClientID: order
 	if err := os.WriteFile(file, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestCommandValidatesProductOnceBeforeOpeningPool$")
-	cmd.Env = append(os.Environ(), "BEARERAPI_TEST_CONFIG="+file)
-	out, err := cmd.CombinedOutput()
-	if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 1 ||
-		!strings.HasPrefix(string(out), "validated\norders phase=startup outcome=failed cause=configuration_invalid component=postgres ") {
-		t.Fatalf("command returned %v, output %q", err, out)
+	for _, defaultFile := range []string{"0", "1"} {
+		t.Run("default_file_"+defaultFile, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestCommandValidatesProductOnceBeforeOpeningPool$")
+			cmd.Env = append(os.Environ(), "BEARERAPI_TEST_CONFIG="+file, "BEARERAPI_TEST_DEFAULT_FILE="+defaultFile)
+			out, err := cmd.CombinedOutput()
+			if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 1 ||
+				!strings.HasPrefix(string(out), "validated\norders phase=startup outcome=failed cause=configuration_invalid component=postgres ") {
+				t.Fatalf("command returned %v, output %q", err, out)
+			}
+		})
 	}
 }
 

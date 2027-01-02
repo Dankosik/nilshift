@@ -327,10 +327,15 @@ func testSite(t *testing.T, pool *pgxpool.Pool, accounts *browser.Accounts, conf
 	}
 	c := service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 2000, MaxBytes: 65536, MaxConcurrent: 8}
 	if accounts == nil && configure == nil {
-		server, err := browserconfirm.New(c, cfg, trust, pool)
+		server, res, err := browserconfirm.New(c, cfg, trust, pool)
 		if err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(func() {
+			cleanup, cancel := proc.CleanupContext(t.Context(), time.Time{}, time.Second)
+			defer cancel()
+			_ = res.Close(cleanup)
+		})
 		return server, idp
 	}
 	handlerPool := pool
@@ -361,10 +366,17 @@ func testSite(t *testing.T, pool *pgxpool.Pool, accounts *browser.Accounts, conf
 	if accounts != nil {
 		site.Accounts = *accounts
 	}
-	server, err := browserapi.Local(c, cfg, trust, pool, site)
+	server, res, err := browserapi.Local(c, cfg, trust, pool, site)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		cleanup, cancel := proc.CleanupContext(t.Context(), time.Time{}, time.Second)
+		defer cancel()
+		if err := res.Close(cleanup); err != nil {
+			t.Errorf("close browserapi resources: %v", err)
+		}
+	})
 	return server, idp
 }
 
