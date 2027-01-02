@@ -14,8 +14,8 @@ import (
 // Policy returns a bearer-authenticated [*web.ActorPolicy] requiring scopes
 // that passes the validated scope slice to the handler and maps [*CallError]
 // failures to RFC 9457 HTTP responses (returning 500 outcome_unknown for
-// unconfirmed write failures). Returns nil if any scope fails
-// [delegation.ValidScope].
+// unconfirmed write failures). Returns nil if scopes is empty or any scope
+// fails [delegation.ValidScope].
 func Policy(scopes ...string) *web.ActorPolicy[[]string] {
 	return Rejections{}.Policy(scopes...)
 }
@@ -31,9 +31,12 @@ type Rejections struct {
 }
 
 // Policy builds a bearer-authenticated [*web.ActorPolicy] requiring scopes
-// with custom RPC-stage rejection writers from rejections. Returns nil if any
-// scope fails [delegation.ValidScope].
+// with custom RPC-stage rejection writers from rejections. Returns nil if
+// scopes is empty or any scope fails [delegation.ValidScope].
 func (rejections Rejections) Policy(scopes ...string) *web.ActorPolicy[[]string] {
+	if len(scopes) == 0 {
+		return nil
+	}
 	for _, scope := range scopes {
 		if !delegation.ValidScope(scope) {
 			return nil

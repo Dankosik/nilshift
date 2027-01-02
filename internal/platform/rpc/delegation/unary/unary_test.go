@@ -102,6 +102,7 @@ func TestOpen(t *testing.T) {
 			{"equal_timeout", 600, 600 * time.Millisecond, false},
 			{"subms_above_timeout", 600, 600*time.Millisecond + time.Nanosecond, false},
 			{"timeout_overflow", math.MaxInt64/int64(time.Millisecond) + 1, 0, false},
+			{"timeout_underflow", math.MinInt64/int64(time.Millisecond) - 1, 0, false},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				cand := d
@@ -136,8 +137,8 @@ func TestOpen(t *testing.T) {
 			}
 		})
 	})
-	if _, _, err := unary.Open(ex, d, func(grpc.ClientConnInterface) health.HealthClient { return nil }); err == nil {
-		t.Fatal("accepted missing client")
+	if _, _, err := unary.Open(ex, d, func(grpc.ClientConnInterface) health.HealthClient { return nil }); !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("missing client = %v, want ErrAssembly", err)
 	}
 	t.Run("constructor_panic", func(t *testing.T) {
 		var opened *grpc.ClientConn
@@ -178,6 +179,16 @@ func TestOpen(t *testing.T) {
 			return err
 		}); err == nil {
 			t.Fatal("Attach accepted invalid destination")
+		}
+		emptyNameCfg := cfg
+		emptyNameCfg.Name = ""
+		if _, err := proc.Assemble(func(life *proc.Scope) error {
+			_, err := unary.Attach(t.Context(), life, iss.Trust(t), emptyNameCfg, d, health.NewHealthClient)
+			return err
+		}); err == nil {
+			t.Fatal("Attach accepted empty target name")
+		} else if detail, ok := configerr.Details(err); !ok || detail.Component != "rpc" || detail.Field != "PeerName" || detail.Reason != string(configerr.Invalid) {
+			t.Fatalf("Attach with empty name = %v (detail=%+v), want rpc PeerName invalid", err, detail)
 		}
 		var failedConn *grpc.ClientConn
 		failedRes, err := proc.Assemble(func(life *proc.Scope) error {
@@ -351,10 +362,17 @@ func TestWriteRequestLimit(t *testing.T) {
 	}
 	reply, err := write(254)
 	failure, ok := errors.AsType[*unary.CallError](err)
-	if !ok || failure.Stage != "before_invoke" || status.Code(err) != codes.ResourceExhausted || reply != nil || f.received.Load() != 0 {
+	if !ok || failure.Stage != unary.StageBeforeInvoke || status.Code(err) != codes.ResourceExhausted || reply != nil || f.received.Load() != 0 {
 		t.Fatalf("oversized request: %v, received=%d", err, f.received.Load())
 	}
 	checkProblem(t, httptest.NewRequestWithContext(f.ctx, http.MethodPost, "/", nil), err, 413, "too_large")
+	readReply, readErr := unary.Read(f.ctx, target, []string{"create"}, health.HealthClient.Check,
+		&health.HealthCheckRequest{Service: strings.Repeat("x", 254)}, serving)
+	readFailure, ok := errors.AsType[*unary.CallError](readErr)
+	if !ok || readFailure.Stage != unary.StageRPC || status.Code(readErr) != codes.ResourceExhausted || readReply != nil {
+		t.Fatalf("oversized read: %v", readErr)
+	}
+	checkProblem(t, httptest.NewRequestWithContext(f.ctx, http.MethodGet, "/", nil), readErr, 502, "invalid_reply")
 	if reply, err := write(253); err != nil || !serving(reply) || f.calls.Load() != 1 {
 		t.Fatalf("exact limit: %v, calls=%d", err, f.calls.Load())
 	}
@@ -394,8 +412,24 @@ func TestReplyValidation(t *testing.T) {
 }
 
 func TestPortalRejectsNonDelegablePolicies(t *testing.T) {
-	for _, scope := range []string{"openid", "offline_access"} {
-		scopes := []string{"read", scope}
+	if unary.Policy() != nil || (unary.Rejections{}).Policy() != nil {
+		t.Fatal("empty scope list returned a policy")
+	}
+	var nilCallErr *unary.CallError
+	if nilCallErr.Error() != "<nil>" || nilCallErr.Unwrap() != nil {
+		t.Fatalf("nil CallError = (%q, %v), want (<nil>, nil)", nilCallErr.Error(), nilCallErr.Unwrap())
+	}
+	w := httptest.NewRecorder()
+	unary.Policy("create").Problem(t.Context(), w, nilCallErr)
+	assertProblem(t, w, 500, "internal")
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	canceledW := httptest.NewRecorder()
+	unary.Policy("create").Problem(canceledCtx, canceledW, errors.Join(nilCallErr, context.Canceled))
+	if canceledW.Body.Len() != 0 {
+		t.Fatalf("canceled typed-nil CallError wrote response: %s", canceledW.Body.String())
+	}
+	for _, scopes := range [][]string{nil, {"read", "openid"}, {"read", "offline_access"}} {
 		_, err := bearer.Protect(web.Routes{
 			Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
 				register("GET /items", "items", scopes, func(http.ResponseWriter, *http.Request) {})
@@ -403,7 +437,7 @@ func TestPortalRejectsNonDelegablePolicies(t *testing.T) {
 			Policies: map[string]web.RoutePolicy{"items": unary.Policy(scopes...).Route()},
 		})
 		if err == nil {
-			t.Errorf("registered non-delegable scope %q", scope)
+			t.Errorf("registered non-delegable scopes %v", scopes)
 		}
 	}
 }
@@ -470,16 +504,16 @@ func TestWriteDelivery(t *testing.T) {
 	})
 	for _, tc := range []struct {
 		name      string
-		stage     string
-		kind      string
+		stage     unary.Stage
+		kind      unary.Operation
 		confirmed bool
 		want      int
 		code      string
 	}{
-		{"local", "before_invoke", "write", false, 504, "timeout"},
-		{"possible", "rpc", "write", false, 500, "outcome_unknown"},
-		{"confirmed", "rpc", "write", true, 504, "timeout"},
-		{"read", "rpc", "read", false, 504, "timeout"},
+		{"local", unary.StageBeforeInvoke, unary.OperationWrite, false, 504, "timeout"},
+		{"possible", unary.StageRPC, unary.OperationWrite, false, 500, "outcome_unknown"},
+		{"confirmed", unary.StageRPC, unary.OperationWrite, true, 504, "timeout"},
+		{"read", unary.StageRPC, unary.OperationRead, false, 504, "timeout"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			timeout := 600 * time.Millisecond
@@ -503,7 +537,7 @@ func TestWriteDelivery(t *testing.T) {
 			before := f.calls.Load()
 			reply, err := call(parent, target, []string{"create"}, health.HealthClient.Check, &health.HealthCheckRequest{Service: tc.name}, serving)
 			failure, ok := errors.AsType[*unary.CallError](err)
-			if reply != nil || !ok || status.Code(err) != codes.DeadlineExceeded || string(failure.Stage) != tc.stage || string(failure.Kind) != tc.kind || failure.OwnerConfirmedUncommitted != tc.confirmed {
+			if reply != nil || !ok || status.Code(err) != codes.DeadlineExceeded || failure.Stage != tc.stage || failure.Kind != tc.kind || failure.OwnerConfirmedUncommitted != tc.confirmed {
 				t.Fatalf("unexpected result %+v, %+v", reply, err)
 			}
 			calls := int32(1)
@@ -663,16 +697,16 @@ func TestRefusalsBeforeClient(t *testing.T) {
 	f := setup(t, func(context.Context, string) error { return nil })
 	var calls int
 	target := f.open(t, func(context.Context) { calls++ })
-	invoke := func(ctx context.Context, tgt *unary.Target[health.HealthClient], scope string, stage string) error {
+	invoke := func(ctx context.Context, tgt *unary.Target[health.HealthClient], scope string, stage unary.Stage) error {
 		t.Helper()
 		reply, err := unary.Write(ctx, tgt, []string{scope}, health.HealthClient.Check, &health.HealthCheckRequest{}, serving)
 		failure, ok := errors.AsType[*unary.CallError](err)
-		if !ok || string(failure.Stage) != stage || reply != nil || calls != 0 {
+		if !ok || failure.Stage != stage || reply != nil || calls != 0 {
 			t.Fatalf("got %v, %v, calls=%d, want refusal at %s", reply, err, calls, stage)
 		}
 		return err
 	}
-	err := invoke(f.ctx, new(unary.Target[health.HealthClient]), "create", "before_invoke")
+	err := invoke(f.ctx, new(unary.Target[health.HealthClient]), "create", unary.StageBeforeInvoke)
 	if !errors.Is(err, identity.ErrConfig) {
 		t.Fatal(err)
 	}
@@ -689,7 +723,7 @@ func TestRefusalsBeforeClient(t *testing.T) {
 		}
 		reply, err := unary.Write(ctx, target, []string{"create"}, health.HealthClient.Check, &health.HealthCheckRequest{}, serving)
 		failure, ok := errors.AsType[*unary.CallError](err)
-		if !ok || failure.Stage != "exchange" || reply != nil || f.iss.TokenRequests.Load() != 0 || calls != 0 {
+		if !ok || failure.Stage != unary.StageExchange || reply != nil || f.iss.TokenRequests.Load() != 0 || calls != 0 {
 			t.Fatalf("expected refusal at exchange, got %v, token requests=%d client calls=%d", err, f.iss.TokenRequests.Load(), calls)
 		}
 		checkProblem(t, r.WithContext(ctx), err, 504, "timeout")
@@ -702,7 +736,7 @@ func TestRefusalsBeforeClient(t *testing.T) {
 				cancel()
 			}
 		})
-		err := invoke(ctx, target, "create", "before_invoke")
+		err := invoke(ctx, target, "create", unary.StageBeforeInvoke)
 		if status.Code(err) != codes.Canceled {
 			t.Fatal(err)
 		}
@@ -724,7 +758,7 @@ func TestRefusalsBeforeClient(t *testing.T) {
 					f.iss.Clock.Add(tc.elapsed)
 				}
 			})
-			err := invoke(f.ctx, target, "create", "before_invoke")
+			err := invoke(f.ctx, target, "create", unary.StageBeforeInvoke)
 			checkProblem(t, r, err, tc.want, tc.code)
 		})
 	}
@@ -741,17 +775,26 @@ func TestReceiverAndExpirySnapshot(t *testing.T) {
 		_, err := unary.Write(f.ctx, target, []string{"create"}, health.HealthClient.Check, &health.HealthCheckRequest{Service: name}, serving)
 		return err
 	}
+	now := f.iss.Clock.Load()
 	target := f.open(t, nil)
 	liveErr := call(target, "unauthorized")
 	expiredErr := call(f.open(t, func(context.Context) { f.iss.Clock.Add(61) }), "late")
 	failure, ok := errors.AsType[*unary.CallError](expiredErr)
-	if !ok || failure.Stage != "rpc" || !failure.Expired || status.Code(expiredErr) != codes.Unauthenticated || f.received.Load() != 2 || f.calls.Load() != 1 {
+	if !ok || failure.Stage != unary.StageRPC || !failure.Expired || status.Code(expiredErr) != codes.Unauthenticated || f.received.Load() != 2 || f.calls.Load() != 1 {
 		t.Fatalf("receiver did not reject stale token, err=%v received=%d calls=%d", expiredErr, f.received.Load(), f.calls.Load())
 	}
 	r := httptest.NewRequestWithContext(f.ctx, http.MethodPost, "/", nil)
 	checkProblem(t, r, liveErr, 503, "dependency_unavailable")
 	f.iss.Clock.Add(600)
 	checkProblem(t, r, expiredErr, 503, "dependency_unavailable")
+
+	f.iss.Clock.Store(now)
+	subjectExpiredErr := call(f.open(t, func(context.Context) { f.iss.Clock.Add(631) }), "subject_late")
+	subFailure, ok := errors.AsType[*unary.CallError](subjectExpiredErr)
+	if !ok || subFailure.Stage != unary.StageRPC || !subFailure.Expired || status.Code(subjectExpiredErr) != codes.Unauthenticated || f.received.Load() != 3 || f.calls.Load() != 1 {
+		t.Fatalf("RPC with expired subject = %v, received=%d calls=%d", subjectExpiredErr, f.received.Load(), f.calls.Load())
+	}
+	checkProblem(t, r, subjectExpiredErr, 401, "unauthorized")
 }
 
 func TestMountedCancellation(t *testing.T) {
@@ -873,7 +916,7 @@ func TestOwnerReserveBeforeWriteDispatch(t *testing.T) {
 		reply, err := unary.Write(ctx, target, []string{"create"}, health.HealthClient.Check, &health.HealthCheckRequest{}, serving)
 		span.End()
 		failure, ok := errors.AsType[*unary.CallError](err)
-		if !ok || failure.Stage != "before_invoke" || status.Code(err) != codes.DeadlineExceeded || reply != nil || f.iss.TokenRequests.Load() != exchanges || f.received.Load() != 0 {
+		if !ok || failure.Stage != unary.StageBeforeInvoke || status.Code(err) != codes.DeadlineExceeded || reply != nil || f.iss.TokenRequests.Load() != exchanges || f.received.Load() != 0 {
 			t.Fatalf("write: %v, exchanges=%d, received=%d", err, f.iss.TokenRequests.Load(), f.received.Load())
 		}
 		checkProblem(t, httptest.NewRequestWithContext(ctx, http.MethodPost, "/", nil), err, 504, "timeout")

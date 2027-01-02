@@ -25,26 +25,37 @@ import (
 
 // Config configures a PostgreSQL-backed delegated unary gRPC service.
 type Config struct {
-	Telemetry *telemetry.Config    `yaml:"Telemetry"`
-	Server    service.Server       `yaml:"Server"`
-	TLS       peer.TLS             `yaml:"TLS"`
-	Postgres  postgres.Config      `yaml:"Postgres"`
-	Trust     identity.TrustSource `yaml:"Trust"`
-	Audience  string               `yaml:"Audience"`
+	// Telemetry optionally configures OTLP trace and metric export.
+	Telemetry *telemetry.Config `yaml:"Telemetry"`
+	// Server configures listener, timeout, message-size, concurrency, and drain bounds.
+	Server service.Server `yaml:"Server"`
+	// TLS supplies the server's mutual TLS CA bundle and certificate/key paths.
+	TLS peer.TLS `yaml:"TLS"`
+	// Postgres configures the application database pool and timeouts.
+	Postgres postgres.Config `yaml:"Postgres"`
+	// Trust configures the OIDC issuer and CA roots verifying delegated user tokens.
+	Trust identity.TrustSource `yaml:"Trust"`
+	// Audience is the required aud claim on incoming delegated access tokens.
+	Audience string `yaml:"Audience"`
 }
 
 // Options configures service policy and database write budgets for [Run] and
 // [Main]. At least one peer in Peers must enable CheckHealth, and
 // grpc.health.v1.Health/Check must not be listed in PeerPolicy.Methods.
 type Options struct {
+	// Name identifies the service in diagnostics, telemetry, and pool metadata.
 	Name string
 	// ConfigFile optionally sets the default YAML config path for [Main]
 	// (overridable via -f). When empty, -f is required.
 	ConfigFile string
-	Writes     postgres.WriteBudget
-	Peers      map[string]delegation.PeerPolicy
-	Scopes     map[string][]string
-	Preflight  pgpeer.Check
+	// Writes bounds the PostgreSQL write budget validated against Server.TimeoutMillis.
+	Writes postgres.WriteBudget
+	// Peers maps exact mTLS peer DNS identities to their delegated workload policies.
+	Peers map[string]delegation.PeerPolicy
+	// Scopes maps each unary gRPC full method name to its required delegated user scopes.
+	Scopes map[string][]string
+	// Preflight optionally runs schema or startup checks against PostgreSQL before serving.
+	Preflight pgpeer.Check
 }
 
 // Main loads YAML [Config] using opts.ConfigFile (overridable via -f; required
@@ -66,44 +77,56 @@ func Run(ctx context.Context, cfg Config, opts Options, readinessCheck pgpeer.Ch
 	if err := opts.validateProbes(); err != nil {
 		return err
 	}
-	var guard *delegation.Server
-	build := func(life *proc.Scope, register func(*grpc.Server), serverOpts ...peer.ServerOption) (*peer.Server, error) {
-		trust, err := trustassembly.Attach(life, cfg.Trust)
-		if err != nil {
-			return nil, err
-		}
-		guard, err = delegation.NewServer(trust, delegation.ServerConfig{
-			Audience: cfg.Audience,
-			Peers:    opts.Peers,
-			Scopes:   opts.Scopes,
-		})
-		if err != nil {
-			return nil, err
-		}
-		return guard.NewTLSServer(cfg.Server, cfg.TLS, register, serverOpts...)
-	}
-	preflight := func(ctx context.Context, pool *pgxpool.Pool) error {
-		if opts.Preflight != nil {
-			if err := opts.Preflight(ctx, pool); err != nil {
-				return err
-			}
-		}
-		err := guard.Ready(ctx)
-		if errors.Is(err, identity.ErrUnavailable) {
-			return errors.Join(pgpeer.ErrTrust, err)
-		}
-		return err
-	}
+	srv := &ownerServer{cfg: cfg, opts: opts}
 	return pgpeer.RunServer(ctx, pgpeer.ServerOptions{
 		Name:      opts.Name,
 		Postgres:  cfg.Postgres,
 		Database:  pgpeer.Application(opts.Writes),
-		Preflight: preflight,
+		Preflight: srv.preflight,
 		Telemetry: cfg.Telemetry,
-	}, readinessCheck, mount, build)
+	}, readinessCheck, mount, srv.build)
+}
+
+type ownerServer struct {
+	cfg   Config
+	opts  Options
+	guard *delegation.Server
+}
+
+func (s *ownerServer) build(life *proc.Scope, register func(*grpc.Server), serverOpts ...peer.ServerOption) (*peer.Server, error) {
+	trust, err := trustassembly.Attach(life, s.cfg.Trust)
+	if err != nil {
+		return nil, err
+	}
+	guard, err := delegation.NewServer(trust, delegation.ServerConfig{
+		Audience: s.cfg.Audience,
+		Peers:    s.opts.Peers,
+		Scopes:   s.opts.Scopes,
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.guard = guard
+	return guard.NewTLSServer(s.cfg.Server, s.cfg.TLS, register, serverOpts...)
+}
+
+func (s *ownerServer) preflight(ctx context.Context, pool *pgxpool.Pool) error {
+	if s.opts.Preflight != nil {
+		if err := s.opts.Preflight(ctx, pool); err != nil {
+			return err
+		}
+	}
+	err := s.guard.Ready(ctx)
+	if errors.Is(err, identity.ErrUnavailable) {
+		return errors.Join(pgpeer.ErrTrust, err)
+	}
+	return err
 }
 
 func (opts Options) validateProbes() error {
+	if len(opts.Peers) == 0 {
+		return identity.ErrConfig.Field("Peers", configerr.Required)
+	}
 	hasProbe := false
 	for _, policy := range opts.Peers {
 		if slices.Contains(policy.Methods, health.Health_Check_FullMethodName) {

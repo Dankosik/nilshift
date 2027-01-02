@@ -26,8 +26,24 @@ import (
 )
 
 const (
-	tokenExchangeGrant = "urn:ietf:params:oauth:grant-type:token-exchange" //nolint:gosec // G101: RFC 8693 grant-type URN
-	accessTokenType    = "urn:ietf:params:oauth:token-type:access_token"   //nolint:gosec // G101: RFC 8693 token-type URN
+	tokenExchangeGrant       = "urn:ietf:params:oauth:grant-type:token-exchange" //nolint:gosec // G101: RFC 8693 grant-type URN
+	accessTokenType          = "urn:ietf:params:oauth:token-type:access_token"   //nolint:gosec // G101: RFC 8693 token-type URN
+	maxErrorBodyBytes  int64 = 4 << 10
+)
+
+type exchangeOutcome string
+
+const (
+	outcomeAccepted       exchangeOutcome = "accepted"
+	outcomeRejected       exchangeOutcome = "rejected"
+	outcomeTimeout        exchangeOutcome = "timeout"
+	outcomeInvalidGrant   exchangeOutcome = "invalid_grant"
+	outcomeInvalidReply   exchangeOutcome = "invalid_reply"
+	outcomeUnavailable    exchangeOutcome = "unavailable"
+	outcomeMissingCaller  exchangeOutcome = "missing_caller"
+	outcomeInvalidSubject exchangeOutcome = "invalid_subject"
+	outcomeExpiredSubject exchangeOutcome = "expired_subject"
+	outcomeScopeDenied    exchangeOutcome = "scope_denied"
 )
 
 var (
@@ -48,10 +64,14 @@ var (
 // ExchangerConfig configures an RFC 8693 [Exchanger]. Its formatting and log
 // representations are redacted to avoid exposing ClientSecret.
 type ExchangerConfig struct {
-	ClientID     string
+	// ClientID is the confidential OAuth 2.0 client identifier performing exchange.
+	ClientID string
+	// ClientSecret authenticates ClientID to the token endpoint via Basic Auth.
 	ClientSecret string `json:"-"`
-	Timeout      time.Duration
-	MaxBytes     int64
+	// Timeout bounds each outbound RFC 8693 token exchange HTTP request.
+	Timeout time.Duration
+	// MaxBytes caps the token endpoint response body size in bytes.
+	MaxBytes int64
 	// Name identifies the target service in logs and trace events.
 	Name string
 	// Audience is the required aud claim of exchanged delegated tokens.
@@ -66,6 +86,29 @@ func (ExchangerConfig) GoString() string { return "delegation.ExchangerConfig{[r
 
 // LogValue redacts ExchangerConfig to protect ClientSecret.
 func (ExchangerConfig) LogValue() slog.Value { return slog.StringValue("[redacted]") }
+
+func (cfg ExchangerConfig) validate() (identity.DelegatedProfile, error) {
+	if !strict.CleanToken(cfg.ClientID) {
+		return identity.DelegatedProfile{}, identity.ErrConfig.Field("ClientID", configerr.Invalid)
+	}
+	if strings.TrimSpace(cfg.ClientSecret) == "" {
+		return identity.DelegatedProfile{}, identity.ErrConfig.Field("ClientSecret", configerr.Required)
+	}
+	if cfg.Timeout <= 0 {
+		return identity.DelegatedProfile{}, identity.ErrConfig.Field("Timeout", configerr.OutOfRange)
+	}
+	if cfg.MaxBytes <= 0 {
+		return identity.DelegatedProfile{}, identity.ErrConfig.Field("MaxBytes", configerr.OutOfRange)
+	}
+	if !strict.CleanTrimmed(cfg.Name) {
+		return identity.DelegatedProfile{}, identity.ErrConfig.Field("Name", configerr.Invalid)
+	}
+	profile := identity.DelegatedProfile{DelegatorClientID: cfg.ClientID, Audience: cfg.Audience}
+	if err := profile.Validate(); err != nil {
+		return identity.DelegatedProfile{}, err
+	}
+	return profile, nil
+}
 
 // Credentials carries a verified delegated access token as gRPC per-RPC
 // credentials requiring transport security. Formatting, logging, and text
@@ -135,23 +178,8 @@ func NewExchanger(ctx context.Context, trust *identity.Trust, cfg ExchangerConfi
 	if trust.Issuer() == "" {
 		return nil, fmt.Errorf("token exchange requires an initialized trust source: %w", configerr.ErrAssembly)
 	}
-	if !strict.CleanToken(cfg.ClientID) {
-		return nil, identity.ErrConfig.Field("ClientID", configerr.Invalid)
-	}
-	if strings.TrimSpace(cfg.ClientSecret) == "" {
-		return nil, identity.ErrConfig.Field("ClientSecret", configerr.Required)
-	}
-	if cfg.Timeout <= 0 {
-		return nil, identity.ErrConfig.Field("Timeout", configerr.OutOfRange)
-	}
-	if cfg.MaxBytes <= 0 {
-		return nil, identity.ErrConfig.Field("MaxBytes", configerr.OutOfRange)
-	}
-	if !strict.CleanTrimmed(cfg.Name) {
-		return nil, identity.ErrConfig.Field("Name", configerr.Invalid)
-	}
-	profile := identity.DelegatedProfile{DelegatorClientID: cfg.ClientID, Audience: cfg.Audience}
-	if err := profile.Validate(); err != nil {
+	profile, err := cfg.validate()
+	if err != nil {
 		return nil, err
 	}
 	tokenURL, err := trust.TokenEndpoint(ctx)
@@ -180,8 +208,11 @@ func (e *Exchanger) Name() string {
 }
 
 // Expired reports whether access has reached or passed its expiration time
-// according to the trust source clock.
+// according to the trust source clock, failing closed when e is uninitialized.
 func (e *Exchanger) Expired(access identity.Access) bool {
+	if e == nil || e.trust == nil {
+		return true
+	}
 	return !access.ExpiresAt.After(e.trust.Now())
 }
 
@@ -196,38 +227,46 @@ func (e *Exchanger) Exchange(ctx context.Context, scopes ...string) (Credentials
 	}
 	delegatedScopes, ok := normalizeScopes(scopes)
 	if !ok {
-		e.recordExchange(ctx, "rejected")
+		e.recordExchange(ctx, outcomeRejected)
 		return Credentials{}, ErrExchangeDenied
 	}
-	subject, err := e.authorizeSubject(ctx, delegatedScopes)
+	subject, outcome, err := e.authorizeSubject(ctx, delegatedScopes)
 	if err != nil {
+		e.recordExchange(ctx, outcome)
 		return Credentials{}, err
 	}
 
 	creds, err := e.exchange(ctx, subject, delegatedScopes)
+	if errors.Is(err, context.Canceled) {
+		return Credentials{}, context.Canceled
+	}
+	e.recordExchange(ctx, exchangeOutcomeFor(err))
+	return creds, err
+}
+
+func exchangeOutcomeFor(err error) exchangeOutcome {
 	switch {
 	case err == nil:
-		e.recordExchange(ctx, "accepted")
-	case errors.Is(err, context.Canceled):
-		return Credentials{}, context.Canceled
+		return outcomeAccepted
 	case errors.Is(err, context.DeadlineExceeded):
-		e.recordExchange(ctx, "timeout")
+		return outcomeTimeout
 	case errors.Is(err, identity.ErrInvalid):
-		e.recordExchange(ctx, "invalid_grant")
+		return outcomeInvalidGrant
 	case errors.Is(err, ErrExchangeDenied):
-		e.recordExchange(ctx, "rejected")
+		return outcomeRejected
 	case errors.Is(err, ErrInvalidReply):
-		e.recordExchange(ctx, "invalid_reply")
+		return outcomeInvalidReply
 	default:
-		e.recordExchange(ctx, "unavailable")
+		return outcomeUnavailable
 	}
-	return creds, err
 }
 
 func (e *Exchanger) exchange(ctx context.Context, subject identity.SubjectToken, scopes []string) (Credentials, error) {
 	callCtx, cancel := context.WithTimeout(ctx, e.timeout)
 	defer cancel()
-	rawToken, err := e.requestExchange(ctx, callCtx, subject.Raw(), scopes)
+	stopped := func() error { return exchangeContextErr(ctx, callCtx) }
+
+	rawToken, err := e.requestToken(callCtx, stopped, subject.Raw(), scopes)
 	if err != nil {
 		return Credentials{}, err
 	}
@@ -243,29 +282,25 @@ func (e *Exchanger) exchange(ctx context.Context, subject identity.SubjectToken,
 	case err != nil || !consistentDelegation(subject.Access(), access, scopes):
 		return Credentials{}, ErrInvalidReply
 	}
-	if err := exchangeContextErr(ctx, callCtx); err != nil {
+	if err := stopped(); err != nil {
 		return Credentials{}, err
 	}
 	return Credentials{Access: access, raw: rawToken}, nil
 }
 
-func (e *Exchanger) authorizeSubject(ctx context.Context, scopes []string) (identity.SubjectToken, error) {
+func (e *Exchanger) authorizeSubject(ctx context.Context, scopes []string) (identity.SubjectToken, exchangeOutcome, error) {
 	subject, ok := identity.SubjectTokenFromContext(ctx)
 	switch {
 	case !ok || subject.Access().Issuer != e.trust.Issuer():
-		e.recordExchange(ctx, "missing_caller")
-		return identity.SubjectToken{}, ErrMissingSubject
+		return identity.SubjectToken{}, outcomeMissingCaller, ErrMissingSubject
 	case !strict.CleanToken(subject.Access().SID):
-		e.recordExchange(ctx, "invalid_subject")
-		return identity.SubjectToken{}, identity.ErrInvalid
+		return identity.SubjectToken{}, outcomeInvalidSubject, identity.ErrInvalid
 	case e.Expired(subject.Access()):
-		e.recordExchange(ctx, "expired_subject")
-		return identity.SubjectToken{}, identity.ErrExpired
+		return identity.SubjectToken{}, outcomeExpiredSubject, identity.ErrExpired
 	case !subject.Access().HasAllScopes(scopes):
-		e.recordExchange(ctx, "scope_denied")
-		return identity.SubjectToken{}, ErrScopeDenied
+		return identity.SubjectToken{}, outcomeScopeDenied, ErrScopeDenied
 	}
-	return subject, nil
+	return subject, outcomeAccepted, nil
 }
 
 func consistentDelegation(subject, delegated identity.Access, scopes []string) bool {
@@ -297,10 +332,7 @@ func normalizeScopes(in []string) ([]string, bool) {
 	return scopes, true
 }
 
-func (e *Exchanger) requestExchange(parent, ctx context.Context, subjectRaw string, scopes []string) (string, error) {
-	if err := exchangeContextErr(parent, ctx); err != nil {
-		return "", err
-	}
+func (e *Exchanger) newExchangeRequest(ctx context.Context, subjectRaw string, scopes []string) (*http.Request, error) {
 	form := url.Values{
 		"grant_type":           {tokenExchangeGrant},
 		"subject_token":        {subjectRaw},
@@ -309,27 +341,36 @@ func (e *Exchanger) requestExchange(parent, ctx context.Context, subjectRaw stri
 		"audience":             {e.profile.Audience},
 		"scope":                {strings.Join(scopes, " ")},
 	}
-
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, e.tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
-		return "", identity.ErrUnavailable
+		return nil, identity.ErrUnavailable
 	}
 	httpReq.SetBasicAuth(e.escapedClientID, e.escapedClientSecret)
 	httpReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	httpReq.Header.Set("Accept", "application/json")
+	return httpReq, nil
+}
 
+func (e *Exchanger) requestToken(ctx context.Context, stopped func() error, subjectRaw string, scopes []string) (string, error) {
+	if err := stopped(); err != nil {
+		return "", err
+	}
+	httpReq, err := e.newExchangeRequest(ctx, subjectRaw, scopes)
+	if err != nil {
+		return "", err
+	}
 	resp, err := e.client.Do(httpReq)
 	if err == nil {
 		defer func() { _ = resp.Body.Close() }()
 	}
-	if stop := exchangeContextErr(parent, ctx); stop != nil {
+	if stop := stopped(); stop != nil {
 		return "", stop
 	}
 	if err != nil {
 		return "", identity.ErrUnavailable
 	}
 	body, err := readExchangeBody(resp, e.maxBytes)
-	if stop := exchangeContextErr(parent, ctx); stop != nil {
+	if stop := stopped(); stop != nil {
 		return "", stop
 	}
 	if err != nil {
@@ -345,7 +386,7 @@ func readExchangeBody(resp *http.Response, limit int64) ([]byte, error) {
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusBadRequest, http.StatusForbidden:
-		limit = min(limit, 4<<10)
+		limit = min(limit, maxErrorBodyBytes)
 	default:
 		return nil, identity.ErrUnavailable
 	}
@@ -407,16 +448,21 @@ func classifyExchangeStatus(status int, body []byte) error {
 	switch parsed.Error {
 	case "invalid_client", "unauthorized_client", "unsupported_grant_type":
 		return identity.ErrUnavailable
-	}
-	if status == http.StatusBadRequest && (parsed.Error == "invalid_grant" ||
-		(parsed.Error == "invalid_request" && strict.EqualFoldASCII(parsed.ErrorDescription, "Invalid token"))) {
-		return identity.ErrInvalid
+	case "invalid_grant":
+		if status == http.StatusBadRequest {
+			return identity.ErrInvalid
+		}
+	case "invalid_request":
+		if status == http.StatusBadRequest && strict.EqualFoldASCII(parsed.ErrorDescription, "Invalid token") {
+			return identity.ErrInvalid
+		}
 	}
 	return ErrExchangeDenied
 }
 
-func (e *Exchanger) recordExchange(ctx context.Context, outcome string) {
-	slog.LogAttrs(ctx, slog.LevelInfo, "delegation exchange", slog.String("outcome", outcome), slog.String("target", e.name))
+func (e *Exchanger) recordExchange(ctx context.Context, outcome exchangeOutcome) {
+	slog.LogAttrs(ctx, slog.LevelInfo, "delegation exchange",
+		slog.String("outcome", string(outcome)), slog.String("target", e.name))
 	trace.SpanFromContext(ctx).AddEvent("delegation exchange", trace.WithAttributes(
-		attribute.String("outcome", outcome), attribute.String("target", e.name)))
+		attribute.String("outcome", string(outcome)), attribute.String("target", e.name)))
 }

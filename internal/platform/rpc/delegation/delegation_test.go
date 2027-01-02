@@ -106,20 +106,23 @@ func TestNewServerAndExchangerValidation(t *testing.T) {
 	if _, ok := delegation.Caller(t.Context()); ok {
 		t.Fatal("empty context reported verified caller")
 	}
+	var nilServer *delegation.Server
 	var zeroServer delegation.Server
-	if zeroServer.AllowedPeers() != nil {
-		t.Fatal("zero server returned peers")
-	}
-	if err := zeroServer.Ready(t.Context()); !errors.Is(err, configerr.ErrAssembly) {
-		t.Fatalf("zero server Ready = %v, want ErrAssembly", err)
-	}
-	if server, err := zeroServer.NewTLSServer(service.Server{}, peer.TLS{}, nil); server != nil || !errors.Is(err, configerr.ErrAssembly) {
-		t.Fatalf("zero guard returned server %v, error %v", server, err)
-	}
-	if _, err := zeroServer.UnaryServerInterceptor()(t.Context(), nil, &grpc.UnaryServerInfo{FullMethod: "/svc/Op"}, func(context.Context, any) (any, error) {
-		return nil, nil
-	}); status.Code(err) != codes.PermissionDenied {
-		t.Fatalf("zero server interceptor = %v, want PermissionDenied", err)
+	for _, s := range []*delegation.Server{nilServer, &zeroServer} {
+		if s.AllowedPeers() != nil {
+			t.Fatal("uninitialized server returned peers")
+		}
+		if err := s.Ready(t.Context()); !errors.Is(err, configerr.ErrAssembly) {
+			t.Fatalf("uninitialized server Ready = %v, want ErrAssembly", err)
+		}
+		if server, err := s.NewTLSServer(service.Server{}, peer.TLS{}, nil); server != nil || !errors.Is(err, configerr.ErrAssembly) {
+			t.Fatalf("uninitialized guard returned server %v, error %v", server, err)
+		}
+		if _, err := s.UnaryServerInterceptor()(t.Context(), nil, &grpc.UnaryServerInfo{FullMethod: "/svc/Op"}, func(context.Context, any) (any, error) {
+			return nil, nil
+		}); status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("uninitialized server interceptor = %v, want PermissionDenied", err)
+		}
 	}
 
 	user := delegation.PeerPolicy{ClientID: "portal-api", Methods: []string{"/svc/Write"}}
@@ -171,12 +174,23 @@ func TestNewServerAndExchangerValidation(t *testing.T) {
 			}
 		})
 	}
-	if _, err := delegation.NewServer(nil, delegation.ServerConfig{
+	validCfg := delegation.ServerConfig{
 		Scopes:   map[string][]string{"/svc/Write": {"items.write"}},
 		Audience: "invitations-rpc",
 		Peers:    map[string]delegation.PeerPolicy{"portal.test": {ClientID: "portal-api", Methods: []string{"/svc/Write"}}},
-	}); err == nil {
-		t.Fatal("accepted RequiresUser without trust source")
+	}
+	for _, tc := range []struct {
+		name  string
+		trust *identity.Trust
+		cfg   delegation.ServerConfig
+	}{
+		{"nil_trust", nil, validCfg},
+		{"zero_trust", &identity.Trust{}, validCfg},
+		{"nil_trust_precedes_config", nil, delegation.ServerConfig{}},
+	} {
+		if _, err := delegation.NewServer(tc.trust, tc.cfg); !errors.Is(err, configerr.ErrAssembly) {
+			t.Fatalf("NewServer(%s) = %v, want ErrAssembly", tc.name, err)
+		}
 	}
 }
 

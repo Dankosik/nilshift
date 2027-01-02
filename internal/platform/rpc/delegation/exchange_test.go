@@ -88,10 +88,17 @@ func (*exchangeProvider) authenticatedContext(t *testing.T, trust *identity.Trus
 }
 
 func TestExchangerConfigurationAndZeroValue(t *testing.T) {
+	future := identity.Access{ExpiresAt: time.Now().Add(time.Hour)}
 	if (*delegation.Exchanger)(nil).Name() != "" {
 		t.Fatal("nil Exchanger returned non-empty Name")
 	}
+	if !(*delegation.Exchanger)(nil).Expired(future) {
+		t.Fatal("nil Exchanger reported live credentials")
+	}
 	var zero delegation.Exchanger
+	if !zero.Expired(future) {
+		t.Fatal("zero Exchanger reported live credentials")
+	}
 	if _, err := zero.Exchange(t.Context(), "invitations.get"); !errors.Is(err, identity.ErrUnavailable) {
 		t.Fatalf("zero Exchanger = %v, want ErrUnavailable", err)
 	}
@@ -256,38 +263,37 @@ func TestExchangerSuccessLocalGuardsAndRedaction(t *testing.T) {
 	}
 
 	before := p.TokenRequests.Load()
-	if _, err := ex.Exchange(t.Context(), "invitations.get"); !errors.Is(err, delegation.ErrMissingSubject) {
-		t.Fatalf("missing subject = %v, want ErrMissingSubject", err)
+	checkLocalRefusal := func(name string, callCtx context.Context, scopes []string, wantErr error, wantOutcome string) {
+		t.Helper()
+		logs.Reset()
+		if _, err := ex.Exchange(callCtx, scopes...); !errors.Is(err, wantErr) {
+			t.Fatalf("%s = %v, want %v", name, err, wantErr)
+		}
+		if logged := logs.String(); strings.Count(logged, `"msg":"delegation exchange"`) != 1 ||
+			!strings.Contains(logged, `"outcome":"`+wantOutcome+`"`) || !strings.Contains(logged, `"target":"invitations"`) {
+			t.Fatalf("%s logged %s, want outcome %q", name, logged, wantOutcome)
+		}
 	}
+	checkLocalRefusal("missing subject", t.Context(), []string{"invitations.get"}, delegation.ErrMissingSubject, "missing_caller")
 	otherProvider := newExchangeProvider(t)
 	otherTrust := otherProvider.trust(t)
 	otherSubjCtx := otherProvider.authenticatedContext(t, otherTrust, otherProvider.signSubject(t, "openid invitations.get", 120))
-	if _, err := ex.Exchange(otherSubjCtx, "invitations.get"); !errors.Is(err, delegation.ErrMissingSubject) {
-		t.Fatalf("wrong-issuer subject = %v, want ErrMissingSubject", err)
-	}
+	checkLocalRefusal("wrong-issuer subject", otherSubjCtx, []string{"invitations.get"}, delegation.ErrMissingSubject, "missing_caller")
 	sessionlessRaw := p.Sign(t, map[string]any{
 		"iss": p.URL, "aud": "portal-api", "client_id": "frontend-web", "azp": "frontend-web",
 		"sub": "private-user", "jti": "no-sid-jti", "scope": "invitations.get",
 		"iat": p.Clock.Load() - 5, "exp": p.Clock.Load() + 120,
 	})
 	sessionlessCtx := p.authenticatedContext(t, trust, sessionlessRaw)
-	if _, err := ex.Exchange(sessionlessCtx, "invitations.get"); !errors.Is(err, identity.ErrInvalid) {
-		t.Fatalf("sessionless subject = %v, want ErrInvalid", err)
-	}
+	checkLocalRefusal("sessionless subject", sessionlessCtx, []string{"invitations.get"}, identity.ErrInvalid, "invalid_subject")
 	for _, scopes := range [][]string{nil, {"openid"}, {"offline_access"}, {"bad scope"}} {
-		if _, err := ex.Exchange(ctx, scopes...); !errors.Is(err, delegation.ErrExchangeDenied) {
-			t.Fatalf("bad scopes %v = %v, want ErrExchangeDenied", scopes, err)
-		}
+		checkLocalRefusal(fmt.Sprintf("bad scopes %v", scopes), ctx, scopes, delegation.ErrExchangeDenied, "rejected")
 	}
 	readOnlyRaw := p.signSubject(t, "openid invitations.get", 120)
 	readOnlyCtx := p.authenticatedContext(t, trust, readOnlyRaw)
-	if _, err := ex.Exchange(readOnlyCtx, "invitations.get", "invitations.create"); !errors.Is(err, delegation.ErrScopeDenied) {
-		t.Fatalf("scope widening = %v, want ErrScopeDenied", err)
-	}
+	checkLocalRefusal("scope widening", readOnlyCtx, []string{"invitations.get", "invitations.create"}, delegation.ErrScopeDenied, "scope_denied")
 	p.Clock.Add(120)
-	if _, err := ex.Exchange(ctx, "invitations.get"); !errors.Is(err, identity.ErrExpired) {
-		t.Fatalf("expired subject = %v, want ErrExpired", err)
-	}
+	checkLocalRefusal("expired subject", ctx, []string{"invitations.get"}, identity.ErrExpired, "expired_subject")
 	if p.TokenRequests.Load() != before {
 		t.Fatal("local guard contacted the provider")
 	}
@@ -525,6 +531,8 @@ func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
 		{"provider_invalid_token", 400, `{"error":"invalid_request","error_description":"Invalid token"}`, identity.ErrInvalid, "invalid_grant"},
 		{"provider_invalid_token_ascii_case", 400, `{"error":"invalid_request","error_description":"INVALID TOKEN"}`, identity.ErrInvalid, "invalid_grant"},
 		{"provider_invalid_token_kelvin", 400, "{\"error\":\"invalid_request\",\"error_description\":\"Invalid to\u212aen\"}", delegation.ErrExchangeDenied, "rejected"},
+		{"forbidden_invalid_grant", 403, `{"error":"invalid_grant"}`, delegation.ErrExchangeDenied, "rejected"},
+		{"forbidden_invalid_token", 403, `{"error":"invalid_request","error_description":"Invalid token"}`, delegation.ErrExchangeDenied, "rejected"},
 		{"access_denied", 403, `{"error":"access_denied","error_description":"Client is not within the token audience"}`, delegation.ErrExchangeDenied, "rejected"},
 		{"at_limit_forbidden", 403, `{"error":"access_denied"}` + strings.Repeat(" ", 4071), delegation.ErrExchangeDenied, "rejected"},
 		{"empty_forbidden", 403, ``, delegation.ErrInvalidReply, "invalid_reply"},

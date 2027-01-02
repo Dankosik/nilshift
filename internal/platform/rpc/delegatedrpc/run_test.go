@@ -144,7 +144,6 @@ func TestLocalOwnerPolicyBeforeDatabase(t *testing.T) {
 	methods := []string{"/shipping.ShipmentService/CreateShipment"}
 	opts := delegatedrpc.Options{
 		Name: "shipping", Writes: postgres.DefaultWriteBudget(),
-		Peers: map[string]delegation.PeerPolicy{"portal.test": {ClientID: "portal", Methods: methods}},
 	}
 	run := func() error {
 		return delegatedrpc.Run(t.Context(), cfg, opts,
@@ -154,6 +153,10 @@ func TestLocalOwnerPolicyBeforeDatabase(t *testing.T) {
 				return nil, nil
 			})
 	}
+	if got, _ := configerr.Diagnostic(run()); got != "configuration_invalid component=identity field=Peers reason=required" {
+		t.Fatalf("empty peers: %s", got)
+	}
+	opts.Peers = map[string]delegation.PeerPolicy{"portal.test": {ClientID: "portal", Methods: methods}}
 	if got, _ := configerr.Diagnostic(run()); got != "configuration_invalid component=identity field=Methods reason=required" {
 		t.Fatalf("no health policy: %s", got)
 	}
