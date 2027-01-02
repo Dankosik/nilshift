@@ -66,6 +66,36 @@ func TestQuotaResetUsesUTCCalendar(t *testing.T) {
 	}
 }
 
+func TestSendRejectsMissingDefaultFrom(t *testing.T) {
+	t.Parallel()
+	called := false
+	httpClient := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		called = true
+		_ = req.Body.Close()
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"id":"re_msg_1"}`)),
+		}, nil
+	})}
+	c := Client{sdk: resendapi.NewCustomClient(httpClient, "test")}
+	receipt, err := c.Send(t.Context(), mail.Message{
+		DeliveryID: "one",
+		To:         "user@example.test",
+		Subject:    "Test",
+		Text:       "Hello",
+	})
+	if !errors.Is(err, mail.ErrPermanent) || receipt != (mail.Receipt{}) || called {
+		t.Fatalf("Send without From = (%+v, %v), called=%t, want ErrPermanent without HTTP call", receipt, err, called)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
 func TestParseRetryAfter(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		now := time.Now().UTC()

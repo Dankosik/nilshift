@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/mail/mailworker"
 	delivery "example.com/backend/internal/platform/mail/resenddelivery"
 	"example.com/backend/internal/platform/postgres"
@@ -39,7 +40,16 @@ func trackDeliveries(t *testing.T, s *dispatchSuite) migrate.Options {
 	return opts
 }
 
-func testResendDeliveryAccess(t *testing.T, s *dispatchSuite, opts migrate.Options) {
+func testResendDeliveryAccess(t *testing.T, s *trackedDispatch) {
+	opts := s.opts
+	assertWorkerDenied := func(label string) {
+		t.Helper()
+		runCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		if err := s.local.Run(runCtx, s.pool, s.cfg); !errors.Is(err, jobs.ErrAccess) {
+			t.Fatalf("%s: worker Run = %v, want jobs.ErrAccess", label, err)
+		}
+	}
 	s.exec(t, "ALTER TABLE app.mail_delivered SET UNLOGGED")
 	if _, err := migrate.Run(t.Context(), opts); !errors.Is(err, migrate.ErrPostconditions) {
 		t.Errorf("unlogged delivery evidence accepted: %v", err)
@@ -74,12 +84,20 @@ func testResendDeliveryAccess(t *testing.T, s *dispatchSuite, opts migrate.Optio
 	if _, err := migrate.Run(t.Context(), opts); !errors.Is(err, migrate.ErrPostconditions) {
 		t.Fatalf("missing delivery grant accepted: %v", err)
 	}
+	assertWorkerDenied("missing mail_delivered insert")
 	s.exec(t, "GRANT INSERT(delivery_id, delivered_at) ON app.mail_delivered TO invitations_worker")
 	if _, err := migrate.Run(t.Context(), opts); !errors.Is(err, migrate.ErrPostconditions) {
 		t.Errorf("worker requires table insert access: %v", err)
 	}
+	assertWorkerDenied("column-only mail_delivered insert")
 	s.exec(t, "REVOKE INSERT(delivery_id, delivered_at) ON app.mail_delivered FROM invitations_worker")
 	s.exec(t, "GRANT INSERT ON app.mail_delivered TO invitations_worker")
+	s.exec(t, "REVOKE UPDATE (hold_reason) ON app.resend_attempts FROM invitations_worker")
+	assertWorkerDenied("missing resend_attempts.hold_reason update")
+	s.exec(t, "GRANT UPDATE (hold_reason) ON app.resend_attempts TO invitations_worker")
+	s.exec(t, "REVOKE INSERT (request_witness) ON app.resend_attempts FROM invitations_worker")
+	assertWorkerDenied("missing resend_attempts.request_witness insert")
+	s.exec(t, "GRANT INSERT (request_witness) ON app.resend_attempts TO invitations_worker")
 	s.exec(t, "GRANT SELECT ON app.resend_attempts TO invitations_app")
 	if _, err := migrate.Run(t.Context(), opts); !errors.Is(err, migrate.ErrPostconditions) {
 		t.Fatalf("unexpected app read access accepted: %v", err)
@@ -179,7 +197,7 @@ func resumeDispatch(t *testing.T, s *trackedDispatch, id string) {
 
 func testResendDeliveryFacts(t *testing.T, cluster *pgtest.Cluster) {
 	s, tracker := newTrackedDispatchOn(t, cluster)
-	t.Run("access", func(t *testing.T) { testResendDeliveryAccess(t, s.dispatchSuite, s.opts) })
+	t.Run("access", func(t *testing.T) { testResendDeliveryAccess(t, s) })
 	reader := pgtest.DiagnosticReader(t, s.admin, "tests/diagnostics/sql/resend_gaps.sql")
 	t.Run("business effect rolls back with late delivery", func(t *testing.T) {
 		invite := uuid.New().String()

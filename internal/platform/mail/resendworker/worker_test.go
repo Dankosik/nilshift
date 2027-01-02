@@ -149,4 +149,44 @@ func TestLocalValidationAndConfigStartup(t *testing.T) {
 			t.Fatalf("registered resend worker invalid: %v", err)
 		}
 	})
+
+	t.Run("prepare_assemble_and_cancellation", func(t *testing.T) {
+		mailCfg, _ := validResendMailConfig(t)
+		validCfg := resendworker.Config{Mail: mailCfg, MaxWorkers: 2}
+		src := resendworker.Local{
+			CheckAccess: func(context.Context, *pgxpool.Pool) error { return nil },
+			PrepareTx:   noopPrepareTx,
+		}
+		if _, err := (resendworker.Local{}).Prepare(t.Context(), validCfg, nil); !errors.Is(err, jobs.ErrRegistry) {
+			t.Fatalf("zero Local Prepare = %v, want jobs.ErrRegistry", err)
+		}
+		canceled, cancel := context.WithCancel(t.Context())
+		cancel()
+		if _, err := src.Prepare(canceled, validCfg, nil); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Prepare(canceled) = %v, want context.Canceled", err)
+		}
+		var assemble jobs.Assemble
+		resources, err := proc.Assemble(func(scope *proc.Scope) error {
+			var prepErr error
+			assemble, prepErr = src.Prepare(t.Context(), validCfg, scope)
+			return prepErr
+		})
+		if err != nil || assemble == nil {
+			t.Fatalf("Prepare(valid) = (%v, %v)", assemble != nil, err)
+		}
+		t.Cleanup(func() {
+			closeCtx, stop := context.WithTimeout(context.WithoutCancel(t.Context()), time.Second)
+			defer stop()
+			if err := resources.Close(closeCtx); err != nil {
+				t.Error(err)
+			}
+		})
+		r, err := assemble(t.Context(), pool, nil)
+		if err != nil {
+			t.Fatalf("assemble() = %v", err)
+		}
+		if err := r.Validate(); err != nil {
+			t.Fatalf("assembled resend worker invalid: %v", err)
+		}
+	})
 }

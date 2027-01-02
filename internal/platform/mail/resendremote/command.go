@@ -4,6 +4,7 @@ package resendremote
 
 import (
 	"context"
+	"reflect"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -18,6 +19,11 @@ import (
 	"example.com/backend/internal/platform/rpc/peer/rpctls"
 	"example.com/backend/internal/platform/rpc/peerclient"
 	"example.com/backend/internal/platform/service/configerr"
+)
+
+const (
+	minPrepareTimeout      = 100 * time.Millisecond
+	maxSourceResponseBytes = 64 << 10
 )
 
 // Config combines Resend worker settings with remote gRPC source and workload
@@ -40,48 +46,88 @@ type SourceConfig struct {
 // source over mTLS gRPC (64 KiB max response size), validates prepare+send
 // timeouts against mailworker.MaxPrepareAndSendTimeout, caps MaxDeliveryAge to
 // resend.IdempotencyWindow, and gates worker readiness on rpcclient.Ready.
-func Command[C any](owner, configFile, peer string, client func(grpc.ClientConnInterface) C,
+func Command[C any](
+	owner, configFile, peer string,
+	client func(grpc.ClientConnInterface) C,
 	prepare func(context.Context, C, mailworker.Delivery) (mailworker.Prepared, error),
 ) jobs.Command[Config] {
 	cmd := jobs.Command[Config]{
-		Owner: owner, ConfigFile: configFile,
+		Owner:      owner,
+		ConfigFile: configFile,
 	}
 	if client == nil || prepare == nil {
 		return cmd
 	}
-	cmd.Prepare = func(ctx context.Context, c Config, life *proc.Scope) (jobs.Assemble, error) {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		source := c.Source
-		if source.TimeoutMillis < 100 || source.TimeoutMillis > mailworker.MaxPrepareTimeout.Milliseconds() {
-			return nil, jobs.ErrConfig.Field("Source.TimeoutMillis", configerr.OutOfRange)
-		}
-		prepared, err := c.Prepare(life)
-		if err != nil {
-			return nil, err
-		}
-		prepareTimeout := time.Duration(source.TimeoutMillis) * time.Millisecond
-		if mailworker.ValidateTimeouts(prepareTimeout, prepared.Sender.Timeout()) != nil {
-			return nil, jobs.ErrConfig.Field("Source.TimeoutMillis", configerr.Conflict)
-		}
-		conn, err := peerclient.WorkerTLS(life, 64<<10, peerclient.Destination{
-			Name: peer, ServerName: source.ServerName, TLS: c.WorkloadTLS,
-			Peer: rpcclient.Target{Target: source.Target, TimeoutMillis: source.TimeoutMillis},
-		}, peerclient.Optional)
-		if err != nil {
-			return nil, err
-		}
-		remote := client(conn)
-		if any(remote) == nil {
-			return nil, configerr.ErrAssembly
-		}
-		remoteSource := mailworker.RemoteSource(func(ctx context.Context, d mailworker.Delivery) (mailworker.Prepared, error) {
-			return prepare(ctx, remote, d)
-		})
-		return assemble(prepared, conn, remoteSource, prepareTimeout), nil
+	remote := remoteCommand[C]{
+		peer:    peer,
+		client:  client,
+		prepare: prepare,
 	}
+	cmd.Prepare = remote.prepareWorker
 	return cmd
+}
+
+type remoteCommand[C any] struct {
+	peer    string
+	client  func(grpc.ClientConnInterface) C
+	prepare func(context.Context, C, mailworker.Delivery) (mailworker.Prepared, error)
+}
+
+func (r remoteCommand[C]) prepareWorker(ctx context.Context, cfg Config, life *proc.Scope) (jobs.Assemble, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	prepareTimeout, err := parsePrepareTimeout(cfg.Source.TimeoutMillis)
+	if err != nil {
+		return nil, err
+	}
+	prepared, err := cfg.Prepare(life)
+	if err != nil {
+		return nil, err
+	}
+	if mailworker.ValidateTimeouts(prepareTimeout, prepared.Sender.Timeout()) != nil {
+		return nil, jobs.ErrConfig.Field("Source.TimeoutMillis", configerr.Conflict)
+	}
+	conn, err := peerclient.WorkerTLS(life, maxSourceResponseBytes, peerclient.Destination{
+		Name:       r.peer,
+		ServerName: cfg.Source.ServerName,
+		TLS:        cfg.WorkloadTLS,
+		Peer: rpcclient.Target{
+			Target:        cfg.Source.Target,
+			TimeoutMillis: cfg.Source.TimeoutMillis,
+		},
+	}, peerclient.Optional)
+	if err != nil {
+		return nil, err
+	}
+	remote := r.client(conn)
+	if isNilClient(remote) {
+		return nil, configerr.ErrAssembly
+	}
+	source := mailworker.RemoteSource(func(ctx context.Context, d mailworker.Delivery) (mailworker.Prepared, error) {
+		return r.prepare(ctx, remote, d)
+	})
+	return assemble(prepared, conn, source, prepareTimeout), nil
+}
+
+func parsePrepareTimeout(ms int64) (time.Duration, error) {
+	if ms < minPrepareTimeout.Milliseconds() || ms > mailworker.MaxPrepareTimeout.Milliseconds() {
+		return 0, jobs.ErrConfig.Field("Source.TimeoutMillis", configerr.OutOfRange)
+	}
+	return time.Duration(ms) * time.Millisecond, nil
+}
+
+func isNilClient(val any) bool {
+	if val == nil {
+		return true
+	}
+	v := reflect.ValueOf(val)
+	switch v.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Map, reflect.Pointer, reflect.Slice:
+		return v.IsNil()
+	default:
+		return false
+	}
 }
 
 func assemble(prepared resendworker.Prepared, conn *grpc.ClientConn, source mailworker.Source, prepareTimeout time.Duration) jobs.Assemble {
