@@ -112,15 +112,16 @@ func TestTraceMetadataInjectsAndPreservesExistingFields(t *testing.T) {
 	if !bytes.Equal(riverDefault.Metadata, wantDeterministic) {
 		t.Fatalf("another job's metadata changed: %s", riverDefault.Metadata)
 	}
+	wantMerged := []byte(`{"op_ref":"fedcba9876543210","traceparent":"` + wantTP + `"}`)
 	for range 16 {
-		p := &rivertype.JobInsertParams{}
+		p := &rivertype.JobInsertParams{Metadata: []byte(`{"op_ref":"fedcba9876543210"}`)}
 		if _, err := mw.InsertMany(ctx, []*rivertype.JobInsertParams{p}, func(context.Context) ([]*rivertype.JobInsertResult, error) {
 			return nil, nil
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if !bytes.Equal(p.Metadata, wantDeterministic) {
-			t.Fatalf("metadata = %s, want deterministic %s", p.Metadata, wantDeterministic)
+		if !bytes.Equal(p.Metadata, wantMerged) {
+			t.Fatalf("metadata = %s, want deterministic %s", p.Metadata, wantMerged)
 		}
 	}
 	var gotExisting map[string]jsontext.Value

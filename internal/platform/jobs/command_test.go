@@ -175,6 +175,20 @@ func TestServeRejectsInvalidConfigAndNilHooks(t *testing.T) {
 	if err := (Command[databaseOnly]{Owner: "test"}).serve(t.Context(), nil); !errors.Is(err, ErrRegistry) {
 		t.Fatalf("nil run returned %v, want ErrRegistry", err)
 	}
+	conflicting := Command[Config]{
+		Owner: "orders",
+		Prepare: func(context.Context, Config, *proc.Scope) (Assemble, error) {
+			t.Fatal("invalid command reached preparation")
+			return nil, nil
+		},
+		Assemble: func(context.Context, *pgxpool.Pool, Config, *proc.Scope) (*Registry, error) {
+			t.Fatal("invalid command reached assembly")
+			return nil, nil
+		},
+	}
+	if err := conflicting.serve(t.Context(), []string{"--unknown"}); !errors.Is(err, ErrRegistry) {
+		t.Fatalf("conflicting Prepare+Assemble returned %v, want ErrRegistry", err)
+	}
 	if Prepared(nil) != nil {
 		t.Fatal("Prepared(nil) returned non-nil Assemble")
 	}
@@ -300,6 +314,12 @@ func TestExecuteRedactsStderrAndRejectsInvalidFlagsOrNilHooks(t *testing.T) {
 			t.Cleanup(pool.Close)
 			return nil, fmt.Errorf("worker drain: %w", ErrDrainTimeout)
 		}, "orders jobs failed job_drain_timeout\n"},
+		{"startup_and_cleanup_report_both_causes", validFile, nil, func(_ context.Context, _ *pgxpool.Pool, _ Config, life *proc.Scope) (*Registry, error) {
+			if err := life.OnClose(func(context.Context) error { return errors.New("private cleanup payload") }); err != nil {
+				return nil, err
+			}
+			return nil, ErrAccess
+		}, "orders jobs failed job_access_check_failed cleanup=cleanup_failed\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stderr bytes.Buffer
@@ -405,42 +425,6 @@ func TestCommandReleasesPreparedClientsAfterFailure(t *testing.T) {
 	}).serve(t.Context(), []string{"-f", config})
 	if !errors.Is(err, ErrRegistry) || strings.Join(order, " ") != "prepare access assemble second client" {
 		t.Fatalf("startup %v, order %v", err, order)
-	}
-}
-
-func TestCommandRejectsConflictingAssemblyCallbacks(t *testing.T) {
-	cmd := Command[Config]{
-		Owner: "orders",
-		Prepare: func(context.Context, Config, *proc.Scope) (Assemble, error) {
-			t.Fatal("invalid command reached preparation")
-			return nil, nil
-		},
-		Assemble: func(context.Context, *pgxpool.Pool, Config, *proc.Scope) (*Registry, error) {
-			t.Fatal("invalid command reached assembly")
-			return nil, nil
-		},
-	}
-	if err := cmd.serve(t.Context(), []string{"--unknown"}); !errors.Is(err, ErrRegistry) {
-		t.Fatalf("startup %v, want invalid registry", err)
-	}
-}
-
-func TestStartupAndCleanupReportBothCauses(t *testing.T) {
-	isolateWorkerTelemetry(t)
-	addr, ca, password := writeTestPGFixture(t)
-	cfg := writeWorkerYAML(t, "orders", addr, ca, password, "")
-	cmd := Command[Config]{
-		Owner: "orders", ConfigFile: cfg,
-		Assemble: func(_ context.Context, _ *pgxpool.Pool, _ Config, life *proc.Scope) (*Registry, error) {
-			if err := life.OnClose(func(context.Context) error { return errors.New("private cleanup payload") }); err != nil {
-				return nil, err
-			}
-			return nil, ErrAccess
-		},
-	}
-	var out bytes.Buffer
-	if code := cmd.execute(t.Context(), nil, &out); code != 1 || out.String() != "orders jobs failed job_access_check_failed cleanup=cleanup_failed\n" {
-		t.Fatalf("exit %d message %q", code, out.String())
 	}
 }
 
