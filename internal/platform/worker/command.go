@@ -174,7 +174,7 @@ func ReportFailure(stderr io.Writer, label string, err error, reason func(error)
 	if stderr == nil {
 		stderr = os.Stderr
 	}
-	if failure, ok := errors.AsType[*proc.StartupError](err); ok {
+	if failure, ok := errors.AsType[*proc.StartupError](err); ok && failure != nil && failure.Cleanup != nil {
 		_, _ = fmt.Fprintf(stderr, "%s failed %s cleanup=%s\n", label, reason(failure.Primary), reason(failure.Cleanup))
 	} else {
 		_, _ = fmt.Fprintln(stderr, label, "failed", reason(err))

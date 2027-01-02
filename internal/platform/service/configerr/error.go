@@ -1,15 +1,19 @@
 // Package configerr provides Layer 1 redacted, structured configuration and
 // assembly validation errors.
 //
-// Formatted errors emit only stable component, field, reason, and line tokens
-// rather than raw configuration values or file paths, while preserving the
-// underlying cause and category sentinels for errors.Is and errors.As matching.
+// Formatted errors emit only developer-defined component, field, reason, and
+// line tokens rather than raw configuration values or file paths, while
+// preserving the underlying cause and category sentinels for errors.Is and
+// errors.AsType matching. Constructors accept an unexported string type so
+// callers can pass compile-time string constants but cannot pass dynamic
+// runtime strings as component or field names.
 package configerr
 
 import (
 	"context"
 	"errors"
 	"strconv"
+	"strings"
 
 	"example.com/backend/internal/platform/service/regfile"
 )
@@ -48,7 +52,7 @@ func (e validationError) Error() string {
 }
 
 func (e validationError) GoString() string { return e.Error() }
-func (e validationError) Unwrap() []error  { return []error{e.cause, e.category} }
+func (e validationError) Unwrap() []error  { return []error{e.category, e.cause} }
 
 type (
 	label string
@@ -65,6 +69,10 @@ const (
 	OutOfRange Reason = "out_of_range"
 	// Unreadable indicates a referenced file could not be opened or read.
 	Unreadable Reason = "unreadable"
+	// NotRegular indicates a referenced file was not a regular file (for example, a directory, FIFO, or device).
+	NotRegular Reason = "not_regular"
+	// TooLarge indicates a referenced file exceeded its configured byte limit.
+	TooLarge Reason = "too_large"
 	// Conflict indicates two settings or repeated flags contradict each other.
 	Conflict Reason = "conflict"
 	// Unsupported indicates an unrecognized format, mode, or file extension.
@@ -72,7 +80,9 @@ const (
 )
 
 // ComponentError builds redacted configuration errors scoped to a single
-// component name. Every error it produces unwraps to ErrInvalid.
+// component name. Every error it produces unwraps to ErrInvalid. Component and
+// field name parameters use an unexported string type so only compile-time
+// string constants are accepted.
 type ComponentError struct{ name label }
 
 // New creates a ComponentError for the named configuration component.
@@ -106,16 +116,17 @@ func (c ComponentError) File(name label, cause, invalidContent error) error {
 }
 
 // FileReason maps a file I/O or parsing error to a stable Reason: Invalid when
-// err matches invalidContent, "not_regular" for regfile.ErrNotRegular,
-// "too_large" for regfile.ErrTooLarge, or Unreadable otherwise.
+// invalidContent is non-nil and err matches it, NotRegular for
+// regfile.ErrNotRegular, TooLarge for regfile.ErrTooLarge, or Unreadable
+// otherwise.
 func FileReason(err, invalidContent error) Reason {
 	switch {
-	case errors.Is(err, invalidContent):
+	case invalidContent != nil && errors.Is(err, invalidContent):
 		return Invalid
 	case errors.Is(err, regfile.ErrNotRegular):
-		return "not_regular"
+		return NotRegular
 	case errors.Is(err, regfile.ErrTooLarge):
-		return "too_large"
+		return TooLarge
 	}
 	return Unreadable
 }
@@ -175,18 +186,23 @@ func Diagnostic(err error) (string, bool) {
 // String renders d as "configuration_invalid" followed by any populated
 // component=, field=, reason=, and line= tokens.
 func (d Detail) String() string {
-	s := ErrInvalid.Error()
+	var b strings.Builder
+	b.WriteString(ErrInvalid.Error())
 	if d.Component != "" {
-		s += " component=" + d.Component
+		b.WriteString(" component=")
+		b.WriteString(d.Component)
 	}
 	if d.Field != "" {
-		s += " field=" + d.Field
+		b.WriteString(" field=")
+		b.WriteString(d.Field)
 	}
 	if d.Reason != "" {
-		s += " reason=" + d.Reason
+		b.WriteString(" reason=")
+		b.WriteString(d.Reason)
 	}
 	if d.Line > 0 {
-		s += " line=" + strconv.Itoa(d.Line)
+		b.WriteString(" line=")
+		b.WriteString(strconv.Itoa(d.Line))
 	}
-	return s
+	return b.String()
 }

@@ -42,6 +42,7 @@ func TestFailureClassification(t *testing.T) {
 		wantCause string
 	}{
 		{"startup_error_primary", &proc.StartupError{Primary: service.ErrTrust, Cleanup: proc.ErrCleanup}, "startup", "trust_unavailable"},
+		{"typed_nil_startup_error", (*proc.StartupError)(nil), "startup", "unexpected_error"},
 		{"listen_error", service.ErrListen, "startup", "listen_failed"},
 		{"listen_config_precedence", errors.Join(service.ErrListen, configerr.New("payments")), "startup", "configuration_invalid component=payments"},
 		{"shutdown_drain_timeout", errDrainTimeout, "shutdown", "test_drain_timeout"},

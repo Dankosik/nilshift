@@ -482,6 +482,36 @@ func (c *cyclicEmbeddedConfig) Validate() error {
 	return nil
 }
 
+type nonValidatorValidate struct{}
+
+func (nonValidatorValidate) Validate(int) error { return errors.New("not a zero-arg validator") }
+
+type nonValidatorNoReturn struct{}
+
+func (nonValidatorNoReturn) Validate() {}
+
+type nonValidatorWrongReturn struct{}
+
+func (nonValidatorWrongReturn) Validate() string { return "not an error" }
+
+type outerWithUnexportedNonValidator struct {
+	nonValidatorValidate
+}
+
+type outerWithUnexportedNoReturn struct {
+	nonValidatorNoReturn
+}
+
+type outerWithUnexportedWrongReturn struct {
+	nonValidatorWrongReturn
+}
+
+type outerNonValidatorOverUnexportedBase struct {
+	unexportedPtrBase
+}
+
+func (outerNonValidatorOverUnexportedBase) Validate(int) error { return nil }
+
 func TestValidateConfigEdgeCases(t *testing.T) {
 	t.Run("nil_unexported_embedded_pointer_does_not_panic", func(t *testing.T) {
 		var cfg outerNilUnexportedPtr
@@ -536,6 +566,25 @@ func TestValidateConfigEdgeCases(t *testing.T) {
 		cfg.Valid = false
 		if err := ValidateConfig(cfg); !errors.Is(err, configerr.ErrInvalid) {
 			t.Fatalf("invalid cyclic config = %v, want ErrInvalid", err)
+		}
+	})
+
+	t.Run("non_validator_validate_signature_ignored", func(t *testing.T) {
+		var cfg outerWithUnexportedNonValidator
+		if err := ValidateConfig(&cfg); err != nil {
+			t.Fatalf("embedded Validate(int) error rejected: %v", err)
+		}
+		var noRet outerWithUnexportedNoReturn
+		if err := ValidateConfig(&noRet); err != nil {
+			t.Fatalf("embedded Validate() rejected: %v", err)
+		}
+		var wrongRet outerWithUnexportedWrongReturn
+		if err := ValidateConfig(&wrongRet); err != nil {
+			t.Fatalf("embedded Validate() string rejected: %v", err)
+		}
+		var overBase outerNonValidatorOverUnexportedBase
+		if err := ValidateConfig(&overBase); !errors.Is(err, configerr.ErrAssembly) {
+			t.Fatalf("outer Validate(int) shadows promoted Validate(): got %v, want ErrAssembly", err)
 		}
 	})
 }

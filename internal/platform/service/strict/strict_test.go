@@ -44,6 +44,17 @@ func TestCleanHelpers(t *testing.T) {
 	if !strict.CleanBounded("ok", 2) || strict.CleanBounded("too", 2) || strict.CleanBounded("", 2) || strict.CleanBounded(" ok", 4) || strict.CleanBounded("ok ", 4) {
 		t.Fatal("CleanBounded boundary checks failed")
 	}
+	if !strict.CleanTrimmed("hello world") || strict.CleanTrimmed("") || strict.CleanTrimmed(" hi") || strict.CleanTrimmed("hi ") || strict.CleanTrimmed("\u00a0hi") {
+		t.Fatal("CleanTrimmed boundary checks failed")
+	}
+	if !strict.CleanToken("token-1_2") || !strict.CleanToken("a") {
+		t.Fatal("CleanToken rejected valid token")
+	}
+	for _, bad := range []string{"", " ", "a b", "a\tb", "a\u00a0b", "a\nb", "a\x00b", string([]byte{0xff})} {
+		if strict.CleanToken(bad) {
+			t.Errorf("CleanToken accepted %q", bad)
+		}
+	}
 }
 
 func TestValidBareEmail(t *testing.T) {

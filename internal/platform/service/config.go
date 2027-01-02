@@ -23,6 +23,10 @@ const (
 	minPeerTimeoutMillis  = 25
 	maxLocalTimeoutMillis = 2000
 	shutdownReserveMillis = 2000
+	minMaxBytes           = 256
+	maxRequestBytes       = 1 << 20
+	minConcurrent         = 1
+	maxConcurrent         = 1024
 	maxDurationMillis     = math.MaxInt64 / int64(time.Millisecond)
 )
 
@@ -137,7 +141,7 @@ func (c Server) validate() (netip.AddrPort, error) {
 	if err != nil {
 		return netip.AddrPort{}, err
 	}
-	if c.MaxConcurrent < 1 || c.MaxConcurrent > 1024 {
+	if c.MaxConcurrent < minConcurrent || c.MaxConcurrent > maxConcurrent {
 		return netip.AddrPort{}, errServer.Field("MaxConcurrent", configerr.OutOfRange)
 	}
 	return listen, nil
@@ -146,7 +150,7 @@ func (c Server) validate() (netip.AddrPort, error) {
 // ValidateMaxBytes validates that maxBytes is within [256, 1<<20], returning a
 // configerr.ErrInvalid-wrapped field error otherwise.
 func ValidateMaxBytes(maxBytes int64) error {
-	if maxBytes < 256 || maxBytes > 1<<20 {
+	if maxBytes < minMaxBytes || maxBytes > maxRequestBytes {
 		return errServer.Field("MaxBytes", configerr.OutOfRange)
 	}
 	return nil

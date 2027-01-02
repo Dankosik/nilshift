@@ -15,6 +15,7 @@ func TestFailureRedactsJoinedServerErrors(t *testing.T) {
 	t.Parallel()
 	private := errors.New("private-canary")
 	cfgErr := configerr.New("provider").Field("CAFile", configerr.Invalid)
+	var nilStartup *proc.StartupError
 
 	for _, tc := range []struct {
 		name string
@@ -24,6 +25,8 @@ func TestFailureRedactsJoinedServerErrors(t *testing.T) {
 		{"canceled_startup", errors.Join(context.Canceled, private), "startup_canceled"},
 		{"expired_startup_with_cleanup_timeout", proc.StartupResult(context.DeadlineExceeded, errors.Join(proc.ErrCleanupTimeout, private)), "startup_timeout cleanup=cleanup_timeout"},
 		{"listen_with_cleanup_failed", proc.StartupResult(errors.Join(web.ErrListen, private), errors.Join(proc.ErrCleanup, private)), "listen_failed cleanup=cleanup_failed"},
+		{"partial_startup_without_cleanup", &proc.StartupError{Primary: web.ErrListen}, "listen_failed"},
+		{"typed_nil_startup_error", nilStartup, "unexpected_error"},
 		{"serve_failure", errors.Join(web.ErrServe, private), "serve_failed"},
 		{"drain_timeout_precedence", errors.Join(web.ErrServe, web.ErrDrainTimeout, context.DeadlineExceeded, private), "http_drain_timeout"},
 		{"startup_timeout", errors.Join(context.DeadlineExceeded, private), "startup_timeout"},

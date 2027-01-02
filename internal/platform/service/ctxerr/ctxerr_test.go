@@ -37,3 +37,24 @@ func TestInterruption(t *testing.T) {
 		}
 	}
 }
+
+type emptyJoinedError struct{}
+
+func (emptyJoinedError) Error() string   { return "empty" }
+func (emptyJoinedError) Unwrap() []error { return nil }
+
+func TestFailClosedOnInvalidInputs(t *testing.T) {
+	t.Parallel()
+	if ctxerr.Only(nil, context.Canceled) { //nolint:staticcheck // SA1012: verify nil context fails closed
+		t.Error("Only(nil, Canceled) = true, want false")
+	}
+	if ctxerr.Canceled(nil, context.Canceled) { //nolint:staticcheck // SA1012: verify nil context fails closed
+		t.Error("Canceled(nil, Canceled) = true, want false")
+	}
+	if ctxerr.All(context.Canceled, nil) {
+		t.Error("All(Canceled, nil) = true, want false")
+	}
+	if ctxerr.All(emptyJoinedError{}, func(error) bool { return true }) {
+		t.Error("All(emptyJoinedError, true) = true, want false")
+	}
+}

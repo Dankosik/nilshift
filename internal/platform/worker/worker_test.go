@@ -383,6 +383,19 @@ func TestIdentityAndReportFailure(t *testing.T) {
 	if code != 1 || buf.String() != "orders jobs failed startup_failed cleanup=cleanup_failed\n" {
 		t.Fatalf("startup error got code=%d buf=%q", code, buf.String())
 	}
+	buf.Reset()
+	reasons := worker.StartupReasons{}
+	partialErr := &proc.StartupError{Primary: worker.ErrStartupTimeout}
+	code = worker.ReportFailure(&buf, "orders jobs", partialErr, reasons.Reason)
+	if code != 1 || buf.String() != "orders jobs failed startup_timeout\n" {
+		t.Fatalf("partial startup error got code=%d buf=%q", code, buf.String())
+	}
+	buf.Reset()
+	var nilStartup *proc.StartupError
+	code = worker.ReportFailure(&buf, "orders jobs", nilStartup, reasons.Reason)
+	if code != 1 || buf.String() != "orders jobs failed worker_startup_failed\n" {
+		t.Fatalf("typed-nil startup error got code=%d buf=%q", code, buf.String())
+	}
 }
 
 func TestRunLogsProcessRuntimeOnlyAfterStartup(t *testing.T) {

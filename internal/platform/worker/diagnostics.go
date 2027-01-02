@@ -8,10 +8,7 @@ import (
 	"example.com/backend/internal/platform/service"
 )
 
-const (
-	startupCanceledReason = "startup_canceled"
-	startupTimeoutReason  = "startup_timeout"
-)
+const startupTimeoutReason = "startup_timeout"
 
 var lifecycleErrors = [...]error{proc.ErrAssembly, proc.ErrRegistration}
 
@@ -55,7 +52,7 @@ func KnownStartupReason(err error) (StartupDiagnostic, bool) {
 
 // Known classifies err using r's layered startup and shutdown precedence rules.
 func (r StartupReasons) Known(err error) (StartupDiagnostic, bool) {
-	if failure, ok := errors.AsType[*proc.StartupError](err); ok {
+	if failure, ok := errors.AsType[*proc.StartupError](err); ok && failure != nil {
 		return r.Known(failure.Primary)
 	}
 	if shutdown := proc.ShutdownCause(err, ErrDrainTimeout); shutdown != nil {
@@ -70,9 +67,8 @@ func (r StartupReasons) Known(err error) (StartupDiagnostic, bool) {
 			return StartupDiagnostic{Text: lifecycleErr.Error(), LifecycleError: lifecycleErr}, true
 		}
 	}
-	serviceCause, hasServiceCause := service.StartupCause(err)
-	if hasServiceCause && serviceCause != startupCanceledReason && serviceCause != startupTimeoutReason {
-		return StartupDiagnostic{Text: serviceCause}, true
+	if cause, ok := service.StartupFailureCause(err); ok {
+		return StartupDiagnostic{Text: cause}, true
 	}
 	if errors.Is(err, service.ErrServe) {
 		return StartupDiagnostic{Text: service.ErrServe.Error()}, true
@@ -85,8 +81,8 @@ func (r StartupReasons) Known(err error) (StartupDiagnostic, bool) {
 	if r.AccessError != nil && (errors.Is(err, r.AccessError) || postgres.IsRequiredAccessFailure(err)) {
 		return StartupDiagnostic{Text: r.AccessError.Error()}, true
 	}
-	if hasServiceCause {
-		return StartupDiagnostic{Text: serviceCause}, true
+	if cause, ok := service.StartupContextCause(err); ok {
+		return StartupDiagnostic{Text: cause}, true
 	}
 	if errors.Is(err, ErrStartupTimeout) {
 		return StartupDiagnostic{Text: startupTimeoutReason}, true

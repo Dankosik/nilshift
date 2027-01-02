@@ -36,25 +36,43 @@ func Main(exec func(context.Context, []string, io.Writer) int) {
 // RunConfigured runs a configured executable through Main: it loads YAML config
 // C via LoadConfig (using defaultFile unless overridden by -f), invokes run,
 // and on error writes "<name> <failure(err)>" to stderr and exits with code 1.
+// A nil failure defaults to LocalStartupReason; a nil run fails with
+// configerr.ErrAssembly.
 func RunConfigured[C any](name, defaultFile string, run func(context.Context, C) error, failure func(error) string) {
 	Main(func(ctx context.Context, args []string, stderr io.Writer) int {
-		cfg, err := LoadConfig[C](ctx, defaultFile, args)
-		if err == nil {
+		return runConfigured(ctx, name, defaultFile, args, stderr, run, failure)
+	})
+}
+
+func runConfigured[C any](ctx context.Context, name, defaultFile string, args []string, stderr io.Writer, run func(context.Context, C) error, failure func(error) string) int {
+	if failure == nil {
+		failure = LocalStartupReason
+	}
+	var err error
+	if run == nil {
+		err = configerr.ErrAssembly
+	} else {
+		var cfg C
+		if cfg, err = LoadConfig[C](ctx, defaultFile, args); err == nil {
 			err = run(ctx, cfg)
 		}
-		if err != nil {
-			_, _ = fmt.Fprintln(stderr, name, failure(err))
-			return 1
-		}
-		return 0
-	})
+	}
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, name, failure(err))
+		return 1
+	}
+	return 0
 }
 
 // LoadConfig parses at most one -f <path> flag from args (rejecting positional
 // arguments, duplicate -f flags, or blank paths) and loads struct C via Load.
-// It fails promptly with ctx.Err() if ctx is canceled before or during loading.
+// It returns configerr.ErrAssembly if ctx is nil and fails promptly with
+// ctx.Err() if ctx is canceled before or during loading.
 func LoadConfig[C any](ctx context.Context, defaultFile string, args []string) (C, error) {
 	var zero C
+	if ctx == nil {
+		return zero, configerr.ErrAssembly
+	}
 	path, err := parseConfigFlag(defaultFile, args)
 	if err != nil {
 		return zero, err
@@ -94,10 +112,11 @@ func parseConfigFlag(defaultFile string, args []string) (string, error) {
 	return file, nil
 }
 
-// StartupCause maps common service startup errors (configerr.Diagnostic,
-// ErrListen, ErrTrust, context.Canceled, and context.DeadlineExceeded) to a
-// stable redacted diagnostic token.
-func StartupCause(err error) (string, bool) {
+// StartupFailureCause maps configuration, assembly, listener, and trust startup
+// failures to a stable redacted diagnostic token. Context cancellation and
+// deadlines are excluded so callers can layer higher-precedence errors ahead
+// of [StartupContextCause].
+func StartupFailureCause(err error) (string, bool) {
 	if reason, ok := configerr.Diagnostic(err); ok {
 		return reason, true
 	}
@@ -106,6 +125,12 @@ func StartupCause(err error) (string, bool) {
 			return cause.Error(), true
 		}
 	}
+	return "", false
+}
+
+// StartupContextCause maps context.Canceled and context.DeadlineExceeded to
+// "startup_canceled" and "startup_timeout".
+func StartupContextCause(err error) (string, bool) {
 	if errors.Is(err, context.Canceled) {
 		return "startup_canceled", true
 	}
@@ -113,6 +138,15 @@ func StartupCause(err error) (string, bool) {
 		return "startup_timeout", true
 	}
 	return "", false
+}
+
+// StartupCause maps common service startup errors via [StartupFailureCause]
+// followed by [StartupContextCause].
+func StartupCause(err error) (string, bool) {
+	if reason, ok := StartupFailureCause(err); ok {
+		return reason, true
+	}
+	return StartupContextCause(err)
 }
 
 // LocalStartupReason maps local service startup errors via [StartupCause],

@@ -21,8 +21,11 @@ func Command[C any](name, defaultFile string, run func(context.Context, C) error
 // Failure formats an HTTP runner error into a redacted single-line diagnostic
 // cause, preserving cleanup failure causes attached to *proc.StartupError.
 func Failure(err error) string {
-	if failure, ok := errors.AsType[*proc.StartupError](err); ok {
-		return Failure(failure.Primary) + " cleanup=" + Failure(failure.Cleanup)
+	if failure, ok := errors.AsType[*proc.StartupError](err); ok && failure != nil {
+		if failure.Cleanup != nil {
+			return Failure(failure.Primary) + " cleanup=" + Failure(failure.Cleanup)
+		}
+		return Failure(failure.Primary)
 	}
 	if shutdown := proc.ShutdownCause(err, web.ErrDrainTimeout); shutdown != nil {
 		return shutdown.Error()

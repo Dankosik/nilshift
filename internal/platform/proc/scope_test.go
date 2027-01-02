@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -466,4 +467,96 @@ func TestBlockedStepCannotResumeShutdown(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestNilAndZeroScopeAndResourcesFailClosed(t *testing.T) {
+	resources, err := proc.Assemble(nil)
+	if resources == nil || !errors.Is(err, proc.ErrAssembly) {
+		t.Fatalf("Assemble(nil) = (%v, %v), want non-nil Resources and ErrAssembly", resources, err)
+	}
+	if err := resources.CheckAccess(t.Context()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("CheckAccess after Assemble(nil) = %v, want Canceled", err)
+	}
+
+	for name, scope := range map[string]*proc.Scope{
+		"nil_scope":  nil,
+		"zero_scope": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			select {
+			case <-scope.Stopping():
+			default:
+				t.Fatal("uninitialized scope Stopping() channel not closed")
+			}
+			if err := scope.CheckAccess(t.Context()); !errors.Is(err, proc.ErrAssembly) {
+				t.Fatalf("CheckAccess = %v, want ErrAssembly", err)
+			}
+		})
+	}
+
+	for name, res := range map[string]*proc.Resources{
+		"nil_resources":  nil,
+		"zero_resources": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res.Stop()
+			if err := res.CheckAccess(t.Context()); !errors.Is(err, proc.ErrAssembly) {
+				t.Fatalf("CheckAccess = %v, want ErrAssembly", err)
+			}
+			if err := res.CheckStartupAccess(t.Context()); !errors.Is(err, proc.ErrAssembly) {
+				t.Fatalf("CheckStartupAccess = %v, want ErrAssembly", err)
+			}
+			if err := res.Close(t.Context()); err != nil {
+				t.Fatalf("Close = %v, want nil", err)
+			}
+		})
+	}
+
+	drained := false
+	released := false
+	live, err := proc.Assemble(func(s *proc.Scope) error {
+		if err := s.OnDrain(func(context.Context) error { drained = true; return nil }); err != nil {
+			return err
+		}
+		return s.OwnClose(func() { released = true })
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := live.CheckAccess(nil); !errors.Is(err, proc.ErrAssembly) { //nolint:staticcheck // SA1012: verify nil context fails closed
+		t.Fatalf("CheckAccess(nil) = %v, want ErrAssembly", err)
+	}
+	closeErr := live.Close(nil) //nolint:staticcheck // SA1012: verify nil context fails closed
+	if !errors.Is(closeErr, proc.ErrDrain) || !errors.Is(closeErr, context.Canceled) || proc.CanReleaseDependencies(closeErr, nil) || drained || released {
+		t.Fatalf("Close(nil) = %v, drained=%t, released=%t", closeErr, drained, released)
+	}
+}
+
+func TestDrainStopsAtDeadlineBeforeTimerNotification(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := pendingDeadline{t.Context(), time.Now().Add(time.Second)}
+		secondRan := false
+		r, err := proc.Assemble(func(s *proc.Scope) error {
+			if err := s.OnDrain(func(context.Context) error {
+				time.Sleep(time.Second)
+				return nil
+			}); err != nil {
+				return err
+			}
+			return s.OnDrain(func(context.Context) error {
+				secondRan = true
+				return nil
+			})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = r.Close(ctx)
+		if !errors.Is(err, proc.ErrDrain) || !errors.Is(err, proc.ErrCleanupTimeout) || secondRan {
+			t.Fatalf("Close = %v, secondRan=%t", err, secondRan)
+		}
+		if count := strings.Count(err.Error(), proc.ErrCleanupTimeout.Error()); count != 1 {
+			t.Fatalf("ErrCleanupTimeout repeated %d times in %q", count, err.Error())
+		}
+	})
 }

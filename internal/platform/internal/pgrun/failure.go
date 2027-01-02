@@ -10,7 +10,7 @@ import (
 )
 
 func Failure(err, drainTimeout error) (phase, cause string) {
-	if failure, ok := errors.AsType[*proc.StartupError](err); ok {
+	if failure, ok := errors.AsType[*proc.StartupError](err); ok && failure != nil {
 		_, primary := Failure(failure.Primary, drainTimeout)
 		return "startup", primary
 	}
