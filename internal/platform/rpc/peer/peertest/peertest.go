@@ -47,13 +47,36 @@ func WritePKIToDir(dir string, now time.Time, specs ...CertSpec) error {
 		return err
 	}
 	defer func() { _ = root.Close() }()
-	writePEM := func(name, kind string, data []byte) error {
-		return root.WriteFile(name, pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: data}), 0o600)
-	}
 
-	caPub, caKey, err := ed25519.GenerateKey(rand.Reader)
+	ca, caKey, err := writeCA(root, now)
 	if err != nil {
 		return err
+	}
+	seen := make(map[string]bool, len(specs))
+	for i, spec := range specs {
+		if !validCertName(spec.Name) || seen[spec.Name] {
+			return errors.New("invalid certificate name")
+		}
+		seen[spec.Name] = true
+		if err := writeCert(root, now, int64(i)+2, spec, ca, caKey); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func writePEM(root *os.Root, name, kind string, data []byte) error {
+	return root.WriteFile(name, pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: data}), 0o600)
+}
+
+func validCertName(name string) bool {
+	return filepath.IsLocal(name) && filepath.Base(name) == name && name != "." && name != "ca"
+}
+
+func writeCA(root *os.Root, now time.Time) (*x509.Certificate, ed25519.PrivateKey, error) {
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, nil, err
 	}
 	ca := &x509.Certificate{
 		Subject:               pkix.Name{CommonName: "Disposable test CA"},
@@ -64,66 +87,57 @@ func WritePKIToDir(dir string, now time.Time, specs ...CertSpec) error {
 		BasicConstraintsValid: true,
 		KeyUsage:              x509.KeyUsageCertSign,
 	}
-	caDER, err := x509.CreateCertificate(rand.Reader, ca, ca, caPub, caKey)
+	der, err := x509.CreateCertificate(rand.Reader, ca, ca, pub, key)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := writePEM(root, "ca.pem", "CERTIFICATE", der); err != nil {
+		return nil, nil, err
+	}
+	return ca, key, nil
+}
+
+func writeCert(root *os.Root, now time.Time, serial int64, spec CertSpec, ca *x509.Certificate, caKey ed25519.PrivateKey) error {
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return err
 	}
-	if err := writePEM("ca.pem", "CERTIFICATE", caDER); err != nil {
+	ku := spec.KeyUsage
+	if ku == 0 {
+		ku = x509.KeyUsageDigitalSignature
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(serial),
+		Subject:               pkix.Name{CommonName: spec.CommonName},
+		NotBefore:             now.Add(-time.Minute),
+		NotAfter:              now.Add(time.Hour),
+		DNSNames:              spec.SANs,
+		IPAddresses:           spec.IPs,
+		ExtKeyUsage:           spec.EKU,
+		UnknownExtKeyUsage:    spec.UnknownEKU,
+		KeyUsage:              ku,
+		IsCA:                  spec.IsCA,
+		BasicConstraintsValid: spec.IsCA,
+	}
+	parent, signer := ca, caKey
+	if spec.IsCA {
+		parent, signer = tmpl, key
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, parent, pub, signer)
+	if err != nil {
 		return err
 	}
-
-	seen := make(map[string]bool, len(specs))
-	for i, spec := range specs {
-		if !filepath.IsLocal(spec.Name) || filepath.Base(spec.Name) != spec.Name ||
-			spec.Name == "." || spec.Name == "ca" || seen[spec.Name] {
-			return errors.New("invalid certificate name")
-		}
-		seen[spec.Name] = true
-		pub, key, err := ed25519.GenerateKey(rand.Reader)
-		if err != nil {
-			return err
-		}
-		ku := spec.KeyUsage
-		if ku == 0 {
-			ku = x509.KeyUsageDigitalSignature
-		}
-		tmpl := &x509.Certificate{
-			SerialNumber:          big.NewInt(int64(i) + 2),
-			Subject:               pkix.Name{CommonName: spec.CommonName},
-			NotBefore:             now.Add(-time.Minute),
-			NotAfter:              now.Add(time.Hour),
-			DNSNames:              spec.SANs,
-			IPAddresses:           spec.IPs,
-			ExtKeyUsage:           spec.EKU,
-			UnknownExtKeyUsage:    spec.UnknownEKU,
-			KeyUsage:              ku,
-			IsCA:                  spec.IsCA,
-			BasicConstraintsValid: spec.IsCA,
-		}
-		parent := ca
-		signer := caKey
-		if spec.IsCA {
-			parent = tmpl
-			signer = key
-		}
-		der, err := x509.CreateCertificate(rand.Reader, tmpl, parent, pub, signer)
-		if err != nil {
-			return err
-		}
-		if err := writePEM(spec.Name+".pem", "CERTIFICATE", der); err != nil {
-			return err
-		}
-		if !spec.IsCA {
-			keyDER, err := x509.MarshalPKCS8PrivateKey(key)
-			if err != nil {
-				return err
-			}
-			if err := writePEM(spec.Name+".key", "PRIVATE KEY", keyDER); err != nil {
-				return err
-			}
-		}
+	if err := writePEM(root, spec.Name+".pem", "CERTIFICATE", der); err != nil {
+		return err
 	}
-	return nil
+	if spec.IsCA {
+		return nil
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return err
+	}
+	return writePEM(root, spec.Name+".key", "PRIVATE KEY", keyDER)
 }
 
 // WritePKI generates a disposable PKI in a new temporary test directory via

@@ -39,13 +39,21 @@ func (s *Server) Serve(ctx context.Context) error {
 	return s.serve(ctx, func() (net.Listener, error) {
 		lis, err := (&net.ListenConfig{}).Listen(ctx, "tcp", s.cfg.ListenOn)
 		if err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
+			if cause := ctx.Err(); cause != nil {
+				return nil, cause
 			}
 			return nil, service.ListenerFailure(ErrListen, err)
 		}
 		return lis, nil
 	})
+}
+
+func matchesListenAddress(lis net.Listener, want string) bool {
+	addr := lis.Addr()
+	if addr == nil {
+		return false
+	}
+	return addr.String() == want || dualStackBind(lis, want)
 }
 
 // ServeOn serves unary RPCs on a caller-supplied listener whose bound address
@@ -58,8 +66,7 @@ func (s *Server) ServeOn(ctx context.Context, lis net.Listener) error {
 	}
 	opened := false
 	err := s.serve(ctx, func() (net.Listener, error) {
-		addr := lis.Addr()
-		if addr == nil || addr.String() != s.cfg.ListenOn && !dualStackBind(lis, s.cfg.ListenOn) {
+		if !matchesListenAddress(lis, s.cfg.ListenOn) {
 			return nil, configerr.ErrAssembly
 		}
 		opened = true
@@ -81,18 +88,21 @@ func (s *Server) serve(ctx context.Context, open func() (net.Listener, error)) e
 	if s.started.Swap(true) {
 		return errors.New("RPC server already started")
 	}
-	notify := sync.OnceFunc(func() {
-		if s.options.onDrain != nil {
-			s.options.onDrain(time.Now().Add(time.Duration(s.cfg.ShutdownWaitMillis) * time.Millisecond))
-		}
-	})
-	defer notify()
+	var notified sync.Once
+	notifyDrain := func(at time.Time) {
+		notified.Do(func() {
+			if s.options.onDrain != nil {
+				s.options.onDrain(at.Add(s.shutdownWait()))
+			}
+		})
+	}
+	defer func() { notifyDrain(time.Now()) }()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	run, drain := context.WithCancel(ctx)
-	defer drain()
-	g, err := s.newGRPCServer(run)
+	drainCtx, beginDrain := context.WithCancel(ctx)
+	defer beginDrain()
+	g, err := s.newGRPCServer(drainCtx)
 	if err != nil {
 		return err
 	}
@@ -120,9 +130,9 @@ func (s *Server) serve(ctx context.Context, open func() (net.Listener, error)) e
 	case <-ctx.Done():
 	case <-served:
 	}
-	drain()
+	beginDrain()
 	start := time.Now()
-	notify()
+	notifyDrain(start)
 	stopErr := s.shutdown(g, served, start)
 	select {
 	case <-served:
@@ -135,10 +145,7 @@ func (s *Server) serve(ctx context.Context, open func() (net.Listener, error)) e
 }
 
 func (s *Server) shutdown(g *grpc.Server, served <-chan struct{}, start time.Time) error {
-	select {
-	case <-served:
-	case <-time.After(wrapUpWait):
-	}
+	waitOrDone(served, wrapUpWait)
 
 	drained := make(chan struct{})
 	go func() {
@@ -146,27 +153,29 @@ func (s *Server) shutdown(g *grpc.Server, served <-chan struct{}, start time.Tim
 		<-served
 		close(drained)
 	}()
-	timeout := time.Duration(s.cfg.TimeoutMillis) * time.Millisecond
-	remaining := max(wrapUpWait, timeout) - time.Since(start)
-	select {
-	case <-drained:
+	gracefulWait := max(max(wrapUpWait, s.requestTimeout())-time.Since(start), 0) + minForceStopWait
+	if waitOrDone(drained, gracefulWait) {
 		return nil
-	case <-time.After(max(remaining, 0) + minForceStopWait):
 	}
 
-	unfinished := len(s.slots) != 0
+	hadActiveHandlers := len(s.slots) != 0
 	stopped := make(chan struct{})
 	go func() {
 		g.Stop()
 		<-drained
 		close(stopped)
 	}()
-	select {
-	case <-stopped:
-		if !unfinished {
-			return nil
-		}
-	case <-time.After(minForceStopWait):
+	if waitOrDone(stopped, minForceStopWait) && !hadActiveHandlers {
+		return nil
 	}
 	return errors.Join(ErrServe, ErrDrainTimeout)
+}
+
+func waitOrDone(done <-chan struct{}, limit time.Duration) bool {
+	select {
+	case <-done:
+		return true
+	case <-time.After(limit):
+		return false
+	}
 }

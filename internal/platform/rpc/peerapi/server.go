@@ -17,9 +17,12 @@ import (
 
 // Config configures a mutual TLS unary gRPC peer service.
 type Config struct {
-	Server       service.Server `yaml:"Server"`
-	TLS          peer.TLS       `yaml:"TLS"`
-	AllowedPeers []string       `yaml:"AllowedPeers"`
+	// Server configures listener, timeout, payload, concurrency, and drain bounds.
+	Server service.Server `yaml:"Server"`
+	// TLS supplies the explicit CA bundle and server certificate/key paths.
+	TLS peer.TLS `yaml:"TLS"`
+	// AllowedPeers lists exact lowercase DNS SAN identities permitted to connect.
+	AllowedPeers []string `yaml:"AllowedPeers"`
 }
 
 // Methods resolves the unary gRPC full method names a peer DNS identity may

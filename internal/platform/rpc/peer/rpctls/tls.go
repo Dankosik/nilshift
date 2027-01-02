@@ -35,26 +35,34 @@ type TLS struct {
 	KeyFile string `json:"KeyFile" yaml:"KeyFile"`
 }
 
+func isSigningCA(cert *x509.Certificate) bool {
+	return cert.IsCA && (cert.KeyUsage == 0 || cert.KeyUsage&x509.KeyUsageCertSign != 0)
+}
+
+func isValidAt(cert *x509.Certificate, now time.Time) bool {
+	return !now.Before(cert.NotBefore) && !now.After(cert.NotAfter)
+}
+
 func trustBundle(certs []*x509.Certificate, now time.Time) *x509.CertPool {
 	roots := x509.NewCertPool()
-	current := false
+	hasCurrent := false
 	for _, cert := range certs {
-		if !cert.IsCA || cert.KeyUsage != 0 && cert.KeyUsage&x509.KeyUsageCertSign == 0 {
+		if !isSigningCA(cert) {
 			continue
 		}
 		roots.AddCert(cert)
-		if !now.Before(cert.NotBefore) && !now.After(cert.NotAfter) {
-			current = true
+		if isValidAt(cert, now) {
+			hasCurrent = true
 		}
 	}
-	if !current {
+	if !hasCurrent {
 		return nil
 	}
 	return roots
 }
 
 // PeerSet is an immutable allowlist of explicit peer DNS names used to verify
-// TLS 1.3 peer certificates.
+// TLS 1.3 peer certificates. The zero value rejects all peers.
 type PeerSet struct {
 	names []string
 }
@@ -92,11 +100,13 @@ func NormalizePeers(names []string) ([]string, error) {
 // certificate's DNS SANs match exactly one allowed name in p. Zero matches or
 // certificates matching multiple distinct allowed names are rejected.
 func (p PeerSet) Match(state tls.ConnectionState) (string, bool) {
-	if state.Version != tls.VersionTLS13 || len(state.VerifiedChains) == 0 || len(state.VerifiedChains[0]) == 0 {
+	if len(p.names) == 0 || state.Version != tls.VersionTLS13 ||
+		len(state.VerifiedChains) == 0 || len(state.VerifiedChains[0]) == 0 {
 		return "", false
 	}
+	leaf := state.VerifiedChains[0][0]
 	var matched string
-	for _, san := range state.VerifiedChains[0][0].DNSNames {
+	for _, san := range leaf.DNSNames {
 		if !slices.Contains(p.names, san) {
 			continue
 		}
@@ -171,8 +181,7 @@ func (f TLS) baseConfig(peers PeerSet, usage x509.ExtKeyUsage) (*tls.Config, *x5
 	if err != nil {
 		return nil, nil, fmt.Errorf("invalid RPC trust bundle: %w", ErrConfig.File("CAFile", err, tlsroots.ErrInvalid))
 	}
-	now := time.Now()
-	roots := trustBundle(ca, now)
+	roots := trustBundle(ca, time.Now())
 	if roots == nil {
 		return nil, nil, fmt.Errorf("invalid RPC trust bundle: %w", ErrConfig.Field("CAFile", configerr.Invalid))
 	}

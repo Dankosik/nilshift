@@ -33,9 +33,13 @@ func (r Requirement) valid() bool {
 
 // Destination identifies a mutual TLS gRPC peer endpoint.
 type Destination struct {
-	Name       string
-	Peer       service.Peer
-	TLS        rpctls.TLS
+	// Name labels the peer in logs and OpenTelemetry attributes.
+	Name string
+	// Peer configures the dial target host:port and per-call timeout.
+	Peer service.Peer
+	// TLS supplies the explicit CA bundle and client certificate/key paths.
+	TLS rpctls.TLS
+	// ServerName is the exact lowercase DNS SAN expected on the server certificate.
 	ServerName string
 }
 

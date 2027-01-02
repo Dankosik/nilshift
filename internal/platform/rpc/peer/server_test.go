@@ -1437,6 +1437,8 @@ func TestServerEnforcesMaxRecvAndSendMsgSizeWithBareClient(t *testing.T) {
 				return &healthpb.HealthCheckRequest{Service: exactPayload}, nil
 			case "send-over":
 				return &healthpb.HealthCheckRequest{Service: overPayload}, nil
+			case "handler-error":
+				return nil, status.Error(codes.InvalidArgument, "bad request")
 			default:
 				return &healthpb.HealthCheckRequest{Service: "ok"}, nil
 			}
@@ -1489,12 +1491,15 @@ func TestServerEnforcesMaxRecvAndSendMsgSizeWithBareClient(t *testing.T) {
 	if err := bareConn.Invoke(t.Context(), echoFullMethod, &healthpb.HealthCheckRequest{Service: "send-over"}, new(healthpb.HealthCheckRequest)); status.Code(err) != codes.ResourceExhausted {
 		t.Fatalf("MaxBytes+1 send = %v, want ResourceExhausted", err)
 	}
+	if err := bareConn.Invoke(t.Context(), echoFullMethod, &healthpb.HealthCheckRequest{Service: "handler-error"}, new(healthpb.HealthCheckRequest)); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("handler-error = %v, want InvalidArgument", err)
+	}
 	stop()
 	if out := logs.String(); strings.Contains(out, `"code":"OK"`) || !strings.Contains(out, `"handler_code":"OK"`) {
 		t.Errorf("handler success must be scoped to the handler: %s", out)
 	}
-	if out := logs.String(); strings.Count(out, `"grpc_code":"ResourceExhausted"`) != 2 || strings.Contains(out, overPayload) {
-		t.Errorf("expected both size refusals without message contents: %s", out)
+	if out := logs.String(); strings.Count(out, `"msg":"rpc transport failure"`) != 2 || strings.Count(out, `"grpc_code":"ResourceExhausted"`) != 2 || strings.Contains(out, overPayload) {
+		t.Errorf("expected exactly both size transport failures without handler-error duplicate or message contents: %s", out)
 	}
 }
 

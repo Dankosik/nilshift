@@ -22,21 +22,26 @@ func options(mp metric.MeterProvider, tp trace.TracerProvider) []otelgrpc.Option
 	}
 }
 
+// Client returns an OpenTelemetry gRPC client stats handler tagged with
+// rpc.peer=peerName that strips private trace metadata and forwards only
+// redacted End events.
 func Client(peerName string, mp metric.MeterProvider, tp trace.TracerProvider) stats.Handler {
 	peer := attribute.String("rpc.peer", peerName)
 	opts := append(options(mp, tp), otelgrpc.WithSpanAttributes(peer), otelgrpc.WithMetricAttributes(peer))
-	return clientStatsHandler{redacted{otelgrpc.NewClientHandler(opts...)}}
+	return clientStatsHandler{redactedEndHandler{otelgrpc.NewClientHandler(opts...)}}
 }
 
+// Server returns an OpenTelemetry gRPC server stats handler that forwards only
+// redacted End events to keep peer addresses and private errors out of telemetry.
 func Server(mp metric.MeterProvider, tp trace.TracerProvider) stats.Handler {
-	return redacted{otelgrpc.NewServerHandler(options(mp, tp)...)}
+	return redactedEndHandler{otelgrpc.NewServerHandler(options(mp, tp)...)}
 }
 
-type redacted struct {
+type redactedEndHandler struct {
 	stats.Handler
 }
 
-func (h redacted) HandleRPC(ctx context.Context, st stats.RPCStats) {
+func (h redactedEndHandler) HandleRPC(ctx context.Context, st stats.RPCStats) {
 	end, ok := st.(*stats.End)
 	if !ok {
 		return
@@ -49,7 +54,7 @@ func (h redacted) HandleRPC(ctx context.Context, st stats.RPCStats) {
 	})
 }
 
-type clientStatsHandler struct{ redacted }
+type clientStatsHandler struct{ redactedEndHandler }
 
 func (h clientStatsHandler) TagRPC(ctx context.Context, info *stats.RPCTagInfo) context.Context {
 	if out, ok := metadata.FromOutgoingContext(ctx); ok {

@@ -45,6 +45,9 @@ func TestNewTLSServerValidatesConfigAndTLS(t *testing.T) {
 	if server, err := NewTLSServer(bad, trust, []string{"quotes.test"}, func(*grpc.Server) {}); err == nil || server != nil {
 		t.Fatal("invalid TLS server config accepted")
 	}
+	if server, err := NewServiceServer(bad, trust, ServiceAccess{"quotes.test": nil}, func(*grpc.Server) {}); err == nil || server != nil {
+		t.Fatal("invalid service server config accepted")
+	}
 	if server, err := NewTLSServer(c, trust, nil, func(*grpc.Server) {}); err == nil || server != nil {
 		t.Fatal("accepted nil peer list")
 	}
@@ -128,7 +131,10 @@ func TestMultiPeerTLSIdentifiesEachAllowedPeerAndRejectsUnlisted(t *testing.T) {
 }
 
 func TestServiceOnlyInterceptor(t *testing.T) {
-	const allowedMethod = "/example.v1.Service/Lookup"
+	const (
+		allowedMethod = "/example.v1.Service/Lookup"
+		secondMethod  = "/example.v1.Service/Write"
+	)
 	for _, grants := range []ServiceAccess{
 		nil,
 		{},
@@ -136,12 +142,13 @@ func TestServiceOnlyInterceptor(t *testing.T) {
 		{"worker.test": {health.Health_Check_FullMethodName}},
 		{"worker.test": {health.Health_List_FullMethodName}},
 		{"worker.test": {allowedMethod, allowedMethod}},
+		{"worker.test": {allowedMethod, secondMethod, allowedMethod}},
 	} {
 		if interceptor, err := grants.UnaryServerInterceptor(); err == nil || interceptor != nil {
 			t.Fatalf("accepted invalid grants %v", grants)
 		}
 	}
-	interceptor, err := (ServiceAccess{"worker.test": {allowedMethod}}).UnaryServerInterceptor()
+	interceptor, err := (ServiceAccess{"worker.test": {secondMethod, allowedMethod}}).UnaryServerInterceptor()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,6 +169,10 @@ func TestServiceOnlyInterceptor(t *testing.T) {
 	))
 	if reply, err := interceptor(cleanMD, nil, info, next); err != nil || reply != "ok" || !called || gotID != "worker.test" {
 		t.Fatalf("valid ServiceOnly call failed: reply=%v err=%v called=%v id=%q", reply, err, called, gotID)
+	}
+	called = false
+	if reply, err := interceptor(cleanMD, nil, &grpc.UnaryServerInfo{FullMethod: secondMethod}, next); err != nil || reply != "ok" || !called {
+		t.Fatalf("second allowed method failed: reply=%v err=%v called=%v", reply, err, called)
 	}
 	called = false
 	if reply, err := interceptor(authed, nil, &grpc.UnaryServerInfo{FullMethod: health.Health_Check_FullMethodName}, next); err != nil || reply != "ok" || !called {
