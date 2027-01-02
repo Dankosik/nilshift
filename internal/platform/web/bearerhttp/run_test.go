@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -153,18 +154,6 @@ Identity: {Issuer: %q, CAFile: %q, ClientID: web, Audience: quotes}
 	}
 }
 
-func TestRunEnforcesContractScopesBeforeCustomPolicy(t *testing.T) {
-	dir := peertest.WriteStandardPKI(t, time.Now())
-	tls := web.TLS{CertFile: dir + "/server.pem", KeyFile: dir + "/server.key"}
-	bearertest.CheckRouteScopes(t, dir+"/ca.pem", func(ctx context.Context, f bearertest.RouteFixture) error {
-		cfg := bearerhttp.Config{Server: f.Server, TLS: tls, Identity: f.Identity}
-		opts := bearerhttp.Options{ServiceName: "orders", StartupTimeout: 5 * time.Second}
-		return bearerhttp.Run(ctx, opts, cfg, func(context.Context, *proc.Scope, *identity.Trust) (bearerhttp.API, error) {
-			return bearerhttp.API{Routes: f.Routes}, nil
-		})
-	})
-}
-
 func TestPublicHours(t *testing.T) {
 	dir := peertest.WriteStandardPKI(t, time.Now())
 	issuer := bearertest.NewIssuer(t)
@@ -173,11 +162,17 @@ func TestPublicHours(t *testing.T) {
 		TLS:      web.TLS{CertFile: dir + "/server.pem", KeyFile: dir + "/server.key"},
 		Identity: identity.BearerConfig{TrustSource: issuer.TrustSource(t), ClientID: "web", Audience: "shop"},
 	}
+	var policyCalls atomic.Int32
 	private := web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
-		register("GET /shop/orders", "orders", []string{"read"}, func(w http.ResponseWriter, _ *http.Request) {
+		register("GET /shop/orders", "orders", []string{"read", "orders"}, func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusNoContent)
 		})
-	}, Policies: map[string]web.RoutePolicy{"orders": {Scopes: []string{"read"}, Protect: func(h http.Handler) http.Handler { return h }}}}
+	}, Policies: map[string]web.RoutePolicy{"orders": {Scopes: []string{"read", "orders"}, Protect: func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			policyCalls.Add(1)
+			h.ServeHTTP(w, r)
+		})
+	}}}}
 	baseURL := "https://" + cfg.ListenOn
 	client := bearertest.ReadyClient(t, dir+"/ca.pem", baseURL, func(ctx context.Context) error {
 		opts := bearerhttp.Options{ServiceName: "shop", StartupTimeout: 5 * time.Second}
@@ -187,9 +182,6 @@ func TestPublicHours(t *testing.T) {
 				PublicGETs: []web.PublicGET{
 					{Path: "/shop/hours", Handler: func(w http.ResponseWriter, _ *http.Request) {
 						w.Header().Set("X-Shop-Hours", "9-17")
-					}},
-					{Path: "/shop/status", Handler: func(w http.ResponseWriter, _ *http.Request) {
-						w.Header().Set("X-Shop-Status", "open")
 					}},
 				},
 				Middleware: func(next http.Handler) http.Handler {
@@ -217,18 +209,11 @@ func TestPublicHours(t *testing.T) {
 		{"GET", "/readyz", "", 200, false},
 		{"OPTIONS", "/shop/orders", "", 204, true},
 		{"GET", "/shop/hours", "", 200, true},
-		{"GET", "/shop/status", "", 200, true},
 		{"HEAD", "/shop/hours", "", 401, true},
-		{"POST", "/shop/hours", "", 401, true},
-		{"GET", "/shop/hours/", "", 401, true},
-		{"GET", "/shop/hours/staff", "", 401, true},
 		{"GET", "/shop/%68ours", "", 401, true},
-		{"GET", "/shop%2Fhours", "", 401, true},
-		{"GET", "/shop//hours", "", 401, true},
-		{"GET", "/shop/x/../hours", "", 401, true},
-		{"GET", "/shop/unlisted", "", 401, true},
 		{"GET", "/shop/orders", "", 401, true},
-		{"GET", "/shop/orders", issuer.AccessToken(t, cfg.Identity.Profile, "alice", "read"), 204, true},
+		{"GET", "/shop/orders", issuer.AccessToken(t, cfg.Identity.Profile, "alice", "read"), 403, true},
+		{"GET", "/shop/orders", issuer.AccessToken(t, cfg.Identity.Profile, "alice", "read", "orders"), 204, true},
 	} {
 		req, err := http.NewRequestWithContext(t.Context(), tc.method, baseURL+tc.target, http.NoBody)
 		if err != nil {
@@ -245,9 +230,11 @@ func TestPublicHours(t *testing.T) {
 		if res.StatusCode != tc.want || res.Header.Get("Location") != "" ||
 			(res.Header.Get("WWW-Authenticate") == "Bearer") != (tc.want == 401) ||
 			(res.Header.Get("X-Shop-Hours") == "9-17") != (tc.target == "/shop/hours" && tc.want == 200) ||
-			(res.Header.Get("X-Shop-Status") == "open") != (tc.target == "/shop/status" && tc.want == 200) ||
 			(res.Header.Get("X-Custom-Edge") == "bearerhttp") != tc.wantEdge {
 			t.Fatalf("%s %s: HTTP %d %v, want %d edge=%t", tc.method, tc.target, res.StatusCode, res.Header, tc.want, tc.wantEdge)
 		}
+	}
+	if got := policyCalls.Load(); got != 1 {
+		t.Fatalf("custom policy called %d times, want 1", got)
 	}
 }

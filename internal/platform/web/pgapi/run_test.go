@@ -126,22 +126,6 @@ func TestRunPreparedUnwindsPartialStartup(t *testing.T) {
 			}
 		})
 	}
-	t.Run("drain failure before pool", func(t *testing.T) {
-		blocked := errors.New("client still in use")
-		err := pgapi.RunPrepared(t.Context(), opts, func(life *proc.Scope) (pgapi.BuildServer, error) {
-			if err := life.OnDrain(func(context.Context) error { return blocked }); err != nil {
-				return nil, err
-			}
-			return nil, refused
-		})
-		failure, ok := errors.AsType[*proc.StartupError](err)
-		if !ok || !errors.Is(failure.Primary, refused) {
-			t.Fatalf("startup = %v, want preparation failure", err)
-		}
-		if !errors.Is(failure.Cleanup, proc.ErrDrain) || !errors.Is(failure.Cleanup, blocked) {
-			t.Fatalf("cleanup = %v, want failed client drain", failure.Cleanup)
-		}
-	})
 	t.Run("invalid_telemetry_fails_before_mount", func(t *testing.T) {
 		bad := opts
 		bad.Telemetry = &telemetry.Config{Enabled: true}

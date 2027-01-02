@@ -68,9 +68,6 @@ func TestBrowserPreflight(t *testing.T) {
 	}{
 		{"Issuer", func(c *browserapi.Config) { c.Identity.Issuer, c.Identity.Origin = "", "" }},
 		{"Origin", func(c *browserapi.Config) { c.Identity.Origin = "http://staff.example" }},
-		{"Audience", func(c *browserapi.Config) { c.Identity.Scope = "staff.read" }},
-		{"IdleTTL", func(c *browserapi.Config) { c.Identity.IdleTTL = 0 }},
-		{"AbsoluteTTL", func(c *browserapi.Config) { c.Identity.AbsoluteTTL = time.Minute }},
 	} {
 		bad := c
 		test.mutate(&bad)

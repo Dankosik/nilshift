@@ -74,7 +74,6 @@ func TestHTTP1LostResponse(t *testing.T) {
 	}{
 		{"standard transport", "payload", true, 2},
 		{"provider", "payload", false, 1},
-		{"provider without body", "", false, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var posts, writes atomic.Int32

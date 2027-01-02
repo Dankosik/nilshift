@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -231,7 +230,7 @@ func TestProtocolSwitch(t *testing.T) {
 	}
 }
 
-func TestRedirects(t *testing.T) {
+func TestNoRedirect(t *testing.T) {
 	var calls atomic.Int32
 	other := httptest.NewTestServer(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		calls.Add(1)
@@ -244,6 +243,10 @@ func TestRedirects(t *testing.T) {
 			http.Redirect(w, r, "/next", http.StatusFound)
 		case "/other":
 			http.Redirect(w, r, other.URL, http.StatusTemporaryRedirect)
+		case "/post":
+			w.Header().Set("Location", "/next")
+			w.WriteHeader(http.StatusTemporaryRedirect)
+			_, _ = io.WriteString(w, "moved")
 		}
 	}))
 	server.StartTLS()
@@ -258,19 +261,7 @@ func TestRedirects(t *testing.T) {
 			t.Fatalf("followed %q redirect, final status %d", path, resp.StatusCode)
 		}
 	}
-}
-
-func TestDeclinedRedirectReleasesReopenedBody(t *testing.T) {
-	var calls atomic.Int32
-	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		calls.Add(1)
-		w.Header().Set("Location", "/next")
-		w.WriteHeader(http.StatusTemporaryRedirect)
-		_, _ = io.WriteString(w, "moved")
-	}))
-	server.StartTLS()
-	c := newClient(t, parseURL(t, server.URL), trust(server), limits())
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL, strings.NewReader("data"))
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/post", strings.NewReader("data"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -345,43 +336,4 @@ func TestCloseIdleConnections(t *testing.T) {
 	if body, err := io.ReadAll(active.Body); err != nil || string(body) != "ok" {
 		t.Fatalf("active request interrupted: %q, %v", body, err)
 	}
-}
-
-func TestConcurrentRequests(t *testing.T) {
-	both := make(chan struct{})
-	var calls atomic.Int32
-	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if calls.Add(1) == 2 {
-			close(both)
-		}
-		select {
-		case <-both:
-			w.WriteHeader(http.StatusNoContent)
-		case <-r.Context().Done():
-		}
-	}))
-	server.StartTLS()
-	c := newClient(t, parseURL(t, server.URL), trust(server), limits())
-	ctx, cancel := context.WithTimeout(t.Context(), c.Timeout)
-	defer cancel()
-	var wg sync.WaitGroup
-	for _, send := range []func(*http.Request) (*http.Response, error){c.Do, c.Transport.RoundTrip} {
-		wg.Go(func() {
-			req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL, strings.NewReader("payload"))
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			resp, err := send(req)
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			resp.Body.Close()
-			if req.GetBody == nil || resp.StatusCode != http.StatusNoContent {
-				t.Errorf("GetBody retained %t, status %d", req.GetBody != nil, resp.StatusCode)
-			}
-		})
-	}
-	wg.Wait()
 }

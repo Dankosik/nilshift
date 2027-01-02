@@ -468,7 +468,7 @@ func TestServeGracefulDrainAndIndependentInstances(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srvA.shutdownDelay = 200 * time.Millisecond
+	srvA.shutdownDelay = 0
 
 	muxB := http.NewServeMux()
 	muxB.HandleFunc("GET /work", func(w http.ResponseWriter, _ *http.Request) {
@@ -491,7 +491,15 @@ func TestServeGracefulDrainAndIndependentInstances(t *testing.T) {
 	doneA := make(chan error, 1)
 	doneB := make(chan error, 1)
 	stopping := make(chan time.Time, 1)
-	go func() { doneA <- srvA.ServeManaged(ctxA, func(deadline time.Time) { stopping <- deadline }) }()
+	allowDrain := make(chan struct{})
+	releaseDrain := sync.OnceFunc(func() { close(allowDrain) })
+	t.Cleanup(releaseDrain)
+	go func() {
+		doneA <- srvA.ServeManaged(ctxA, func(deadline time.Time) {
+			stopping <- deadline
+			<-allowDrain
+		})
+	}()
 	go func() { doneB <- srvB.Serve(ctxB) }()
 
 	client := &http.Client{Timeout: 2 * time.Second}
@@ -560,6 +568,7 @@ func TestServeGracefulDrainAndIndependentInstances(t *testing.T) {
 		t.Fatalf("independent srvB /work = %d while srvA draining, want 200", got)
 	}
 
+	releaseDrain()
 	unblock()
 	select {
 	case code := <-inFlightStatus:
@@ -718,6 +727,10 @@ func TestServeLogsProcessRuntimeOnlyAfterBind(t *testing.T) {
 		t.Fatalf("failed bind emitted process_runtime log: %s", logs.String())
 	}
 
+	logged := make(chan struct{})
+	signalLogged := sync.OnceFunc(func() { close(logged) })
+	var signaled oteltest.LogBuffer
+	oteltest.SetLogOutput(t, signalLogWriter{buf: &signaled, target: `"process_runtime"`, onMatch: signalLogged})
 	srv, err := New(service.Server{
 		ListenOn:           freeLocalAddr(t),
 		TimeoutMillis:      1000,
@@ -734,19 +747,31 @@ func TestServeLogsProcessRuntimeOnlyAfterBind(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(ctx) }()
 
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if strings.Contains(logs.String(), `"process_runtime"`) {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	select {
+	case <-logged:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for process_runtime log: %s", signaled.String())
 	}
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatalf("Serve() = %v", err)
 	}
-	out := logs.String()
+	out := signaled.String()
 	if !strings.Contains(out, `"msg":"process_runtime"`) || !strings.Contains(out, `"role":"http"`) {
 		t.Fatalf("missing process_runtime http log: %s", out)
 	}
+}
+
+type signalLogWriter struct {
+	buf     *oteltest.LogBuffer
+	target  string
+	onMatch func()
+}
+
+func (w signalLogWriter) Write(p []byte) (int, error) {
+	n, err := w.buf.Write(p)
+	if strings.Contains(w.buf.String(), w.target) {
+		w.onMatch()
+	}
+	return n, err
 }
