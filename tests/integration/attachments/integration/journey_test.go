@@ -241,6 +241,12 @@ func testAttachmentJourney(t *testing.T, db database, bucket *seaweed.Server) {
 	site.exec(t, "UPDATE app.attachment_upload SET next_cleanup_at=now() WHERE state='expired'")
 	clean(`SELECT EXISTS(SELECT FROM app.river_job WHERE state='completed' AND errors[1]->>'error'='attachment_delete_unknown')
  AND EXISTS(SELECT FROM app.attachment_upload WHERE state='expired' AND next_cleanup_at>now()+interval '1 hour')`)
+	var retryJobID int64
+	var retryAttempt int
+	check(t, site.admin.QueryRow(t.Context(), `SELECT id, attempt FROM app.river_job
+ WHERE state='completed' AND errors[1]->>'error'='attachment_delete_unknown'`).Scan(&retryJobID, &retryAttempt))
+	expectCleanupProgress(t, signals.worker.String(), retryJobID, 1, "attachment_delete_unknown")
+	expectCleanupProgress(t, signals.worker.String(), retryJobID, retryAttempt, "ok")
 	a.expect(t, bucket, true)
 	late.expect(t, bucket, false)
 	r.send(t, r.confirm(t, b.UploadID), 410, "upload_expired")
@@ -272,7 +278,7 @@ func testAttachmentJourney(t *testing.T, db database, bucket *seaweed.Server) {
 		}
 		r.send(t, r.put(t, pending.UploadID, pending.body), 503, "dependency_unavailable")
 		r.requireOpen(t, pending.UploadID)
-		r.send(t, r.request(t, "staff", http.MethodGet, a.download, ""), 503, "dependency_unavailable")
+		noAttachment(t, r.send(t, r.request(t, "staff", http.MethodGet, a.download, ""), 503, "dependency_unavailable"))
 	}
 	proxy.Offline.Store(false)
 	r.send(t, r.put(t, pending.UploadID, pending.body), 204, "")

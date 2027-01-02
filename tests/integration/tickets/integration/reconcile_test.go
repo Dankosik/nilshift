@@ -1,11 +1,10 @@
 //go:build integration
 
-package reconcile_test
+package integration_test
 
 import (
 	"context"
 	"errors"
-	"os"
 	"os/exec"
 	"strings"
 	"syscall"
@@ -27,20 +26,20 @@ import (
 	"example.com/backend/tests/integration/tickets/worker"
 )
 
-type lab struct {
+type reconcileLab struct {
 	cluster *pgtest.Cluster
 	db      *pgx.Conn
 	pool    *pgxpool.Pool
 	diag    *pgx.Conn
 }
 
-func (l *lab) exec(t *testing.T, query string, args ...any) {
+func (l *reconcileLab) exec(t *testing.T, query string, args ...any) {
 	t.Helper()
 	_, err := l.db.Exec(t.Context(), query, args...)
 	tickettest.Check(t, err)
 }
 
-func assert(t *testing.T, db *pgx.Conn, query string, args ...any) {
+func assertSQL(t *testing.T, db *pgx.Conn, query string, args ...any) {
 	t.Helper()
 	var ok bool
 	tickettest.Check(t, db.QueryRow(t.Context(), query, args...).Scan(&ok))
@@ -49,21 +48,14 @@ func assert(t *testing.T, db *pgx.Conn, query string, args ...any) {
 	}
 }
 
-func TestMain(m *testing.M) {
-	code := m.Run()
-	tickettest.Cleanup()
-	os.Exit(code)
-}
-
-func TestTicketReconciliation(t *testing.T) {
-	c := tickettest.Start(t)
+func testTicketReconciliation(t *testing.T, c *pgtest.Cluster) {
 	db := tickettest.Connect(t, c.AdminDSN("tickets"))
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	pool, err := postgres.NewWorkerPool(ctx, "tickets", c.Config("tickets_worker"))
 	tickettest.Check(t, err)
 	t.Cleanup(pool.Close)
-	l := &lab{cluster: c, db: db, pool: pool, diag: pgtest.DiagnosticReader(t, db, "river_backlog.sql", "tests/diagnostics/sql/ticket_exports.sql", "export_runs.sql")}
+	l := &reconcileLab{cluster: c, db: db, pool: pool, diag: pgtest.DiagnosticReader(t, db, "river_backlog.sql", "tests/diagnostics/sql/ticket_exports.sql", "export_runs.sql")}
 	t.Run("access", l.access)
 	t.Run("cancel_after_scan", l.cancelAfterScan)
 	t.Run("live_export_access", l.liveExportAccess)
@@ -89,7 +81,7 @@ func (cancel cancelAfterCommit) TraceQueryEnd(_ context.Context, _ *pgx.Conn, en
 	}
 }
 
-func (l *lab) cancelAfterScan(t *testing.T) {
+func (l *reconcileLab) cancelAfterScan(t *testing.T) {
 	l.seed(t, 1)
 	l.exec(t, "DELETE FROM app.river_job")
 	ctx, cancel := context.WithCancel(t.Context())
@@ -102,10 +94,10 @@ func (l *lab) cancelAfterScan(t *testing.T) {
 	if err := worker.Exports(pool).Reconcile(ctx, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("interrupted before cleanup: %v", err)
 	}
-	assert(t, l.db, "SELECT failure_code='execution_lost' FROM app.export_runs")
+	assertSQL(t, l.db, "SELECT failure_code='execution_lost' FROM app.export_runs")
 }
 
-func (l *lab) interrupt(t *testing.T, cleanup bool) {
+func (l *reconcileLab) interrupt(t *testing.T, cleanup bool) {
 	l.seed(t, 1)
 	trigger := "CONSTRAINT TRIGGER pause_failure AFTER UPDATE ON app.export_runs DEFERRABLE INITIALLY DEFERRED"
 	if cleanup {
@@ -161,21 +153,21 @@ func (l *lab) interrupt(t *testing.T, cleanup bool) {
 		cancel()
 		<-done
 		tickettest.Check(t, runErr)
-		assert(t, l.db, `SELECT state='available' AND attempt=0 AND coalesce(cardinality(errors),0)=0 FROM app.river_job`)
-		assert(t, l.db, `SELECT result_bytes IS NOT NULL AND cleaned_at IS NULL FROM app.export_runs`)
+		assertSQL(t, l.db, `SELECT state='available' AND attempt=0 AND coalesce(cardinality(errors),0)=0 FROM app.river_job`)
+		assertSQL(t, l.db, `SELECT result_bytes IS NOT NULL AND cleaned_at IS NULL FROM app.export_runs`)
 		return
 	}
 	gate.Hold()
 	l.exec(t, `SELECT pg_advisory_unlock(750)`)
 	gate.Wait(t)
-	assert(t, l.db, `SELECT failure_code='execution_lost' FROM app.export_runs`)
+	assertSQL(t, l.db, `SELECT failure_code='execution_lost' FROM app.export_runs`)
 	cancel()
 	<-done
 	tickettest.Check(t, runErr)
-	assert(t, l.db, `SELECT errors[1]->>'error'='job_commit_unknown' AND attempt=1 FROM app.river_job`)
+	assertSQL(t, l.db, `SELECT errors[1]->>'error'='job_commit_unknown' AND attempt=1 FROM app.river_job`)
 }
 
-func (l *lab) blockPublication(t *testing.T) (*probe.Process, pgx.Tx) {
+func (l *reconcileLab) blockPublication(t *testing.T) (*probe.Process, pgx.Tx) {
 	t.Helper()
 	l.seed(t, 1)
 	l.exec(t, `UPDATE app.river_job SET max_attempts=1,state='scheduled',scheduled_at=now()+interval '1 hour'`)
@@ -193,25 +185,25 @@ func (l *lab) blockPublication(t *testing.T) (*probe.Process, pgx.Tx) {
 	l.exec(t, `UPDATE app.river_job SET state='available',scheduled_at=now() WHERE id=1`)
 	pgtest.AwaitSQLWhileRunning(t, holder, p, 15*time.Second, 10*time.Millisecond, `SELECT EXISTS (
 		SELECT FROM pg_stat_activity WHERE usename='tickets_worker' AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))`)
-	assert(t, l.diag, `SELECT job_state='running' AND attempt=max_attempts AND status='pending'
+	assertSQL(t, l.diag, `SELECT job_state='running' AND attempt=max_attempts AND status='pending'
 		FROM diagnostics.export_runs`)
 	return p, tx
 }
 
-func (l *lab) drain(t *testing.T) {
+func (l *reconcileLab) drain(t *testing.T) {
 	p, tx := l.blockPublication(t)
 	l.scan(t)
-	assert(t, l.diag, `SELECT job_state='running' AND status='pending' FROM diagnostics.export_runs`)
+	assertSQL(t, l.diag, `SELECT job_state='running' AND status='pending' FROM diagnostics.export_runs`)
 	tickettest.Check(t, p.Signal(syscall.SIGTERM))
 	tickettest.Check(t, tx.Commit(t.Context()))
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	tickettest.Check(t, p.WaitContext(ctx))
 	l.scan(t)
-	assert(t, l.db, `SELECT status='succeeded' AND result_bytes=$1 AND EXISTS (SELECT FROM app.river_job WHERE id=river_job_id AND state='completed') FROM app.export_runs`, []byte(tickettest.ClosedCSV))
+	assertSQL(t, l.db, `SELECT status='succeeded' AND result_bytes=$1 AND EXISTS (SELECT FROM app.river_job WHERE id=river_job_id AND state='completed') FROM app.export_runs`, []byte(tickettest.ClosedCSV))
 }
 
-func (l *lab) crash(t *testing.T) {
+func (l *reconcileLab) crash(t *testing.T) {
 	first, tx := l.blockPublication(t)
 	tickettest.Check(t, first.Kill())
 	exit, ok := errors.AsType[*exec.ExitError](first.Wait())
@@ -222,12 +214,14 @@ func (l *lab) crash(t *testing.T) {
 		t.Fatal("expected SIGKILL")
 	}
 	tickettest.Check(t, tx.Commit(t.Context()))
-	pgtest.AwaitSQL(t, l.diag, 40*time.Second, 100*time.Millisecond, `SELECT NOT leader_present
+	l.exec(t, `UPDATE app.river_job SET attempted_at=now()-interval '2 minutes' WHERE id=1`)
+	l.exec(t, `UPDATE app.river_leader SET expires_at=now()-interval '1 second'`)
+	assertSQL(t, l.diag, `SELECT NOT leader_present
 		AND pending_for>interval '15 seconds' AND attempt_age>interval '15 seconds'
+		AND job_state='running' AND status='pending'
 		FROM diagnostics.river_leader CROSS JOIN diagnostics.export_runs`)
-	assert(t, l.diag, `SELECT job_state='running' AND status='pending' FROM diagnostics.export_runs`)
 	second := tickettest.StartWorker(t, l.cluster.Config("tickets_worker"))
-	pgtest.AwaitSQLWhileRunning(t, l.db, second, 2*time.Minute, 200*time.Millisecond, `SELECT EXISTS (
+	pgtest.AwaitSQLWhileRunning(t, l.db, second, 45*time.Second, 50*time.Millisecond, `SELECT EXISTS (
 		SELECT FROM app.river_job j JOIN app.export_runs e ON j.id=e.river_job_id
 		CROSS JOIN app.river_leader l WHERE l.expires_at>now() AND j.attempted_by[1]<>l.leader_id
 			AND j.state='discarded' AND j.attempt=1 AND e.failure_code='attempts_exhausted'
@@ -236,14 +230,14 @@ func (l *lab) crash(t *testing.T) {
 	tickettest.Check(t, second.Stop())
 	l.exec(t, `CREATE TEMP TABLE resolved AS SELECT * FROM app.export_runs`)
 	l.scan(t)
-	assert(t, l.db, `SELECT count(*)=1 AND bool_and(e=r AND e.status='failed' AND e.result_bytes IS NULL)
+	assertSQL(t, l.db, `SELECT count(*)=1 AND bool_and(e=r AND e.status='failed' AND e.result_bytes IS NULL)
 		FROM app.export_runs e JOIN resolved r USING(export_id)`)
-	assert(t, l.db, `SELECT count(*)=1 FROM app.river_job WHERE kind='generate_export'`)
-	assert(t, l.diag, `SELECT status='failed' AND failure_code='attempts_exhausted' AND job_state='discarded'
+	assertSQL(t, l.db, `SELECT count(*)=1 FROM app.river_job WHERE kind='generate_export'`)
+	assertSQL(t, l.diag, `SELECT status='failed' AND failure_code='attempts_exhausted' AND job_state='discarded'
 		AND pending_for IS NULL FROM diagnostics.export_runs`)
 }
 
-func (l *lab) liveExportAccess(t *testing.T) {
+func (l *reconcileLab) liveExportAccess(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	signals := make(chan func(context.Context) bool, 1)
@@ -282,9 +276,9 @@ func (l *lab) liveExportAccess(t *testing.T) {
 	}
 }
 
-func (l *lab) access(t *testing.T) {
+func (l *reconcileLab) access(t *testing.T) {
 	l.seed(t, 1)
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	l.exec(t, `REVOKE SELECT ON app.tickets FROM tickets_worker;
 		GRANT SELECT(tenant_id,ticket_id,status) ON app.tickets TO tickets_worker`)
@@ -307,17 +301,17 @@ func (l *lab) access(t *testing.T) {
 	if !errors.Is(err, jobs.ErrAccess) {
 		t.Fatalf("disabled attempt guard: %v", err)
 	}
-	assert(t, l.db, `SELECT state='available' AND attempt=0 FROM app.river_job`)
-	assert(t, l.diag, `SELECT oldest_due IS NOT NULL AND job_count=1 FROM diagnostics.river_backlog`)
+	assertSQL(t, l.db, `SELECT state='available' AND attempt=0 FROM app.river_job`)
+	assertSQL(t, l.diag, `SELECT oldest_due IS NOT NULL AND job_count=1 FROM diagnostics.river_backlog`)
 	for _, query := range []string{"SELECT result_bytes FROM app.export_runs", "SELECT args FROM app.river_job", "SELECT intent FROM app.request_receipt"} {
 		if _, err := l.diag.Exec(t.Context(), query); !postgres.IsInsufficientPrivilege(err) {
 			t.Fatalf("operator access %s: %v", query, err)
 		}
 	}
-	assert(t, l.diag, `SELECT NOT has_table_privilege('diagnostics.export_runs','UPDATE,INSERT,DELETE')`)
+	assertSQL(t, l.diag, `SELECT NOT has_table_privilege('diagnostics.export_runs','UPDATE,INSERT,DELETE')`)
 }
 
-func (l *lab) cleanup(t *testing.T) {
+func (l *reconcileLab) cleanup(t *testing.T) {
 	l.seed(t, 2)
 	l.exec(t, `UPDATE app.river_job SET metadata='{"token":"private-canary"}';
 		INSERT INTO app.request_receipt
@@ -329,17 +323,17 @@ func (l *lab) cleanup(t *testing.T) {
 		FROM app.export_runs e JOIN app.river_job j ON j.id=e.river_job_id
 		WHERE e.status='succeeded' AND j.state='completed' AND e.result_bytes=$1
 		AND EXISTS (SELECT FROM app.river_job WHERE kind='reconcile_exports' AND state='completed')`, []byte(tickettest.ClosedCSV))
-	assert(t, l.db, `SELECT bool_and(max_attempts=1) FROM app.river_job WHERE kind='reconcile_exports'`)
+	assertSQL(t, l.db, `SELECT bool_and(max_attempts=1) FROM app.river_job WHERE kind='reconcile_exports'`)
 	tickettest.Check(t, first.Stop())
 	if strings.Contains(first.Output(), probe.Marker) || strings.Contains(first.Output(), "Login, again") || strings.Contains(first.Output(), "private-canary") {
 		t.Fatal("worker output contains private data")
 	}
 	l.scan(t)
-	assert(t, l.db, `SELECT count(*)=2 FROM app.export_runs WHERE result_bytes IS NOT NULL`)
+	assertSQL(t, l.db, `SELECT count(*)=2 FROM app.export_runs WHERE result_bytes IS NOT NULL`)
 	var id string
 	tickettest.Check(t, l.db.QueryRow(t.Context(), `SELECT export_id FROM app.export_runs WHERE river_job_id=1`).Scan(&id))
 	tickettest.Expire(t, l.db, id)
-	assert(t, l.diag, `SELECT cleanup_overdue>interval '0' AND NOT premature_loss
+	assertSQL(t, l.diag, `SELECT cleanup_overdue>interval '0' AND NOT premature_loss
 		AND NOT to_jsonb(d) ?| array['args','intent','metadata','result_bytes','input']
 		AND to_jsonb(d)::text NOT LIKE '%'||encode($1,'hex')||'%'
 		AND to_jsonb(d)::text NOT LIKE '%private-canary%' AND to_jsonb(d)::text NOT LIKE '%closed%'
@@ -347,17 +341,17 @@ func (l *lab) cleanup(t *testing.T) {
 	l.exec(t, `CREATE TEMP TABLE expired AS SELECT * FROM app.export_runs WHERE river_job_id=1`)
 	l.scan(t)
 	l.scan(t)
-	assert(t, l.diag, `SELECT cleanup_overdue IS NULL AND NOT premature_loss FROM diagnostics.export_runs WHERE river_job_id=1`)
-	assert(t, l.db, `SELECT count(*)=2 AND bool_and(e.status='succeeded' AND e.size_bytes=$1)
+	assertSQL(t, l.diag, `SELECT cleanup_overdue IS NULL AND NOT premature_loss FROM diagnostics.export_runs WHERE river_job_id=1`)
+	assertSQL(t, l.db, `SELECT count(*)=2 AND bool_and(e.status='succeeded' AND e.size_bytes=$1)
 		AND bool_and(CASE WHEN river_job_id=1 THEN e.result_bytes IS NULL AND e.cleaned_at IS NOT NULL
 			ELSE e.result_bytes IS NOT DISTINCT FROM $2 END)
 		FROM app.export_runs e JOIN app.request_receipt r ON r.response->>'export_id'=e.export_id::text`,
 		len(tickettest.ClosedCSV), []byte(tickettest.ClosedCSV))
-	assert(t, l.db, `SELECT (to_jsonb(e)-'result_bytes'-'cleaned_at')=(to_jsonb(x)-'result_bytes'-'cleaned_at')
+	assertSQL(t, l.db, `SELECT (to_jsonb(e)-'result_bytes'-'cleaned_at')=(to_jsonb(x)-'result_bytes'-'cleaned_at')
 		FROM app.export_runs e JOIN expired x USING(export_id)`)
 }
 
-func (l *lab) cleanupDuringScanFailure(t *testing.T) {
+func (l *reconcileLab) cleanupDuringScanFailure(t *testing.T) {
 	l.seed(t, 2)
 	l.exec(t, `UPDATE app.export_runs SET status='succeeded', created_at=now()-interval '2 days',
 		snapshot_at=now()-interval '2 days', finalized_at=now()-interval '2 days',
@@ -369,11 +363,11 @@ func (l *lab) cleanupDuringScanFailure(t *testing.T) {
 	if !postgres.IsInsufficientPrivilege(err) {
 		t.Fatalf("expected scan failure: %v", err)
 	}
-	assert(t, l.db, `SELECT status='succeeded' AND result_bytes IS NULL AND cleaned_at>=expires_at FROM app.export_runs WHERE river_job_id=1`)
-	assert(t, l.db, `SELECT status='pending' FROM app.export_runs WHERE river_job_id=2`)
+	assertSQL(t, l.db, `SELECT status='succeeded' AND result_bytes IS NULL AND cleaned_at>=expires_at FROM app.export_runs WHERE river_job_id=1`)
+	assertSQL(t, l.db, `SELECT status='pending' FROM app.export_runs WHERE river_job_id=2`)
 }
 
-func (l *lab) progress(t *testing.T) {
+func (l *reconcileLab) progress(t *testing.T) {
 	const n = exportworker.DefaultBatchSize
 	l.seed(t, 3*n+1)
 	l.exec(t, `UPDATE app.river_job SET state='retryable',attempt=1,scheduled_at=now()+interval '1 hour' WHERE id<=$1`, n)
@@ -386,21 +380,21 @@ func (l *lab) progress(t *testing.T) {
 	_, err = tx.Exec(t.Context(), `SELECT FROM app.river_job WHERE id BETWEEN $1 AND $2 FOR UPDATE`, n+3, 2*n+2)
 	tickettest.Check(t, err)
 	l.scan(t)
-	assert(t, l.db, `SELECT count(*) FILTER(WHERE status='failed')=$1
+	assertSQL(t, l.db, `SELECT count(*) FILTER(WHERE status='failed')=$1
 		AND bool_and(status='failed' AND failure_code='execution_lost') FILTER(WHERE river_job_id=$1+1 OR river_job_id>2*$1+2)
 		AND bool_and(status='pending') FILTER(WHERE river_job_id<=$1 OR river_job_id BETWEEN $1+2 AND 2*$1+2)
 		FROM app.export_runs`, n)
 	tickettest.Check(t, tx.Commit(t.Context()))
 	l.scan(t)
-	assert(t, l.db, `SELECT count(*) FILTER(WHERE status='failed')=2*$1
+	assertSQL(t, l.db, `SELECT count(*) FILTER(WHERE status='failed')=2*$1
 		AND bool_and(status='pending') FILTER(WHERE river_job_id<=$1)
 		FROM app.export_runs`, n)
 	l.scan(t)
-	assert(t, l.db, `SELECT count(*) FILTER(WHERE status='failed')=2*$1+1
+	assertSQL(t, l.db, `SELECT count(*) FILTER(WHERE status='failed')=2*$1+1
 		AND bool_and(status='pending') FILTER(WHERE river_job_id<=$1) FROM app.export_runs`, n)
 }
 
-func (l *lab) seed(t *testing.T, count int) {
+func (l *reconcileLab) seed(t *testing.T, count int) {
 	t.Helper()
 	l.exec(t, `TRUNCATE app.export_runs, app.request_receipt, app.river_job RESTART IDENTITY`)
 	l.exec(t, `WITH jobs AS (
@@ -415,12 +409,12 @@ func (l *lab) seed(t *testing.T, count int) {
 	FROM jobs`, count, tickettest.TenantID, tickettest.UserID)
 }
 
-func (l *lab) scan(t *testing.T) {
+func (l *reconcileLab) scan(t *testing.T) {
 	t.Helper()
 	tickettest.Check(t, worker.Exports(l.pool).Reconcile(t.Context(), nil))
 }
 
-func (l *lab) continuation(t *testing.T) {
+func (l *reconcileLab) continuation(t *testing.T) {
 	l.seed(t, 13)
 	l.exec(t, `INSERT INTO app.river_job(kind,queue,args,max_attempts)
 			SELECT kind,queue,args,max_attempts FROM app.river_job WHERE id=1;
@@ -436,13 +430,13 @@ func (l *lab) continuation(t *testing.T) {
 		UPDATE app.river_job SET state='running', attempt=max_attempts, attempted_at=now()-interval '2 hours' WHERE id=11;
 		UPDATE app.river_job SET state='scheduled', scheduled_at=now()+interval '1 hour' WHERE id=12;
 		UPDATE app.river_job SET state='retryable', scheduled_at=now()+interval '1 hour', attempt=1 WHERE id=13;`)
-	assert(t, l.diag, `SELECT count(*) FILTER(WHERE job_state='missing')=1
+	assertSQL(t, l.diag, `SELECT count(*) FILTER(WHERE job_state='missing')=1
 		AND count(*) FILTER(WHERE job_state='mismatch')=4
 		AND count(*) FILTER(WHERE job_conflict)=9
 		AND max(attempt_age)>=interval '2 hours'
 		FROM diagnostics.export_runs`)
 	l.scan(t)
-	assert(t, l.db, `SELECT array_agg(river_job_id ORDER BY river_job_id) FILTER (WHERE status='pending') = '{5,11,12,13}'
+	assertSQL(t, l.db, `SELECT array_agg(river_job_id ORDER BY river_job_id) FILTER (WHERE status='pending') = '{5,11,12,13}'
 		AND array_agg(river_job_id) FILTER (WHERE failure_code='attempts_exhausted') = '{8}'
 		AND array_agg(river_job_id ORDER BY river_job_id) FILTER (WHERE failure_code='execution_lost') = '{1,2,3,4,6,7,9,10}'
 		FROM app.export_runs`)

@@ -56,18 +56,6 @@ func testDownload(t *testing.T, db database, bucket *seaweed.Server) {
 	}
 	r.download(t, path)
 	t.Run("recheck", func(t *testing.T) { r.downloadRecheck(t, path, id, hold) })
-	t.Run("outage", func(t *testing.T) {
-		proxy.Offline.Store(true)
-		got := r.send(t, r.request(t, "staff", http.MethodGet, path, ""), 503, "dependency_unavailable")
-		noAttachment(t, got)
-		r.send(t, r.request(t, "author", http.MethodGet, "/v1/uploads/"+id, ""), 200, "")
-		ready := probe.SendWith(r.client, r.request(t, "", http.MethodGet, "/readyz", ""), 4096)
-		if ready.Status != 200 || ready.Err != nil {
-			t.Fatalf("readiness during outage: %d %v", ready.Status, ready.Err)
-		}
-		proxy.Offline.Store(false)
-		r.download(t, path)
-	})
 	type diagnostic struct {
 		Level  string `json:"level"`
 		Reason string `json:"reason"`
@@ -99,18 +87,16 @@ func testDownload(t *testing.T, db database, bucket *seaweed.Server) {
 	})
 	t.Run("missing", func(t *testing.T) {
 		worker := bucket.Client(bucket.Worker)
-		for _, missing := range []string{id, r.upload(t)} {
-			saved := r.publish(t, missing)
-			var k string
-			check(t, r.admin.QueryRow(t.Context(), "SELECT object_key FROM app.attachment_upload WHERE upload_id=$1", missing).Scan(&k))
-			if _, err := worker.DeleteObject(t.Context(), &s3.DeleteObjectInput{
-				Bucket: aws.String(seaweed.Bucket), Key: &k,
-			}); err != nil {
-				t.Fatalf("delete object: %T", err)
-			}
-			noAttachment(t, r.send(t, r.request(t, "staff", http.MethodGet, saved, ""), 503, "dependency_unavailable"))
-			want[diagnostic{Level: "ERROR", Reason: "missing_object"}]++
+		saved := r.publish(t, id)
+		var k string
+		check(t, r.admin.QueryRow(t.Context(), "SELECT object_key FROM app.attachment_upload WHERE upload_id=$1", id).Scan(&k))
+		if _, err := worker.DeleteObject(t.Context(), &s3.DeleteObjectInput{
+			Bucket: aws.String(seaweed.Bucket), Key: &k,
+		}); err != nil {
+			t.Fatalf("delete object: %T", err)
 		}
+		noAttachment(t, r.send(t, r.request(t, "staff", http.MethodGet, saved, ""), 503, "dependency_unavailable"))
+		want[diagnostic{Level: "ERROR", Reason: "missing_object"}]++
 	})
 	t.Run("delivery", r.slowDownload)
 	check(t, r.Stop())

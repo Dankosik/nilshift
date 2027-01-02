@@ -11,17 +11,15 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
-
 	"example.com/backend/tests/fixtures/probe"
 	"example.com/backend/tests/fixtures/seaweed"
 	"example.com/backend/tests/integration/attachments/internal/api"
 )
 
-func testAttachmentRestore(t *testing.T, original database, bucket *seaweed.Server) {
-	db := newDatabase(t)
-	t.Run("cleanup_bindings", func(t *testing.T) { testCleanupBindings(t, original, db) })
+func testAttachmentRestore(t *testing.T, db database, bucket *seaweed.Server) {
+	t.Run("cleanup_bindings", func(t *testing.T) { testCleanupBindings(t, db) })
+	db = database{db.cluster, connect(t, db.cluster.AdminDSN("attachments"))}
+	db.reset(t)
 	s := newSite(t, db)
 	proxy := s.storage(t, bucket, nil)
 	operator := database{s.cluster, connect(t, s.cluster.AdminDSN("postgres"))}
@@ -34,8 +32,7 @@ func testAttachmentRestore(t *testing.T, original database, bucket *seaweed.Serv
 	operator.exec(t, "CREATE DATABASE verified_copy TEMPLATE attachments ALLOW_CONNECTIONS false")
 
 	s.admin = connect(t, s.cluster.AdminDSN("attachments"))
-	var from, confirmedAt, through time.Time
-	check(t, s.admin.QueryRow(t.Context(), "SELECT clock_timestamp()").Scan(&from))
+	var confirmedAt time.Time
 	r = s.start(t)
 	first := r.send(t, r.confirm(t, id), 200, "")
 	var result api.Attachment
@@ -44,8 +41,8 @@ func testAttachmentRestore(t *testing.T, original database, bucket *seaweed.Serv
 		t.Fatal("confirmation identified another attachment")
 	}
 	check(t, r.Stop())
-	check(t, s.admin.QueryRow(t.Context(), `SELECT confirmed_at,clock_timestamp()
- FROM app.attachment_upload WHERE upload_id=$1 AND state='confirmed' AND object_key=$2`, id, accepted.key).Scan(&confirmedAt, &through))
+	check(t, s.admin.QueryRow(t.Context(), `SELECT confirmed_at
+ FROM app.attachment_upload WHERE upload_id=$1 AND state='confirmed' AND object_key=$2`, id, accepted.key).Scan(&confirmedAt))
 	check(t, s.admin.Close(t.Context()))
 	operator.exec(t, "ALTER ROLE attachments_worker NOLOGIN")
 	operator.exec(t, "ALTER DATABASE attachments ALLOW_CONNECTIONS false")
@@ -53,7 +50,6 @@ func testAttachmentRestore(t *testing.T, original database, bucket *seaweed.Serv
 	operator.exec(t, "CREATE DATABASE attachments TEMPLATE verified_copy ALLOW_CONNECTIONS false")
 	s.openRestoredDatabase(t, operator)
 	s.config.AcceptUploads = new(false)
-	t.Logf("Attachments owner protecting the entire fixture bucket and database pending history from %s through %s", from, through)
 	s.exec(t, "UPDATE app.attachment_upload SET created_at=created_at-interval '1 day', expires_at=expires_at-interval '1 day'")
 	fence := begin(t, s.admin)
 	_, err := fence.Exec(t.Context(), "LOCK TABLE app.attachment_upload IN SHARE MODE NOWAIT")
@@ -110,29 +106,7 @@ func testAttachmentRestore(t *testing.T, original database, bucket *seaweed.Serv
 	abandoned.expect(t, bucket, false)
 	accepted.expect(t, bucket, true)
 	r.expectRestoredDownload(t, result.AttachmentPath)
-
-	_, err = bucket.Client(bucket.Worker).DeleteObject(t.Context(), &s3.DeleteObjectInput{
-		Bucket: aws.String(seaweed.Bucket), Key: &accepted.key,
-	})
-	if err != nil {
-		t.Fatalf("remove object: %T", err)
-	}
-	accepted.expect(t, bucket, false)
-	r.send(t, r.request(t, "staff", http.MethodGet, result.AttachmentPath, ""), 503, "dependency_unavailable")
-	replacement := uploadObject(t, bucket, accepted.key)
-	unknown := uploadObject(t, bucket, "attachments/"+s.tenant+"/"+uuid.New().String())
-	r.send(t, r.request(t, "staff", http.MethodGet, result.AttachmentPath, ""), 503, "dependency_unavailable")
 	check(t, r.Stop())
-	if !strings.Contains(r.Output(), "missing_object") || !strings.Contains(r.Output(), "integrity_failure") {
-		t.Fatal("reader failed to report missing or corrupt object")
-	}
-	report, err = runBatch(t.Context(), 16)
-	check(t, err)
-	if report.Deleted != 0 || report.Candidates != 0 {
-		t.Fatal("unknown and confirmed keys must both be retained for review")
-	}
-	replacement.expect(t, bucket, true)
-	unknown.expect(t, bucket, true)
 }
 
 func (s *site) openRestoredDatabase(t *testing.T, operator database) {

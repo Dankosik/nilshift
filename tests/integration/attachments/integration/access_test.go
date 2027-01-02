@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"example.com/backend/internal/platform/files/filecleanup"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/postgres"
@@ -70,15 +72,26 @@ func testCleanupAccess(t *testing.T, db database) {
 	check(t, checkAccess())
 }
 
-func testCleanupBindings(t *testing.T, first, second database) {
+func testCleanupBindings(t *testing.T, first database) {
 	first.reset(t)
+	check(t, first.admin.Close(t.Context()))
+	operator := database{first.cluster, connect(t, first.cluster.AdminDSN("postgres"))}
+	operator.exec(t, "CREATE DATABASE attachments2 TEMPLATE attachments")
+	operator.exec(t, "GRANT CONNECT ON DATABASE attachments2 TO attachments_worker")
+	operator.exec(t, "ALTER ROLE attachments_worker IN DATABASE attachments2 SET search_path = app, pg_temp")
+	t.Cleanup(func() { operator.cleanupExec(t, "DROP DATABASE IF EXISTS attachments2 WITH (FORCE)") })
+	first = database{first.cluster, connect(t, first.cluster.AdminDSN("attachments"))}
+	second := database{first.cluster, connect(t, first.cluster.AdminDSN("attachments2"))}
 	object{key: "attachments/first", body: "abc"}.seed(t, first, "open", true)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	a, err := postgres.NewWorkerPool(ctx, "attachments", first.cluster.Config("attachments_worker"))
 	check(t, err)
 	defer a.Close()
-	b, err := postgres.NewWorkerPool(ctx, "attachments", second.cluster.Config("attachments_worker"))
+	secondCfg, err := pgxpool.ParseConfig(first.cluster.DSN("attachments_worker"))
+	check(t, err)
+	secondCfg.ConnConfig.Database = "attachments2"
+	b, err := pgxpool.NewWithConfig(ctx, secondCfg)
 	check(t, err)
 	defer b.Close()
 	worker, err := cleanup.Open(nil, filecleanup.Config{HistoryVerified: true})

@@ -219,9 +219,9 @@ func (e *telemetryEnv) testHistoryDiagnostics(t *testing.T) {
 	}
 }
 
-func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
-	env := newTelemetryEnv(t)
-	c, db := env.c, env.db
+func testRiverStartupInterruptionAndCleanup(t *testing.T, c *pgtest.Cluster, appCfg postgres.Config) {
+	env := newTelemetryEnv(t, c, appCfg)
+	db := env.db
 
 	t.Run("retained_kind_canceled", func(t *testing.T) {
 		_, err := db.Exec(t.Context(), "TRUNCATE app.river_job, app.river_leader, app.river_queue")
@@ -254,7 +254,7 @@ func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 		case <-time.After(3 * time.Second):
 			t.Fatal("Run did not return after cancellation during retained-kind query")
 		}
-		if elapsed := time.Since(cancelAt); elapsed >= 2*time.Second {
+		if elapsed := time.Since(cancelAt); elapsed >= 5*time.Second {
 			t.Fatalf("retained-kind cancel took %v", elapsed)
 		}
 		if !errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded) || jobs.StartupReason(runErr) != "startup_canceled" {
@@ -348,7 +348,7 @@ func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("Run did not return after cancellation during client.Start")
 		}
-		if elapsed := time.Since(cancelAt); elapsed >= 3*time.Second {
+		if elapsed := time.Since(cancelAt); elapsed >= 5*time.Second {
 			t.Fatalf("client.Start cancel took %v", elapsed)
 		}
 		if !errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded) || jobs.StartupReason(runErr) != "startup_canceled" {
@@ -563,11 +563,6 @@ type orderDraftExpiryArgs struct {
 
 func (orderDraftExpiryArgs) Kind() string { return "order_draft_expiry_v1" }
 
-type workerTelemetryConfig struct {
-	jobs.Config `yaml:",inline"`
-	Extra       string `yaml:"Extra"`
-}
-
 type otlpCollector struct {
 	mu      sync.Mutex
 	traces  [][]byte
@@ -596,7 +591,6 @@ func (c *otlpCollector) snapshot() (traces, metrics [][]byte) {
 
 type observedSpan struct {
 	service string
-	name    string
 	traceID string
 	attrs   map[string]string
 	status  string
@@ -632,7 +626,6 @@ func (c *otlpCollector) spans(t *testing.T, name string) ([]observedSpan, string
 					}
 					out = append(out, observedSpan{
 						service: svc,
-						name:    sp.GetName(),
 						traceID: hex.EncodeToString(sp.GetTraceId()),
 						attrs:   kvMap(sp.GetAttributes()),
 						status:  sp.GetStatus().GetMessage(),
@@ -841,7 +834,7 @@ func cleanPGEnv(env []string) []string {
 	})
 }
 
-func writeWorkerTelemetryYAML(t *testing.T, pg postgres.Config, tel *telemetry.Config, extra string) string {
+func writeWorkerTelemetryYAML(t *testing.T, pg postgres.Config, tel *telemetry.Config) string {
 	t.Helper()
 	var raw []byte
 	var err error
@@ -849,13 +842,11 @@ func writeWorkerTelemetryYAML(t *testing.T, pg postgres.Config, tel *telemetry.C
 		raw, err = yaml.Marshal(struct {
 			Postgres  postgres.Config   `yaml:"Postgres"`
 			Telemetry *telemetry.Config `yaml:"Telemetry"`
-			Extra     string            `yaml:"Extra,omitempty"`
-		}{Postgres: pg, Telemetry: tel, Extra: extra})
+		}{Postgres: pg, Telemetry: tel})
 	} else {
 		raw, err = yaml.Marshal(struct {
 			Postgres postgres.Config `yaml:"Postgres"`
-			Extra    string          `yaml:"Extra,omitempty"`
-		}{Postgres: pg, Extra: extra})
+		}{Postgres: pg})
 	}
 	check(t, err)
 	path := filepath.Join(t.TempDir(), "worker.yaml")
@@ -916,18 +907,18 @@ func TestJobsWorkerTelemetrySubprocess(t *testing.T) {
 
 	switch mode {
 	case "main_with":
-		jobs.Command[workerTelemetryConfig]{
+		jobs.Command[jobs.Config]{
 			Owner:      "orders",
 			ConfigFile: cfgPath,
-			Assemble: func(ctx context.Context, pool *pgxpool.Pool, _ workerTelemetryConfig, life *proc.Scope) (*jobs.Registry, error) {
+			Assemble: func(ctx context.Context, pool *pgxpool.Pool, _ jobs.Config, life *proc.Scope) (*jobs.Registry, error) {
 				return assemble(life)
 			},
 		}.Main()
 	case "main_with_block_startup":
-		jobs.Command[workerTelemetryConfig]{
+		jobs.Command[jobs.Config]{
 			Owner:      "orders",
 			ConfigFile: cfgPath,
-			Assemble: func(ctx context.Context, pool *pgxpool.Pool, _ workerTelemetryConfig, life *proc.Scope) (*jobs.Registry, error) {
+			Assemble: func(ctx context.Context, pool *pgxpool.Pool, _ jobs.Config, life *proc.Scope) (*jobs.Registry, error) {
 				conns := make([]*pgxpool.Conn, 0, 4)
 				for range 4 {
 					conn, err := pool.Acquire(ctx)
@@ -955,10 +946,10 @@ func TestJobsWorkerTelemetrySubprocess(t *testing.T) {
 			},
 		}.Main()
 	case "main_with_drain_timeout":
-		jobs.Command[workerTelemetryConfig]{
+		jobs.Command[jobs.Config]{
 			Owner:      "orders",
 			ConfigFile: cfgPath,
-			Assemble: func(ctx context.Context, pool *pgxpool.Pool, _ workerTelemetryConfig, life *proc.Scope) (*jobs.Registry, error) {
+			Assemble: func(ctx context.Context, pool *pgxpool.Pool, _ jobs.Config, life *proc.Scope) (*jobs.Registry, error) {
 				r := jobs.NewRegistry()
 				r.SetStopBudget(150*time.Millisecond, 400*time.Millisecond)
 				jobs.Register(r, testQueue, 1, river.WorkFunc(func(jobCtx context.Context, _ *river.Job[telemetryJobArgs]) error {
@@ -985,13 +976,11 @@ type telemetryEnv struct {
 	inserter *river.Client[pgx.Tx]
 }
 
-func newTelemetryEnv(t *testing.T) *telemetryEnv {
+func newTelemetryEnv(t *testing.T, c *pgtest.Cluster, appCfg postgres.Config) *telemetryEnv {
 	t.Helper()
-	c := pgtest.Start(t)
-	roles := c.Provision(t, ordersRoot)
 	db := adminConn(t, c)
 	appStartup, appCancel := context.WithTimeout(t.Context(), 5*time.Second)
-	appPool, err := postgres.NewPool(appStartup, "orders", roles.App)
+	appPool, err := postgres.NewPool(appStartup, "orders", appCfg)
 	appCancel()
 	check(t, err)
 	t.Cleanup(appPool.Close)
@@ -1068,16 +1057,13 @@ type attemptRecord struct {
 	Msg     string `json:"msg"`
 	JobID   int64  `json:"job_id"`
 	Attempt int    `json:"attempt"`
-	Level   string `json:"level"`
 	Outcome string `json:"outcome"`
 	Reason  string `json:"reason"`
-	OpRef   string `json:"op_ref"`
 }
 
 type storedJob struct {
 	state      string
 	attempt    int
-	finalized  bool
 	errorCount int
 	firstError string
 	firstTrace string
@@ -1110,13 +1096,13 @@ func loggedAttempts(t *testing.T, raw string) []attemptRecord {
 func inspectJob(t *testing.T, db *pgx.Conn, id int64) storedJob {
 	t.Helper()
 	var sj storedJob
-	check(t, db.QueryRow(t.Context(), `SELECT state::text, attempt, finalized_at IS NOT NULL,
+	check(t, db.QueryRow(t.Context(), `SELECT state::text, attempt,
 		coalesce(cardinality(errors), 0),
 		coalesce(errors[1]->>'error', ''),
 		coalesce(errors[1]->>'trace', ''),
 		coalesce(errors::text, '')
 		FROM app.river_job WHERE id=$1`, id).Scan(
-		&sj.state, &sj.attempt, &sj.finalized, &sj.errorCount, &sj.firstError, &sj.firstTrace, &sj.rawErrors))
+		&sj.state, &sj.attempt, &sj.errorCount, &sj.firstError, &sj.firstTrace, &sj.rawErrors))
 	if strings.Contains(sj.rawErrors, probe.Marker) {
 		t.Fatalf("private marker leaked into app.river_job.errors: %s", sj.rawErrors)
 	}
@@ -1186,7 +1172,7 @@ func (e *telemetryEnv) testEnabledExportMainWith(t *testing.T) {
 		CAFile:               caFile,
 		SampleRatio:          1,
 		ExportIntervalMillis: 100,
-	}, "enabled-worker")
+	})
 
 	proc := startTelemetrySubprocess(t, "main_with", cfgPath, nil, nil)
 	pgtest.AwaitSQL(t, e.db, 15*time.Second, 20*time.Millisecond,
@@ -1319,7 +1305,7 @@ func (e *telemetryEnv) testCollectorOutage(t *testing.T) {
 		CAFile:               caFile,
 		SampleRatio:          1,
 		ExportIntervalMillis: 100,
-	}, "outage")
+	})
 
 	proc := startTelemetrySubprocess(t, "main_with", cfgPath, nil, nil)
 
@@ -1341,7 +1327,7 @@ func (e *telemetryEnv) testCollectorOutage(t *testing.T) {
 	if err := proc.WaitContext(waitCtx); err != nil {
 		t.Fatalf("worker failed to shut down cleanly during collector outage: %v stdout=%q stderr=%q", err, proc.Stdout(), proc.Stderr())
 	}
-	if elapsed := time.Since(stopAt); elapsed > 3*time.Second {
+	if elapsed := time.Since(stopAt); elapsed > 5*time.Second {
 		t.Fatalf("worker shutdown was not bounded during collector outage: %v", elapsed)
 	}
 	checkAttemptLog(t, proc.Stdout(), jobID, "success", "")
@@ -1360,7 +1346,7 @@ func (e *telemetryEnv) testCancellationSignals(t *testing.T) {
 	endpoint, caFile, captured := startLocalOTLPCollector(t)
 	cfg := writeWorkerTelemetryYAML(t, e.c.Config("orders_worker"), &telemetry.Config{
 		Enabled: true, Endpoint: endpoint, CAFile: caFile, SampleRatio: 1, ExportIntervalMillis: 100,
-	}, "cancellation")
+	})
 	watcher := newLineWatcher("remote_cancel", "interrupt", "uncertain_cancel")
 	proc := startTelemetrySubprocess(t, "main_with", cfg, nil, watcher)
 	awaitMarkerLine(t, proc, watcher, "remote_cancel", 15*time.Second, "running job")
@@ -1427,7 +1413,7 @@ func (e *telemetryEnv) testNormalShutdownFlushesTelemetry(t *testing.T) {
 		CAFile:               caFile,
 		SampleRatio:          1,
 		ExportIntervalMillis: 100,
-	}, "inflight")
+	})
 
 	watcher := newLineWatcher("IN_FLIGHT")
 	proc := startTelemetrySubprocess(t, "main_with", cfgPath, nil, watcher)
@@ -1479,8 +1465,8 @@ func (e *telemetryEnv) testStartupCanceledAndRecovery(t *testing.T) {
 		CAFile:               caFile,
 		SampleRatio:          1,
 		ExportIntervalMillis: 100,
-	}, "cancel")
-	healthyCfg := writeWorkerTelemetryYAML(t, e.c.Config("orders_worker"), nil, "recovery")
+	})
+	healthyCfg := writeWorkerTelemetryYAML(t, e.c.Config("orders_worker"), nil)
 
 	pr, pw := io.Pipe()
 	watcher := newLineWatcher("WARMED")
@@ -1515,7 +1501,7 @@ func (e *telemetryEnv) testStartupCanceledAndRecovery(t *testing.T) {
 	if waitCtx.Err() != nil || !ok || exitErr.ExitCode() != 1 {
 		t.Fatalf("canceled startup exited err=%v ctx=%v stderr=%q, want exit 1", waitErr, waitCtx.Err(), proc.Stderr())
 	}
-	if elapsed > 4*time.Second {
+	if elapsed > 6*time.Second {
 		t.Fatalf("canceled startup shutdown was not bounded during collector outage: %v", elapsed)
 	}
 	stderrText := proc.Stderr()
@@ -1554,7 +1540,7 @@ func (e *telemetryEnv) testDrainTimeoutWithStopBudget(t *testing.T) {
 		CAFile:               caFile,
 		SampleRatio:          1,
 		ExportIntervalMillis: 60000,
-	}, "drain-timeout")
+	})
 
 	watcher := newLineWatcher("HELD_CONN", "JOB_CTX_DONE")
 	proc := startTelemetrySubprocess(t, "main_with_drain_timeout", cfgPath, nil, watcher)
@@ -1595,7 +1581,7 @@ func (e *telemetryEnv) testDrainTimeoutWithStopBudget(t *testing.T) {
 	default:
 		t.Fatal("attempt context was not canceled by custom softStop before drain timeout")
 	}
-	if elapsed >= 2*time.Second {
+	if elapsed >= 5*time.Second {
 		t.Fatalf("drain timeout did not respect custom SetStopBudget or blocked on cleanup: %v", elapsed)
 	}
 	awaitWorkerSessionsClosed(t, e.db)

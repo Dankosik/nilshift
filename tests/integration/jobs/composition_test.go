@@ -30,8 +30,7 @@ import (
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
-func TestExportAndMail(t *testing.T) {
-	c := pgtest.Start(t)
+func testExportAndMail(t *testing.T, c *pgtest.Cluster) {
 	c.Prepare(t, "reports", "app,worker")
 	schema := func(path string) *fstest.MapFile {
 		return &fstest.MapFile{Data: []byte(pgtest.ReadSQL(t, "internal/platform/"+path))}
@@ -47,7 +46,7 @@ func TestExportAndMail(t *testing.T) {
 	check(t, err)
 	db, err := pgx.Connect(t.Context(), c.AdminDSN("reports"))
 	check(t, err)
-	defer func() { _ = db.Close(t.Context()) }()
+	closeConn(t, db)
 	startup, end := context.WithTimeout(t.Context(), 5*time.Second)
 	defer end()
 	pool, err := postgres.NewWorkerPool(startup, "reports", c.Config("reports_worker"))
@@ -134,7 +133,7 @@ func TestExportAndMail(t *testing.T) {
 		select {
 		case <-done:
 			t.Fatal("abandoned an active export during drain")
-		case <-time.After(3200 * time.Millisecond):
+		case <-time.After(1100 * time.Millisecond):
 			close(release)
 		}
 		select {

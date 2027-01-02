@@ -20,10 +20,7 @@ import (
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
-func TestProducerWriteReadiness(t *testing.T) {
-	t.Parallel()
-	cluster := pgtest.Start(t)
-	cfg := cluster.Provision(t, ordersRoot).App
+func testProducerWriteReadiness(t *testing.T, cluster *pgtest.Cluster, cfg postgres.Config) {
 	cfg.MaxConns = 1
 	admin := adminConn(t, cluster)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)

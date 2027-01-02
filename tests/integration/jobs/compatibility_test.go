@@ -36,9 +36,7 @@ func (shipmentNotice) Kind() string                 { return "shipment_notice" }
 func (shipmentNotice) KindAliases() []string        { return []string{"delivery_notice"} }
 func (shipmentNotice) InsertOpts() river.InsertOpts { return river.InsertOpts{Queue: "courier"} }
 
-func TestWorkerCompatibility(t *testing.T) {
-	t.Parallel()
-	c := pgtest.Start(t)
+func testWorkerCompatibility(t *testing.T, c *pgtest.Cluster) {
 	c.Prepare(t, "courier", "app,worker")
 	opts := jobsmigrate.AppProducer("courier", migrate.Input{FS: fstest.MapFS{
 		"00001_river.sql":   {Data: []byte(pgtest.ReadSQL(t, "internal/platform/jobs/jobsmigrate/schema.sql"))},
@@ -59,7 +57,7 @@ func TestWorkerCompatibility(t *testing.T) {
 	check(t, err)
 	db, err := pgx.Connect(t.Context(), c.AdminDSN("courier"))
 	check(t, err)
-	defer func() { _ = db.Close(t.Context()) }()
+	closeConn(t, db)
 	startup, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	app, err := postgres.NewPool(startup, "courier", c.Config("courier_app"))

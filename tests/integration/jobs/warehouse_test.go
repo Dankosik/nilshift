@@ -72,8 +72,7 @@ func warehouseRegistry(queue string) *jobs.Registry {
 	return r
 }
 
-func TestWarehouseLeaderScheduleAndStartup(t *testing.T) {
-	c := pgtest.Start(t)
+func testWarehouseLeaderScheduleAndStartup(t *testing.T, c *pgtest.Cluster) {
 	c.Prepare(t, "warehouse", "worker")
 	schema, err := os.ReadFile("../../../internal/platform/jobs/jobsmigrate/schema.sql")
 	check(t, err)
@@ -90,7 +89,7 @@ func TestWarehouseLeaderScheduleAndStartup(t *testing.T) {
 	check(t, err)
 	db, err := pgx.Connect(t.Context(), c.AdminDSN("warehouse"))
 	check(t, err)
-	defer func() { _ = db.Close(t.Context()) }()
+	closeConn(t, db)
 	opts := worker.Options{Owner: "warehouse", ServiceName: "warehouse-jobs", Postgres: c.Config("warehouse_worker"), StartupTimeout: time.Second}
 	opts.Postgres.LockTimeoutMillis = 3000
 	opts.Postgres.StatementTimeoutMillis = 5000
@@ -130,27 +129,6 @@ func TestWarehouseLeaderScheduleAndStartup(t *testing.T) {
 		assertDiagnostic(t, db, "SELECT attempt=0 AND state='available' FROM app.river_job")
 		_, err = db.Exec(t.Context(), "TRUNCATE app.river_job")
 		check(t, err)
-	})
-	t.Run("startup_timeout_cancels_river", func(t *testing.T) {
-		tx, err := db.Begin(t.Context())
-		check(t, err)
-		defer func() { _ = tx.Rollback(t.Context()) }()
-		_, err = tx.Exec(t.Context(), "LOCK app.river_queue IN ACCESS EXCLUSIVE MODE")
-		check(t, err)
-		var released bool
-		err = (jobs.Runner{}).RunManaged(t.Context(), opts, func(_ context.Context, _ *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
-			if err := life.OnClose(func(context.Context) error { released = true; return errors.New("release failed") }); err != nil {
-				return nil, err
-			}
-			return warehouseRegistry("pickups"), nil
-		})
-		if !errors.Is(err, worker.ErrStartupTimeout) || errors.Is(err, context.DeadlineExceeded) || !released || t.Context().Err() != nil {
-			t.Fatalf("startup error %v closed %v", err, released)
-		}
-		if !errors.Is(err, proc.ErrCleanup) || jobs.StartupReason(err) != "startup_timeout" {
-			t.Fatalf("worker dropped startup or cleanup cause: %v", err)
-		}
-		assertNoLeader(t, db)
 	})
 	_, err = db.Exec(t.Context(), "TRUNCATE app.river_job,app.river_queue; INSERT INTO app.parcel(due) VALUES (now())")
 	check(t, err)

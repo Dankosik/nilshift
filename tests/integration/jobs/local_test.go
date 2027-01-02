@@ -73,7 +73,7 @@ func prepareStock(t *testing.T, c *pgtest.Cluster, owner string) stockDB {
 	check(t, err)
 	admin, err := pgx.Connect(t.Context(), c.AdminDSN(owner))
 	check(t, err)
-	t.Cleanup(func() { _ = admin.Close(t.Context()) })
+	closeConn(t, admin)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	app, err := postgres.NewPool(ctx, owner, c.Config(owner+"_app"))
@@ -146,8 +146,8 @@ func startStockWorker(t *testing.T, run func(context.Context) error) func() {
 	return stop
 }
 
-func TestWorkerRestart(t *testing.T) {
-	db := prepareStock(t, pgtest.Start(t), "warehouse")
+func testWorkerRestart(t *testing.T, c *pgtest.Cluster) {
+	db := prepareStock(t, c, "stockrestart")
 	for i, mode := range []string{"reuse", "rebuild", "borrowed", "managed"} {
 		t.Run(mode, func(t *testing.T) {
 			id := i + 1
@@ -193,7 +193,7 @@ func TestWorkerRestart(t *testing.T) {
 			finish := startStockWorker(t, func(ctx context.Context) error {
 				switch mode {
 				case "managed":
-					opts := worker.Options{Owner: "warehouse", ServiceName: "warehouse-jobs", Postgres: db.worker}
+					opts := worker.Options{Owner: db.worker.Database, ServiceName: "warehouse-jobs", Postgres: db.worker}
 					return (jobs.Runner{}).RunManaged(ctx, opts, assemble)
 				case "borrowed":
 					return (jobs.Runner{}).RunWithPool(ctx, next, assemble)
@@ -217,8 +217,7 @@ func TestWorkerRestart(t *testing.T) {
 	}
 }
 
-func TestConcurrentLocalRuns(t *testing.T) {
-	c := pgtest.Start(t)
+func testConcurrentLocalRuns(t *testing.T, c *pgtest.Cluster) {
 	north, south := prepareStock(t, c, "north"), prepareStock(t, c, "south")
 	r := jobs.NewRegistry()
 	jobs.RegisterLocal(r, 1, releaseTx, released)
@@ -244,9 +243,8 @@ func (f onStockCommit) TraceQueryStart(ctx context.Context, conn *pgx.Conn, q pg
 
 func (onStockCommit) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func TestLocalCommitConfirmation(t *testing.T) {
-	c := pgtest.Start(t)
-	db := prepareStock(t, c, "warehouse")
+func testLocalCommitConfirmation(t *testing.T, c *pgtest.Cluster) {
+	db := prepareStock(t, c, "stockcommit")
 	for i, tc := range []struct {
 		name            string
 		change          string
@@ -259,7 +257,7 @@ func TestLocalCommitConfirmation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logs := oteltest.CaptureLogs(t)
-			gate := c.Gate(t, "warehouse_worker")
+			gate := c.Gate(t, db.worker.User)
 			cfg := stockPool(t, gate.Config).Config()
 			socket := make(chan net.Conn, 1)
 			var writer atomic.Pointer[pgx.Conn]

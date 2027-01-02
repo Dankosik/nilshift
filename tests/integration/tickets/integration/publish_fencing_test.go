@@ -1,6 +1,6 @@
 //go:build integration
 
-package publish_test
+package integration_test
 
 import (
 	"context"
@@ -9,6 +9,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,7 +28,7 @@ import (
 	"example.com/backend/tests/integration/tickets/worker"
 )
 
-func (l *lab) async(t *testing.T, w exportworker.Workers[export.Filter], job *river.Job[exportjob.GenerateArgs]) <-chan error {
+func (l *publishLab) async(t *testing.T, w exportworker.Workers[export.Filter], job *river.Job[exportjob.GenerateArgs]) <-chan error {
 	t.Helper()
 	done := make(chan error, 1)
 	var wg sync.WaitGroup
@@ -37,7 +38,7 @@ func (l *lab) async(t *testing.T, w exportworker.Workers[export.Filter], job *ri
 	return done
 }
 
-func (l *lab) hold(t *testing.T, job *river.Job[exportjob.GenerateArgs]) func() <-chan error {
+func (l *publishLab) hold(t *testing.T, job *river.Job[exportjob.GenerateArgs]) func() <-chan error {
 	t.Helper()
 	ready, release := make(chan struct{}), make(chan struct{})
 	w := worker.Exports(l.pool)
@@ -62,13 +63,13 @@ func (l *lab) hold(t *testing.T, job *river.Job[exportjob.GenerateArgs]) func() 
 	return nil
 }
 
-func (l *lab) access(t *testing.T, allowed bool) {
+func (l *publishLab) access(t *testing.T, allowed bool) {
 	t.Helper()
 	l.exec(t, `UPDATE app.ticket_members SET can_export=$3 WHERE tenant_id=$1 AND user_id=$2`,
 		tickettest.TenantID, tickettest.UserID, allowed)
 }
 
-func (l *lab) wrongJob(t *testing.T) {
+func (l *publishLab) wrongJob(t *testing.T) {
 	w := worker.Exports(l.pool)
 	for _, query := range []string{
 		`UPDATE app.river_job SET kind='other' WHERE id=$1`,
@@ -85,7 +86,7 @@ func (l *lab) wrongJob(t *testing.T) {
 	}
 }
 
-func (l *lab) denied(t *testing.T) {
+func (l *publishLab) denied(t *testing.T) {
 	job := l.deliver(t, l.enqueue(t, "closed"))
 	l.exec(t, `UPDATE app.ticket_members SET active=false WHERE tenant_id=$1 AND user_id=$2`, tickettest.TenantID, tickettest.UserID)
 	release := l.hold(t, job)
@@ -95,7 +96,7 @@ func (l *lab) denied(t *testing.T) {
 		FROM app.export_runs WHERE river_job_id=$1`, job.ID)
 }
 
-func (l *lab) afterWinner(t *testing.T) {
+func (l *publishLab) afterWinner(t *testing.T) {
 	a := l.deliver(t, l.enqueue(t, "open"))
 	release := l.hold(t, a)
 	b := l.deliver(t, a)
@@ -108,7 +109,7 @@ func (l *lab) afterWinner(t *testing.T) {
 	l.access(t, true)
 }
 
-func (l *lab) staleFailure(t *testing.T) {
+func (l *publishLab) staleFailure(t *testing.T) {
 	a := l.deliver(t, l.enqueue(t, "closed"))
 	l.access(t, false)
 	releaseA := l.hold(t, a)
@@ -123,7 +124,7 @@ func (l *lab) staleFailure(t *testing.T) {
 	l.success(t, b, tickettest.ClosedCSV, 2)
 }
 
-func (l *lab) staleClaim(t *testing.T) {
+func (l *publishLab) staleClaim(t *testing.T) {
 	a := l.deliver(t, l.enqueue(t, "open"))
 	l.exec(t, `UPDATE app.river_job SET attempt=0,attempted_by=NULL WHERE id=$1`, a.ID)
 	b := l.deliver(t, a)
@@ -135,7 +136,7 @@ func (l *lab) staleClaim(t *testing.T) {
 	l.success(t, b, tickettest.OpenCSV, 1)
 }
 
-func (l *lab) revoke(t *testing.T) {
+func (l *publishLab) revoke(t *testing.T) {
 	job := l.deliver(t, l.enqueue(t, "open"))
 	release := l.hold(t, job)
 	l.access(t, false)
@@ -145,7 +146,7 @@ func (l *lab) revoke(t *testing.T) {
 	l.access(t, true)
 }
 
-func (l *lab) consistentReads(t *testing.T) {
+func (l *publishLab) consistentReads(t *testing.T) {
 	const grant = "SELECT can_export FROM app.ticket_members WHERE tenant_id=$1 AND user_id=$2"
 	read := exportworker.PostgresSnapshot(l.pool, func(ctx context.Context, tx pgx.Tx, a exportjob.Actor, _ export.Filter, _ io.Writer) error {
 		l.access(t, false)
@@ -171,7 +172,7 @@ func (l *lab) consistentReads(t *testing.T) {
 	}
 }
 
-func (l *lab) publicationReserve(t *testing.T) {
+func (l *publishLab) publicationReserve(t *testing.T) {
 	job := l.deliver(t, l.enqueue(t, "closed"))
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -188,7 +189,7 @@ func (l *lab) publicationReserve(t *testing.T) {
 	l.success(t, job, tickettest.ClosedCSV, 1)
 }
 
-func (l *lab) snapshot(t *testing.T) {
+func (l *publishLab) snapshot(t *testing.T) {
 	job := l.deliver(t, l.enqueue(t, "closed"))
 	l.exec(t, `ALTER TABLE app.tickets RENAME TO originals;
 		CREATE VIEW app.tickets AS SELECT tenant_id,ticket_id,status,
@@ -211,7 +212,7 @@ func (l *lab) snapshot(t *testing.T) {
 	l.exec(t, `UPDATE app.tickets SET title=$2 WHERE tenant_id=$1 AND ticket_id=3`, tickettest.TenantID, "A \"quoted\"\nline")
 }
 
-func (l *lab) lostReply(t *testing.T, rollback bool) {
+func (l *publishLab) lostReply(t *testing.T, rollback bool) {
 	job := l.deliver(t, l.enqueue(t, "open"))
 	if rollback {
 		l.exec(t, `CREATE FUNCTION app.abort_export() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -229,13 +230,12 @@ func (l *lab) lostReply(t *testing.T, rollback bool) {
 	cfg := base.Config()
 	base.Close()
 	socket := make(chan net.Conn, 1)
-	publishing := false
+	var publishing atomic.Bool
 	cfg.ConnConfig.Tracer = queryHook(func(conn *pgx.Conn, sql string) {
 		if strings.Contains(sql, "UPDATE app.export_runs") {
-			publishing = true
+			publishing.Store(true)
 		}
-		if publishing && sql == "commit" {
-			publishing = false
+		if sql == "commit" && publishing.Swap(false) {
 			gate.Hold()
 			socket <- conn.PgConn().Conn()
 		}

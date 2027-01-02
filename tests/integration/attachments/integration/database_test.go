@@ -79,7 +79,7 @@ func TestAttachments(t *testing.T) {
 		})
 	}
 	t.Run("attachment_restore", func(t *testing.T) { testAttachmentRestore(t, db, bucket) })
-	t.Run("upgrade_objects", func(t *testing.T) { testUpgradeObjects(t, bucket) })
+	t.Run("upgrade_objects", func(t *testing.T) { testUpgradeObjects(t, db.cluster, bucket) })
 }
 
 type database struct {
