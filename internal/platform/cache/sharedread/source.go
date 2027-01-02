@@ -24,6 +24,7 @@ var (
 
 // Source coordinates a shared source-concurrency semaphore and graceful drain
 // across one or more View instances backed by the same underlying dependency.
+// Safe for concurrent use. A nil or zero-value Source is rejected by New.
 type Source struct {
 	slots    chan struct{}
 	stopping <-chan struct{}
@@ -43,11 +44,10 @@ func Attach(life *proc.Scope, limit int) (*Source, error) {
 	if life == nil {
 		return nil, errors.Join(ErrConfig, configuration.Field("Scope", configerr.Required))
 	}
-	s := &Source{slots: make(chan struct{}, limit)}
+	s := &Source{slots: make(chan struct{}, limit), stopping: life.Stopping()}
 	if err := life.OnDrain(s.drain); err != nil {
 		return nil, err
 	}
-	s.stopping = life.Stopping()
 	return s, nil
 }
 
@@ -56,9 +56,6 @@ func (s *Source) valid() bool {
 }
 
 func (s *Source) begin() bool {
-	if !s.valid() {
-		return false
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.draining {

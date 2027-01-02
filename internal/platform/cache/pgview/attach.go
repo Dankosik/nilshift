@@ -16,7 +16,9 @@ var configuration = configerr.New("pgview")
 
 // Attach creates a *sharedread.Source registered on life whose source
 // concurrency limit is max(1, pool.Stat().MaxConns()-reserve), preserving
-// reserve connections on pool for non-cached queries.
+// reserve connections on pool for non-cached queries. Returns
+// sharedread.ErrConfig when pool is nil, reserve is negative, or life is nil,
+// and proc.ErrRegistration when life is unowned or already sealed.
 func Attach(life *proc.Scope, pool *pgxpool.Pool, reserve int32) (*sharedread.Source, error) {
 	if pool == nil {
 		return nil, sharedread.ErrConfig

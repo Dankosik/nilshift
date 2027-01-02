@@ -37,6 +37,7 @@ var errSharedReadFailed = errors.New("shared read failed")
 
 // View serves bounded, singleflight-coalesced reads for a Projection over an
 // authoritative Source and optional remote Copies. Safe for concurrent use.
+// A nil or zero-value View fails closed with ErrUnavailable.
 type View[K comparable, V any] struct {
 	source       *Source
 	projection   Projection[K, V]
@@ -71,9 +72,14 @@ func New[K comparable, V any](source *Source, p Projection[K, V], copies Copies[
 // before coalescing concurrent lookups via singleflight. If ctx cancels while
 // waiting, Get returns ctx.Err() immediately while keeping its participant slot
 // reserved until the shared load completes. Before returning a value, Get
-// rechecks ctx and Projection.AuthorizeDelivery for every caller.
+// rechecks ctx and Projection.AuthorizeDelivery for every caller. Empty keys or
+// non-injective KeyParts collisions fail closed with ErrConfig, and panics
+// during lookup are isolated into an error so coalesced callers never hang.
 func (v *View[K, V]) Get(ctx context.Context, key K) (V, error) {
 	var zero V
+	if !v.ready() {
+		return zero, ErrUnavailable
+	}
 	if err := ctx.Err(); err != nil {
 		return zero, err
 	}
@@ -110,8 +116,12 @@ func (v *View[K, V]) Get(ctx context.Context, key K) (V, error) {
 	}
 }
 
+func (v *View[K, V]) ready() bool {
+	return v != nil && v.participants != nil
+}
+
 func (v *View[K, V]) admit(ctx context.Context) bool {
-	if v == nil || !v.source.begin() {
+	if !v.source.begin() {
 		return false
 	}
 	select {
@@ -134,18 +144,23 @@ type loaded[K, V any] struct {
 	value V
 }
 
-func (v *View[K, V]) deliver(ctx context.Context, key K, result singleflight.Result) (V, error) {
-	var zero V
-	var accessErr error
-	if ctx.Err() == nil {
-		accessErr = v.projection.AuthorizeDelivery(ctx, key)
-	}
+func (v *View[K, V]) authorizeDelivery(ctx context.Context, key K) error {
 	if err := ctx.Err(); err != nil {
 		count(ctx, v.projection.Name, eventCanceled)
-		return zero, err
+		return err
 	}
-	if accessErr != nil {
-		return zero, accessErr
+	accessErr := v.projection.AuthorizeDelivery(ctx, key)
+	if err := ctx.Err(); err != nil {
+		count(ctx, v.projection.Name, eventCanceled)
+		return err
+	}
+	return accessErr
+}
+
+func (v *View[K, V]) deliver(ctx context.Context, key K, result singleflight.Result) (V, error) {
+	var zero V
+	if err := v.authorizeDelivery(ctx, key); err != nil {
+		return zero, err
 	}
 
 	read, ok := result.Val.(loaded[K, V])

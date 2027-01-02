@@ -113,7 +113,7 @@ func TestNewClientPinsAddressCredentialsAndTrust(t *testing.T) {
 	}
 
 	t.Run("arbitrary_acl_roles", func(t *testing.T) {
-		for _, user := range []string{"a", "orders-cache", "a" + strings.Repeat("b", 62)} {
+		for _, user := range []string{"a", "z", "a09_-", "orders-cache", "a" + strings.Repeat("b", 62)} {
 			cfg := base
 			cfg.User = user
 			client := newClient(t, cfg)
@@ -272,11 +272,14 @@ func TestNewClientRejectsInvalidConfig(t *testing.T) {
 		if client != nil || !errors.Is(err, redis.ErrConfig) || !ok || detail != want {
 			t.Fatalf("NewClient = (handle=%t, %v), want %v", client != nil, err, want)
 		}
+		if err.Error() != want.String() {
+			t.Fatalf("error = %q, want redacted %q", err.Error(), want.String())
+		}
 		if strings.Contains(err.Error(), canary) {
 			t.Fatalf("error disclosed sensitive input: %q", err.Error())
 		}
 	}
-	for _, user := range []string{"", "2service", "-role", "Upper", "bad role", "a" + strings.Repeat("x", 63), canary} {
+	for _, user := range []string{"", "2service", "-role", "_role", "`role", "{role", "Upper", "bad role", "a/b", "a:b", "a`b", "a{b", "a\u00e9", "a\xff", "a" + strings.Repeat("x", 63), canary} {
 		cfg := base
 		cfg.User = user
 		requireRefusal(t, cfg, "User", configerr.Invalid)
@@ -292,9 +295,11 @@ func TestNewClientRejectsInvalidConfig(t *testing.T) {
 		requireRefusal(t, cfg, "MaxConns", configerr.OutOfRange)
 	}
 	if math.MaxInt > math.MaxInt32 {
-		cfg := base
-		cfg.MaxConns = math.MaxInt
-		requireRefusal(t, cfg, "MaxConns", configerr.OutOfRange)
+		for _, limit := range []int{math.MaxInt32 + 1, math.MaxInt} {
+			cfg := base
+			cfg.MaxConns = limit
+			requireRefusal(t, cfg, "MaxConns", configerr.OutOfRange)
+		}
 	}
 	missing := filepath.Join(dir, "missing-"+canary)
 	requireRedactedFileRefusal := func(t *testing.T, cfg redis.Config, field string, reason configerr.Reason, cause error) {
@@ -322,7 +327,7 @@ func TestNewClientRejectsInvalidConfig(t *testing.T) {
 	}{
 		{"", configerr.Invalid, tlsroots.ErrInvalid},
 		{missing, configerr.Unreadable, regfile.ErrRead},
-		{dir, "not_regular", regfile.ErrNotRegular},
+		{dir, configerr.NotRegular, regfile.ErrNotRegular},
 		{testFile(t, "ca.pem", "invalid "+canary), configerr.Invalid, tlsroots.ErrInvalid},
 	} {
 		cfg := base
@@ -336,7 +341,7 @@ func TestNewClientRejectsInvalidConfig(t *testing.T) {
 	}{
 		{"", configerr.Unreadable, regfile.ErrRead},
 		{missing, configerr.Unreadable, regfile.ErrRead},
-		{dir, "not_regular", regfile.ErrNotRegular},
+		{dir, configerr.NotRegular, regfile.ErrNotRegular},
 		{testFile(t, "empty-"+canary, ""), configerr.Invalid, secretfile.ErrInvalid},
 		{testFile(t, "password", canary+"\nsecond"), configerr.Invalid, secretfile.ErrInvalid},
 	} {
