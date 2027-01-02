@@ -17,7 +17,9 @@ import (
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/rpc/peer/peertest"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/internal/platform/web/bearerhttp"
 )
@@ -79,10 +81,22 @@ func TestRefuseInvalidIdentityBeforeMount(t *testing.T) {
 	if err := valid.Validate(); err != nil {
 		t.Fatalf("valid bearerhttp.Config rejected: %v", err)
 	}
+	if err := service.ValidateConfig(&valid); err != nil {
+		t.Fatalf("ValidateConfig(valid) = %v", err)
+	}
 	badShutdown := valid
 	badShutdown.ShutdownWaitMillis = 4500
-	if d, ok := configerr.Details(badShutdown.Validate()); !ok || d.Field != "ShutdownWaitMillis" {
-		t.Fatalf("invalid HTTPS shutdown = %v (details=%+v)", badShutdown.Validate(), d)
+	for _, err := range []error{badShutdown.Validate(), service.ValidateConfig(&badShutdown)} {
+		if d, ok := configerr.Details(err); !ok || d.Component != "http" || d.Field != "ShutdownWaitMillis" {
+			t.Fatalf("invalid HTTPS shutdown = %v (details=%+v)", err, d)
+		}
+	}
+	badTelemetry := valid
+	badTelemetry.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "invalid"}
+	for _, err := range []error{badTelemetry.Validate(), service.ValidateConfig(&badTelemetry)} {
+		if d, ok := configerr.Details(err); !ok || d.Component != "telemetry" {
+			t.Fatalf("invalid telemetry = %v (details=%+v)", err, d)
+		}
 	}
 	private := web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
 		register("GET /shop/orders", "orders", []string{"read"}, func(http.ResponseWriter, *http.Request) {})

@@ -47,27 +47,29 @@ func (t *Trust) DelegatedAccess(ctx context.Context, raw string, p DelegatedProf
 }
 
 func (t *Trust) access(claims *tokenClaims, clientID string) (Access, error) {
-	now := t.cfg.Now()
-	sub := stringClaim(claims.Subject)
-	if !strict.CleanTrimmed(sub) || !strict.CleanTrimmed(stringClaim(claims.TokenID)) || stringClaim(claims.ClientID) != clientID {
+	sub, ok := stringClaim(claims.Subject)
+	if !ok || !strict.CleanTrimmed(sub) {
 		return Access{}, ErrInvalid
 	}
-	sid := stringClaim(claims.SessionID)
-	if claims.SessionID != nil && !strict.CleanTrimmed(sid) {
+	jti, ok := stringClaim(claims.TokenID)
+	if !ok || !strict.CleanTrimmed(jti) {
 		return Access{}, ErrInvalid
 	}
-	if claims.AuthorizedParty != nil && stringClaim(claims.AuthorizedParty) != clientID {
+	if cid, ok := stringClaim(claims.ClientID); !ok || cid != clientID {
 		return Access{}, ErrInvalid
 	}
-	scope := stringClaim(claims.Scope)
-	if claims.Scope != nil {
-		for s := range strings.SplitSeq(scope, " ") {
-			if !ValidScope(s) {
-				return Access{}, ErrInvalid
-			}
-		}
+	sid, ok := optionalStringClaim(claims.SessionID, strict.CleanTrimmed)
+	if !ok {
+		return Access{}, ErrInvalid
 	}
-	exp, err := claims.validateTimes(now, t.cfg.ClockSkew)
+	if _, ok := optionalStringClaim(claims.AuthorizedParty, func(azp string) bool { return azp == clientID }); !ok {
+		return Access{}, ErrInvalid
+	}
+	scope, ok := optionalStringClaim(claims.Scope, validScopeList)
+	if !ok {
+		return Access{}, ErrInvalid
+	}
+	exp, err := claims.validateTimes(t.cfg.Now(), t.cfg.ClockSkew)
 	if err != nil {
 		return Access{}, err
 	}
@@ -79,4 +81,13 @@ func (t *Trust) access(claims *tokenClaims, clientID string) (Access, error) {
 		Scope:     scope,
 		ExpiresAt: exp,
 	}, nil
+}
+
+func validScopeList(scope string) bool {
+	for s := range strings.SplitSeq(scope, " ") {
+		if !ValidScope(s) {
+			return false
+		}
+	}
+	return true
 }

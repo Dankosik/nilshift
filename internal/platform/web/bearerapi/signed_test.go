@@ -26,7 +26,7 @@ func TestSignedPostMount(t *testing.T) {
 	newProtected := func(t *testing.T) bearerassembly.Protected {
 		t.Helper()
 		policy := web.RoutePolicy{Scopes: []string{"orders"}, Protect: func(h http.Handler) http.Handler { return h }}
-		protected, err := auth.ProtectRoutes([]web.Routes{{
+		protected, err := auth.Protect([]web.Routes{{
 			Register: func(add web.RegisterRoute, _ web.BindingErrorHandler) {
 				add("GET /orders/{id}", "orders", policy.Scopes, func(w http.ResponseWriter, _ *http.Request) {
 					w.WriteHeader(http.StatusNoContent)

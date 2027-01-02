@@ -5,6 +5,8 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+
+	"example.com/backend/internal/platform/service/strict"
 )
 
 // SessionCookie is the __Host- prefixed browser session cookie name used by the platform.
@@ -63,7 +65,10 @@ func Caller(ctx context.Context) (Access, bool) {
 // SubjectTokenFromContext extracts the verified SubjectToken stored in ctx.
 func SubjectTokenFromContext(ctx context.Context) (SubjectToken, bool) {
 	subj, ok := ctx.Value(subjectKey{}).(SubjectToken)
-	return subj, ok && subj.raw != ""
+	if !ok || subj.raw == "" {
+		return SubjectToken{}, false
+	}
+	return subj, true
 }
 
 // BearerStatus classifies the result of parsing Authorization header values.
@@ -91,7 +96,7 @@ func ParseBearer(values []string) (string, BearerStatus) {
 	}
 	scheme, token, _ := strings.Cut(values[0], " ")
 	token = strings.TrimLeft(token, " ")
-	if !strings.EqualFold(scheme, "Bearer") || token == "" || strings.ContainsAny(token, " \t") {
+	if !strict.EqualFoldASCII(scheme, "Bearer") || token == "" || strings.ContainsAny(token, " \t") {
 		return "", BearerInvalid
 	}
 	return token, BearerValid
