@@ -141,9 +141,17 @@ func TestEntrypointEnvScriptContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfgPath := strings.TrimSpace(string(cfgPathBytes))
+	if info, err := os.Stat(filepath.Dir(cfgPath)); err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("runtime dir mode = %o (%v), want 0700", info.Mode().Perm(), err)
+	}
 	cfg, err := service.Load[pgapi.Config](cfgPath)
 	if err != nil {
 		t.Fatalf("service.Load rendered config: %v", err)
+	}
+	for _, secretPath := range []string{cfgPath, cfg.TLS.KeyFile, cfg.Postgres.PasswordFile} {
+		if info, err := os.Stat(secretPath); err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("%s mode = %o (%v), want 0600", secretPath, info.Mode().Perm(), err)
+		}
 	}
 	if cfg.ListenOn != "[::]:8443" || cfg.Postgres.Address != "[::1]:5432" || cfg.Postgres.Database != "orders" || cfg.Postgres.User != "orders_app" {
 		t.Fatalf("decoded config = %+v", cfg)
@@ -174,16 +182,18 @@ func TestEntrypointEnvScriptContract(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		override string
+		wantErr  string
 	}{
-		{"newline_injection", "APP_PG_USER=app_user\nMaxConns: 99"},
-		{"non_integer_timeout", "APP_TIMEOUT_MILLIS=2000;evil"},
+		{"newline_injection", "APP_PG_USER=app_user\nMaxConns: 99", "APP_PG_USER must not contain line breaks"},
+		{"non_integer_timeout", "APP_TIMEOUT_MILLIS=2000;evil", "APP_TIMEOUT_MILLIS must be a non-negative integer"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			bad := exec.CommandContext(t.Context(), "bash", script)
 			bad.Env = append(append([]string(nil), baseEnv...), tc.override)
-			if out, err := bad.CombinedOutput(); err == nil {
-				t.Fatalf("expected failure for %s, succeeded:\n%s", tc.name, out)
+			out, err := bad.CombinedOutput()
+			if err == nil || !strings.Contains(string(out), tc.wantErr) {
+				t.Fatalf("expected failure %q for %s, got err=%v:\n%s", tc.wantErr, tc.name, err, out)
 			}
 		})
 	}

@@ -307,7 +307,15 @@ func TestRunPublicHTTPSServesValidatedProductConfig(t *testing.T) {
 	}()
 	reqCtx, cancelReq := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancelReq()
+	var serveErr error
+	var served bool
 	status, err := backoff.Retry(reqCtx, func() (int, error) {
+		select {
+		case serveErr = <-done:
+			served = true
+			return 0, backoff.Permanent(serveErr)
+		default:
+		}
 		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, "https://"+addr+"/items", http.NoBody)
 		if err != nil {
 			return 0, err
@@ -320,7 +328,9 @@ func TestRunPublicHTTPSServesValidatedProductConfig(t *testing.T) {
 		return resp.StatusCode, nil
 	}, backoff.WithBackOff(backoff.NewConstantBackOff(20*time.Millisecond)))
 	stopServe()
-	serveErr := <-done
+	if !served {
+		serveErr = <-done
+	}
 	if err != nil || status != http.StatusNoContent || serveErr != nil {
 		t.Fatalf("RunPublicHTTPS: status=%d reqErr=%v serveErr=%v", status, err, serveErr)
 	}

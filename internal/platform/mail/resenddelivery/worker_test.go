@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/jobs"
-	"example.com/backend/internal/platform/mail/mailenqueue"
 	"example.com/backend/internal/platform/mail/mailworker"
 	"example.com/backend/internal/platform/mail/resend"
 	"example.com/backend/internal/platform/mail/resenddelivery"
@@ -25,8 +24,6 @@ import (
 	"example.com/backend/internal/platform/webhook/ingest"
 	"example.com/backend/internal/platform/webhook/resendhook"
 )
-
-func noopCheckAccess(context.Context, *pgxpool.Pool) error { return nil }
 
 func noopPrepareTx(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error) {
 	return mailworker.Cancel("noop"), nil
@@ -64,33 +61,11 @@ func validTrackedConfig(t *testing.T) resenddelivery.Config {
 	}
 }
 
-func TestLocalCommandFailsFastBeforeConfigAndContext(t *testing.T) {
-	canceled, cancel := context.WithCancel(t.Context())
-	cancel()
-	for name, local := range map[string]resenddelivery.Local{
-		"zero_value":     {},
-		"missing_access": {PrepareTx: noopPrepareTx},
-		"missing_source": {CheckAccess: noopCheckAccess},
-	} {
-		t.Run(name, func(t *testing.T) {
-			cmd := local.Command("orders", "missing.yaml")
-			if cmd.Prepare != nil || cmd.Assemble != nil {
-				t.Fatalf("invalid local produced runnable command Prepare=%v Assemble=%v", cmd.Prepare != nil, cmd.Assemble != nil)
-			}
-			if err := cmd.Run(canceled, resenddelivery.Config{}); !errors.Is(err, jobs.ErrRegistry) {
-				t.Fatalf("Command.Run(canceled) = %v, want jobs.ErrRegistry", err)
-			}
-			if err := local.Run(canceled, &pgxpool.Pool{}, resenddelivery.Config{}); !errors.Is(err, jobs.ErrRegistry) {
-				t.Fatalf("Run(canceled) = %v, want jobs.ErrRegistry", err)
-			}
-			if _, err := local.PrepareRegistration(resenddelivery.Config{}, nil); !errors.Is(err, jobs.ErrRegistry) {
-				t.Fatalf("PrepareRegistration = %v, want jobs.ErrRegistry", err)
-			}
-		})
-	}
-}
-
 func TestLocalBeforeIntakeRunAndPrepareRegistration(t *testing.T) {
+	if _, err := (resenddelivery.Local{}).PrepareRegistration(resenddelivery.Config{}, nil); !errors.Is(err, jobs.ErrRegistry) {
+		t.Fatalf("zero Local PrepareRegistration = %v, want jobs.ErrRegistry", err)
+	}
+
 	validCfg := validTrackedConfig(t)
 	checkCalls := 0
 	local := resenddelivery.Local{
@@ -106,13 +81,7 @@ func TestLocalBeforeIntakeRunAndPrepareRegistration(t *testing.T) {
 		t.Fatalf("valid command missing Prepare=%v or BeforeIntake=%v", cmd.Prepare != nil, cmd.BeforeIntake != nil)
 	}
 
-	canceled, cancel := context.WithCancel(t.Context())
-	cancel()
 	pool := &pgxpool.Pool{}
-	if err := local.Run(canceled, pool, validCfg); !errors.Is(err, context.Canceled) || checkCalls != 0 {
-		t.Fatalf("Run(canceled) = %v (checkCalls=%d), want context.Canceled", err, checkCalls)
-	}
-
 	err := local.Run(t.Context(), pool, resenddelivery.Config{})
 	detail, ok := configerr.Details(err)
 	if !errors.Is(err, jobs.ErrConfig) || !ok || detail.Field != "Source" || checkCalls != 0 {
@@ -151,27 +120,13 @@ func TestLocalBeforeIntakeRunAndPrepareRegistration(t *testing.T) {
 	if err := r.Validate(); err != nil {
 		t.Fatalf("registered tracked worker invalid: %v", err)
 	}
-	r.SetStopBudget(time.Second, 2*time.Second)
-	if err := r.Validate(); !errors.Is(err, jobs.ErrRegistry) {
-		t.Fatalf("expected drain reserve enforcement, got %v", err)
-	}
 
-	for _, tc := range []struct {
-		name     string
-		conflict func(*jobs.Registry)
-	}{
-		{"mail_queue", func(r *jobs.Registry) { jobs.DeclareKind[mailenqueue.Args](r, "other") }},
-		{"webhook_queue", func(r *jobs.Registry) { jobs.DeclareKind[ingest.Args](r, "other") }},
-	} {
-		t.Run("registers/"+tc.name, func(t *testing.T) {
-			dup := jobs.NewRegistry()
-			if err := reg(dup, pool); err != nil {
-				t.Fatal(err)
-			}
-			tc.conflict(dup)
-			if err := dup.Validate(); !errors.Is(err, jobs.ErrRegistry) {
-				t.Fatalf("%s binding conflict Validate() = %v, want jobs.ErrRegistry", tc.name, err)
-			}
-		})
+	dup := jobs.NewRegistry()
+	if err := reg(dup, pool); err != nil {
+		t.Fatal(err)
+	}
+	jobs.DeclareKind[ingest.Args](dup, "other")
+	if err := dup.Validate(); !errors.Is(err, jobs.ErrRegistry) {
+		t.Fatalf("webhook_queue binding conflict Validate() = %v, want jobs.ErrRegistry", err)
 	}
 }

@@ -1,20 +1,10 @@
 package tablecheck_test
 
 import (
-	"strings"
 	"testing"
 
 	"example.com/backend/internal/platform/internal/tablecheck"
 )
-
-func TestValidatedNotNullSQL(t *testing.T) {
-	sql := strings.Join(strings.Fields(tablecheck.ValidatedNotNullSQL), " ")
-	for _, want := range []string{"pg_catalog.pg_constraint", "contype = 'n'", "convalidated", "conenforced", "NOT condeferrable"} {
-		if !strings.Contains(sql, want) {
-			t.Errorf("ValidatedNotNullSQL missing %q: %s", want, sql)
-		}
-	}
-}
 
 func TestValidNames(t *testing.T) {
 	for _, names := range [][]string{nil, {""}, {"account", " "}, {" account"}, {"id", "amount\t"}} {

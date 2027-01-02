@@ -256,7 +256,7 @@ func TestMigrationsScriptContract(t *testing.T) {
 			{"mail-resend-delivery", "resend_delivery", "mail/resenddelivery/schema/schema.sql"},
 			{"mail-resend-delivery", "resend_delivery_status", "mail/resenddelivery/schema/status.sql"},
 		} {
-			t.Run(tc.feature, func(t *testing.T) {
+			t.Run(tc.feature+"/"+tc.grant, func(t *testing.T) {
 				t.Parallel()
 				dir := t.TempDir()
 				sql, err := os.ReadFile(filepath.Join(root, "internal", "platform", tc.path))

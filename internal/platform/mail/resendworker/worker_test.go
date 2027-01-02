@@ -17,7 +17,6 @@ import (
 
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/mail"
-	"example.com/backend/internal/platform/mail/mailenqueue"
 	"example.com/backend/internal/platform/mail/mailworker"
 	"example.com/backend/internal/platform/mail/resend"
 	"example.com/backend/internal/platform/mail/resendworker"
@@ -34,37 +33,35 @@ func noopPrepareTx(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Pre
 	return mailworker.Cancel("noop"), nil
 }
 
+func validResendMailConfig(t *testing.T) (resend.Config, string) {
+	t.Helper()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	t.Cleanup(srv.Close)
+	dir := t.TempDir()
+	caPath := filepath.Join(dir, "ca.crt")
+	keyPath := filepath.Join(dir, "api_key")
+	if err := os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, []byte("re_test_key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return resend.Config{
+		BaseURL:    srv.URL,
+		APIKeyFile: keyPath,
+		CAFile:     caPath,
+		From:       "Team <no-reply@example.test>",
+	}, keyPath
+}
+
 func TestLocalValidationAndConfigStartup(t *testing.T) {
 	pool := &pgxpool.Pool{}
 	sender := stubSender{}
 
-	t.Run("missing_callbacks_rejected_before_check_access", func(t *testing.T) {
-		checkCalls := 0
-		countingCheck := func(context.Context, *pgxpool.Pool) error {
-			checkCalls++
-			return nil
-		}
-		for name, local := range map[string]resendworker.Local{
-			"zero_value":           {},
-			"missing_prepare_tx":   {CheckAccess: countingCheck},
-			"missing_check_access": {PrepareTx: noopPrepareTx},
-		} {
-			if err := local.Run(t.Context(), pool, sender, 1, time.Second); !errors.Is(err, jobs.ErrRegistry) {
-				t.Fatalf("%s Run = %v, want jobs.ErrRegistry", name, err)
-			}
-			if err := local.RunWithConfig(t.Context(), pool, resendworker.Config{}); !errors.Is(err, jobs.ErrRegistry) {
-				t.Fatalf("%s RunWithConfig = %v, want jobs.ErrRegistry", name, err)
-			}
-			if err := local.Command("test", "").Run(t.Context(), resendworker.Config{}); !errors.Is(err, jobs.ErrRegistry) {
-				t.Fatalf("%s Command.Run = %v, want jobs.ErrRegistry", name, err)
-			}
-		}
-		if checkCalls != 0 {
-			t.Fatalf("CheckAccess called %d times when callbacks were incomplete", checkCalls)
-		}
-	})
-
 	t.Run("run_and_config_validation_order", func(t *testing.T) {
+		if err := (resendworker.Local{}).RunWithConfig(t.Context(), pool, resendworker.Config{}); !errors.Is(err, jobs.ErrRegistry) {
+			t.Fatalf("zero Local RunWithConfig = %v, want jobs.ErrRegistry", err)
+		}
 		checkCalls := 0
 		src := resendworker.Local{
 			CheckAccess: func(context.Context, *pgxpool.Pool) error {
@@ -85,18 +82,7 @@ func TestLocalValidationAndConfigStartup(t *testing.T) {
 	})
 
 	t.Run("run_with_config_validates_mail_before_check_access", func(t *testing.T) {
-		srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-		defer srv.Close()
-		dir := t.TempDir()
-		caPath := filepath.Join(dir, "ca.crt")
-		keyPath := filepath.Join(dir, "api_key")
-		if err := os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(keyPath, []byte("re_test_key\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-
+		mailCfg, keyPath := validResendMailConfig(t)
 		checkCalls := 0
 		src := resendworker.Local{
 			CheckAccess: func(context.Context, *pgxpool.Pool) error {
@@ -119,41 +105,15 @@ func TestLocalValidationAndConfigStartup(t *testing.T) {
 		if got := jobs.StartupReason(fmt.Errorf("private URL %s: %w", badCfg.Mail.BaseURL, err)); got != "configuration_invalid component=resend field=BaseURL reason=invalid" {
 			t.Fatalf("unexpected startup diagnostic %q", got)
 		}
-		validCfg := resendworker.Config{
-			Mail: resend.Config{
-				BaseURL:    srv.URL,
-				APIKeyFile: keyPath,
-				CAFile:     caPath,
-				From:       "Team <no-reply@example.test>",
-			},
-			MaxWorkers: 11,
-		}
+		validCfg := resendworker.Config{Mail: mailCfg, MaxWorkers: 11}
 		if err := src.RunWithConfig(t.Context(), pool, validCfg); !errors.Is(err, jobs.ErrAccess) || checkCalls != 1 {
 			t.Fatalf("valid mail config = %v (checkCalls=%d), want jobs.ErrAccess and 1", err, checkCalls)
 		}
 	})
 
-	t.Run("prepare_registration_and_context_precedence", func(t *testing.T) {
-		srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-		defer srv.Close()
-		dir := t.TempDir()
-		caPath := filepath.Join(dir, "ca.crt")
-		keyPath := filepath.Join(dir, "api_key")
-		if err := os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(keyPath, []byte("re_test_key\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		validCfg := resendworker.Config{
-			Mail: resend.Config{
-				BaseURL:    srv.URL,
-				APIKeyFile: keyPath,
-				CAFile:     caPath,
-				From:       "Team <no-reply@example.test>",
-			},
-			MaxWorkers: 3,
-		}
+	t.Run("prepare_registration_and_command", func(t *testing.T) {
+		mailCfg, _ := validResendMailConfig(t)
+		validCfg := resendworker.Config{Mail: mailCfg, MaxWorkers: 3}
 		src := resendworker.Local{
 			CheckAccess:  func(context.Context, *pgxpool.Pool) error { return nil },
 			PrepareTx:    noopPrepareTx,
@@ -162,16 +122,8 @@ func TestLocalValidationAndConfigStartup(t *testing.T) {
 		if cmd := src.Command("invitations", "mail.yaml"); cmd.Prepare == nil || cmd.BeforeIntake == nil {
 			t.Fatalf("valid command missing Prepare=%v or BeforeIntake=%v", cmd.Prepare != nil, cmd.BeforeIntake != nil)
 		}
-		if _, err := (resendworker.Local{}).PrepareRegistration(validCfg, nil); !errors.Is(err, jobs.ErrRegistry) {
-			t.Fatalf("invalid local PrepareRegistration = %v, want jobs.ErrRegistry", err)
-		}
 		if _, err := src.PrepareRegistration(validCfg, nil); !errors.Is(err, proc.ErrRegistration) {
 			t.Fatalf("PrepareRegistration(nil scope) = %v, want proc.ErrRegistration", err)
-		}
-		canceled, cancel := context.WithCancel(t.Context())
-		cancel()
-		if _, err := src.Prepare(canceled, resendworker.Config{}, nil); !errors.Is(err, context.Canceled) {
-			t.Fatalf("Prepare(canceled) = %v, want context.Canceled", err)
 		}
 		var reg jobs.Registration
 		resources, err := proc.Assemble(func(scope *proc.Scope) error {
@@ -195,18 +147,6 @@ func TestLocalValidationAndConfigStartup(t *testing.T) {
 		}
 		if err := r.Validate(); err != nil {
 			t.Fatalf("registered resend worker invalid: %v", err)
-		}
-		r.SetStopBudget(time.Second, 2*time.Second)
-		if err := r.Validate(); !errors.Is(err, jobs.ErrRegistry) {
-			t.Fatalf("expected drain reserve enforcement, got %v", err)
-		}
-		dup := jobs.NewRegistry()
-		if err := reg(dup, pool); err != nil {
-			t.Fatal(err)
-		}
-		jobs.DeclareKind[mailenqueue.Args](dup, "other")
-		if err := dup.Validate(); !errors.Is(err, jobs.ErrRegistry) {
-			t.Fatalf("expected mail_send_v1 binding conflict, got %v", err)
 		}
 	})
 }

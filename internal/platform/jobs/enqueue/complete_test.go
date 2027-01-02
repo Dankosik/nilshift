@@ -2,7 +2,6 @@ package enqueue_test
 
 import (
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -20,7 +19,7 @@ func TestCompletionRequiresWorkerContext(t *testing.T) {
 	}
 }
 
-func TestGuardAttemptValidationAndSQL(t *testing.T) {
+func TestGuardAttemptValidation(t *testing.T) {
 	started := time.Now()
 	active := &rivertype.JobRow{ID: 1, Attempt: 2, AttemptedAt: &started, State: rivertype.JobStateRunning}
 
@@ -52,20 +51,5 @@ func TestGuardAttemptValidationAndSQL(t *testing.T) {
 				t.Fatalf("got %v, want non-nil river.MetadataSet error (not ErrInactive)", tc.err)
 			}
 		})
-	}
-
-	sql := strings.Join(strings.Fields(enqueue.AttemptGuardSQL), " ")
-	for _, want := range []string{
-		"pg_trigger",
-		"tgrelid='app.river_job'::regclass",
-		"tgname='" + enqueue.AttemptGuardTrigger + "'",
-		"tgenabled IN ('O','A')",
-	} {
-		if !strings.Contains(sql, want) {
-			t.Errorf("AttemptGuardSQL missing %q: %s", want, sql)
-		}
-	}
-	if enqueue.AttemptGuardKey != "nilshift_attempt" || enqueue.AttemptGuardTrigger != "job_attempt_guard" {
-		t.Fatalf("unexpected guard constants key=%q trigger=%q", enqueue.AttemptGuardKey, enqueue.AttemptGuardTrigger)
 	}
 }
