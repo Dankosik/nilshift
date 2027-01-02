@@ -338,6 +338,7 @@ func (e *journeyEnv) testLocalAndSSOLogout(t *testing.T, first string, local, ot
 
 func (e *journeyEnv) testBackchannelRevocation(t *testing.T) (*pair, string, time.Time) {
 	t.Helper()
+	e.k.api(t, "PUT", "/p15", object{"accessTokenLifespan": 60}, nil)
 	e.cluster.setActive(0)
 	a := e.browser.login(t, 0)
 	original := e.k.tokens.Load()
@@ -352,11 +353,11 @@ func (e *journeyEnv) testBackchannelRevocation(t *testing.T) (*pair, string, tim
 	e.notification.Store(nil)
 	r0 := e.cluster.slot(0)
 	e.k.api(t, "DELETE", "/p15/sessions/"+issuedA.SID, nil, nil)
+	pollUntil(t, 5*time.Second, "back-channel logout notification", func(context.Context) bool {
+		return e.notification.Load() != nil || e.notificationErr.Load() != nil
+	})
 	if err := e.notificationErr.Load(); err != nil {
 		t.Fatalf("backchannel notification error: %v", *err)
-	}
-	if e.notification.Load() == nil {
-		t.Fatal("missing back-channel logout")
 	}
 	e.denied(t, a)
 	e.browser.confirmWrite(t, 1)

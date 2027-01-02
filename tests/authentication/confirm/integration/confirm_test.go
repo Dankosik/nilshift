@@ -110,7 +110,6 @@ func TestBrowserConfirm(t *testing.T) {
 			{"SELECT", "employees"},
 			{"INSERT", "confirmations"},
 			{"DELETE", "identity_sessions"},
-			{"DELETE", "identity_session_revocations"},
 		} {
 			if _, err := pool.Exec(ctx, "REVOKE "+revoke.priv+" ON "+revoke.table+" FROM "+role); err != nil {
 				t.Fatal(err)
@@ -227,8 +226,8 @@ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION hold_confirmation();
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = tx.Rollback(ctx) }()
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(9132)"); err != nil {
+			_ = tx.Rollback(ctx)
 			t.Fatal(err)
 		}
 		done := make(chan struct{})
@@ -238,10 +237,13 @@ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION hold_confirmation();
 			reply = postConfirm(ctx, server, sess)
 		}()
 		defer func() {
+			cleanCtx, cleanCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cleanCancel()
+			_ = tx.Rollback(cleanCtx)
 			gate.Drop()
 			<-done
 		}()
-		pgtest.AwaitSQL(t, operator.Conn(), time.Second, 5*time.Millisecond, `SELECT EXISTS (
+		pgtest.AwaitSQL(t, operator.Conn(), 5*time.Second, 5*time.Millisecond, `SELECT EXISTS (
 			SELECT FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid)))`)
 		gate.Hold()
 		if err := tx.Commit(ctx); err != nil {

@@ -45,7 +45,7 @@ func (s authSuite) testBrowserReportsUnknownCommit(t *testing.T) {
 	for _, action := range []string{"callback", "backchannel", "login", "logout"} {
 		t.Run(action, func(t *testing.T) {
 			spans := oteltest.RecordSpans(t)
-			logs := captureLogs(t)
+			logs := oteltest.CaptureLogs(t)
 			f := s.setup(t)
 			c := f.login(t, "device-a")
 			gate := s.cluster.Gate(t, "postgres")
@@ -152,7 +152,7 @@ func (s authSuite) testCallbackPreservesAccountFailureOnCancel(t *testing.T) {
 		{"cooperative_cancel", "", context.Canceled, 499},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			logs := captureLogs(t)
+			logs := oteltest.CaptureLogs(t)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			auth, err := browser.New(f.cfg, f.trust(t), f.pool, browser.Accounts{
@@ -195,7 +195,7 @@ func (s authSuite) testBrowserCountsJWKSFailures(t *testing.T) {
 	for _, action := range []string{"id_token", "access_token", "backchannel"} {
 		t.Run(action, func(t *testing.T) {
 			reader := oteltest.RecordMetrics(t)
-			logs := captureLogs(t)
+			logs := oteltest.CaptureLogs(t)
 			var jwksDown atomic.Bool
 			var differentKeyAccess atomic.Pointer[string]
 			idp := providerProxy(t, func(w http.ResponseWriter, r *http.Request, idp *identitytest.Provider) {
@@ -281,7 +281,7 @@ func (s authSuite) testBrowserTelemetryDistinguishesDenialOutageAndRecovery(t *t
 	spans := oteltest.RecordSpans(t)
 	metricReader := oteltest.RecordMetrics(t)
 	f := s.setup(t)
-	logs := captureLogs(t)
+	logs := oteltest.CaptureLogs(t)
 
 	var observed strings.Builder
 	checkError := func(r *http.Request, status int) {
