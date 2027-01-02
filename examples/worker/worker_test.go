@@ -63,8 +63,12 @@ func TestReleaseHoldArgsRoutingAndValidation(t *testing.T) {
 func TestWorkerRegistryAndCommandFailClosed(t *testing.T) {
 	t.Parallel()
 	for _, count := range []int{0, 1, 4} {
-		if r, err := worker.Registry(count); err != nil || r == nil {
+		r, err := worker.Registry(count)
+		if err != nil || r == nil {
 			t.Fatalf("Registry(%d) = (%v, %v), want valid registry", count, r, err)
+		}
+		if err := r.Validate(); err != nil {
+			t.Fatalf("Registry(%d).Validate() = %v", count, err)
 		}
 	}
 	for _, bad := range []int{-1, river.QueueNumWorkersMax + 1} {

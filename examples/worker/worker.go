@@ -212,7 +212,7 @@ func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	return jobs.CheckAccessFor(ctx, pool, "holds_access", accessSQL)
 }
 
-// Registry constructs and validates a [jobs.Registry] running [ApplyRelease]
+// Registry constructs a [jobs.Registry] running [ApplyRelease]
 // and [ConfirmRelease] through [jobs.RegisterLocal].
 func Registry(maxWorkers int) (*jobs.Registry, error) {
 	if maxWorkers < 0 || maxWorkers > river.QueueNumWorkersMax {
@@ -220,9 +220,6 @@ func Registry(maxWorkers int) (*jobs.Registry, error) {
 	}
 	r := jobs.NewRegistry()
 	jobs.RegisterLocal(r, cmp.Or(maxWorkers, DefaultMaxWorkers), ApplyRelease, ConfirmRelease)
-	if err := r.Validate(); err != nil {
-		return nil, err
-	}
 	return r, nil
 }
 
