@@ -6,10 +6,14 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"uuid"
@@ -35,13 +39,123 @@ import (
 	"example.com/backend/internal/platform/rpc/pgrpc"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
-	"example.com/backend/tests/fixtures/probe"
 )
+
+type dropProxy struct {
+	ln        net.Listener
+	cancel    context.CancelFunc
+	wg        sync.WaitGroup
+	closeOnce sync.Once
+	mu        sync.Mutex
+	closed    bool
+	conns     map[net.Conn]struct{}
+}
+
+func startDropProxy(t *testing.T, target string) *dropProxy {
+	t.Helper()
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pCtx, pCancel := context.WithCancel(t.Context())
+	p := &dropProxy{
+		ln:     ln,
+		cancel: pCancel,
+		conns:  make(map[net.Conn]struct{}),
+	}
+	p.wg.Go(func() {
+		for {
+			client, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			p.wg.Go(func() {
+				p.handle(pCtx, target, client)
+			})
+		}
+	})
+	t.Cleanup(p.Close)
+	return p
+}
+
+func (p *dropProxy) handle(ctx context.Context, target string, client net.Conn) {
+	upstream, err := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "tcp", target)
+	if err != nil {
+		_ = client.Close()
+		return
+	}
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		_ = client.Close()
+		_ = upstream.Close()
+		return
+	}
+	p.conns[client] = struct{}{}
+	p.conns[upstream] = struct{}{}
+	p.mu.Unlock()
+
+	defer func() {
+		_ = client.Close()
+		_ = upstream.Close()
+		p.mu.Lock()
+		delete(p.conns, client)
+		delete(p.conns, upstream)
+		p.mu.Unlock()
+	}()
+
+	var done sync.WaitGroup
+	done.Go(func() {
+		if _, err := io.Copy(upstream, client); err != nil {
+			_ = upstream.Close()
+			_ = client.Close()
+			return
+		}
+		if tc, ok := upstream.(*net.TCPConn); ok {
+			_ = tc.CloseWrite()
+		} else {
+			_ = upstream.Close()
+		}
+	})
+	done.Go(func() {
+		if _, err := io.Copy(client, upstream); err != nil {
+			_ = client.Close()
+			_ = upstream.Close()
+			return
+		}
+		if tc, ok := client.(*net.TCPConn); ok {
+			_ = tc.CloseWrite()
+		} else {
+			_ = client.Close()
+		}
+	})
+	done.Wait()
+}
+
+func (p *dropProxy) Addr() string {
+	return p.ln.Addr().String()
+}
+
+func (p *dropProxy) Close() {
+	p.closeOnce.Do(func() {
+		p.cancel()
+		_ = p.ln.Close()
+		p.mu.Lock()
+		p.closed = true
+		conns := slices.Collect(maps.Keys(p.conns))
+		clear(p.conns)
+		p.mu.Unlock()
+		for _, c := range conns {
+			_ = c.Close()
+		}
+		p.wg.Wait()
+	})
+}
 
 type invitationRPC struct {
 	invitesv1.UnimplementedTeamServiceServer
 	service *invitations.Service
-	link    *probe.CountingProxy
+	link    *dropProxy
 }
 
 func (s *invitationRPC) Invite(ctx context.Context, req *invitesv1.InviteRequest) (*invitesv1.InviteResponse, error) {
@@ -75,7 +189,7 @@ func rejection(err error) error {
 	return nil
 }
 
-func runInvitations(ctx context.Context, cfg pgpeer.Config, teamID string, methods peerapi.Methods, link *probe.CountingProxy) error {
+func runInvitations(ctx context.Context, cfg pgpeer.Config, teamID string, methods peerapi.Methods, link *dropProxy) error {
 	opts := pgpeer.Options{Name: "invitations", Database: pgpeer.Application(postgres.DefaultWriteBudget()), Methods: methods}
 	opts.Preflight = func(ctx context.Context, pool *pgxpool.Pool) error {
 		return invitations.Checks(pool).Schema(ctx)
@@ -157,7 +271,7 @@ func TestInvitationRPC(t *testing.T) {
 	check(occupied.Close())
 
 	target := cfg.RPC.Server.ListenOn
-	link := probe.StartCountingProxy(t, target)
+	link := startDropProxy(t, target)
 	run, stop := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() { done <- runInvitations(run, cfg, s.id, inviteMethods, link) }()
@@ -227,11 +341,16 @@ func TestInvitationRPC(t *testing.T) {
 	post.Header.Set("Content-Type", "application/json")
 	post.Header.Set("Authorization", "Bearer "+s.token)
 	post.Header.Set("Idempotency-Key", `"`+req.GetKey()+`"`)
-	resp := probe.SendWith(server.Client(), post, 4096)
-	check(resp.Err)
+	resp, err := server.Client().Do(post)
+	check(err)
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 4097))
+	check(errors.Join(readErr, resp.Body.Close()))
+	if len(raw) > 4096 {
+		t.Fatal("HTTPS replay response exceeded 4096 bytes")
+	}
 	var body invitations.Created
-	check(json.Unmarshal(resp.Body, &body, json.RejectUnknownMembers(true)))
-	if resp.Status != http.StatusCreated || body.ID != saved.id || resp.Header.Get("Idempotency-Replayed") != "true" || s.state(t, ctx, 1, req.GetKey()) != saved {
+	check(json.Unmarshal(raw, &body, json.RejectUnknownMembers(true)))
+	if resp.StatusCode != http.StatusCreated || body.ID != saved.id || resp.Header.Get("Idempotency-Replayed") != "true" || s.state(t, ctx, 1, req.GetKey()) != saved {
 		t.Fatal("HTTPS replay lost the decision or changed the queued job")
 	}
 	changed := &invitesv1.InviteRequest{Key: req.GetKey(), Email: "different@example.test"}

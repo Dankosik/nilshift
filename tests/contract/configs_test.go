@@ -25,7 +25,8 @@ import (
 func TestInvitationStartupChecksNestedProfilesBeforePool(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "invitations")
-	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "../../examples/invitations/cmd/api")
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "./examples/invitations/cmd/api")
+	cmd.Dir = "../.."
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build invitations: %v\n%s", err, out)
 	}

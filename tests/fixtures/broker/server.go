@@ -45,7 +45,15 @@ var repoRoot = sync.OnceValues(func() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Dir(strings.TrimSpace(string(out))), nil
+	dir := filepath.Dir(strings.TrimSpace(string(out)))
+	if _, err := os.Stat(filepath.Join(dir, "deploy")); err != nil {
+		if parent := filepath.Dir(dir); parent != dir {
+			if _, err := os.Stat(filepath.Join(parent, "deploy")); err == nil {
+				return parent, nil
+			}
+		}
+	}
+	return dir, nil
 })
 
 type Server struct {

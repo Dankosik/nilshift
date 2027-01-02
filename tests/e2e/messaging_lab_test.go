@@ -30,7 +30,7 @@ import (
 )
 
 const (
-	shopRoot       = "../../tests/messaging"
+	shopRoot       = "../messaging"
 	draftBody      = `{"productId":"00000000-0000-4000-8000-000000000001","quantity":1,"amountMinor":100,"currency":"USD","offerRevision":7}`
 	buyer          = "fixture-buyer"
 	auditName      = "audit.order_drafted"
@@ -80,13 +80,34 @@ func compileCommands(packages []string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	args := append([]string{"build", "-mod=readonly", "-tags=integration", "-o", dir}, packages...)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "go", args...)
-	cmd.Env = append(os.Environ(), "GOWORK=off")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return dir, fmt.Errorf("go %v: %w\n%s", args, err, out)
+	var localPkgs, rootPkgs []string
+	for _, pkg := range packages {
+		if rel, ok := strings.CutPrefix(pkg, "../../"); ok {
+			rootPkgs = append(rootPkgs, "./"+rel)
+		} else {
+			localPkgs = append(localPkgs, pkg)
+		}
+	}
+	runBuild := func(cmdDir string, pkgs []string) error {
+		if len(pkgs) == 0 {
+			return nil
+		}
+		args := append([]string{"build", "-mod=readonly", "-tags=integration", "-o", dir}, pkgs...)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "go", args...)
+		cmd.Dir = cmdDir
+		cmd.Env = append(os.Environ(), "GOWORK=off")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("go %v: %w\n%s", args, err, out)
+		}
+		return nil
+	}
+	if err := runBuild("", localPkgs); err != nil {
+		return dir, err
+	}
+	if err := runBuild("../..", rootPkgs); err != nil {
+		return dir, err
 	}
 	return dir, nil
 }

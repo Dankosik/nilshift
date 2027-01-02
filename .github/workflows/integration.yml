@@ -67,8 +67,8 @@ jobs:
         id: hashes
         run: |-
           set -euo pipefail
-          go_hash=$(git ls-files -s -- '*.go' go.mod go.sum | sha256sum | cut -c1-16)
-          lint_hash=$(git ls-files -s -- '*.go' go.mod go.sum .golangci.yml mise.lock | sha256sum | cut -c1-16)
+          go_hash=$(git ls-files -s -- '*.go' go.mod go.sum tests/go.mod tests/go.sum | sha256sum | cut -c1-16)
+          lint_hash=$(git ls-files -s -- '*.go' go.mod go.sum tests/go.mod tests/go.sum .golangci.yml mise.lock | sha256sum | cut -c1-16)
           echo "go_hash=$go_hash" >> "$GITHUB_OUTPUT"
           echo "lint_hash=$lint_hash" >> "$GITHUB_OUTPUT"
       - name: Restore Go module cache
@@ -76,7 +76,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/go/pkg/mod
-          key: go-mod-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum', 'dev/tools/go.sum') }}
+          key: go-mod-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum', 'tests/go.sum', 'dev/tools/go.sum') }}
           restore-keys: |
             go-mod-v3-${{ runner.os }}-${{ runner.arch }}-
       - name: Check pinned project tool binaries
@@ -99,6 +99,8 @@ jobs:
           set -euo pipefail
           go mod download
           go mod tidy -diff
+          go -C tests mod download
+          go -C tests mod tidy -diff
           go -C dev/tools mod download
       - name: Save Go module cache
         if: steps.mod-cache.outputs.cache-hit != 'true'
@@ -131,7 +133,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/go-build
-          key: go-build-race-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ needs.cache-deps.outputs.go_hash }}
+          key: go-build-race-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum', 'tests/go.mod', 'tests/go.sum') }}-${{ needs.cache-deps.outputs.go_hash }}
           lookup-only: true
       - if: steps.race-cache.outputs.cache-hit != 'true'
         uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
@@ -145,7 +147,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/go/pkg/mod
-          key: go-mod-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum', 'dev/tools/go.sum') }}
+          key: go-mod-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum', 'tests/go.sum', 'dev/tools/go.sum') }}
           restore-keys: |
             go-mod-v3-${{ runner.os }}-${{ runner.arch }}-
       - name: Restore previous race Go build cache
@@ -155,10 +157,13 @@ jobs:
           path: ~/.cache/go-build
           key: ${{ steps.race-cache.outputs.cache-primary-key }}
           restore-keys: |
-            go-build-race-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-build-race-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum', 'tests/go.mod', 'tests/go.sum') }}-
       - name: Warm race Go build cache
         if: steps.race-cache.outputs.cache-hit != 'true'
-        run: go test -race -tags=integration -exec=true ./...
+        run: |-
+          set -euo pipefail
+          go test -race -tags=integration -exec=true ./...
+          go -C tests test -race -tags=integration -exec=true ./...
       - name: Save race Go build cache
         if: steps.race-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -181,7 +186,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/go-build
-          key: go-build-static-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ needs.cache-deps.outputs.go_hash }}
+          key: go-build-static-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum', 'tests/go.mod', 'tests/go.sum') }}-${{ needs.cache-deps.outputs.go_hash }}
           lookup-only: true
       - if: steps.static-cache.outputs.cache-hit != 'true'
         uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
@@ -195,7 +200,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/go/pkg/mod
-          key: go-mod-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum', 'dev/tools/go.sum') }}
+          key: go-mod-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum', 'tests/go.sum', 'dev/tools/go.sum') }}
           restore-keys: |
             go-mod-v3-${{ runner.os }}-${{ runner.arch }}-
       - name: Restore previous static Go build cache
@@ -205,12 +210,13 @@ jobs:
           path: ~/.cache/go-build
           key: ${{ steps.static-cache.outputs.cache-primary-key }}
           restore-keys: |
-            go-build-static-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-build-static-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum', 'tests/go.mod', 'tests/go.sum') }}-
       - name: Warm static Go build cache
         if: steps.static-cache.outputs.cache-hit != 'true'
         run: |-
           set -euo pipefail
           GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build ./...
+          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go -C tests build ./...
           go build -o /dev/null ./dev/checkboundaries
           go build -o /dev/null ./dev/checkconfigs
           go build -o /dev/null ./dev/checknoskip
@@ -237,14 +243,14 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/go-build
-          key: go-build-lint-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ needs.cache-deps.outputs.go_hash }}
+          key: go-build-lint-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum', 'tests/go.mod', 'tests/go.sum') }}-${{ needs.cache-deps.outputs.go_hash }}
           lookup-only: true
       - name: Check golangci-lint cache
         id: lint-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/golangci-lint-cache
-          key: golangci-lint-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.lock', '.golangci.yml', 'go.sum') }}-${{ needs.cache-deps.outputs.lint_hash }}
+          key: golangci-lint-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.lock', '.golangci.yml', 'go.sum', 'tests/go.sum') }}-${{ needs.cache-deps.outputs.lint_hash }}
           lookup-only: true
       - if: steps.lint-go-cache.outputs.cache-hit != 'true' || steps.lint-cache.outputs.cache-hit != 'true'
         uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
@@ -258,7 +264,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/go/pkg/mod
-          key: go-mod-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum', 'dev/tools/go.sum') }}
+          key: go-mod-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum', 'tests/go.sum', 'dev/tools/go.sum') }}
           restore-keys: |
             go-mod-v3-${{ runner.os }}-${{ runner.arch }}-
       - name: Restore previous lint Go build cache
@@ -268,7 +274,7 @@ jobs:
           path: ~/.cache/go-build
           key: ${{ steps.lint-go-cache.outputs.cache-primary-key }}
           restore-keys: |
-            go-build-lint-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-build-lint-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum', 'tests/go.mod', 'tests/go.sum') }}-
       - name: Restore previous golangci-lint cache
         if: steps.lint-go-cache.outputs.cache-hit != 'true' || steps.lint-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -276,7 +282,7 @@ jobs:
           path: ${{ runner.temp }}/golangci-lint-cache
           key: ${{ steps.lint-cache.outputs.cache-primary-key }}
           restore-keys: |
-            golangci-lint-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.lock', '.golangci.yml', 'go.sum') }}-
+            golangci-lint-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.lock', '.golangci.yml', 'go.sum', 'tests/go.sum') }}-
       - name: Warm golangci-lint and Go lint caches
         if: steps.lint-go-cache.outputs.cache-hit != 'true' || steps.lint-cache.outputs.cache-hit != 'true'
         env:
@@ -334,7 +340,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/go/pkg/mod
-          key: go-mod-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum', 'dev/tools/go.sum') }}
+          key: go-mod-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum', 'tests/go.sum', 'dev/tools/go.sum') }}
           restore-keys: |
             go-mod-v3-${{ runner.os }}-${{ runner.arch }}-
       - name: Restore static Go build cache for adoption compilations
@@ -342,17 +348,17 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/go-build
-          key: go-build-static-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}-restore
+          key: go-build-static-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum', 'tests/go.mod', 'tests/go.sum') }}-restore
           restore-keys: |
-            go-build-static-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-build-static-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum', 'tests/go.mod', 'tests/go.sum') }}-
             go-build-static-v3-${{ runner.os }}-${{ runner.arch }}-
       - name: Restore race Go build cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/go-build
-          key: go-build-race-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}-restore
+          key: go-build-race-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum', 'tests/go.mod', 'tests/go.sum') }}-restore
           restore-keys: |
-            go-build-race-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-build-race-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum', 'tests/go.mod', 'tests/go.sum') }}-
             go-build-race-v3-${{ runner.os }}-${{ runner.arch }}-
       - name: Restore pinned project tool binaries
         id: tools-cache
@@ -389,18 +395,18 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/go/pkg/mod
-          key: go-mod-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum', 'dev/tools/go.sum') }}
+          key: go-mod-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum', 'tests/go.sum', 'dev/tools/go.sum') }}
           restore-keys: |
             go-mod-v3-${{ runner.os }}-${{ runner.arch }}-
       - name: Restore static Go build cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/go-build
-          key: go-build-static-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}-restore
+          key: go-build-static-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum', 'tests/go.mod', 'tests/go.sum') }}-restore
           restore-keys: |
-            go-build-static-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-build-static-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum', 'tests/go.mod', 'tests/go.sum') }}-
             go-build-static-v3-${{ runner.os }}-${{ runner.arch }}-
-      - run: go mod tidy -diff
+      - run: go mod tidy -diff && go -C tests mod tidy -diff
       - run: just audit
       - name: Run online workflow audit
         env:

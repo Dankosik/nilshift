@@ -28,12 +28,14 @@ const (
 func build(t *testing.T, name string) string {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), name)
-	target := "./tests/contract/rpc/" + name + "/cmd/" + name
+	target := "./rpc/" + name + "/cmd/" + name
+	cmdDir := ""
 	if name == "standalone" {
 		target = "./examples/http/cmd/api"
+		cmdDir = "../.."
 	}
 	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", bin, target)
-	cmd.Dir = "../.."
+	cmd.Dir = cmdDir
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build %s: %v\n%s", name, err, output)
 	}

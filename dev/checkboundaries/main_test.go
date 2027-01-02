@@ -106,6 +106,53 @@ func TestRunUsesDeclaredModule(t *testing.T) {
 	}
 }
 
+func TestRunChecksTestsSubmodule(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	t.Setenv("GOWORK", "off")
+	t.Setenv("CGO_ENABLED", "1")
+	t.Setenv("GOFLAGS", "-race")
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(name), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const rootMod = "module example.com/product\n\ngo 1.27.5\n"
+	const testsMod = "module example.com/product/tests\n\ngo 1.27.5\n\nrequire example.com/product v0.0.0\n\nreplace example.com/product => ..\n"
+	write("go.mod", rootMod)
+	write("internal/platform/web/web.go", "package web\n")
+	write("tests/go.mod", testsMod)
+	write("tests/integration/notes/notes.go", "package notes\nimport _ \"example.com/product/internal/platform/web\"\n")
+	write("tests/integration/invitations/invitations.go", "package invitations\n")
+	if err := run(t.Context()); err != nil {
+		t.Fatalf("valid dual-module layout rejected: %v", err)
+	}
+
+	write("tests/integration/notes/notes.go", "package notes\nimport _ \"example.com/product/tests/integration/invitations\"\n")
+	err := run(t.Context())
+	const wantCross = "example.com/product/tests/integration/notes imports example.com/product/tests/integration/invitations: example packages cannot import another example's implementation"
+	if err == nil || !strings.Contains(err.Error(), wantCross) {
+		t.Fatalf("cross-example import in tests submodule = %v, want %q", err, wantCross)
+	}
+
+	write("tests/integration/notes/notes.go", "package notes\n")
+	write("tests/go.mod", testsMod+"\nrequire github.com/json-iterator/go v1.1.12 // indirect\n")
+	err = run(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "tests/go.mod: forbidden module github.com/json-iterator/go") {
+		t.Fatalf("banned module in tests/go.mod = %v", err)
+	}
+
+	write("tests/go.mod", "module example.com/other/tests\n\ngo 1.27.5\n")
+	err = run(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "tests/go.mod: module path") {
+		t.Fatalf("mismatched tests/go.mod module path = %v", err)
+	}
+}
+
 func TestCheckGoMod(t *testing.T) {
 	valid := `module example.com/backend
 
@@ -122,7 +169,7 @@ require (
 	github.com/prometheus/client_golang v1.25.0 // indirect
 )
 `
-	prefix, err := checkGoMod("go.mod", []byte(valid))
+	prefix, err := checkGoMod(t.Context(), "go.mod", []byte(valid))
 	if err != nil {
 		t.Fatalf("valid go.mod rejected: %v", err)
 	}
@@ -167,7 +214,7 @@ require (
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := checkGoMod("go.mod", []byte(tc.body))
+			_, err := checkGoMod(t.Context(), "go.mod", []byte(tc.body))
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("checkGoMod() = %v, want substring %q", err, tc.want)
 			}

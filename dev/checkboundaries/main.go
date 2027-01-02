@@ -16,10 +16,9 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
-
-	"golang.org/x/mod/modfile"
 )
 
 const suiteTagList = "integration,keycloak,typescript"
@@ -91,25 +90,46 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	modulePrefix, err := checkGoMod("go.mod", modData)
+	modulePrefix, err := checkGoMod(ctx, "go.mod", modData)
 	if err != nil {
 		return err
 	}
-	for _, target := range [][]string{nil, {"GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=0", "GOFLAGS="}} {
-		if err := checkTarget(ctx, modulePrefix, target); err != nil {
+	checkDirs := []string{"."}
+	testsModData, err := root.ReadFile("tests/go.mod")
+	if err == nil {
+		testsPrefix, err := checkGoMod(ctx, "tests/go.mod", testsModData)
+		if err != nil {
 			return err
+		}
+		if testsPrefix != modulePrefix+"tests/" {
+			return fmt.Errorf("tests/go.mod: module path %q must match %q",
+				strings.TrimSuffix(testsPrefix, "/"), strings.TrimSuffix(modulePrefix+"tests/", "/"))
+		}
+		checkDirs = append(checkDirs, "tests")
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	for _, dir := range checkDirs {
+		for _, target := range [][]string{nil, {"GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=0", "GOFLAGS="}} {
+			if err := checkTarget(ctx, dir, modulePrefix, target); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
 
-func checkTarget(ctx context.Context, modulePrefix string, target []string) error {
+func checkTarget(ctx context.Context, dir, modulePrefix string, target []string) error {
 	label := "host"
 	if len(target) > 0 {
 		label = strings.Join(target, " ")
 	}
+	if dir != "." {
+		label = dir + " (" + label + ")"
+	}
 	cmd := exec.CommandContext(ctx, "go", "list", "-tags="+suiteTagList, "-deps", "-test",
 		"-json=ImportPath,ForTest,Imports,Deps", "./...")
+	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), target...)
 	cmd.Stderr = os.Stderr
 	out, err := cmd.Output()
@@ -331,14 +351,50 @@ func isBackgroundCommand(from string) bool {
 	})
 }
 
-func checkGoMod(modPath string, data []byte) (string, error) {
-	f, err := modfile.Parse(modPath, data, nil)
+type parsedGoMod struct {
+	Module struct {
+		Path string `json:"Path"`
+	} `json:"Module"`
+	Require []struct {
+		Path     string `json:"Path"`
+		Indirect bool   `json:"Indirect"`
+	} `json:"Require"`
+}
+
+func checkGoMod(ctx context.Context, modPath string, data []byte) (string, error) {
+	dir, err := os.MkdirTemp("", "checkboundaries-gomod-*")
 	if err != nil {
 		return "", err
 	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	tmpRoot, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", err
+	}
+	writeErr := tmpRoot.WriteFile("go.mod", data, 0o600)
+	if err := errors.Join(writeErr, tmpRoot.Close()); err != nil {
+		return "", err
+	}
+	tmp := filepath.Join(dir, "go.mod")
+	cmd := exec.CommandContext(ctx, "go", "mod", "edit", "-json", tmp) //nolint:gosec // G204: fixed go binary parsing a private temp copy of go.mod
+	cmd.Env = append(os.Environ(), "GOFLAGS=", "GOWORK=off")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		msg := strings.TrimSpace(strings.ReplaceAll(stderr.String(), tmp, modPath))
+		if msg != "" {
+			return "", fmt.Errorf("%s: %s", modPath, msg)
+		}
+		return "", fmt.Errorf("%s: %w", modPath, err)
+	}
+	var f parsedGoMod
+	if err := json.Unmarshal(out, &f); err != nil {
+		return "", fmt.Errorf("%s: decode go mod edit -json: %w", modPath, err)
+	}
 	var errs []error
 	for _, req := range f.Require {
-		p := req.Mod.Path
+		p := req.Path
 		if matchesPrefix(p, bannedModules...) {
 			errs = append(errs, fmt.Errorf("%s: forbidden module %s", modPath, p))
 		} else if !req.Indirect && matchesPrefix(p, bannedDirectModules...) {
@@ -348,10 +404,10 @@ func checkGoMod(modPath string, data []byte) (string, error) {
 	if err := errors.Join(errs...); err != nil {
 		return "", err
 	}
-	if f.Module == nil || f.Module.Mod.Path == "" {
+	if f.Module.Path == "" {
 		return "", fmt.Errorf("%s: missing module declaration", modPath)
 	}
-	return f.Module.Mod.Path + "/", nil
+	return f.Module.Path + "/", nil
 }
 
 func matchesPrefix(p string, prefixes ...string) bool {

@@ -4,6 +4,7 @@ package tickettest
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -57,6 +58,13 @@ func Start(t *testing.T) *pgtest.Cluster {
 	mod, err := exec.CommandContext(ctx, "go", "env", "GOMOD").Output()
 	Check(t, err)
 	root := filepath.Dir(strings.TrimSpace(string(mod)))
+	if _, err := os.Stat(filepath.Join(root, "deploy", "postgres.sql")); err != nil {
+		if parent := filepath.Dir(root); parent != root {
+			if _, err := os.Stat(filepath.Join(parent, "deploy", "postgres.sql")); err == nil {
+				root = parent
+			}
+		}
+	}
 	db := pgtest.StartFrom(t, root)
 	db.Provision(t, filepath.Join(root, "tests", "integration", "tickets"))
 	SeedExports(t, Connect(t, db.AdminDSN("tickets")))

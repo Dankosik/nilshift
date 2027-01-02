@@ -16,10 +16,10 @@ import (
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web/bearerapi"
 	"example.com/backend/internal/platform/web/webtest"
+	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/integration/notes/internal/notes"
 )
 
@@ -37,7 +37,7 @@ func TestLegacyRename(t *testing.T) {
 		}
 	}
 	ctx := t.Context()
-	db := postgrestest.Start(t, "../../cmd/migrate")
+	db := pgtest.Start(t).Provision(t, "../..")
 	admin := db.MigratorConn(t)
 	db.App.MaxConns = 1
 	startup, cancel := context.WithTimeout(ctx, 10*time.Second)

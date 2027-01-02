@@ -82,21 +82,19 @@ Pilot under equal load against direct reads including cold starts and maximum ro
 1. **Replace workers.** Stop or replace every worker and relay capable of expiring history. Prevent old leadership. Queue pauses leave maintenance active. Verify retention and startup without deletion rights before correcting grants. Older builds need deletion even for readiness. Retain a compatible rollback build.
 2. **Separate access.** Verify that application and worker roles cannot delete jobs. For approved cleanup, use a dedicated login named after the database with suffix `_cleanup`. Grant it table-wide read and delete on River jobs plus column update for row locks. Keep webhook recovery separate.
 3. **Preview.** Approve a past cutoff considering [recovery windows](../architecture/messaging.md#when-can-evidence-expire), clock differences and holds. Suspend cleanup if holds can race deletion. Under deadline count completed jobs per queue and kind including locked rows. Oldest age measures seconds beyond cutoff. Preview neither reserves nor approves rows.
-4. **Execute.** Review then delete one bounded batch. Orders targets draft checks, Payments reconciliation checks. Preserve settlement and publication. Check durable review state and references even for automatic inquiries. Empty targets can trigger provider lookup.
+4. **Execute.** Review then delete one bounded batch. Services target approved completed job kinds such as expired draft checks or completed payment inquiries. Preserve settlement and publication. Check durable review state and references even for automatic inquiries. Empty targets can trigger provider lookup.
 5. **Track.** Record duration, confirmed deletions and last successful execution. Even empty batches can skip locks. Revisit later. Inspect unknown commits before retry. Cancel active and future calls on schema or permission errors, unexplained gaps or pressure on latency, WAL, replicas or vacuum.
 
-Orders and Payments bind database and kind at build time. Configure separate cleanup PostgreSQL access, positive millisecond timeout, RFC 3339 cutoff and batch size. Keep approvals and credentials outside deployments. Run `preview -f <file>` then, after review, `execute -f <file>`. Each opens its own pool and exits.
+Cleanup commands bind their owning database and approved job kind at build time. Configure separate cleanup PostgreSQL access, positive millisecond timeout, RFC 3339 cutoff and batch size. Keep approvals and credentials outside deployments. Run `preview -f <file>` then, after review, `execute -f <file>`. Each opens its own pool and exits.
 
-Browser uses the application role and primary database clock. Prune expired sessions, then expired logout records in separate batches. Counts cover only sessions. Schedule cleanup even after empty previews.
+Browser session hosts use the application role and primary database clock. Prune expired sessions, then expired logout records in separate batches. Counts cover only sessions. Schedule cleanup even after empty previews.
 
 ### Read the signals
 
 * **Progress.** Replace completed-history view and reader grant atomically. Track completed counts and age per queue and kind against preview and confirmed batches, separately from due work and leadership. Preview, cancellation or missing observations never advance last success.
-* **Gaps.** Check bound Orders jobs. Compare snapshots and required increments with authoritative state. Confirm retained Payments facts share one settlement mode from release history before configuring diagnostics. Reconcile mixed modes by period. Current declarations and Invitations alone cannot prove coverage. Verify original bytes, broker history and subscriber effects separately.
+* **Gaps.** Check bound outbox and settlement jobs. Compare snapshots and required increments with authoritative state. Confirm retained payment facts share one settlement mode from release history before configuring diagnostics. Reconcile mixed modes by period. Current declarations and producer state alone cannot prove coverage. Verify original bytes, broker history and subscriber effects separately.
 
 Rollback preserves deletions. Fence builds that expire evidence or reject retained kinds. Repair forward.
-
-Check Invitations migration history before enabling tracking. Use the existing plan if tracking predates the worker grant correction, the retained plan if tracking followed that correction but preceded the job attempt guard, and the standard plan for new tracking. Preserve checksums and never switch installed tracking plans.
 
 ## Jobs and delivery recovery
 
@@ -113,16 +111,16 @@ Verify authoritative state before repair. Never edit jobs manually or automatica
 
 ### Ticket export recovery
 
-Both upgrades require downtime, stopped writers and workers and a recoverable backup.
+Incompatible export storage or request-binding upgrades require downtime, stopped writers and workers and a recoverable backup.
 
-* **Legacy storage.** Before moving Tickets to shared storage, drain API and workers. Retire dependent diagnostics. Rehearse file and decision transfer and queue conversion within time and space budgets. Stay stopped. After interruption verify ledger and retry migration. After first schema commit recover forward or restore the complete original database before running old binaries.
+* **Storage migration.** Before moving an existing service to the shared exports workflow, drain API and workers. Retire dependent diagnostics. Rehearse file and decision transfer and queue conversion within time and space budgets. Stay stopped. After interruption verify the ledger and retry migration. After the first schema commit recover forward or restore the complete original database before running old binaries.
 * **Request binding.** Verify one original owner receipt per retained run. Resolve missing, ambiguous or incorrect links against trusted history. Identical filters cannot prove association. Migration rewrites inputs but preserves accepted IDs. Recover forward after commit.
 
-Install queue projection before shared read-only diagnostics and grants. Replace ticket-specific monitoring. Check receipts, files and pending job links before restart. After uncertain restore stop API, workers and leaders until queue history, runs, receipts and revocations reconcile. Admission pauses permit publication and cleanup.
+Install the service's queue projection before shared read-only export diagnostics and grants. Retire legacy per-service export views. Check receipts, files and pending job links before restart. After an uncertain restore stop API, workers and leaders until queue history, runs, receipts and revocations reconcile. Admission pauses permit publication and cleanup.
 
 | Signal | Response |
 | --- | --- |
-| Missing leader or growing due backlog | Restore compatible workers before interpreting pending age. All Tickets workers generate, maintain and can lead. Leadership starts a scan. Missed scans preserve obligations |
+| Missing leader or growing due backlog | Restore compatible export workers before interpreting pending age. Every export worker generates, maintains and can lead. Leadership starts a scan. Missed scans preserve obligations |
 | Missing, mismatched, indefinitely parked or unpublished terminal job | Inspect run and matching job on primary. Age cannot prove failure. River retries interruptions. Reconciliation closes stranded exports. Stopped attempts cannot publish. Final failure needs a new request |
 | Cleanup delay | Track separately. Expiry ends download immediately. Batch deletion retains receipt and decision. Treat early loss as a storage incident. Never regenerate under the old identity |
 
@@ -130,10 +128,10 @@ Install queue projection before shared read-only diagnostics and grants. Replace
 
 | Profile | Setup | Runtime |
 | --- | --- | --- |
-| Test Stripe | Fresh `paystripe` database, separate application, worker and [webhook credentials](stripe-test.md#separate-public-intake-from-payment-commands), matching settlement migration. Migration owner fixes one approved test account in `app.stripe_profile` permanently | Loopback commands. Dedicated HTTPS exposes only `POST /webhooks/stripe`. Separate restricted execution and inquiry keys. Run executor, reconciliation and notification workers plus relay for events |
-| Invitations | Add [single-recipient tracking](resend-delivery.md) to local mail. Share a stable Resend account, environment, subscription and versioned recipient comparison keys across intake and sender | Mount `POST /webhooks/resend` beside protected API with Svix verification keys. Mail worker sends and processes receipts without provider read access |
+| Test Stripe | Fresh `paystripe` database, separate application, worker and [webhook credentials](stripe-test.md#separate-public-intake-from-payment-commands), matching settlement migration. Migration owner fixes one approved test account in `app.stripe_profile` permanently | Loopback commands. Dedicated HTTPS exposes only `POST /webhooks/stripe`. Separate restricted `rk_test_` execution and inquiry keys. Run executor, reconciliation and notification workers plus relay for events |
+| Tracked Resend mail | Add [single-recipient tracking](resend-delivery.md) to local mail. Share a stable Resend account, environment, subscription and versioned recipient comparison keys across intake and sender | Mount `POST /webhooks/resend` beside the protected API with Svix verification keys. The mail worker sends and processes receipts without provider read access |
 
-Follow [reader-first release order](release.md#enabling-signed-deliveries). Separate demo and Stripe logins. Missing or mismatched accounts block execution. Local tokens select one test method. Require redesign and approval for live credentials.
+Follow [reader-first release order](release.md#enabling-signed-deliveries). Separate generic payment and Stripe test logins. Missing or mismatched accounts block execution. Local tokens select one test method. Require redesign and approval for live credentials.
 
 Rotate signing and comparison keys independently. Install fresh comparison versions everywhere before retirement. Retain versions for open deliveries and late replay. Arrival at one server proves neither reading nor subsequent resend delivery.
 
@@ -177,7 +175,7 @@ Event settlement commits fact, original job and permanent job/envelope binding t
 **Changing publication evidence in an existing `events` database** requires a coordinated pause.
 
 1. Pause the relay and fence all writers, including inquiry and webhook workers. Install and verify the binding schema. Hold unbound obligations.
-2. Under exclusive repair authority match original jobs and bytes to immutable facts, approved destinations, provider evidence and surviving downstream receipts. Preserve database time precision. Check full Protobuf digest and stream separately. Bind only proven originals with unique job identity. Queue digests alone cannot prove provenance. Escalate gaps to Payments.
+2. Under exclusive repair authority match original jobs and bytes to immutable facts, approved destinations, provider evidence and surviving downstream receipts. Preserve database time precision. Check full Protobuf digest and stream separately. Bind only proven originals with unique job identity. Queue digests alone cannot prove provenance. Escalate gaps to the payment service owner.
 3. Verify active bindings before restart. Gaps block startup. Relay rechecks fact, contract, job and digest before sending. Hold discrepancies and preserve bytes. Retry temporary read failures within budget. Investigate broker and consumer history separately after lost ACK.
 
 Roll back only to verified builds enforcing mode and handling all retained obligations. Fence writers omitting bindings after first bound publication. Otherwise stop and repair forward. Never force changes by editing migration history.
@@ -192,7 +190,7 @@ Roll back only to verified builds enforcing mode and handling all retained oblig
 | Confirmed processing | Hold reservation, clear token and allow inquiries only. Unless already under review, first processing opens a fixed polling window even after dispatch rights expire. Review, replies and restarts preserve existing deadlines. Defer without spending attempts using a positive provider delay or rate-aware default capped at remaining time. In-flight inquiries can settle later |
 | Overdue | Saga view measures from polling deadline or dispatch deadline for uncertain or reviewed payments without polling. Without live settlement work, allow one automatic inquiry even without history. Scan one unlocked payment at a time. Size cadence for backlog and provider limits |
 
-Payments owns review. Mark before inquiry. Interrupted, inconclusive or still-processing results leave reservations held. Track payments after inquiry job cleanup. After recovery authorized operators may enqueue status-only River reconciliation by original payment ID. Verify fact, required publication and reservation independently. Escalate missing or conflicting evidence to the provider.
+The payment service owns review. Mark before inquiry. Interrupted, inconclusive or still-processing results leave reservations held. Track payments after inquiry job cleanup. After recovery authorized operators may enqueue status-only River reconciliation by original payment ID. Verify fact, required publication and reservation independently. Escalate missing or conflicting evidence to the provider.
 
 A late empty lookup cannot undo a recorded outcome or fail its settlement job.
 

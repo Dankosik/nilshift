@@ -1,0 +1,89 @@
+# Local loopback development stack ONLY. NEVER use in production or shared environments.
+# Run `bash deploy/dev/setup.sh` first so ephemeral TLS certificates, SCRAM-SHA-256
+# credentials, and configs exist under deploy/dev/.local/.
+
+name: nilshift-dev
+
+services:
+  postgres:
+    image: postgres:18.7-bookworm@sha256:d010eedf02d9fddccef1645e12d6ea4154b2b412606e130bc2149740613fcbc0
+    restart: "no"
+    ports:
+      - "127.0.0.1:5432:5432"
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD_FILE: /tmp/postgres.password
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=trust"
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ./.local/certs:/certs:ro
+      - ./.local/postgres/pg_hba.conf:/etc/postgresql-dev/pg_hba.conf:ro
+      - ./.local/secrets/postgres.password:/run/secrets/postgres_password:ro
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,mode=1777
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    entrypoint:
+      - /bin/bash
+      - -euo
+      - pipefail
+      - -c
+      - |
+        install -o postgres -g postgres -m 0600 /certs/postgres.key /tmp/postgres.key
+        install -o postgres -g postgres -m 0400 /run/secrets/postgres_password /tmp/postgres.password
+        exec docker-entrypoint.sh postgres \
+          -c listen_addresses=0.0.0.0 \
+          -c hba_file=/etc/postgresql-dev/pg_hba.conf \
+          -c ssl=on \
+          -c ssl_cert_file=/certs/postgres.crt \
+          -c ssl_key_file=/tmp/postgres.key \
+          -c ssl_min_protocol_version=TLSv1.3 \
+          -c password_encryption=scram-sha-256 \
+          -c shared_preload_libraries=pg_stat_statements \
+          -c log_min_error_statement=panic \
+          -c log_error_verbosity=terse
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -h 127.0.0.1 -q"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+      start_period: 3s
+
+  nats:
+    profiles:
+      - messaging
+    image: nats:2.15.3-alpine3.22@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a
+    restart: "no"
+    ports:
+      - "127.0.0.1:4222:4222"
+    command:
+      - --config
+      - /etc/nats-dev/nats.conf
+    volumes:
+      - natsdata:/data/jetstream
+      - ./.local/certs:/certs:ro
+      - ./.local/nats/nats.conf:/etc/nats-dev/nats.conf:ro
+    cap_drop:
+      - ALL
+    cap_add:
+      - DAC_OVERRIDE
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8222/healthz >/dev/null"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+      start_period: 2s
+
+volumes:
+  pgdata:
+  natsdata:

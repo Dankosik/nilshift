@@ -24,13 +24,13 @@ Exchange restricted, sanitized owner exports. Keep payloads and credentials out 
 | Divergence | Recovery rule |
 | --- | --- |
 | Event survives producer decision | Restore intent, scoped receipt, reply, decision and publication obligation from verified later history. Delivered mail cannot prove intent. Fence writes while old keys could create new commands. |
-| Broker lacks confirmed producer obligation | Verify absence for that generation and check each subscriber. Republish only proven gaps with original ID, destination, subject, immutable attributes and bytes. Check Orders job ID and digest. Identical bytes cannot replace bound jobs. |
+| Broker lacks confirmed producer obligation | Verify absence for that generation and check each subscriber. Republish only proven gaps with original ID, destination, subject, immutable attributes and bytes. Check the producer's bound job ID and payload digest. Identical bytes cannot replace bound jobs. |
 | Subscriber behind cursor | Inspect from a verified earlier boundary. Account for surviving effects elsewhere before replay through the same logical consumer. |
 | Cursor behind subscriber | Re-consume through the same logical subscriber. Check receipts and effects including ignored older snapshots. Rebuild missing views from authoritative state if receipts suppress required writes. |
 | Source expired before capture | Record exact unverified range, owner and evidence. Require producer proof or explicit owner disposition for closure. |
 | Provider acknowledgement lost | Provider owner inquires by saved reference. Fence dispatch and maintain dependent holds such as reservations until recording a verified terminal outcome. |
 
-Before starting Payments workers verify restored [settlement mode](README.md#payments-settlement-mode) against the release decision. Reconciliation can query status and record verified results with publications. Only execution workers can [resume an eligible attempt](README.md#overdue-payments). If fact and publication survived, trace the event through Inventory's inbox and verify the reservation decision.
+Before starting payment workers verify the restored [settlement mode](README.md#payments-settlement-mode) against the release decision. Reconciliation can query status and record verified results with publications. Only execution workers can [resume an eligible attempt](README.md#overdue-payments). If the fact and publication survived, trace the event through the downstream reservation consumer's inbox and verify the reservation decision.
 
 ### When attachment confirmation rolls back
 
@@ -45,13 +45,13 @@ Restore can make a confirmed file appear expired, risking permanent deletion. Ma
 
 Stop replay and status reconciliation. Compare provider history, receipts, outstanding jobs, conflicts and facts with the last trusted timeline. Fresh signatures prove only the latest attempt.
 
-If Inventory acted, recover original payment binding, fact, reply and publication identity and bytes from verified history. Compare surviving receipt and reservation before resuming. Never reconstruct from current status. Assign owners, record gaps and fence dispatch and publication wherever evidence is missing.
+If a downstream reservation consumer acted, recover the original payment binding, fact, reply and publication identity and bytes from verified history. Compare the surviving receipt and reservation before resuming. Never reconstruct from current status. Assign owners, record gaps and fence dispatch and publication wherever evidence is missing.
 
-### Example when only Mail rolls back
+### Example when only a mail consumer rolls back
 
-Suppose Mail rolls back before consuming an event after provider acceptance. Invitations and JetStream retain it. Mail loses receipt and delivery. Replaying original bytes can allocate a fresh delivery ID and send again under a new provider key.
+Suppose a split mail consumer rolls back before recording an event after provider acceptance. The upstream producer and JetStream retain the event while the mail database loses both inbox receipt and delivery record. Replaying the original bytes can allocate a fresh delivery ID and send again under a new provider key.
 
-1. Stop pulls, redrive and sends. Match event and invitation to original delivery ID via later backup or verified journal. Check [replay and retention limits](../architecture/messaging.md#when-can-evidence-expire) on the original timeline.
+1. Stop pulls, redrive and sends. Match the event and source record to the original delivery ID via a later backup or verified journal. Check [replay and retention limits](../architecture/messaging.md#when-can-evidence-expire) on the original timeline.
 2. After verifying acceptance, recover the inbox receipt and completed delivery together. Verify no pending job can repeat that delivery. Reconcile deliberate resends separately. Resume only proven outstanding work still eligible under the original identity.
 3. For missing references, unavailable evidence or ambiguity assign an unresolved case and fence work for manual reconciliation. Expired keys and empty lookups cannot prove failure.
 
