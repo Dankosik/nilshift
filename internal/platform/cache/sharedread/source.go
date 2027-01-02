@@ -51,7 +51,14 @@ func Attach(life *proc.Scope, limit int) (*Source, error) {
 	return s, nil
 }
 
+func (s *Source) valid() bool {
+	return s != nil && s.slots != nil
+}
+
 func (s *Source) begin() bool {
+	if !s.valid() {
+		return false
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.draining {
@@ -59,6 +66,23 @@ func (s *Source) begin() bool {
 	}
 	s.users.Add(1)
 	return true
+}
+
+func (s *Source) end() {
+	s.users.Done()
+}
+
+func (s *Source) acquireSlot() bool {
+	select {
+	case s.slots <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Source) releaseSlot() {
+	<-s.slots
 }
 
 func (s *Source) drain(context.Context) error {

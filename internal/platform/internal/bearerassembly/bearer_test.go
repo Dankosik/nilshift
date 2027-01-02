@@ -111,9 +111,9 @@ func TestPublicGETRegistration(t *testing.T) {
 		{{Path: "/hours", Handler: hours}, {Path: "/orders/9", Handler: status}},
 		{{Path: "/hours", Handler: hours}, {Path: "/livez", Handler: status}},
 	} {
-		mux, middleware, err := auth.Protect(routes, invalid)
-		if mux != nil || middleware != nil || !errors.Is(err, configerr.ErrInvalid) {
-			t.Fatalf("public GETs %+v: mux=%t middleware=%t err=%v", invalid, mux != nil, middleware != nil, err)
+		protected, err := auth.Protect(routes, invalid)
+		if protected.Mux != nil || protected.Middleware != nil || !errors.Is(err, configerr.ErrInvalid) {
+			t.Fatalf("public GETs %+v: mux=%t middleware=%t err=%v", invalid, protected.Mux != nil, protected.Middleware != nil, err)
 		}
 	}
 	multiple := []web.PublicGET{
@@ -133,13 +133,13 @@ func TestPublicGETRegistration(t *testing.T) {
 		{multiple, "GET", "/%68ours", 401, ""},
 		{multiple, "GET", "/orders/9", 401, ""},
 	} {
-		mux, middleware, err := auth.Protect(routes, tc.public)
+		protected, err := auth.Protect(routes, tc.public)
 		if err != nil {
 			t.Fatal(err)
 		}
 		req := httptest.NewRequestWithContext(t.Context(), tc.method, tc.target, nil)
 		w := httptest.NewRecorder()
-		middleware(mux).ServeHTTP(w, req)
+		protected.Middleware(protected.Mux).ServeHTTP(w, req)
 		if w.Code != tc.want || req.Pattern != tc.wantPattern {
 			t.Fatalf("%s %s: got %d pattern=%q, want %d pattern=%q", tc.method, tc.target, w.Code, req.Pattern, tc.want, tc.wantPattern)
 		}
@@ -161,15 +161,15 @@ func TestMissingHandler(t *testing.T) {
 	}
 }
 
-func TestProtectRoutesAndMountPOSTs(t *testing.T) {
+func TestProtectAndMountPOSTs(t *testing.T) {
 	errTest := configerr.New("api")
 	fail := func(r configerr.Reason) error { return errTest.Field("SignedPOSTs", r) }
 	type builder = func(context.Context) (string, http.Handler, error)
 	postOK := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusAccepted) })
 	getOK := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
 
-	if _, err := (bearerassembly.Bearer{}).ProtectRoutes(nil, nil); !errors.Is(err, configerr.ErrAssembly) {
-		t.Fatalf("zero Bearer.ProtectRoutes = %v, want ErrAssembly", err)
+	if _, err := (bearerassembly.Bearer{}).Protect(nil, nil); !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("zero Bearer.Protect = %v, want ErrAssembly", err)
 	}
 	var zeroProtected bearerassembly.Protected
 	for _, err := range []error{
@@ -213,7 +213,7 @@ func TestProtectRoutesAndMountPOSTs(t *testing.T) {
 			})
 		},
 	}
-	protected, err := auth.ProtectRoutes(routes, []web.PublicGET{{Path: "/hours", Handler: getOK}})
+	protected, err := auth.Protect(routes, []web.PublicGET{{Path: "/hours", Handler: getOK}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +288,7 @@ func TestProtectRoutesAndMountPOSTs(t *testing.T) {
 		t.Fatalf("single-pass violated: registerCalls=%d protectCalls=%d, want 1 and 5", registerCalls, protectCalls)
 	}
 
-	noPublic, err := auth.ProtectRoutes(routes, nil)
+	noPublic, err := auth.Protect(routes, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

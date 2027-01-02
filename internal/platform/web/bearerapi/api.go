@@ -6,6 +6,7 @@ import (
 
 	"example.com/backend/internal/platform/internal/bearerassembly"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/web"
 )
@@ -36,6 +37,29 @@ type API struct {
 	// CORS preflight handling or custom response headers). Returning a nil
 	// handler fails startup with configerr.ErrAssembly.
 	Middleware func(http.Handler) http.Handler
+}
+
+func (api API) server(ctx context.Context, cfg service.Server, auth bearerassembly.Bearer, tls web.Option) (*web.Server, error) {
+	protected, err := auth.Protect(api.Routes, api.PublicGETs)
+	if err != nil {
+		return nil, err
+	}
+	if err := api.Startup(ctx); err != nil {
+		return nil, err
+	}
+	if err := api.mountSignedPOSTs(ctx, &protected); err != nil {
+		return nil, err
+	}
+	return web.NewWithAuth(
+		ctx,
+		cfg,
+		protected.Mux,
+		protected.Middleware,
+		auth.Ready,
+		tls,
+		web.WithReady(api.Ready),
+		web.WithMiddleware(api.Middleware),
+	)
 }
 
 func (api API) mountSignedPOSTs(ctx context.Context, protected *bearerassembly.Protected) error {

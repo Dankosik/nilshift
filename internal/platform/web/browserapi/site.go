@@ -117,7 +117,7 @@ func (s Site[C]) run(ctx context.Context, opts Options, c C) error {
 		Postgres:       base.Postgres,
 		Telemetry:      base.Telemetry,
 	}, func(life *proc.Scope) (pgapi.BuildServer, error) {
-		trust, err := trustassembly.AttachTrust(life, base.Identity.TrustSource)
+		trust, err := trustassembly.Attach(life, base.Identity.TrustSource)
 		if err != nil {
 			return nil, err
 		}

@@ -178,23 +178,19 @@ func NewTrust(cfg Config) (*Trust, error) {
 	if cfg.ClockSkew < 0 || cfg.ClockSkew > maxClockSkew {
 		return nil, errClockSkew
 	}
-	if cfg.ClockSkew == 0 {
-		cfg.ClockSkew = defaultClockSkew
-	}
+	cfg.ClockSkew = cmp.Or(cfg.ClockSkew, defaultClockSkew)
 	algs, err := parseAllowedAlgs(cfg.AllowedAlgs)
 	if err != nil {
 		return nil, err
 	}
-	if cfg.RefreshInterval <= 0 {
+	switch {
+	case cfg.RefreshInterval <= 0:
 		return nil, fmt.Errorf("identity refresh interval must be positive: %w", ErrConfig.Field("RefreshInterval", configerr.OutOfRange))
-	}
-	if cfg.MaxAge < cfg.RefreshInterval {
+	case cfg.MaxAge < cfg.RefreshInterval:
 		return nil, fmt.Errorf("identity max age must be at least the refresh interval: %w", ErrConfig.Field("MaxAge", configerr.Conflict))
-	}
-	if cfg.Timeout <= 0 {
+	case cfg.Timeout <= 0:
 		return nil, fmt.Errorf("identity timeout must be positive: %w", ErrConfig.Field("Timeout", configerr.OutOfRange))
-	}
-	if cfg.MaxBytes <= 0 {
+	case cfg.MaxBytes <= 0:
 		return nil, fmt.Errorf("identity max bytes must be positive: %w", ErrConfig.Field("MaxBytes", configerr.OutOfRange))
 	}
 	if cfg.Now == nil {
@@ -204,12 +200,14 @@ func NewTrust(cfg Config) (*Trust, error) {
 	for i, alg := range algs {
 		cfg.AllowedAlgs[i] = string(alg)
 	}
+	transport := newTrustTransport(cfg.Roots, cfg.Timeout)
+	cfg.Roots = nil
 
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Trust{
 		cfg:         cfg,
 		allowedAlgs: algs,
-		transport:   newTrustTransport(cfg.Roots, cfg.Timeout),
+		transport:   transport,
 		ctx:         ctx,
 		cancel:      cancel,
 	}, nil
@@ -288,28 +286,44 @@ func (t *Trust) snapshot(ctx context.Context) keySnapshot {
 	if !t.initialized() {
 		return keySnapshot{refreshErr: ErrUnavailable}
 	}
+	snap, pending := t.trySnapshot(ctx)
+	if pending == nil {
+		return snap
+	}
+	select {
+	case <-ctx.Done():
+	case <-pending:
+	}
+	return t.finishSnapshot(ctx)
+}
+
+func (t *Trust) trySnapshot(ctx context.Context) (keySnapshot, <-chan struct{}) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if err := t.contextErr(ctx); err != nil {
-		return keySnapshot{refreshErr: err}
+		return keySnapshot{refreshErr: err}, nil
 	}
 	now := t.cfg.Now()
 	if t.refreshPending == nil && !now.Before(t.nextAttempt) {
 		t.refreshPending = make(chan struct{})
 		go t.refresh(t.endpoints)
 	}
-	if pending := t.refreshPending; pending != nil {
-		t.mu.Unlock()
-		select {
-		case <-ctx.Done():
-		case <-pending:
-		}
-		t.mu.Lock()
-		now = t.cfg.Now()
+	if t.refreshPending != nil {
+		return keySnapshot{}, t.refreshPending
 	}
+	return t.snapshotAtLocked(now), nil
+}
+
+func (t *Trust) finishSnapshot(ctx context.Context) keySnapshot {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	if err := t.contextErr(ctx); err != nil {
 		return keySnapshot{refreshErr: err}
 	}
+	return t.snapshotAtLocked(t.cfg.Now())
+}
+
+func (t *Trust) snapshotAtLocked(now time.Time) keySnapshot {
 	if len(t.keys) == 0 || !now.Before(t.validUntil) {
 		return keySnapshot{refreshErr: cmp.Or(t.refreshErr, ErrUnavailable)}
 	}

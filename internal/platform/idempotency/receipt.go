@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service/strict"
 )
 
@@ -29,20 +30,29 @@ var (
 // Scope uniquely identifies an idempotent write across tenant, principal,
 // operation name, and caller-supplied idempotency key.
 type Scope struct {
-	TenantID, PrincipalID, Operation, Key string
+	// TenantID identifies the owning tenant or workspace.
+	TenantID string
+	// PrincipalID identifies the verified acting principal.
+	PrincipalID string
+	// Operation names the idempotent command (see ValidOperation).
+	Operation string
+	// Key is the caller-supplied idempotency key.
+	Key string
 }
 
 // ValidForReceipt reports whether Operation is a valid operation name and
 // TenantID, PrincipalID, and Key are canonical nonzero UUIDs required by app.request_receipt.
 func (s Scope) ValidForReceipt() bool {
-	return ValidOperation(s.Operation) && strict.ValidUUID(s.TenantID) &&
-		strict.ValidUUID(s.PrincipalID) && strict.ValidUUID(s.Key)
+	return ValidOperation(s.Operation) &&
+		strict.ValidUUID(s.TenantID) &&
+		strict.ValidUUID(s.PrincipalID) &&
+		strict.ValidUUID(s.Key)
 }
 
 // Ref returns a short, non-reversible hex correlation reference derived from
 // SHA-256 of s, or the empty string if any field is empty or contains delimiters.
 func (s Scope) Ref() string {
-	for _, part := range []string{s.TenantID, s.PrincipalID, s.Operation, s.Key} {
+	for _, part := range [4]string{s.TenantID, s.PrincipalID, s.Operation, s.Key} {
 		if part == "" || strings.ContainsAny(part, "|\x00\r\n") {
 			return ""
 		}
@@ -65,9 +75,27 @@ type Receipt struct {
 	Response jsontext.Value
 }
 
-// RowQuerier abstracts single-row PostgreSQL queries over *pgx.Conn or pgx.Tx.
+// RowQuerier abstracts single-row PostgreSQL queries over *pgxpool.Pool,
+// *pgxpool.Conn, *pgx.Conn, or pgx.Tx.
 type RowQuerier interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func nilQuerier(db RowQuerier) bool {
+	switch q := db.(type) {
+	case nil:
+		return true
+	case *pgxpool.Pool:
+		return q == nil
+	case *pgxpool.Conn:
+		return q == nil
+	case *pgxpool.Tx:
+		return q == nil
+	case *pgx.Conn:
+		return q == nil
+	default:
+		return false
+	}
 }
 
 const lookupSQL = `SELECT comparison_version, intent, response_version, http_status, response
@@ -75,17 +103,36 @@ const lookupSQL = `SELECT comparison_version, intent, response_version, http_sta
 	WHERE tenant_id=$1 AND principal_id=$2 AND operation=$3 AND idempotency_key=$4`
 
 // CheckLookupAccess verifies that pool can prepare and execute receipt lookups
-// against app.request_receipt.
+// against app.request_receipt, returning postgres.ErrTarget when pool is nil.
 func CheckLookupAccess(ctx context.Context, pool *pgxpool.Pool) error {
+	if pool == nil {
+		return postgres.ErrTarget
+	}
 	_, err := pool.Exec(ctx, lookupSQL+" LIMIT 0", nil, nil, nil, nil)
 	return err
 }
 
-// Lookup fetches the stored Receipt for scope, returning pgx.ErrNoRows when none exists.
+// Lookup fetches the stored Receipt for scope, returning postgres.ErrTarget
+// when db is nil or a typed-nil pgx target, or pgx.ErrNoRows when no receipt exists.
 func Lookup(ctx context.Context, db RowQuerier, scope Scope) (Receipt, error) {
+	if nilQuerier(db) {
+		return Receipt{}, postgres.ErrTarget
+	}
 	var saved Receipt
-	err := db.QueryRow(ctx, lookupSQL, scope.TenantID, scope.PrincipalID, scope.Operation, scope.Key).
-		Scan(&saved.ComparisonVersion, (*[]byte)(&saved.Intent), &saved.ResponseVersion, &saved.HTTPStatus, (*[]byte)(&saved.Response))
+	err := db.QueryRow(
+		ctx,
+		lookupSQL,
+		scope.TenantID,
+		scope.PrincipalID,
+		scope.Operation,
+		scope.Key,
+	).Scan(
+		&saved.ComparisonVersion,
+		(*[]byte)(&saved.Intent),
+		&saved.ResponseVersion,
+		&saved.HTTPStatus,
+		(*[]byte)(&saved.Response),
+	)
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -100,8 +147,12 @@ const saveSQL = `INSERT INTO app.request_receipt
 		RETURNING accepted_at`
 
 // CheckSaveSchema verifies via EXPLAIN that pool can insert into app.request_receipt
-// with the expected columns and conflict target.
+// with the expected columns and conflict target, returning postgres.ErrTarget
+// when pool is nil.
 func CheckSaveSchema(ctx context.Context, pool *pgxpool.Pool) error {
+	if pool == nil {
+		return postgres.ErrTarget
+	}
 	_, err := pool.Exec(ctx, "EXPLAIN "+saveSQL, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	return err
 }
@@ -117,24 +168,45 @@ type SaveResult struct {
 }
 
 // SaveTx attempts to insert candidate for scope using ON CONFLICT DO NOTHING
-// RETURNING accepted_at. When this transaction wins, SaveResult.Inserted is
-// true and AcceptedAt holds the database insertion timestamp. On conflict,
-// SaveTx reads the winning receipt inside tx and returns ErrUnresolved if no
-// committed row is visible.
+// RETURNING accepted_at, returning postgres.ErrTarget when tx is nil or a
+// typed-nil pgx target. When this transaction wins, SaveResult.Inserted is true
+// and AcceptedAt holds the database insertion timestamp. On conflict, SaveTx
+// reads the winning receipt inside tx and returns ErrUnresolved if no committed
+// row is visible.
 func SaveTx(ctx context.Context, tx pgx.Tx, scope Scope, candidate Receipt) (SaveResult, error) {
+	if nilQuerier(tx) {
+		return SaveResult{}, postgres.ErrTarget
+	}
 	var acceptedAt time.Time
-	err := tx.QueryRow(ctx, saveSQL,
-		scope.TenantID, scope.PrincipalID, scope.Operation, scope.Key, candidate.ComparisonVersion,
-		candidate.Intent, candidate.ResponseVersion, candidate.HTTPStatus, candidate.Response).Scan(&acceptedAt)
+	err := tx.QueryRow(
+		ctx,
+		saveSQL,
+		scope.TenantID,
+		scope.PrincipalID,
+		scope.Operation,
+		scope.Key,
+		candidate.ComparisonVersion,
+		candidate.Intent,
+		candidate.ResponseVersion,
+		candidate.HTTPStatus,
+		candidate.Response,
+	).Scan(&acceptedAt)
 	if err == nil {
-		return SaveResult{Receipt: candidate, Inserted: true, AcceptedAt: acceptedAt}, nil
+		return SaveResult{
+			Receipt:    candidate,
+			Inserted:   true,
+			AcceptedAt: acceptedAt,
+		}, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return SaveResult{}, err
 	}
 	saved, err := Lookup(ctx, tx, scope)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return SaveResult{}, ErrUnresolved
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return SaveResult{}, ErrUnresolved
+		}
+		return SaveResult{}, err
 	}
-	return SaveResult{Receipt: saved}, err
+	return SaveResult{Receipt: saved}, nil
 }

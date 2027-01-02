@@ -91,4 +91,15 @@ func TestPruneCompletedRequiresExplicitScopeAndBudget(t *testing.T) {
 			t.Fatalf("batch size %d = %d, %v", size, n, err)
 		}
 	}
+	canceled, stopCanceled := context.WithTimeout(t.Context(), time.Second)
+	stopCanceled()
+	if n, err := jobs.PruneCompleted(canceled, pool, scope, cutoff, 0); !errors.Is(err, jobs.ErrPruneConfig) || n != 0 {
+		t.Fatalf("invalid batch size with canceled context = %d, %v, want ErrPruneConfig", n, err)
+	}
+	if got, err := jobs.PreviewCompleted(canceled, pool, scope, cutoff); !errors.Is(err, context.Canceled) || got != (jobs.PrunePreview{}) {
+		t.Fatalf("PreviewCompleted(canceled) = %+v, %v, want context.Canceled", got, err)
+	}
+	if n, err := jobs.PruneCompleted(canceled, pool, scope, cutoff, 1); !errors.Is(err, context.Canceled) || n != 0 {
+		t.Fatalf("PruneCompleted(canceled) = %d, %v, want context.Canceled", n, err)
+	}
 }

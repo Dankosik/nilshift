@@ -78,7 +78,7 @@ func validatePruneBatchSize(batchSize int) error {
 	return nil
 }
 
-func (scope CompletedScope) checkedCutoff(ctx context.Context, pool *pgxpool.Pool, cutoff time.Time) (time.Time, error) {
+func (scope CompletedScope) validateInputs(ctx context.Context, pool *pgxpool.Pool, cutoff time.Time) (time.Time, error) {
 	if _, bounded := ctx.Deadline(); !bounded {
 		return time.Time{}, fmt.Errorf("%w: deadline required", ErrPruneConfig)
 	}
@@ -88,11 +88,7 @@ func (scope CompletedScope) checkedCutoff(ctx context.Context, pool *pgxpool.Poo
 	if err := scope.validateScope(); err != nil {
 		return time.Time{}, err
 	}
-	cutoff, err := pruneCutoff(cutoff)
-	if err != nil {
-		return time.Time{}, err
-	}
-	return cutoff, ctx.Err()
+	return pruneCutoff(cutoff)
 }
 
 func pruneError(ctx context.Context, err error) error {
@@ -112,8 +108,11 @@ func pruneError(ctx context.Context, err error) error {
 // against a past finalization cutoff (truncated to microseconds). Callers must
 // supply a bounded ctx deadline and non-nil pool.
 func PreviewCompleted(ctx context.Context, pool *pgxpool.Pool, scope CompletedScope, cutoff time.Time) (PrunePreview, error) {
-	cutoff, err := scope.checkedCutoff(ctx, pool, cutoff)
+	cutoff, err := scope.validateInputs(ctx, pool, cutoff)
 	if err != nil {
+		return PrunePreview{}, err
+	}
+	if err := ctx.Err(); err != nil {
 		return PrunePreview{}, err
 	}
 	var data PrunePreview
@@ -136,11 +135,14 @@ func PreviewCompleted(ctx context.Context, pool *pgxpool.Pool, scope CompletedSc
 // non-nil pool, and past cutoff; [postgres.ErrCommitUnknown] and [ErrAccess]
 // are preserved on failure.
 func PruneCompleted(ctx context.Context, pool *pgxpool.Pool, scope CompletedScope, cutoff time.Time, batchSize int) (int, error) {
-	cutoff, err := scope.checkedCutoff(ctx, pool, cutoff)
+	cutoff, err := scope.validateInputs(ctx, pool, cutoff)
 	if err != nil {
 		return 0, err
 	}
 	if err := validatePruneBatchSize(batchSize); err != nil {
+		return 0, err
+	}
+	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
 	client, err := enqueue.NewInserter()

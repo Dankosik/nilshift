@@ -59,9 +59,17 @@ func CompleteTx[T river.JobArgs](ctx context.Context, tx pgx.Tx, job *river.Job[
 	if err != nil {
 		return err
 	}
-	if done.ID != job.ID || done.State != rivertype.JobStateCompleted || done.Attempt != job.Attempt ||
-		done.AttemptedAt == nil || job.AttemptedAt == nil || !done.AttemptedAt.Equal(*job.AttemptedAt) {
+	if !matchesCompletedAttempt(job.JobRow, done.JobRow) {
 		return ErrInactive
 	}
 	return nil
+}
+
+func matchesCompletedAttempt(want, got *rivertype.JobRow) bool {
+	return got.ID == want.ID &&
+		got.State == rivertype.JobStateCompleted &&
+		got.Attempt == want.Attempt &&
+		got.AttemptedAt != nil &&
+		want.AttemptedAt != nil &&
+		got.AttemptedAt.Equal(*want.AttemptedAt)
 }

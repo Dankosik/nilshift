@@ -39,28 +39,37 @@ func RunHistory[T any](parent context.Context, db postgres.Operation, h History[
 	defer cancel()
 	return Observe(ctx, h.Scope, h.Observation, func(ctx context.Context) (T, idempotency.Outcome, error) {
 		var zero T
-		if h.DecideTx == nil || h.Scope.TenantID == "" || h.Scope.PrincipalID == "" ||
-			h.Scope.Key == "" || !idempotency.ValidOperation(h.Scope.Operation) {
+		if !h.valid() {
 			return zero, "", ErrInvalid
 		}
 
 		var decision postgres.Decision
 		var effectFailed bool
-		value, err := db.Write(ctx, h.Lookup, func(ctx context.Context, tx pgx.Tx) (T, postgres.Decision, error) {
+		decide := func(ctx context.Context, tx pgx.Tx) (T, postgres.Decision, error) {
 			result, chosen, err := h.DecideTx(ctx, tx)
 			decision = chosen
 			effectFailed = errors.Is(err, ErrEffectFailed)
 			return result, chosen, err
-		})
-		switch {
-		case effectFailed:
-			return zero, idempotency.OutcomeAborted, err
-		case err != nil:
-			return zero, "", err
-		case decision == postgres.CommitChanges:
-			return value, idempotency.OutcomeCreated, nil
-		default:
-			return value, idempotency.OutcomeReplayed, nil
 		}
+
+		value, err := db.Write(ctx, h.Lookup, decide)
+		if err != nil {
+			if effectFailed {
+				return zero, idempotency.OutcomeAborted, err
+			}
+			return zero, "", err
+		}
+		if decision == postgres.CommitChanges {
+			return value, idempotency.OutcomeCreated, nil
+		}
+		return value, idempotency.OutcomeReplayed, nil
 	})
+}
+
+func (h History[T]) valid() bool {
+	return h.DecideTx != nil &&
+		h.Scope.TenantID != "" &&
+		h.Scope.PrincipalID != "" &&
+		h.Scope.Key != "" &&
+		idempotency.ValidOperation(h.Scope.Operation)
 }

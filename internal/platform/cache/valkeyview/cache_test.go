@@ -282,6 +282,90 @@ func TestCodecFailures(t *testing.T) {
 	if gets != 2 || sets != 0 {
 		t.Fatalf("recorded %d GETs and %d SETs for two reads and no writes", gets, sets)
 	}
+
+	logs.Reset()
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	valkeyview.JSON[brokenCodec](f.client, time.Second).Set(canceled, "4", brokenCodec(4))
+	f.resources.Stop()
+	valkeyview.JSON[brokenCodec](f.client, time.Second).Set(t.Context(), "5", brokenCodec(5))
+	f.hook.requireCommands(t)
+	if logs.String() != "" {
+		t.Fatalf("canceled or stopping Set encoded value: %s", logs.String())
+	}
+}
+
+func TestValidatePanicNotMisclassifiedAsCodec(t *testing.T) {
+	f := setup(t)
+	logs := oteltest.CaptureLogs(t)
+	var loads atomic.Int32
+	p := projection()
+	p.Load = func(_ context.Context, id int) (card, error) {
+		loads.Add(1)
+		return card{id, "source"}, nil
+	}
+	p.Validate = func(int, card) error {
+		panic("private-validator")
+	}
+	v := f.view(t, p)
+	f.hook.values["1"] = `{"id":1,"title":"cached"}`
+	if got, err := v.Get(t.Context(), 1); err == nil || got != (card{}) {
+		t.Fatalf("validator panic returned (%+v, %v), want error", got, err)
+	}
+	if loads.Load() != 0 {
+		t.Fatalf("validator panic fell through to source (%d loads)", loads.Load())
+	}
+	if strings.Contains(logs.String(), `"cause":"codec"`) || strings.Contains(logs.String(), "private-") || !strings.Contains(logs.String(), `"outcome":"panic"`) {
+		t.Fatalf("unexpected diagnostic for validator panic: %s", logs.String())
+	}
+}
+
+func TestInvalidTTLSetRefused(t *testing.T) {
+	f := setup(t)
+	logs := oteltest.CaptureLogs(t)
+	for _, ttl := range []time.Duration{0, goredis.KeepTTL, -time.Second, 500 * time.Microsecond, time.Millisecond + time.Nanosecond} {
+		valkeyview.JSON[card](f.client, ttl).Set(t.Context(), "k", card{ID: 1, Title: "draft"})
+		valkeyview.JSON[brokenCodec](f.client, ttl).Set(t.Context(), "k", brokenCodec(1))
+	}
+	f.hook.requireCommands(t)
+	if logs.String() != "" {
+		t.Fatalf("invalid TTL Set encoded or logged: %s", logs.String())
+	}
+}
+
+func TestNilValidateFailsClosed(t *testing.T) {
+	f := setup(t)
+	logs := oteltest.CaptureLogs(t)
+	f.hook.values["1"] = `{"id":1,"title":"cached"}`
+	got, lookup := valkeyview.JSON[card](f.client, time.Second).Get(t.Context(), "1", nil)
+	if got != (card{}) || lookup != sharedread.Bypass {
+		t.Fatalf("nil validate = (%+v, %v), want (zero, Bypass)", got, lookup)
+	}
+	f.hook.requireCommands(t)
+	if !strings.Contains(logs.String(), `"command":"get"`) || !strings.Contains(logs.String(), `"outcome":"error"`) || !strings.Contains(logs.String(), `"cause":"validation"`) {
+		t.Fatalf("unexpected diagnostic for nil validate: %s", logs.String())
+	}
+}
+
+func TestCanceledLookupEmitsNoWarning(t *testing.T) {
+	reader := oteltest.RecordMetrics(t)
+	logs := oteltest.CaptureLogs(t)
+	f := setup(t)
+	f.hook.beforeGet = func(context.Context) error { return context.Canceled }
+	if got, lookup := valkeyview.JSON[card](f.client, time.Second).Get(t.Context(), "1", func(card) error { return nil }); got != (card{}) || lookup != sharedread.Bypass {
+		t.Fatalf("canceled Get = (%+v, %v), want (zero, Bypass)", got, lookup)
+	}
+	if logs.String() != "" {
+		t.Fatalf("canceled lookup logged unexpected warning: %s", logs.String())
+	}
+	points := oteltest.HistogramPoints(t, oteltest.CollectMetrics(t, reader), "valkey_command_duration_seconds")
+	if len(points) != 1 {
+		t.Fatalf("expected one histogram point, got %d", len(points))
+	}
+	outcome, _ := points[0].Attributes.Value("cache.outcome")
+	if outcome.AsString() != "canceled" {
+		t.Fatalf("cache.outcome = %q, want canceled", outcome.AsString())
+	}
 }
 
 func TestLookupLeavesTimeForSource(t *testing.T) {
@@ -475,8 +559,8 @@ func TestCacheWarningCauses(t *testing.T) {
 		{context.DeadlineExceeded, "timeout", "deadline"},
 		{goredis.ErrPoolTimeout, "timeout", "pool_timeout"},
 		{os.ErrDeadlineExceeded, "timeout", "net_timeout"},
-		{errors.New("NOPERM private-marker"), "denied", "permission"},
-		{errors.New("WRONGPASS private-marker"), "denied", "authentication"},
+		{serverError{errors.New("NOPERM private-marker")}, "denied", "permission"},
+		{serverError{errors.New("WRONGPASS private-marker")}, "denied", "authentication"},
 		{errors.New("private-marker"), "error", ""},
 	} {
 		t.Run(strings.TrimSuffix(tc.outcome+"/"+tc.cause, "/"), func(t *testing.T) {

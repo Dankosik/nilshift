@@ -8,7 +8,7 @@ import (
 	"net"
 	"time"
 
-	"github.com/redis/go-redis/v9"
+	goredis "github.com/redis/go-redis/v9"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 
@@ -20,71 +20,110 @@ var commands = otelmetric.Bind("example.com/backend/internal/platform/cache/valk
 		metric.WithUnit("s"), metric.WithExplicitBucketBoundaries(0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1))
 })
 
-type cacheOutcome string
+type (
+	cacheCommand string
+	cacheOutcome string
+	cacheCause   string
+)
 
 const (
-	cacheInvalid cacheOutcome = "invalid"
-	cacheError   cacheOutcome = "error"
-	cacheTimeout cacheOutcome = "timeout"
-	cacheDenied  cacheOutcome = "denied"
+	cmdGet cacheCommand = "get"
+	cmdSet cacheCommand = "set"
+
+	outcomeOK       cacheOutcome = "ok"
+	outcomeHit      cacheOutcome = "hit"
+	outcomeMiss     cacheOutcome = "miss"
+	outcomeCanceled cacheOutcome = "canceled"
+	outcomeInvalid  cacheOutcome = "invalid"
+	outcomeError    cacheOutcome = "error"
+	outcomeTimeout  cacheOutcome = "timeout"
+	outcomeDenied   cacheOutcome = "denied"
+
+	causeDeadline       cacheCause = "deadline"
+	causePoolTimeout    cacheCause = "pool_timeout"
+	causeNetTimeout     cacheCause = "net_timeout"
+	causeTrust          cacheCause = "trust"
+	causePermission     cacheCause = "permission"
+	causeAuthentication cacheCause = "authentication"
+	causeServer         cacheCause = "server"
+	causeCodec          cacheCause = "codec"
+	causeDecode         cacheCause = "decode"
+	causeValidation     cacheCause = "validation"
 )
 
 type cacheSignal struct {
 	outcome cacheOutcome
-	cause   string
+	cause   cacheCause
+}
+
+func (s cacheSignal) isOutage() bool {
+	return s.outcome == outcomeTimeout || (s.outcome == outcomeError && s.cause == "")
+}
+
+func (s cacheSignal) shouldWarn() bool {
+	switch s.outcome {
+	case outcomeInvalid, outcomeError, outcomeTimeout, outcomeDenied:
+		return true
+	default:
+		return false
+	}
 }
 
 func commandOutcome(err error) cacheSignal {
 	switch {
 	case err == nil:
-		return cacheSignal{outcome: "ok"}
+		return cacheSignal{outcome: outcomeOK}
 	case errors.Is(err, context.Canceled):
-		return cacheSignal{outcome: "canceled"}
+		return cacheSignal{outcome: outcomeCanceled}
 	case errors.Is(err, context.DeadlineExceeded):
-		return cacheSignal{outcome: cacheTimeout, cause: "deadline"}
-	case errors.Is(err, redis.ErrPoolTimeout):
-		return cacheSignal{outcome: cacheTimeout, cause: "pool_timeout"}
+		return cacheSignal{outcome: outcomeTimeout, cause: causeDeadline}
+	case errors.Is(err, goredis.ErrPoolTimeout):
+		return cacheSignal{outcome: outcomeTimeout, cause: causePoolTimeout}
 	}
 	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
-		return cacheSignal{outcome: cacheError, cause: "trust"}
+		return cacheSignal{outcome: outcomeError, cause: causeTrust}
 	}
-	if redis.IsPermissionError(err) {
-		return cacheSignal{outcome: cacheDenied, cause: "permission"}
+	if goredis.IsPermissionError(err) {
+		return cacheSignal{outcome: outcomeDenied, cause: causePermission}
 	}
-	if redis.IsAuthError(err) {
-		return cacheSignal{outcome: cacheDenied, cause: "authentication"}
+	if goredis.IsAuthError(err) {
+		return cacheSignal{outcome: outcomeDenied, cause: causeAuthentication}
 	}
-	if _, ok := errors.AsType[redis.Error](err); ok {
-		return cacheSignal{outcome: cacheError, cause: "server"}
+	if _, ok := errors.AsType[goredis.Error](err); ok {
+		return cacheSignal{outcome: outcomeError, cause: causeServer}
 	}
-	if e, ok := errors.AsType[net.Error](err); ok && e.Timeout() {
-		return cacheSignal{outcome: cacheTimeout, cause: "net_timeout"}
+	if netErr, ok := errors.AsType[net.Error](err); ok && netErr.Timeout() {
+		return cacheSignal{outcome: outcomeTimeout, cause: causeNetTimeout}
 	}
-	return cacheSignal{outcome: cacheError}
+	return cacheSignal{outcome: outcomeError}
 }
 
-func (c *Client) recordCommand(ctx context.Context, command string, elapsed time.Duration, signal cacheSignal) {
+func (c *Client) recordCommand(ctx context.Context, command cacheCommand, elapsed time.Duration, signal cacheSignal) {
 	if m, err := commands(); err == nil {
 		m.Record(ctx, elapsed.Seconds(), metric.WithAttributes(
-			attribute.String("cache.command", command), attribute.String("cache.outcome", string(signal.outcome))))
+			attribute.String("cache.command", string(command)),
+			attribute.String("cache.outcome", string(signal.outcome)),
+		))
 	}
-	if command == "get" {
-		outage := signal.outcome == cacheTimeout || (signal.outcome == cacheError && signal.cause == "")
-		previous := c.lookupOutage.Swap(outage)
-		if previous && outage {
+	if command == cmdGet {
+		outage := signal.isOutage()
+		if c.lookupOutage.Swap(outage) && outage {
 			return
 		}
 	}
 	warn(ctx, command, signal)
 }
 
-func warn(ctx context.Context, command string, signal cacheSignal) {
-	switch signal.outcome {
-	case cacheInvalid, cacheError, cacheTimeout, cacheDenied:
-		attrs := []slog.Attr{slog.String("command", command), slog.String("outcome", string(signal.outcome))}
-		if signal.cause != "" {
-			attrs = append(attrs, slog.String("cause", signal.cause))
-		}
-		slog.LogAttrs(ctx, slog.LevelWarn, "valkey", attrs...)
+func warn(ctx context.Context, command cacheCommand, signal cacheSignal) {
+	if !signal.shouldWarn() {
+		return
 	}
+	attrs := []slog.Attr{
+		slog.String("command", string(command)),
+		slog.String("outcome", string(signal.outcome)),
+	}
+	if signal.cause != "" {
+		attrs = append(attrs, slog.String("cause", string(signal.cause)))
+	}
+	slog.LogAttrs(ctx, slog.LevelWarn, "valkey", attrs...)
 }

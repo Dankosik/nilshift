@@ -37,14 +37,24 @@ const (
 	OutcomeAborted Outcome = "aborted"
 )
 
-// IsReplay reports whether outcome recovered an earlier winning decision.
-func (outcome Outcome) IsReplay() bool {
-	return outcome == OutcomeReplayed || outcome == OutcomeReplayedRace
+// IsReplay reports whether o recovered an earlier winning decision.
+func (o Outcome) IsReplay() bool {
+	return o == OutcomeReplayed || o == OutcomeReplayedRace
 }
 
-// IsSuccess reports whether outcome completed with a confirmed decision (created or replayed).
-func (outcome Outcome) IsSuccess() bool {
-	return outcome == OutcomeCreated || outcome.IsReplay()
+// IsSuccess reports whether o completed with a confirmed decision (created or replayed).
+func (o Outcome) IsSuccess() bool {
+	return o == OutcomeCreated || o.IsReplay()
+}
+
+func (o Outcome) valid() bool {
+	switch o {
+	case OutcomeCreated, OutcomeReplayed, OutcomeReplayedRace,
+		OutcomeMismatch, OutcomeDenied, OutcomeUnknown, OutcomeInProgress, OutcomeAborted:
+		return true
+	default:
+		return false
+	}
 }
 
 var outcomeCounter = otelmetric.Bind(scopeName, func(meter metric.Meter) (metric.Int64Counter, error) {
@@ -54,7 +64,7 @@ var outcomeCounter = otelmetric.Bind(scopeName, func(meter metric.Meter) (metric
 // RecordOutcome increments idempotency_outcomes_total when operation and
 // outcome are valid; invalid values are silently dropped to bound cardinality.
 func RecordOutcome(ctx context.Context, operation string, outcome Outcome) {
-	if !ValidOperation(operation) || !validOutcome(outcome) {
+	if !ValidOperation(operation) || !outcome.valid() {
 		return
 	}
 	counter, err := outcomeCounter()
@@ -65,18 +75,6 @@ func RecordOutcome(ctx context.Context, operation string, outcome Outcome) {
 		attribute.String("operation", operation),
 		attribute.String("op_outcome", string(outcome)),
 	)))
-}
-
-func validOutcome(outcome Outcome) bool {
-	if outcome.IsSuccess() {
-		return true
-	}
-	switch outcome {
-	case OutcomeMismatch, OutcomeDenied, OutcomeUnknown, OutcomeInProgress, OutcomeAborted:
-		return true
-	default:
-		return false
-	}
 }
 
 var operationName = regexp.MustCompile(`^[a-z][a-z0-9]*([._-][a-z0-9]+)*$`)

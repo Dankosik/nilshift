@@ -33,25 +33,28 @@ func (f JSON[I, T]) Encode(intent I, response T) (Receipt, error) {
 	if err := f.Validate(); err != nil {
 		return Receipt{}, err
 	}
-	rawIntent, err := json.Marshal(intent)
+	rawIntent, err := marshalNonNull(intent)
 	if err != nil {
 		return Receipt{}, err
 	}
-	rawResponse, err := json.Marshal(response)
+	rawResponse, err := marshalNonNull(response)
 	if err != nil {
 		return Receipt{}, err
 	}
-	if jsontext.Value(rawIntent).Kind() == jsontext.KindNull || jsontext.Value(rawResponse).Kind() == jsontext.KindNull {
-		return Receipt{}, errFormat
-	}
-	return Receipt{ComparisonVersion: f.ComparisonVersion, Intent: rawIntent, ResponseVersion: f.ResponseVersion, HTTPStatus: f.HTTPStatus, Response: rawResponse}, nil
+	return Receipt{
+		ComparisonVersion: f.ComparisonVersion,
+		Intent:            rawIntent,
+		ResponseVersion:   f.ResponseVersion,
+		HTTPStatus:        f.HTTPStatus,
+		Response:          rawResponse,
+	}, nil
 }
 
 // DecodeResponse strictly decodes saved.Response into T, rejecting unknown JSON
 // members, JSON null, or version/status mismatches with ErrUnresolved.
 func (f JSON[I, T]) DecodeResponse(saved Receipt) (T, error) {
+	var zero T
 	if f.Validate() != nil || saved.ResponseVersion != f.ResponseVersion || saved.HTTPStatus != f.HTTPStatus {
-		var zero T
 		return zero, ErrUnresolved
 	}
 	return decode[T](saved.Response)
@@ -60,8 +63,8 @@ func (f JSON[I, T]) DecodeResponse(saved Receipt) (T, error) {
 // DecodeIntent strictly decodes saved.Intent into I, rejecting unknown JSON
 // members, JSON null, or ComparisonVersion mismatches with ErrUnresolved.
 func (f JSON[I, T]) DecodeIntent(saved Receipt) (I, error) {
+	var zero I
 	if f.Validate() != nil || saved.ComparisonVersion != f.ComparisonVersion {
-		var zero I
 		return zero, ErrUnresolved
 	}
 	return decode[I](saved.Intent)
@@ -93,7 +96,10 @@ func (f JSON[I, T]) Replay(
 		return zero, ErrUnresolved
 	}
 	savedIntent, err := f.DecodeIntent(saved)
-	if err != nil || !matchAuthoritative(savedIntent) {
+	if err != nil {
+		return zero, err
+	}
+	if !matchAuthoritative(savedIntent) {
 		return zero, ErrUnresolved
 	}
 	if !matchIncoming(savedIntent) {
@@ -102,9 +108,23 @@ func (f JSON[I, T]) Replay(
 	return savedResponse, nil
 }
 
+func marshalNonNull(v any) (jsontext.Value, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	if jsontext.Value(raw).Kind() == jsontext.KindNull {
+		return nil, errFormat
+	}
+	return jsontext.Value(raw), nil
+}
+
 func decode[T any](raw jsontext.Value) (T, error) {
 	var value T
-	if raw.Kind() == jsontext.KindNull || json.Unmarshal(raw, &value, json.RejectUnknownMembers(true)) != nil {
+	if raw.Kind() == jsontext.KindNull {
+		return value, ErrUnresolved
+	}
+	if err := json.Unmarshal(raw, &value, json.RejectUnknownMembers(true)); err != nil {
 		var zero T
 		return zero, ErrUnresolved
 	}

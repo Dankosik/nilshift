@@ -87,8 +87,11 @@ func ValidScope(scope string) bool {
 
 // HasScope reports whether a.Scope contains the exact space-delimited scope token.
 func (a Access) HasScope(scope string) bool {
+	if scope == "" {
+		return false
+	}
 	for s := range strings.SplitSeq(a.Scope, " ") {
-		if scope != "" && s == scope {
+		if s == scope {
 			return true
 		}
 	}

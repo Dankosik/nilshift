@@ -76,11 +76,18 @@ func Run[T any](parent context.Context, db postgres.Operation, op Op[T]) (T, ide
 		if err := op.CheckBeforeLookup(); err != nil {
 			return zero, "", err
 		}
-		if !op.Scope.ValidForReceipt() || op.PrepareCandidateTx == nil || op.ApplyWinnerTx == nil || op.Replay == nil {
+		if !op.valid() {
 			return zero, "", ErrInvalid
 		}
 		return op.execute(ctx, db)
 	})
+}
+
+func (op Op[T]) valid() bool {
+	return op.Scope.ValidForReceipt() &&
+		op.PrepareCandidateTx != nil &&
+		op.ApplyWinnerTx != nil &&
+		op.Replay != nil
 }
 
 func (op Op[T]) execute(ctx context.Context, db postgres.Operation) (T, idempotency.Outcome, error) {
@@ -89,7 +96,7 @@ func (op Op[T]) execute(ctx context.Context, db postgres.Operation) (T, idempote
 		outcome idempotency.Outcome
 	}
 
-	lookup := func(ctx context.Context, conn *pgx.Conn) (res result, found bool, err error) {
+	lookup := func(ctx context.Context, conn *pgx.Conn) (result, bool, error) {
 		saved, err := idempotency.Lookup(ctx, conn, op.Scope)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return result{}, false, nil
@@ -98,11 +105,14 @@ func (op Op[T]) execute(ctx context.Context, db postgres.Operation) (T, idempote
 			return result{}, false, err
 		}
 		value, err := op.Replay(ctx, conn, saved)
-		return result{value: value, outcome: idempotency.OutcomeReplayed}, true, err
+		if err != nil {
+			return result{}, true, err
+		}
+		return result{value: value, outcome: idempotency.OutcomeReplayed}, true, nil
 	}
 
 	var effectFailed bool
-	save := func(ctx context.Context, tx pgx.Tx) (res result, decision postgres.Decision, err error) {
+	save := func(ctx context.Context, tx pgx.Tx) (result, postgres.Decision, error) {
 		candidate, receipt, err := op.PrepareCandidateTx(ctx, tx)
 		if err != nil {
 			return result{}, 0, err
@@ -129,10 +139,14 @@ func (op Op[T]) execute(ctx context.Context, db postgres.Operation) (T, idempote
 	}
 
 	got, err := db.Write(ctx, lookup, save)
-	if effectFailed {
-		got.outcome = idempotency.OutcomeAborted
+	if err != nil {
+		var zero T
+		if effectFailed {
+			return zero, idempotency.OutcomeAborted, err
+		}
+		return zero, "", err
 	}
-	return got.value, got.outcome, err
+	return got.value, got.outcome, nil
 }
 
 // IsOutcomeUnknown reports whether err is postgres.ErrCommitUnknown or

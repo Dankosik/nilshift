@@ -9,9 +9,9 @@ import (
 	"net/http"
 	"strings"
 	"uuid"
-)
 
-const canonicalUUIDLen = 36
+	"example.com/backend/internal/platform/service/strict"
+)
 
 // ErrKey reports a missing, duplicate, unquoted, malformed, or nil Idempotency-Key header.
 var ErrKey = errors.New("expected a single quoted nonzero UUID")
@@ -26,7 +26,7 @@ func Key(header http.Header) (string, error) {
 	}
 	raw, hasPrefix := strings.CutPrefix(values[0], `"`)
 	raw, hasSuffix := strings.CutSuffix(raw, `"`)
-	if !hasPrefix || !hasSuffix || len(raw) != canonicalUUIDLen {
+	if !hasPrefix || !hasSuffix || len(raw) != strict.CanonicalUUIDLen {
 		return "", ErrKey
 	}
 	id, err := uuid.Parse(raw)

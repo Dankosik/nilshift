@@ -61,9 +61,16 @@ func RegisterLocal[T RoutedArgs](r *Registry, maxWorkers int,
 
 // LockAttempt acquires a FOR UPDATE lock on the app.river_job row matching
 // job's ID, kind, queue, attempt, attempted_at, encoded args, and expected
-// state. It returns [ErrAttempt] if no matching row exists (for example, when
-// the attempt was rescued or superseded).
+// state. It returns [ErrRegistry] if tx is nil and [ErrAttempt] if job is
+// incomplete or no matching row exists (for example, when the attempt was
+// rescued or superseded).
 func LockAttempt(ctx context.Context, tx pgx.Tx, job *rivertype.JobRow, state rivertype.JobState) error {
+	if tx == nil {
+		return ErrRegistry
+	}
+	if job == nil || job.AttemptedAt == nil {
+		return ErrAttempt
+	}
 	var id int64
 	err := tx.QueryRow(ctx, `SELECT id FROM app.river_job
 		WHERE id=$1 AND kind=$2 AND queue=$3 AND attempt=$4 AND attempted_at=$5
@@ -90,8 +97,7 @@ func CompleteLocal[T river.JobArgs](ctx context.Context, pool *pgxpool.Pool, job
 	if pool == nil || apply == nil || confirm == nil {
 		return ErrRegistry
 	}
-	if job == nil || job.JobRow == nil || job.AttemptedAt == nil || job.State != rivertype.JobStateRunning ||
-		job.Kind != job.Args.Kind() && !slices.Contains(aliasesFor(job.Args), job.Kind) {
+	if !validRunningJob(job) {
 		return ErrAttempt
 	}
 	err := postgres.TransactWithWriteTimeouts(ctx, pool, func(tx pgx.Tx) error {
@@ -106,6 +112,20 @@ func CompleteLocal[T river.JobArgs](ctx context.Context, pool *pgxpool.Pool, job
 	if !errors.Is(err, postgres.ErrCommitUnknown) {
 		return err
 	}
+	if !confirmLocal(ctx, pool, job, confirm) {
+		return err
+	}
+	return nil
+}
+
+func validRunningJob[T river.JobArgs](job *river.Job[T]) bool {
+	if job == nil || job.JobRow == nil || job.AttemptedAt == nil || job.State != rivertype.JobStateRunning {
+		return false
+	}
+	return job.Kind == job.Args.Kind() || slices.Contains(aliasesFor(job.Args), job.Kind)
+}
+
+func confirmLocal[T river.JobArgs](ctx context.Context, pool *pgxpool.Pool, job *river.Job[T], confirm func(context.Context, pgx.Tx, T) (bool, error)) bool {
 	proof, cancel := context.WithTimeout(context.WithoutCancel(ctx), LocalConfirmationTimeout)
 	defer cancel()
 	var confirmed bool
@@ -117,8 +137,5 @@ func CompleteLocal[T river.JobArgs](ctx context.Context, pool *pgxpool.Pool, job
 		confirmed, err = confirm(proof, tx, job.Args)
 		return err
 	})
-	if readErr != nil || !confirmed {
-		return err
-	}
-	return nil
+	return readErr == nil && confirmed
 }

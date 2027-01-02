@@ -926,6 +926,14 @@ func TestZeroTrustFailsClosed(t *testing.T) {
 	if _, err := trust.Endpoints(t.Context()); err != nil {
 		t.Fatalf("warm Endpoints() = %v", err)
 	}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := trust.Endpoints(canceled); !errors.Is(err, context.Canceled) {
+		t.Fatalf("warm Endpoints(canceled) = %v, want context.Canceled", err)
+	}
+	if _, err := trust.TokenEndpoint(canceled); !errors.Is(err, context.Canceled) {
+		t.Fatalf("warm TokenEndpoint(canceled) = %v, want context.Canceled", err)
+	}
 	clientBeforeClose := trust.Client(0)
 	if _, mutable := clientBeforeClose.Transport.(*http.Transport); mutable {
 		t.Fatal("Trust.Client() exposed mutable *http.Transport")
@@ -942,6 +950,12 @@ func TestZeroTrustFailsClosed(t *testing.T) {
 	}
 	if _, err := trust.TokenEndpoint(t.Context()); !errors.Is(err, identity.ErrUnavailable) {
 		t.Fatalf("TokenEndpoint() after Close() = %v, want ErrUnavailable", err)
+	}
+	if _, err := trust.Endpoints(canceled); !errors.Is(err, identity.ErrUnavailable) {
+		t.Fatalf("Endpoints(canceled) after Close() = %v, want ErrUnavailable", err)
+	}
+	if _, err := trust.TokenEndpoint(canceled); !errors.Is(err, identity.ErrUnavailable) {
+		t.Fatalf("TokenEndpoint(canceled) after Close() = %v, want ErrUnavailable", err)
 	}
 	for name, client := range map[string]*http.Client{"existing": clientBeforeClose, "fresh": trust.Client(time.Second)} {
 		body := &redirectBody{Reader: strings.NewReader("grant")}

@@ -129,7 +129,7 @@ func TestRegistryValidation(t *testing.T) {
 			jobs.Register(r, "work", 1, noopWork[otherArgs]())
 		}},
 		{name: "periodic_consumer", configure: func(r *jobs.Registry) {
-			jobs.RegisterPeriodic[args](r, "work", time.Minute)
+			jobs.RegisterPeriodic[args](r, "work", time.Second)
 		}},
 		{name: "periodic_other_leader", configure: func(r *jobs.Registry) {
 			jobs.RegisterPeriodic[otherArgs](r, "remote", time.Minute)
@@ -229,7 +229,7 @@ func TestRegistryValidation(t *testing.T) {
 			jobs.RegisterPeriodic[otherArgs](r, "work", time.Minute)
 		}, wantReason: "invalid_periodic_binding"},
 		{name: "periodic_invalid_interval", configure: func(r *jobs.Registry) {
-			jobs.RegisterPeriodic[args](r, "work", 0)
+			jobs.RegisterPeriodic[args](r, "work", time.Second-time.Nanosecond)
 		}, wantReason: "invalid_periodic_binding"},
 		{name: "periodic_wrong_queue", configure: func(r *jobs.Registry) {
 			jobs.RegisterPeriodic[args](r, "remote", time.Minute)
@@ -289,6 +289,7 @@ func TestRoutedLocalRegistrationAndNilRegistrySafety(t *testing.T) {
 
 	var nilReg *jobs.Registry
 	nilReg.SetStopBudget(time.Second, 2*time.Second)
+	nilReg.RequireAttemptGuard()
 	nilReg.RequireLocalCompletion()
 	jobs.Register(nilReg, "default", 1, noopWork[args]())
 	jobs.DeclareKind[args](nilReg, "default")
@@ -492,4 +493,33 @@ func TestRequiredCheckNormalizesTableAccessErrors(t *testing.T) {
 			t.Fatalf("Run(canceled during check) = %v, want context.Canceled", err)
 		}
 	})
+	t.Run("attempt_guard_redacts_pool_error_as_startup", func(t *testing.T) {
+		r := jobs.NewRegistry()
+		r.RequireAttemptGuard()
+		jobs.Register(r, "default", 1, noopWork[args]())
+		err := jobs.Run(t.Context(), pool, r)
+		if !errors.Is(err, jobs.ErrStartup) || err.Error() != jobs.ErrStartup.Error() {
+			t.Fatalf("Run(attempt guard on closed pool) = %v, want redacted ErrStartup", err)
+		}
+	})
+}
+
+func TestLockAttemptFailsClosedOnNilInputs(t *testing.T) {
+	if err := jobs.LockAttempt(t.Context(), nil, &rivertype.JobRow{ID: 1}, rivertype.JobStateRunning); !errors.Is(err, jobs.ErrRegistry) {
+		t.Fatalf("LockAttempt(nil tx) = %v, want ErrRegistry", err)
+	}
+	if err := jobs.LockAttempt(t.Context(), nil, nil, rivertype.JobStateRunning); !errors.Is(err, jobs.ErrRegistry) {
+		t.Fatalf("LockAttempt(nil tx, nil job) = %v, want ErrRegistry", err)
+	}
+	var fakeTx pgx.Tx = noopTx{}
+	if err := jobs.LockAttempt(t.Context(), fakeTx, nil, rivertype.JobStateRunning); !errors.Is(err, jobs.ErrAttempt) {
+		t.Fatalf("LockAttempt(nil job) = %v, want ErrAttempt", err)
+	}
+	if err := jobs.LockAttempt(t.Context(), fakeTx, &rivertype.JobRow{ID: 1}, rivertype.JobStateRunning); !errors.Is(err, jobs.ErrAttempt) {
+		t.Fatalf("LockAttempt(nil AttemptedAt) = %v, want ErrAttempt", err)
+	}
+}
+
+type noopTx struct {
+	pgx.Tx
 }

@@ -94,7 +94,7 @@ type ownerServer struct {
 }
 
 func (s *ownerServer) build(life *proc.Scope, register func(*grpc.Server), serverOpts ...peer.ServerOption) (*peer.Server, error) {
-	trust, err := trustassembly.AttachTrust(life, s.cfg.Trust)
+	trust, err := trustassembly.Attach(life, s.cfg.Trust)
 	if err != nil {
 		return nil, err
 	}

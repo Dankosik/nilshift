@@ -18,13 +18,10 @@ import (
 	"example.com/backend/internal/platform/jobs/enqueue"
 )
 
-type binding struct {
-	queue   string
-	decoder reflect.Type
-	aliases []string
-	local   bool
-	add     func(*river.Workers, *pgxpool.Pool) error
-}
+const (
+	defaultSoftStop  = time.Second
+	minDrainHeadroom = 2 * time.Second
+)
 
 // RoutedArgs is implemented by River job argument types whose InsertOpts
 // declare their target queue.
@@ -32,35 +29,6 @@ type RoutedArgs interface {
 	river.JobArgs
 	river.JobArgsWithInsertOpts
 }
-
-// RegisterWorker registers a typed River worker on the queue returned by
-// T.InsertOpts().Queue with concurrency maxWorkers.
-func RegisterWorker[T RoutedArgs](r *Registry, maxWorkers int, w river.Worker[T]) {
-	var args T
-	Register(r, args.InsertOpts().Queue, maxWorkers, w)
-}
-
-// Declare registers routed job kind T (and its aliases) on its queue without
-// polling that queue locally so retained or remotely handled rows pass startup
-// binding checks.
-func Declare[T RoutedArgs](r *Registry) {
-	var args T
-	DeclareKind[T](r, args.InsertOpts().Queue)
-}
-
-// Periodic declares routed job kind T on its queue and schedules it
-// periodically every duration (at least 1s).
-func Periodic[T RoutedArgs](r *Registry, every time.Duration) {
-	var args T
-	queue := args.InsertOpts().Queue
-	DeclareKind[T](r, queue)
-	RegisterPeriodic[T](r, queue, every)
-}
-
-type registryError string
-
-func (e registryError) Error() string { return ErrRegistry.Error() + " reason=" + string(e) }
-func (registryError) Unwrap() error   { return ErrRegistry }
 
 // WorkerValidator may be implemented by a [river.Worker] to validate its own
 // invariants when [Registry] freezes into a River client.
@@ -97,10 +65,76 @@ func NewRegistry() *Registry {
 	return &Registry{}
 }
 
-func (r *Registry) fail(reason string) {
-	if r.invalid == nil {
-		r.invalid = registryError(reason)
+// Validate freezes and checks all workers, queues, periodic schedules, and
+// stop budgets in r without opening a database connection.
+func (r *Registry) Validate() error {
+	_, err := r.newProcess(context.Background(), new(pgxpool.Pool))
+	return err
+}
+
+// Register binds typed worker w to kind T on queue with concurrency
+// maxWorkers. Every kind bound to a polled queue must have a local worker, all
+// registrations on the same queue must specify identical maxWorkers, and job
+// args implementing [river.JobArgsWithHooks] or [river.JobArgsWithPlugins] are
+// rejected.
+func Register[T river.JobArgs](r *Registry, queue string, maxWorkers int, w river.Worker[T]) {
+	var bind func(*pgxpool.Pool) river.Worker[T]
+	if !isNilValue(w) {
+		bind = func(*pgxpool.Pool) river.Worker[T] { return w }
 	}
+	registerWorkerFactory(r, queue, maxWorkers, bind)
+}
+
+// RegisterWorker registers a typed River worker on the queue returned by
+// T.InsertOpts().Queue with concurrency maxWorkers.
+func RegisterWorker[T RoutedArgs](r *Registry, maxWorkers int, w river.Worker[T]) {
+	var args T
+	Register(r, args.InsertOpts().Queue, maxWorkers, w)
+}
+
+// DeclareKind registers kind T (and any kind aliases) on queue without polling
+// queue locally. Use it for jobs owned by another worker process or retained
+// historical kinds so startup binding verification accepts them; polling queue
+// in the same registry without a local worker for T fails validation.
+func DeclareKind[T river.JobArgs](r *Registry, queue string) {
+	if r == nil {
+		return
+	}
+	registerKind[T](r, queue, nil)
+}
+
+// Declare registers routed job kind T (and its aliases) on its queue without
+// polling that queue locally so retained or remotely handled rows pass startup
+// binding checks.
+func Declare[T RoutedArgs](r *Registry) {
+	var args T
+	DeclareKind[T](r, args.InsertOpts().Queue)
+}
+
+// RegisterPeriodic schedules kind T on queue at interval every (minimum 1s,
+// RunOnStart enabled, unique across non-terminal states). The kind, decoder
+// type, and queue must match a registered or declared binding in r, and
+// startup access checks will require [enqueue.InsertAccess].
+func RegisterPeriodic[T river.JobArgs](r *Registry, queue string, every time.Duration) {
+	if r == nil {
+		return
+	}
+	var args T
+	r.periodic = append(r.periodic, periodicJob{
+		args:    args,
+		decoder: reflect.TypeFor[T](),
+		queue:   queue,
+		every:   every,
+	})
+}
+
+// Periodic declares routed job kind T on its queue and schedules it
+// periodically every duration (at least 1s).
+func Periodic[T RoutedArgs](r *Registry, every time.Duration) {
+	var args T
+	queue := args.InsertOpts().Queue
+	DeclareKind[T](r, queue)
+	RegisterPeriodic[T](r, queue, every)
 }
 
 // Require appends a required access check evaluated during startup and every
@@ -116,56 +150,13 @@ func (r *Registry) Require(check func(context.Context) error) {
 	r.required = append(r.required, check)
 }
 
-type periodicJob struct {
-	args  river.JobArgs
-	queue string
-	every time.Duration
-}
-
-// RegisterPeriodic schedules kind T on queue at interval every (minimum 1s,
-// RunOnStart enabled, unique across non-terminal states). The kind, decoder
-// type, and queue must match a registered or declared binding in r, and
-// startup access checks will require [enqueue.InsertAccess].
-func RegisterPeriodic[T river.JobArgs](r *Registry, queue string, every time.Duration) {
-	if r == nil {
-		return
-	}
-	var args T
-	r.periodic = append(r.periodic, periodicJob{args: args, queue: queue, every: every})
-}
-
-func (j periodicJob) insertParams() (river.JobArgs, *river.InsertOpts) {
-	return j.args, &river.InsertOpts{
-		Queue: j.queue,
-		UniqueOpts: river.UniqueOpts{ByState: []rivertype.JobState{
-			rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning,
-			rivertype.JobStateScheduled, rivertype.JobStateRetryable,
-		}},
-	}
-}
-
-func (r *Registry) periodicJobs(ctx context.Context) ([]*river.PeriodicJob, error) {
-	jobs := make([]*river.PeriodicJob, 0, len(r.periodic))
-	for _, job := range r.periodic {
-		kind := job.args.Kind()
-		b, known := r.kinds[kind]
-		if !known || b.queue != job.queue || b.decoder != reflect.TypeOf(job.args) || job.every < time.Second {
-			return nil, registryError("invalid_periodic_binding")
-		}
-		args, opts := job.insertParams()
-		if err := validatePeriodicInsert(ctx, args, opts); err != nil {
-			return nil, err
-		}
-		jobs = append(jobs, river.NewPeriodicJob(river.PeriodicInterval(job.every), job.insertParams,
-			&river.PeriodicJobOpts{ID: kind, RunOnStart: true}))
-	}
-	return jobs, nil
-}
-
 // RequireAttemptGuard enables the attempt-fencing worker middleware and
 // verifies at startup that the app.job_attempt_guard trigger is active on
 // app.river_job so stale or rescued attempts cannot overwrite newer ones.
 func (r *Registry) RequireAttemptGuard() {
+	if r == nil {
+		return
+	}
 	r.guardAttempts = true
 }
 
@@ -199,14 +190,78 @@ func (r *Registry) SetStopBudget(softStop, totalDrain time.Duration) {
 	r.totalDrain = totalDrain
 }
 
+type registryError string
+
+func (e registryError) Error() string { return ErrRegistry.Error() + " reason=" + string(e) }
+func (registryError) Unwrap() error   { return ErrRegistry }
+
+func (r *Registry) fail(reason string) {
+	if r.invalid == nil {
+		r.invalid = registryError(reason)
+	}
+}
+
+type binding struct {
+	queue   string
+	decoder reflect.Type
+	aliases []string
+	local   bool
+	add     func(*river.Workers, *pgxpool.Pool) error
+}
+
+type periodicJob struct {
+	args    river.JobArgs
+	decoder reflect.Type
+	queue   string
+	every   time.Duration
+}
+
+func (j periodicJob) insertParams() (river.JobArgs, *river.InsertOpts) {
+	return j.args, &river.InsertOpts{
+		Queue: j.queue,
+		UniqueOpts: river.UniqueOpts{ByState: []rivertype.JobState{
+			rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning,
+			rivertype.JobStateScheduled, rivertype.JobStateRetryable,
+		}},
+	}
+}
+
+func (r *Registry) periodicJobs(ctx context.Context) ([]*river.PeriodicJob, error) {
+	if len(r.periodic) == 0 {
+		return nil, nil
+	}
+	validateInsert, err := newPeriodicValidator()
+	if err != nil {
+		return nil, err
+	}
+	scheduled := make([]*river.PeriodicJob, 0, len(r.periodic))
+	for _, job := range r.periodic {
+		kind := job.args.Kind()
+		b, known := r.kinds[kind]
+		if !known || b.queue != job.queue || b.decoder != job.decoder || job.every < time.Second {
+			return nil, registryError("invalid_periodic_binding")
+		}
+		args, opts := job.insertParams()
+		if err := validateInsert(ctx, args, opts); err != nil {
+			return nil, err
+		}
+		scheduled = append(scheduled, river.NewPeriodicJob(
+			river.PeriodicInterval(job.every),
+			job.insertParams,
+			&river.PeriodicJobOpts{ID: kind, RunOnStart: true},
+		))
+	}
+	return scheduled, nil
+}
+
 func (r *Registry) stopBudget() (softStop, totalDrain time.Duration, err error) {
 	softStop, totalDrain = r.softStop, r.totalDrain
 	if softStop == 0 && totalDrain == 0 {
-		softStop = time.Second
+		softStop = defaultSoftStop
 		if r.drainReserve > 0 {
 			softStop += DefaultJobTimeout
 		}
-		totalDrain = softStop + max(2*time.Second, r.drainReserve)
+		totalDrain = softStop + max(minDrainHeadroom, r.drainReserve)
 	}
 	if softStop <= 0 || totalDrain <= softStop || totalDrain-softStop < r.drainReserve {
 		return 0, 0, registryError("invalid_stop_budget")
@@ -228,19 +283,6 @@ func (r *Registry) workers(pool *pgxpool.Pool) (*river.Workers, error) {
 	return workers, nil
 }
 
-// Register binds typed worker w to kind T on queue with concurrency
-// maxWorkers. Every kind bound to a polled queue must have a local worker, all
-// registrations on the same queue must specify identical maxWorkers, and job
-// args implementing [river.JobArgsWithHooks] or [river.JobArgsWithPlugins] are
-// rejected.
-func Register[T river.JobArgs](r *Registry, queue string, maxWorkers int, w river.Worker[T]) {
-	var bind func(*pgxpool.Pool) river.Worker[T]
-	if !isNilValue(w) {
-		bind = func(*pgxpool.Pool) river.Worker[T] { return w }
-	}
-	registerWorkerFactory(r, queue, maxWorkers, bind)
-}
-
 func registerWorkerFactory[T river.JobArgs](r *Registry, queue string, maxWorkers int, bind func(*pgxpool.Pool) river.Worker[T]) {
 	if r == nil {
 		return
@@ -257,59 +299,43 @@ func registerWorkerFactory[T river.JobArgs](r *Registry, queue string, maxWorker
 		r.fail("missing_worker")
 		return
 	}
-	registerKind(r, queue, bind)
+	if !registerKind(r, queue, bind) {
+		return
+	}
 	if r.queues == nil {
 		r.queues = make(map[string]river.QueueConfig)
 	}
 	r.queues[queue] = river.QueueConfig{MaxWorkers: maxWorkers}
 }
 
-// DeclareKind registers kind T (and any kind aliases) on queue without polling
-// queue locally. Use it for jobs owned by another worker process or retained
-// historical kinds so startup binding verification accepts them; polling queue
-// in the same registry without a local worker for T fails validation.
-func DeclareKind[T river.JobArgs](r *Registry, queue string) {
-	if r == nil {
-		return
-	}
-	registerKind[T](r, queue, nil)
-}
-
-func aliasesFor(args river.JobArgs) []string {
-	if aliases, ok := args.(river.JobArgsWithKindAliases); ok {
-		return aliases.KindAliases()
-	}
-	return nil
-}
-
-func registerKind[T river.JobArgs](r *Registry, queue string, bind func(*pgxpool.Pool) river.Worker[T]) {
+func registerKind[T river.JobArgs](r *Registry, queue string, bind func(*pgxpool.Pool) river.Worker[T]) bool {
 	var args T
 	local := bind != nil
 	if queue == "" {
 		r.fail("missing_queue")
-		return
+		return false
 	}
 	if !enqueue.ValidQueue(queue) {
 		r.fail("invalid_queue")
-		return
+		return false
 	}
 	switch any(args).(type) {
 	case river.JobArgsWithHooks, river.JobArgsWithPlugins:
 		r.fail("unsupported_job_extension")
-		return
+		return false
 	}
 	kind, decoder, aliases := args.Kind(), reflect.TypeFor[T](), aliasesFor(args)
 	if old, ok := r.kinds[kind]; ok {
 		if old.queue != queue || old.decoder != decoder || !slices.Equal(old.aliases, aliases) {
 			r.fail("job_binding_conflict")
-			return
+			return false
 		}
 		if !local {
-			return
+			return true
 		}
 		if old.local {
 			r.fail("duplicate_worker")
-			return
+			return false
 		}
 	}
 	if r.kinds == nil {
@@ -336,6 +362,14 @@ func registerKind[T river.JobArgs](r *Registry, queue string, bind func(*pgxpool
 			return nil
 		},
 	}
+	return true
+}
+
+func aliasesFor(args river.JobArgs) []string {
+	if aliases, ok := args.(river.JobArgsWithKindAliases); ok {
+		return aliases.KindAliases()
+	}
+	return nil
 }
 
 func isNilValue(val any) bool {

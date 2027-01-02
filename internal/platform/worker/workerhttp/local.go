@@ -43,6 +43,7 @@ func RunLocal(ctx context.Context, cfg *service.LocalConfig, run func(context.Co
 	}
 	serverConfig := web.LocalServer(local)
 	life, stop := context.WithCancelCause(ctx)
+	var bound bool
 	var done <-chan error
 	defer func() {
 		stop(nil)
@@ -52,9 +53,10 @@ func RunLocal(ctx context.Context, cfg *service.LocalConfig, run func(context.Co
 	}()
 
 	bind := func(startup context.Context, ready func(context.Context) bool) error {
-		if ready == nil || done != nil {
+		if ready == nil || bound {
 			return configerr.ErrAssembly
 		}
+		bound = true
 		server, err := web.New(serverConfig, http.NotFoundHandler(), web.WithReady(ready))
 		if err != nil {
 			return worker.ConfigError(err)

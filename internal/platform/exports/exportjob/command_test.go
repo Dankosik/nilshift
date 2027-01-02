@@ -14,9 +14,12 @@ import (
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 )
+
+type unusedTx struct{ pgx.Tx }
 
 func TestAttachCommandValidationAndInvalidFilter(t *testing.T) {
 	pool, err := pgxpool.New(t.Context(), "postgres://127.0.0.1:1/exports")
@@ -107,11 +110,21 @@ func TestAttachCommandValidationAndInvalidFilter(t *testing.T) {
 		UserID:   "019a0000-0000-7000-8000-000000000002",
 	}
 	const runID = "019a0000-0000-7000-8000-000000000003"
-	if err := submit(t.Context(), nil, "bad-id", actor, filter{Warehouse: "north"}); !errors.Is(err, postgres.ErrTarget) {
+	var tx pgx.Tx = unusedTx{}
+	if err := submit(t.Context(), tx, "bad-id", actor, filter{Warehouse: "north"}); !errors.Is(err, postgres.ErrTarget) {
 		t.Fatalf("submit invalid id = %v, want %v", err, postgres.ErrTarget)
 	}
-	if err := submit(t.Context(), nil, runID, actor, filter{}); !errors.Is(err, postgres.ErrTarget) {
+	if err := submit(t.Context(), tx, runID, exportjob.Actor{}, filter{Warehouse: "north"}); !errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("submit invalid actor = %v, want %v", err, postgres.ErrTarget)
+	}
+	if err := submit(t.Context(), tx, runID, actor, filter{}); !errors.Is(err, postgres.ErrTarget) {
 		t.Fatalf("submit invalid filter = %v, want %v", err, postgres.ErrTarget)
+	}
+	if err := submit(t.Context(), tx, runID, actor, filter{Warehouse: strings.Repeat("a", 16<<10)}); !errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("submit oversized filter = %v, want %v", err, postgres.ErrTarget)
+	}
+	if err := submit(t.Context(), nil, runID, actor, filter{Warehouse: "north"}); !errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("submit nil tx = %v, want %v", err, postgres.ErrTarget)
 	}
 	logs := oteltest.CaptureLogs(t)
 	id, outcome, err := start(t.Context(), actor, runID, filter{})
@@ -143,5 +156,72 @@ func TestAttachCommandValidationAndInvalidFilter(t *testing.T) {
 	}
 	if err := profile.CheckSubmittedFilter(t.Context(), pool, actor, runID, matches); err == nil || errors.Is(err, idempotency.ErrUnresolved) {
 		t.Fatalf("unreachable database: want technical error, got %v", err)
+	}
+}
+
+func TestOpenAndRunsFailClosedBeforeDatabase(t *testing.T) {
+	closedPool := postgrestest.ClosedPool(t)
+	profile := exportjob.Profile[filter]{
+		Queue: "statements", IntentVersion: 1, MaxResultBytes: 1024, ResultTTL: time.Hour,
+		Validate: func(f filter) bool { return f.Warehouse != "" },
+	}
+	policy := func(context.Context, pgx.Tx, exportjob.Actor, filter) (exportjob.Access, error) {
+		return exportjob.Access{Status: true, Download: true}, nil
+	}
+
+	for _, tc := range []struct {
+		name    string
+		pool    *pgxpool.Pool
+		profile exportjob.Profile[filter]
+		policy  exportjob.Policy[filter]
+	}{
+		{"nil_pool", nil, profile, policy},
+		{"invalid_profile", closedPool, exportjob.Profile[filter]{}, policy},
+		{"nil_policy", closedPool, profile, nil},
+	} {
+		t.Run("open/"+tc.name, func(t *testing.T) {
+			if runs, err := exportjob.Open(tc.pool, tc.profile, tc.policy); runs != nil || !errors.Is(err, postgres.ErrTarget) {
+				t.Fatalf("Open(%s) = (%v, %v), want (nil, %v)", tc.name, runs != nil, err, postgres.ErrTarget)
+			}
+		})
+	}
+
+	runs, err := exportjob.Open(closedPool, profile, policy)
+	if err != nil || runs == nil {
+		t.Fatalf("Open(valid) = (%v, %v)", runs != nil, err)
+	}
+
+	actor := exportjob.Actor{
+		TenantID: "019a0000-0000-7000-8000-000000000001",
+		UserID:   "019a0000-0000-7000-8000-000000000002",
+	}
+	const runID = "019a0000-0000-7000-8000-000000000003"
+
+	for _, tc := range []struct {
+		name  string
+		runs  *exportjob.Runs[filter]
+		actor exportjob.Actor
+		id    string
+	}{
+		{"nil_receiver", nil, actor, runID},
+		{"zero_receiver", &exportjob.Runs[filter]{}, actor, runID},
+		{"invalid_run_id", runs, actor, "not-a-uuid"},
+		{"invalid_actor", runs, exportjob.Actor{}, runID},
+	} {
+		t.Run("reject/"+tc.name, func(t *testing.T) {
+			if got, err := tc.runs.Status(t.Context(), tc.actor, tc.id); got != (exportjob.Status{}) || !errors.Is(err, postgres.ErrTarget) {
+				t.Fatalf("Status = (%+v, %v), want zero and %v", got, err, postgres.ErrTarget)
+			}
+			if got, err := tc.runs.File(t.Context(), tc.actor, tc.id); got != nil || !errors.Is(err, postgres.ErrTarget) {
+				t.Fatalf("File = (%v, %v), want nil and %v", got, err, postgres.ErrTarget)
+			}
+		})
+	}
+
+	if _, err := runs.Status(t.Context(), actor, runID); err == nil || errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("Status(valid on closed pool) = %v, want pool error", err)
+	}
+	if _, err := runs.File(t.Context(), actor, runID); err == nil || errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("File(valid on closed pool) = %v, want pool error", err)
 	}
 }

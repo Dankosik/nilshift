@@ -56,10 +56,16 @@ func Handle(ctx context.Context, w http.ResponseWriter, err error) bool {
 	case kind == postgres.Unavailable, kind == postgres.Target,
 		errors.Is(err, postgres.ErrCommitAborted), errors.Is(err, command.ErrEffectFailed):
 		web.DependencyUnavailable(w)
-	case ctxerr.All(err, func(cause error) bool { return errors.Is(cause, context.Canceled) }):
+	case onlyCanceled(err):
 		web.RequestCanceled(w)
 	default:
 		return false
 	}
 	return true
+}
+
+func onlyCanceled(err error) bool {
+	return ctxerr.All(err, func(cause error) bool {
+		return errors.Is(cause, context.Canceled)
+	})
 }

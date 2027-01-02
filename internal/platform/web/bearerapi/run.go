@@ -88,7 +88,9 @@ func Main[C Settings](opts Options, mount Mount[C]) {
 // MainPrepared behaves like Main but separates pre-pool preparation on
 // *proc.Scope from post-pool API construction.
 func MainPrepared[C Settings](opts Options, prepareBeforePool Prepare[C]) {
-	pgapi.Command(opts.Owner, opts.ConfigFile, func(ctx context.Context, c C) error { return runPrepared(ctx, opts, c, prepareBeforePool) })
+	pgapi.Command(opts.Owner, opts.ConfigFile, func(ctx context.Context, c C) error {
+		return runPrepared(ctx, opts, c, prepareBeforePool)
+	})
 }
 
 func (opts Options) validate(c Config) error {
@@ -105,9 +107,6 @@ func (opts Options) validate(c Config) error {
 		return web.ErrConfig.Field("KeyFile", configerr.Required)
 	}
 	if err := pgapi.ValidateWrites(c.TimeoutMillis, opts.Writes); err != nil {
-		return err
-	}
-	if err := web.ValidateHTTPS(c.Server); err != nil {
 		return err
 	}
 	return c.Identity.Validate()
@@ -134,6 +133,9 @@ func Run[C Settings](ctx context.Context, opts Options, c C, mount Mount[C]) err
 // RunPrepared behaves like Run while executing prepareBeforePool before
 // opening the PostgreSQL pool.
 func RunPrepared[C Settings](ctx context.Context, opts Options, c C, prepareBeforePool Prepare[C]) error {
+	if prepareBeforePool == nil {
+		return configerr.ErrAssembly
+	}
 	if err := service.ValidateConfig(&c); err != nil {
 		return err
 	}
@@ -149,8 +151,12 @@ func runPrepared[C Settings](ctx context.Context, opts Options, c C, prepareBefo
 		return err
 	}
 	pg := pgapi.Options{
-		Owner: opts.Owner, ServiceName: opts.ServiceName, StartupTimeout: opts.StartupTimeout,
-		Role: pgapi.App, Postgres: base.Postgres, Telemetry: base.Telemetry,
+		Owner:          opts.Owner,
+		ServiceName:    opts.ServiceName,
+		StartupTimeout: opts.StartupTimeout,
+		Role:           pgapi.App,
+		Postgres:       base.Postgres,
+		Telemetry:      base.Telemetry,
 	}
 	return pgapi.RunPrepared(ctx, pg, func(life *proc.Scope) (pgapi.BuildServer, error) {
 		tls, err := web.PrepareTLS(base.TLS)
@@ -176,18 +182,4 @@ func runPrepared[C Settings](ctx context.Context, opts Options, c C, prepareBefo
 			return api.server(startup, base.Server, auth, tls)
 		}, nil
 	})
-}
-
-func (api API) server(ctx context.Context, cfg service.Server, auth bearerassembly.Bearer, tls web.Option) (*web.Server, error) {
-	protected, err := auth.ProtectRoutes(api.Routes, api.PublicGETs)
-	if err != nil {
-		return nil, err
-	}
-	if err := api.Startup(ctx); err != nil {
-		return nil, err
-	}
-	if err := api.mountSignedPOSTs(ctx, &protected); err != nil {
-		return nil, err
-	}
-	return web.NewWithAuth(ctx, cfg, protected.Mux, protected.Middleware, auth.Ready, tls, web.WithReady(api.Ready), web.WithMiddleware(api.Middleware))
 }

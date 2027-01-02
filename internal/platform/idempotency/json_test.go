@@ -47,6 +47,12 @@ func TestJSONReceipt(t *testing.T) {
 }
 
 func TestInvalidReceiptFormat(t *testing.T) {
+	for _, status := range []int{200, 299} {
+		f := idempotency.JSON[string, string]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: status}
+		if err := f.Validate(); err != nil {
+			t.Errorf("rejected valid 2xx status %d: %v", status, err)
+		}
+	}
 	for _, f := range []idempotency.JSON[string, string]{
 		{ComparisonVersion: 1, HTTPStatus: 201},
 		{ResponseVersion: 1, HTTPStatus: 201},
@@ -56,6 +62,34 @@ func TestInvalidReceiptFormat(t *testing.T) {
 		if _, err := f.Encode("intent", "accepted"); err == nil {
 			t.Errorf("accepted invalid format %+v", f)
 		}
+		matching := idempotency.Receipt{
+			ComparisonVersion: f.ComparisonVersion,
+			Intent:            []byte(`"intent"`),
+			ResponseVersion:   f.ResponseVersion,
+			HTTPStatus:        f.HTTPStatus,
+			Response:          []byte(`"accepted"`),
+		}
+		if got, err := f.DecodeResponse(matching); !errors.Is(err, idempotency.ErrUnresolved) || got != "" {
+			t.Errorf("DecodeResponse accepted invalid format %+v: (%q, %v)", f, got, err)
+		}
+		if got, err := f.DecodeIntent(matching); !errors.Is(err, idempotency.ErrUnresolved) || got != "" {
+			t.Errorf("DecodeIntent accepted invalid format %+v: (%q, %v)", f, got, err)
+		}
+	}
+	nullable := idempotency.JSON[*string, *string]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: 201}
+	value := "ok"
+	if _, err := nullable.Encode(nil, &value); err == nil {
+		t.Error("Encode accepted JSON null intent")
+	}
+	if _, err := nullable.Encode(&value, nil); err == nil {
+		t.Error("Encode accepted JSON null response")
+	}
+	unmarshalable := idempotency.JSON[any, any]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: 201}
+	if _, err := unmarshalable.Encode(func() {}, "ok"); err == nil {
+		t.Error("Encode accepted unmarshalable intent")
+	}
+	if _, err := unmarshalable.Encode("ok", func() {}); err == nil {
+		t.Error("Encode accepted unmarshalable response")
 	}
 }
 
