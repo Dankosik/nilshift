@@ -55,6 +55,26 @@ func TestRefuseInvalidIdentityBeforeMount(t *testing.T) {
 			t.Errorf("invalid %s = %v (details=%+v)", tc.field, err, d)
 		}
 	}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("valid bearerhttp.Config rejected: %v", err)
+	}
+	badShutdown := valid
+	badShutdown.ShutdownWaitMillis = 4500
+	if d, ok := configerr.Details(badShutdown.Validate()); !ok || d.Field != "ShutdownWaitMillis" {
+		t.Fatalf("invalid HTTPS shutdown = %v (details=%+v)", badShutdown.Validate(), d)
+	}
+	private := web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+		register("GET /shop/orders", "orders", []string{"read"}, func(http.ResponseWriter, *http.Request) {})
+	}, Policies: map[string]web.RoutePolicy{"orders": {Scopes: []string{"read"}, Protect: func(h http.Handler) http.Handler { return h }}}}
+	nilMW := bearerhttp.Run(t.Context(), opts, valid, func(context.Context, *proc.Scope, *identity.Trust) (bearerhttp.API, error) {
+		return bearerhttp.API{
+			Routes:     []web.Routes{private},
+			Middleware: func(http.Handler) http.Handler { return nil },
+		}, nil
+	})
+	if !errors.Is(nilMW, configerr.ErrAssembly) {
+		t.Fatalf("nil-returning middleware = %v, want ErrAssembly", nilMW)
+	}
 }
 
 func TestCommandDiagnostics(t *testing.T) {
@@ -80,7 +100,7 @@ func TestCommandDiagnostics(t *testing.T) {
 						register("GET /quotes", "list", []string{"read"}, func(http.ResponseWriter, *http.Request) {})
 					},
 					Policies: map[string]web.RoutePolicy{"list": p},
-				}}, PublicGET: web.PublicGET{Path: "/hours", Handler: func(http.ResponseWriter, *http.Request) {}}}, nil
+				}}, PublicGETs: []web.PublicGET{{Path: "/hours", Handler: func(http.ResponseWriter, *http.Request) {}}}}, nil
 			})
 		}
 		return
@@ -162,11 +182,27 @@ func TestPublicHours(t *testing.T) {
 	client := bearertest.ReadyClient(t, dir+"/ca.pem", baseURL, func(ctx context.Context) error {
 		opts := bearerhttp.Options{ServiceName: "shop", StartupTimeout: 5 * time.Second}
 		return bearerhttp.Run(ctx, opts, cfg, func(context.Context, *proc.Scope, *identity.Trust) (bearerhttp.API, error) {
-			return bearerhttp.API{Routes: []web.Routes{private}, PublicGET: web.PublicGET{
-				Path: "/shop/hours", Handler: func(w http.ResponseWriter, _ *http.Request) {
-					w.Header().Set("X-Shop-Hours", "9-17")
+			return bearerhttp.API{
+				Routes: []web.Routes{private},
+				PublicGETs: []web.PublicGET{
+					{Path: "/shop/hours", Handler: func(w http.ResponseWriter, _ *http.Request) {
+						w.Header().Set("X-Shop-Hours", "9-17")
+					}},
+					{Path: "/shop/status", Handler: func(w http.ResponseWriter, _ *http.Request) {
+						w.Header().Set("X-Shop-Status", "open")
+					}},
 				},
-			}}, nil
+				Middleware: func(next http.Handler) http.Handler {
+					return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						w.Header().Set("X-Custom-Edge", "bearerhttp")
+						if r.Method == http.MethodOptions {
+							w.WriteHeader(http.StatusNoContent)
+							return
+						}
+						next.ServeHTTP(w, r)
+					})
+				},
+			}, nil
 		})
 	})
 	if issuer.JWKSRequests.Load() == 0 {
@@ -175,19 +211,24 @@ func TestPublicHours(t *testing.T) {
 	for _, tc := range []struct {
 		method, target, token string
 		want                  int
+		wantEdge              bool
 	}{
-		{"GET", "/shop/hours", "", 200},
-		{"HEAD", "/shop/hours", "", 401},
-		{"POST", "/shop/hours", "", 401},
-		{"GET", "/shop/hours/", "", 401},
-		{"GET", "/shop/hours/staff", "", 401},
-		{"GET", "/shop/%68ours", "", 401},
-		{"GET", "/shop%2Fhours", "", 401},
-		{"GET", "/shop//hours", "", 401},
-		{"GET", "/shop/x/../hours", "", 401},
-		{"GET", "/shop/unlisted", "", 401},
-		{"GET", "/shop/orders", "", 401},
-		{"GET", "/shop/orders", issuer.AccessToken(t, cfg.Identity.Profile, "alice", "read"), 204},
+		{"GET", "/livez", "", 200, false},
+		{"GET", "/readyz", "", 200, false},
+		{"OPTIONS", "/shop/orders", "", 204, true},
+		{"GET", "/shop/hours", "", 200, true},
+		{"GET", "/shop/status", "", 200, true},
+		{"HEAD", "/shop/hours", "", 401, true},
+		{"POST", "/shop/hours", "", 401, true},
+		{"GET", "/shop/hours/", "", 401, true},
+		{"GET", "/shop/hours/staff", "", 401, true},
+		{"GET", "/shop/%68ours", "", 401, true},
+		{"GET", "/shop%2Fhours", "", 401, true},
+		{"GET", "/shop//hours", "", 401, true},
+		{"GET", "/shop/x/../hours", "", 401, true},
+		{"GET", "/shop/unlisted", "", 401, true},
+		{"GET", "/shop/orders", "", 401, true},
+		{"GET", "/shop/orders", issuer.AccessToken(t, cfg.Identity.Profile, "alice", "read"), 204, true},
 	} {
 		req, err := http.NewRequestWithContext(t.Context(), tc.method, baseURL+tc.target, http.NoBody)
 		if err != nil {
@@ -203,8 +244,10 @@ func TestPublicHours(t *testing.T) {
 		res.Body.Close()
 		if res.StatusCode != tc.want || res.Header.Get("Location") != "" ||
 			(res.Header.Get("WWW-Authenticate") == "Bearer") != (tc.want == 401) ||
-			(res.Header.Get("X-Shop-Hours") == "9-17") != (tc.want == 200) {
-			t.Fatalf("%s %s: HTTP %d %v, want %d", tc.method, tc.target, res.StatusCode, res.Header, tc.want)
+			(res.Header.Get("X-Shop-Hours") == "9-17") != (tc.target == "/shop/hours" && tc.want == 200) ||
+			(res.Header.Get("X-Shop-Status") == "open") != (tc.target == "/shop/status" && tc.want == 200) ||
+			(res.Header.Get("X-Custom-Edge") == "bearerhttp") != tc.wantEdge {
+			t.Fatalf("%s %s: HTTP %d %v, want %d edge=%t", tc.method, tc.target, res.StatusCode, res.Header, tc.want, tc.wantEdge)
 		}
 	}
 }

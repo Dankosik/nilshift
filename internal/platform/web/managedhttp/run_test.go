@@ -71,6 +71,27 @@ func TestProfileValidationAndPartialStartup(t *testing.T) {
 	if err := managedhttp.RunLocal(t.Context(), "schedule", invalid, mount); !errors.Is(err, configerr.ErrInvalid) || mounted {
 		t.Fatalf("invalid product settings: err=%v mounted=%v", err, mounted)
 	}
+	badTel := c
+	badTel.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "bad"}
+	if err := managedhttp.RunLocal(t.Context(), "schedule", badTel, mount); !errors.Is(err, telemetry.ErrConfig) || mounted {
+		t.Fatalf("invalid telemetry in embedded managedhttp.Config: err=%v mounted=%v", err, mounted)
+	}
+	httpsCfg := managedhttp.HTTPSConfig{
+		ListenOn: "127.0.0.1:8443", TimeoutMillis: 1000, ShutdownWaitMillis: 5000, MaxBytes: 4096, MaxConcurrent: 2,
+	}
+	if err := httpsCfg.Validate(); err != nil {
+		t.Fatalf("valid HTTPSConfig rejected: %v", err)
+	}
+	badHTTPS := httpsCfg
+	badHTTPS.ShutdownWaitMillis = 4500
+	if d, ok := configerr.Details(badHTTPS.Validate()); !ok || d.Field != "ShutdownWaitMillis" {
+		t.Fatalf("invalid HTTPSConfig shutdown: %+v", d)
+	}
+	badHTTPSTel := httpsCfg
+	badHTTPSTel.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "bad"}
+	if err := badHTTPSTel.Validate(); !errors.Is(err, telemetry.ErrConfig) {
+		t.Fatalf("invalid HTTPSConfig telemetry = %v, want telemetry.ErrConfig", err)
+	}
 	stopped, stop := context.WithCancel(t.Context())
 	stop()
 	if err := managedhttp.RunLocal(stopped, "schedule", c, mount); !errors.Is(err, context.Canceled) || mounted {
@@ -247,6 +268,7 @@ func TestHTTPSRequiresLocalMaterialBeforeMount(t *testing.T) {
 		{"mount refused", managedhttp.Protected{}, refused, refused},
 		{"missing mux", managedhttp.Protected{Middleware: auth, TrustReady: unavailable}, nil, configerr.ErrAssembly},
 		{"missing middleware", managedhttp.Protected{Mux: mux, TrustReady: unavailable}, nil, configerr.ErrAssembly},
+		{"nil outer middleware", managedhttp.Protected{Mux: mux, Middleware: auth, OuterMiddleware: func(http.Handler) http.Handler { return nil }, TrustReady: func(context.Context) bool { return true }}, nil, configerr.ErrAssembly},
 		{"missing trust", managedhttp.Protected{Mux: mux, Middleware: auth}, nil, configerr.ErrAssembly},
 		{"unavailable trust", managedhttp.Protected{Mux: mux, Middleware: auth, TrustReady: unavailable}, nil, web.ErrTrust},
 	} {

@@ -35,13 +35,13 @@ func Handler(trust *identity.Trust, profile identity.Profile, routes ...web.Rout
 // Protect registers routes onto a protected *http.ServeMux that checks each
 // route's declared scopes against identity.Caller before invoking its handler.
 func Protect(routes ...web.Routes) (*http.ServeMux, error) {
-	return ProtectWithReservedPath("", routes...)
+	return ProtectWithReservedPaths(nil, routes...)
 }
 
-// ProtectWithReservedPath behaves like Protect while reserving reserved (if
-// non-empty) from route registration. Every declared non-empty scope is
-// validated with identity.ValidScope before registration.
-func ProtectWithReservedPath(reserved string, routes ...web.Routes) (*http.ServeMux, error) {
+// ProtectWithReservedPaths behaves like Protect while reserving every
+// non-empty path in reserved from route registration. Every declared non-empty
+// scope is validated with identity.ValidScope before registration.
+func ProtectWithReservedPaths(reserved []string, routes ...web.Routes) (*http.ServeMux, error) {
 	for _, group := range routes {
 		for _, policy := range group.Policies {
 			for _, scope := range policy.Scopes {
@@ -51,7 +51,7 @@ func ProtectWithReservedPath(reserved string, routes ...web.Routes) (*http.Serve
 			}
 		}
 	}
-	return web.ProtectWithReservedPath(func(ctx context.Context, scopes []string) error {
+	return web.ProtectWithReservedPaths(func(ctx context.Context, scopes []string) error {
 		_, err := scopedCaller(ctx, scopes)
 		return err
 	}, reserved, routes...)
@@ -121,7 +121,7 @@ func Bearer(trust *identity.Trust, profile identity.Profile, scope string) (func
 // BearerForRoutes returns middleware that verifies an RFC 9068 bearer token
 // against trust and profile, sets Cache-Control: no-store, and attaches
 // identity.SubjectToken to the request context, leaving per-route scope checks
-// to Protect or ProtectWithReservedPath.
+// to Protect or ProtectWithReservedPaths.
 func BearerForRoutes(trust *identity.Trust, profile identity.Profile) (func(http.Handler) http.Handler, error) {
 	return bearer(trust, profile, "")
 }

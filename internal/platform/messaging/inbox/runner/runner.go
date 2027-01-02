@@ -34,7 +34,8 @@ var (
 	errStartup = errors.New("subscriber_startup_failed")
 )
 
-// Config holds the YAML configuration for a managed inbox subscriber process.
+// Config holds the base YAML configuration for a managed inbox subscriber
+// process. Embed Config in product configuration structs to satisfy Settings.
 type Config struct {
 	Postgres        postgres.Config   `yaml:"Postgres"`
 	JetStream       jetstream.Config  `yaml:"JetStream"`
@@ -44,8 +45,17 @@ type Config struct {
 	Telemetry       *telemetry.Config `yaml:"Telemetry"`
 }
 
+// Settings constrains configuration types accepted by Subscriber.
+// Embed Config in a product configuration struct to satisfy Settings.
+type Settings interface {
+	base() Config
+}
+
+func (c Config) base() Config { return c }
+
 // Validate checks that LogicalConsumer, Durable, and Generation are valid
-// subscription names.
+// subscription names and, when present, validates Telemetry settings syntax
+// without reading CA files from disk.
 func (c Config) Validate() error {
 	switch {
 	case !inbox.ValidSubscriptionName(c.LogicalConsumer):
@@ -55,33 +65,38 @@ func (c Config) Validate() error {
 	case !inbox.ValidSubscriptionName(c.Generation):
 		return ErrConfig.Field("Generation", configerr.Invalid)
 	}
+	if c.Telemetry != nil {
+		return c.Telemetry.ValidateSettings()
+	}
 	return nil
 }
 
 // Subscriber describes a managed inbox subscriber executable.
-type Subscriber struct {
+type Subscriber[C Settings] struct {
 	Owner       string
 	ServiceName string
 	Stream      string
 	Subject     string
 	// CheckAccess verifies product-specific database privileges on startup and readiness probes.
 	CheckAccess func(context.Context, *pgxpool.Pool) error
-	// Apply constructs the inbox.Handler bound to the configured LogicalConsumer.
-	Apply func(logicalConsumer string) (inbox.Handler, error)
+	// Apply constructs the inbox.Handler after the worker PostgreSQL pool is
+	// open, receiving the startup context, opened pool, validated configuration
+	// C, and process resource scope for attaching owned dependencies.
+	Apply func(ctx context.Context, pool *pgxpool.Pool, cfg C, life *proc.Scope) (inbox.Handler, error)
 	// BeforeIntake optionally runs startup checks or hooks before message intake begins.
 	BeforeIntake worker.BeforeIntake
 }
 
 // Fixed adapts a prebuilt inbox.Handler for Subscriber.Apply.
-func Fixed(handler inbox.Handler) func(string) (inbox.Handler, error) {
-	return func(string) (inbox.Handler, error) { return handler, nil }
+func Fixed[C Settings](handler inbox.Handler) func(context.Context, *pgxpool.Pool, C, *proc.Scope) (inbox.Handler, error) {
+	return func(context.Context, *pgxpool.Pool, C, *proc.Scope) (inbox.Handler, error) { return handler, nil }
 }
 
 // Main runs the subscriber process CLI using defaultConfig and exits with the
 // resulting process code.
-func (s Subscriber) Main(defaultConfig string) {
+func (s Subscriber[C]) Main(defaultConfig string) {
 	service.Main(func(ctx context.Context, args []string, stderr io.Writer) int {
-		return s.execute(ctx, execEnv{
+		return s.execute(ctx, execEnv[C]{
 			defaultConfig: defaultConfig,
 			args:          args,
 			run:           s.Run,
@@ -90,46 +105,52 @@ func (s Subscriber) Main(defaultConfig string) {
 	})
 }
 
-// Run validates s and cfg, opens PostgreSQL and JetStream under the worker
-// startup timeout, binds the durable pull consumer, publishes readiness once
-// the pull iterator opens, and drains cleanly on context cancellation.
-func (s Subscriber) Run(ctx context.Context, cfg Config) error {
+// Run validates s and cfg (including service.ValidateConfig and embedded Config
+// checks), opens PostgreSQL, runs Apply with the opened pool and *proc.Scope,
+// opens JetStream under the worker startup timeout, binds the durable pull
+// consumer, publishes readiness once the pull iterator opens, and drains
+// cleanly on context cancellation.
+func (s Subscriber[C]) Run(ctx context.Context, cfg C) error {
 	return s.run(ctx, cfg, defaultStartupTimeout)
 }
 
-func (s Subscriber) run(ctx context.Context, cfg Config, startupTimeout time.Duration) error {
+func (s Subscriber[C]) run(ctx context.Context, cfg C, startupTimeout time.Duration) error {
 	if err := s.validate(); err != nil {
 		return err
 	}
-	if err := cfg.Validate(); err != nil {
+	if err := service.ValidateConfig(&cfg); err != nil {
 		return err
 	}
-	handler, err := s.Apply(cfg.LogicalConsumer)
-	if err != nil {
+	base := cfg.base()
+	if err := base.Validate(); err != nil {
 		return err
-	}
-	if !handler.Valid() {
-		return configerr.ErrAssembly
-	}
-	if handler.Consumer() != cfg.LogicalConsumer {
-		return ErrConfig.Field("LogicalConsumer", configerr.Conflict)
 	}
 	return worker.RunManaged(ctx, worker.Options{
 		Owner:          s.Owner,
 		ServiceName:    s.ServiceName,
-		Postgres:       cfg.Postgres,
-		Telemetry:      cfg.Telemetry,
+		Postgres:       base.Postgres,
+		Telemetry:      base.Telemetry,
 		StartupTimeout: startupTimeout,
 	}, func(context.Context, *proc.Scope) (worker.Assemble, error) {
-		return func(startup context.Context, pool *pgxpool.Pool, _ *proc.Scope) (worker.Launch, error) {
+		return func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (worker.Launch, error) {
+			handler, err := s.Apply(startup, pool, cfg, life)
+			if err != nil {
+				return nil, err
+			}
+			if !handler.Valid() {
+				return nil, configerr.ErrAssembly
+			}
+			if handler.Consumer() != base.LogicalConsumer {
+				return nil, ErrConfig.Field("LogicalConsumer", configerr.Conflict)
+			}
 			return func(runCtx context.Context, started func()) error {
-				return s.serve(runCtx, startup, pool, cfg, handler, started)
+				return s.serve(runCtx, startup, pool, base, life, handler, started)
 			}, nil
 		}, nil
 	})
 }
 
-func (s Subscriber) serve(runCtx, startup context.Context, pool *pgxpool.Pool, cfg Config, handler inbox.Handler, started func()) (runErr error) {
+func (s Subscriber[C]) serve(runCtx, startup context.Context, pool *pgxpool.Pool, cfg Config, life *proc.Scope, handler inbox.Handler, started func()) (runErr error) {
 	subscriber, err := inbox.NewSubscriber(startup, pool)
 	if err != nil {
 		return classifyStartupError(runCtx, startup, err)
@@ -182,6 +203,7 @@ func (s Subscriber) serve(runCtx, startup context.Context, pool *pgxpool.Pool, c
 		signal.Start(func(probe context.Context) bool {
 			return client.Ready() && inbox.CheckInboxAccess(probe, pool) == nil &&
 				s.CheckAccess(probe, pool) == nil &&
+				life.CheckAccess(probe) == nil &&
 				client.Ready()
 		})
 		slog.InfoContext(runCtx, s.logPrefix()+"_ready")
@@ -216,7 +238,7 @@ func classifyStartupError(ctx, startup context.Context, err error) error {
 	return err
 }
 
-func (s Subscriber) reason(err error) string {
+func (s Subscriber[C]) reason(err error) string {
 	if diagnostic, ok := configerr.Diagnostic(err); ok {
 		return diagnostic
 	}
@@ -252,14 +274,14 @@ func (s Subscriber) reason(err error) string {
 	}
 }
 
-type execEnv struct {
+type execEnv[C Settings] struct {
 	defaultConfig string
 	args          []string
-	run           func(context.Context, Config) error
+	run           func(context.Context, C) error
 	stderr        io.Writer
 }
 
-func (s Subscriber) execute(ctx context.Context, env execEnv) int {
+func (s Subscriber[C]) execute(ctx context.Context, env execEnv[C]) int {
 	noticeDone := make(chan struct{})
 	stopNotice := context.AfterFunc(ctx, func() {
 		defer close(noticeDone)
@@ -276,11 +298,11 @@ func (s Subscriber) execute(ctx context.Context, env execEnv) int {
 	return 0
 }
 
-func (s Subscriber) runCommand(ctx context.Context, env execEnv) error {
+func (s Subscriber[C]) runCommand(ctx context.Context, env execEnv[C]) error {
 	if err := s.validate(); err != nil {
 		return err
 	}
-	cfg, err := worker.LoadConfig[Config](ctx, env.defaultConfig, env.args)
+	cfg, err := worker.LoadConfig[C](ctx, env.defaultConfig, env.args)
 	if err != nil {
 		return err
 	}
@@ -290,7 +312,7 @@ func (s Subscriber) runCommand(ctx context.Context, env execEnv) error {
 	return env.run(ctx, cfg)
 }
 
-func (s Subscriber) validate() error {
+func (s Subscriber[C]) validate() error {
 	if !worker.ValidIdentity(s.Owner, s.ServiceName) ||
 		s.Stream == "" || strings.TrimSpace(s.Stream) != s.Stream ||
 		s.Subject == "" || strings.TrimSpace(s.Subject) != s.Subject ||
@@ -300,7 +322,7 @@ func (s Subscriber) validate() error {
 	return nil
 }
 
-func (s Subscriber) logPrefix() string {
+func (s Subscriber[C]) logPrefix() string {
 	if !telemetry.ValidServiceName(s.ServiceName) {
 		return "subscriber"
 	}

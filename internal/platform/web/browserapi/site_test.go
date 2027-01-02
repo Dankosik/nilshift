@@ -3,10 +3,12 @@ package browserapi_test
 import (
 	"bytes"
 	"context"
+	"encoding/pem"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -18,22 +20,26 @@ import (
 	"example.com/backend/internal/platform/identity/browser"
 	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/postgres/postgrestest"
+	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/rpc/peer/peertest"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/service/regfile"
+	"example.com/backend/internal/platform/telemetry/oteltest"
+	"example.com/backend/internal/platform/web"
 	"example.com/backend/internal/platform/web/browserapi"
 )
 
 func TestBrowserPreflight(t *testing.T) {
 	fix := postgrestest.WriteFixture(t, "secret-canary")
 	opts := browserapi.Options{Owner: "staff", ServiceName: "staff-site", StartupTimeout: time.Second}
-	site := browserapi.Site{
+	site := browserapi.Site[browserapi.Config]{
 		Accounts: browser.Accounts{Lookup: func(context.Context, *pgxpool.Pool, browser.Identity) (uuid.UUID, error) {
 			t.Fatal("preflight looked up an account")
 			return uuid.Nil(), nil
 		}},
 		CheckAccess: func(context.Context, *pgxpool.Pool) error { t.Fatal("preflight queried PostgreSQL"); return nil },
-		Mount: func(*http.ServeMux, *pgxpool.Pool, service.Server) error {
+		Mount: func(*http.ServeMux, *pgxpool.Pool, browserapi.Config, *proc.Scope) error {
 			t.Fatal("preflight mounted a handler")
 			return nil
 		},
@@ -78,7 +84,7 @@ func TestBrowserPreflight(t *testing.T) {
 			t.Errorf("expected startup to reject %s before reading secrets, got %+v", test.field, d)
 		}
 	}
-	for _, incomplete := range []browserapi.Site{{}, {Mount: site.Mount}, {CheckAccess: site.CheckAccess}} {
+	for _, incomplete := range []browserapi.Site[browserapi.Config]{{}, {Mount: site.Mount}, {CheckAccess: site.CheckAccess}} {
 		if err := browserapi.Run(t.Context(), opts, c, incomplete); !errors.Is(err, configerr.ErrAssembly) {
 			t.Errorf("incomplete site %+v = %v, want ErrAssembly", incomplete, err)
 		}
@@ -129,7 +135,98 @@ func TestBrowserPreflight(t *testing.T) {
 	}
 }
 
-func TestSiteHome(t *testing.T) {
+type productSiteConfig struct {
+	browserapi.Config `yaml:",inline"`
+	Brand             string `yaml:"Brand"`
+}
+
+func (c productSiteConfig) Validate() error {
+	if c.Brand == "" {
+		return configerr.New("site").Field("Brand", configerr.Required)
+	}
+	return nil
+}
+
+func TestProductConfigAndScopeCleanup(t *testing.T) {
+	oteltest.IsolateGlobals(t)
+	fix := postgrestest.WriteFixture(t, "secret-canary")
+	dir := peertest.WriteStandardPKI(t, time.Now())
+	idp := identitytest.New(t, "staff", "staff-api", "staff.read")
+	idp.Down(true)
+	issuerCA := filepath.Join(dir, "issuer.pem")
+	if err := os.WriteFile(issuerCA, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: idp.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cookieKey := filepath.Join(dir, "cookie.key")
+	if err := os.WriteFile(cookieKey, bytes.Repeat([]byte{1}, 32), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var base browserapi.Config
+	base.Server = service.Server{ListenOn: "127.0.0.1:8443", TimeoutMillis: 1500, ShutdownWaitMillis: 5000, MaxBytes: 4096, MaxConcurrent: 8}
+	base.TLS = web.TLS{CertFile: filepath.Join(dir, "server.pem"), KeyFile: filepath.Join(dir, "server.key")}
+	base.Postgres = fix.Config("staff", "staff_app")
+	base.Identity.ClientID = "staff"
+	base.Identity.Issuer = idp.Issuer
+	base.Identity.CAFile = issuerCA
+	base.Identity.Origin = "https://staff.example"
+	base.Identity.ClientSecretFile = fix.PasswordFile
+	base.Identity.CookieKeyFile = cookieKey
+	base.Identity.AttemptTTL = time.Minute
+	base.Identity.IdleTTL = time.Hour
+	base.Identity.AbsoluteTTL = time.Hour
+
+	opts := browserapi.Options{Owner: "staff", ServiceName: "staff-site", StartupTimeout: time.Second}
+	cfg := productSiteConfig{Config: base, Brand: "acme"}
+
+	badBrand := cfg
+	badBrand.Brand = ""
+	if d, ok := configerr.Details(browserapi.Run(t.Context(), opts, badBrand, browserapi.Site[productSiteConfig]{
+		CheckAccess: func(context.Context, *pgxpool.Pool) error { return nil },
+		Mount: func(*http.ServeMux, *pgxpool.Pool, productSiteConfig, *proc.Scope) error {
+			t.Fatal("invalid brand reached mount")
+			return nil
+		},
+	})); !ok || d.Component != "site" || d.Field != "Brand" {
+		t.Fatalf("invalid product field = %+v", d)
+	}
+
+	badBase := cfg
+	badBase.Identity.Origin = "http://staff.example"
+	if d, ok := configerr.Details(browserapi.Run(t.Context(), opts, badBase, browserapi.Site[productSiteConfig]{
+		CheckAccess: func(context.Context, *pgxpool.Pool) error { return nil },
+		Mount: func(*http.ServeMux, *pgxpool.Pool, productSiteConfig, *proc.Scope) error {
+			t.Fatal("invalid embedded base reached mount")
+			return nil
+		},
+	})); !ok || d.Field != "Origin" {
+		t.Fatalf("shadowed base validation skipped: %+v", d)
+	}
+
+	var gotBrand string
+	var closed int
+	site := browserapi.Site[productSiteConfig]{
+		Accounts: browser.Accounts{Lookup: func(context.Context, *pgxpool.Pool, browser.Identity) (uuid.UUID, error) {
+			return uuid.Nil(), browser.ErrForbidden
+		}},
+		CheckAccess: func(context.Context, *pgxpool.Pool) error { return nil },
+		Mount: func(_ *http.ServeMux, pool *pgxpool.Pool, c productSiteConfig, life *proc.Scope) error {
+			gotBrand = c.Brand
+			return life.OnClose(func(context.Context) error {
+				closed++
+				if postgrestest.IsClosedPool(t.Context(), pool) {
+					t.Error("pool closed before mounted scope resource")
+				}
+				return nil
+			})
+		},
+	}
+	err := browserapi.Run(t.Context(), opts, cfg, site)
+	if !errors.Is(err, web.ErrTrust) || gotBrand != "acme" || closed != 1 {
+		t.Fatalf("startup failure unwind: err=%v brand=%q closed=%d", err, gotBrand, closed)
+	}
+}
+
+func TestSiteHomeAndMiddleware(t *testing.T) {
 	idp := identitytest.New(t, "staff", "staff-api", "staff.read")
 	trust, err := identity.NewTrust(identity.Config{
 		Issuer: idp.Issuer, Roots: idp.Roots, MaxAge: time.Minute,
@@ -139,25 +236,52 @@ func TestSiteHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(trust.Close)
-	site := browserapi.Site{
+	localCfg := service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 4}
+	browserCfg := browser.Config{
+		Origin: "https://staff.example", ClientID: "staff", Audience: "staff-api", Scope: "staff.read",
+		ClientSecret: identitytest.Secret, CookieKey: bytes.Repeat([]byte{1}, 32),
+		AttemptTTL: time.Minute, IdleTTL: time.Hour, AbsoluteTTL: time.Hour,
+	}
+	pool := postgrestest.UnreachablePool(t)
+	nilMWSite := browserapi.Site[browserapi.Config]{
+		Accounts: browser.Accounts{Lookup: func(context.Context, *pgxpool.Pool, browser.Identity) (uuid.UUID, error) {
+			return uuid.Nil(), browser.ErrForbidden
+		}},
+		CheckAccess: func(context.Context, *pgxpool.Pool) error { return nil },
+		Middleware:  func(http.Handler) http.Handler { return nil },
+		Mount:       func(*http.ServeMux, *pgxpool.Pool, browserapi.Config, *proc.Scope) error { return nil },
+	}
+	if srv, err := browserapi.Local(localCfg, browserCfg, trust, pool, nilMWSite); srv != nil || !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("nil-returning middleware = (%v, %v), want ErrAssembly", srv, err)
+	}
+
+	site := browserapi.Site[browserapi.Config]{
 		Home: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("home")) }),
 		Accounts: browser.Accounts{Lookup: func(context.Context, *pgxpool.Pool, browser.Identity) (uuid.UUID, error) {
 			return uuid.Nil(), browser.ErrForbidden
 		}},
 		CheckAccess: func(context.Context, *pgxpool.Pool) error { return nil },
-		Mount:       func(*http.ServeMux, *pgxpool.Pool, service.Server) error { return nil },
-	}
-	srv, err := browserapi.Local(
-		service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 4},
-		browser.Config{
-			Origin: "https://staff.example", ClientID: "staff", Audience: "staff-api", Scope: "staff.read",
-			ClientSecret: identitytest.Secret, CookieKey: bytes.Repeat([]byte{1}, 32),
-			AttemptTTL: time.Minute, IdleTTL: time.Hour, AbsoluteTTL: time.Hour,
+		Middleware: func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("X-Site-Edge", "enabled")
+				next.ServeHTTP(w, r)
+			})
 		},
-		trust, postgrestest.UnreachablePool(t), site,
-	)
+		Mount: func(_ *http.ServeMux, _ *pgxpool.Pool, c browserapi.Config, life *proc.Scope) error {
+			if c.MaxBytes != 4096 || life != nil {
+				t.Errorf("unexpected local mount inputs: maxBytes=%d life=%v", c.MaxBytes, life)
+			}
+			return nil
+		},
+	}
+	srv, err := browserapi.Local(localCfg, browserCfg, trust, pool, site)
 	if err != nil {
 		t.Fatal(err)
+	}
+	live := httptest.NewRecorder()
+	srv.ServeHTTP(live, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://staff.example/livez", http.NoBody))
+	if live.Code != http.StatusOK || live.Header().Get("X-Site-Edge") != "" {
+		t.Fatalf("/livez entered middleware: code=%d headers=%v", live.Code, live.Header())
 	}
 	for _, tc := range []struct {
 		method, target, body string
@@ -171,8 +295,8 @@ func TestSiteHome(t *testing.T) {
 	} {
 		w := httptest.NewRecorder()
 		srv.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), tc.method, tc.target, strings.NewReader(tc.body)))
-		if w.Code != tc.want || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Referrer-Policy") != "no-referrer" {
-			t.Fatalf("%s %s (body=%q) = %d %v, want %d with privacy headers", tc.method, tc.target, tc.body, w.Code, w.Header(), tc.want)
+		if w.Code != tc.want || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Referrer-Policy") != "no-referrer" || w.Header().Get("X-Site-Edge") != "enabled" {
+			t.Fatalf("%s %s (body=%q) = %d %v, want %d with privacy and middleware headers", tc.method, tc.target, tc.body, w.Code, w.Header(), tc.want)
 		}
 	}
 }

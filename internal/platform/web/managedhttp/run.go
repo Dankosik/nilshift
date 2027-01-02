@@ -28,6 +28,18 @@ type Config struct {
 
 func (c Config) local() Config { return c }
 
+// Validate checks local HTTP server bounds and, when present, Telemetry
+// settings syntax without reading CA files from disk.
+func (c Config) Validate() error {
+	if err := c.LocalConfig.Validate(); err != nil {
+		return err
+	}
+	if c.Telemetry != nil {
+		return c.Telemetry.ValidateSettings()
+	}
+	return nil
+}
+
 // Settings constrains configuration types accepted by MainLocal and RunLocal.
 // Embed Config in a product configuration struct to satisfy Settings.
 type Settings interface {
@@ -91,6 +103,18 @@ type HTTPSConfig struct {
 
 func (c HTTPSConfig) https() HTTPSConfig { return c }
 
+// Validate checks HTTPS server shutdown bounds and, when present, Telemetry
+// settings syntax without reading TLS or CA files from disk.
+func (c HTTPSConfig) Validate() error {
+	if err := web.ValidateHTTPS(c.Server); err != nil {
+		return err
+	}
+	if c.Telemetry != nil {
+		return c.Telemetry.ValidateSettings()
+	}
+	return nil
+}
+
 func (c HTTPSConfig) prepare(timeout time.Duration) (web.Option, error) {
 	if timeout <= 0 {
 		return nil, web.ErrConfig.Field("StartupTimeout", configerr.OutOfRange)
@@ -126,13 +150,18 @@ type Options struct {
 	StartupTimeout time.Duration
 }
 
-// Protected bundles the route multiplexer, authentication middleware, and
-// trust readiness probe returned by ProtectedMount for web.NewWithAuth.
+// Protected bundles the route multiplexer, authentication middleware, optional
+// outer HTTP middleware, and trust readiness probe returned by ProtectedMount
+// for web.NewWithAuth.
 type Protected struct {
 	// Mux serves the protected routes; must be non-nil.
 	Mux *http.ServeMux
 	// Middleware wraps Mux with authentication enforcement; must be non-nil.
 	Middleware func(http.Handler) http.Handler
+	// OuterMiddleware optionally wraps the authenticated handler inside
+	// admission, probes, timeouts, body limits, panic recovery, and telemetry,
+	// and outside Middleware (for example, CORS preflight or response headers).
+	OuterMiddleware func(http.Handler) http.Handler
 	// TrustReady checks authentication trust availability at startup and /readyz;
 	// must be non-nil.
 	TrustReady func(context.Context) bool
@@ -161,7 +190,7 @@ func RunProtectedHTTPS(ctx context.Context, opts Options, mount ProtectedMount) 
 		if api.Mux == nil {
 			return nil, configerr.ErrAssembly
 		}
-		return web.NewWithAuth(startup, opts.Server, api.Mux, api.Middleware, api.TrustReady, secure)
+		return web.NewWithAuth(startup, opts.Server, api.Mux, api.Middleware, api.TrustReady, secure, web.WithMiddleware(api.OuterMiddleware))
 	}
 	return run(ctx, opts.ServiceName, opts.StartupTimeout, opts.Telemetry, build)
 }

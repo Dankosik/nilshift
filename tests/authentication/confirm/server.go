@@ -7,6 +7,7 @@ import (
 
 	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/browser"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/internal/platform/web/browserapi"
@@ -19,10 +20,10 @@ func New(c service.LocalConfig, cfg browser.Config, trust *identity.Trust, pool 
 	if err != nil {
 		return nil, err
 	}
-	site := browserapi.Site{
+	site := browserapi.Site[browserapi.Config]{
 		Accounts:    browser.Accounts{Lookup: svc.LookupEmployee},
 		CheckAccess: svc.CheckAccess,
-		Mount: func(mux *http.ServeMux, _ *pgxpool.Pool, _ service.Server) error {
+		Mount: func(mux *http.ServeMux, _ *pgxpool.Pool, _ browserapi.Config, _ *proc.Scope) error {
 			return handler.Mount(mux, confirmation)
 		},
 	}

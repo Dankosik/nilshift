@@ -208,12 +208,16 @@ func TestProtectDocuments(t *testing.T) {
 		"GET /shop/hours", "POST /shop/hours", "GET /shop/{id}", "HEAD shop.test/shop/{id}",
 		"/shop/{rest...}", "GET /shop/", "GET /shop/hours/", "GET /shop/%68ours",
 	} {
-		mux, err := web.ProtectWithReservedPath(nil, "/shop/hours", card, document(pattern, "hours"))
+		mux, err := web.ProtectWithReservedPaths(nil, []string{"/shop/hours"}, card, document(pattern, "hours"))
 		if d, ok := configerr.Details(err); mux != nil || !ok || d.Reason != "reserved_path" {
 			t.Fatalf("overlap %q: mux present=%t, diagnostic=%v", pattern, mux != nil, d)
 		}
 	}
-	mux, err = web.ProtectWithReservedPath(nil, "/shop/hours", card, document("GET /shop/hours/{id}", "staff"))
+	mux, err = web.ProtectWithReservedPaths(nil, []string{"/shop/hours", "/shop/status"}, card, document("GET /shop/status", "status"))
+	if d, ok := configerr.Details(err); mux != nil || !ok || d.Reason != "reserved_path" {
+		t.Fatalf("second reserved path overlap: mux present=%t, diagnostic=%v", mux != nil, d)
+	}
+	mux, err = web.ProtectWithReservedPaths(nil, []string{"", "/shop/hours", "/shop/status"}, card, document("GET /shop/hours/{id}", "staff"))
 	if err != nil {
 		t.Fatal(err)
 	}

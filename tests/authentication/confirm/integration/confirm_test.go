@@ -24,6 +24,7 @@ import (
 	"example.com/backend/internal/platform/identity/browser"
 	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/postgres/migrate"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/internal/platform/web/browserapi"
@@ -344,10 +345,10 @@ func testSite(t *testing.T, pool *pgxpool.Pool, accounts *browser.Accounts, conf
 		}
 	}
 
-	site := browserapi.Site{
+	site := browserapi.Site[browserapi.Config]{
 		Accounts:    browser.Accounts{Lookup: svc.LookupEmployee},
 		CheckAccess: svc.CheckAccess,
-		Mount: func(mux *http.ServeMux, _ *pgxpool.Pool, c service.Server) error {
+		Mount: func(mux *http.ServeMux, _ *pgxpool.Pool, c browserapi.Config, _ *proc.Scope) error {
 			confirmation, err := svc.New(handlerPool, c.MaxBytes, c.TimeoutMillis)
 			if err != nil {
 				return err

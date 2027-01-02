@@ -10,6 +10,7 @@ package browserapi
 import (
 	"context"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -35,9 +36,9 @@ type Options struct {
 	StartupTimeout time.Duration
 }
 
-// Site supplies the product handlers, account adapter, and database access
-// check wired into a browserapi server.
-type Site struct {
+// Site supplies the product handlers, account adapter, optional HTTP
+// middleware, and database access check wired into a browserapi server.
+type Site[C Settings] struct {
 	// Home optionally serves unauthenticated GET and HEAD requests to "/" with
 	// Cache-Control: no-store, Referrer-Policy: no-referrer, and no body.
 	Home http.Handler
@@ -46,38 +47,47 @@ type Site struct {
 	// CheckAccess verifies required product database access at startup and on
 	// /readyz alongside browser.CheckAccess; must be non-nil.
 	CheckAccess func(context.Context, *pgxpool.Pool) error
-	// Mount registers product HTTP routes behind browser session protection;
-	// must be non-nil. When Server.MaxBytes is below browser.BackchannelMaxBytes,
-	// product routes remain capped at Server.MaxBytes while the outer server
-	// accepts backchannel logout payloads.
-	Mount func(*http.ServeMux, *pgxpool.Pool, service.Server) error
+	// Middleware optionally wraps the site handler inside admission, /livez and
+	// /readyz probes, timeouts, body limits, panic recovery, and telemetry, and
+	// outside browser authentication and Home (for example, to add security or
+	// CORS headers). Returning a nil handler fails startup with
+	// configerr.ErrAssembly.
+	Middleware func(http.Handler) http.Handler
+	// Mount registers product HTTP routes behind browser session protection and
+	// attaches process-owned resources to *proc.Scope; must be non-nil. When
+	// Server.MaxBytes is below browser.BackchannelMaxBytes, product routes
+	// remain capped at Server.MaxBytes while the outer server accepts
+	// backchannel logout payloads.
+	Mount func(*http.ServeMux, *pgxpool.Pool, C, *proc.Scope) error
 }
 
 // Main is the CLI entry point for a browser-session HTTPS application backed
-// by PostgreSQL. It loads Config via -f and handles SIGINT/SIGTERM.
-func Main(opts Options, site Site) {
-	pgapi.Command(opts.Owner, func(ctx context.Context, c Config) error { return site.run(ctx, opts, c) })
+// by PostgreSQL. It loads strict YAML configuration C via -f and handles
+// SIGINT/SIGTERM.
+func Main[C Settings](opts Options, site Site[C]) {
+	pgapi.Command(opts.Owner, func(ctx context.Context, c C) error { return site.run(ctx, opts, c) })
 }
 
-// Run validates c, loads secret and cookie key files, verifies OIDC discovery
-// and PostgreSQL access, and serves HTTPS until ctx is canceled or an error
-// occurs.
-func Run(ctx context.Context, opts Options, c Config, site Site) error {
-	if err := c.Validate(); err != nil {
+// Run validates c (including service.ValidateConfig and embedded Config
+// checks), loads secret and cookie key files, verifies OIDC discovery and
+// PostgreSQL access, and serves HTTPS until ctx is canceled or an error occurs.
+func Run[C Settings](ctx context.Context, opts Options, c C, site Site[C]) error {
+	if err := service.ValidateConfig(&c); err != nil {
 		return err
 	}
 	return site.run(ctx, opts, c)
 }
 
-func (s Site) run(ctx context.Context, opts Options, c Config) error {
+func (s Site[C]) run(ctx context.Context, opts Options, c C) error {
 	if s.Mount == nil || s.CheckAccess == nil {
 		return configerr.ErrAssembly
 	}
-	cfg, err := c.loadSessionConfig()
+	base := c.base()
+	cfg, err := base.loadSessionConfig()
 	if err != nil {
 		return err
 	}
-	tls, err := web.PrepareTLS(c.TLS)
+	tls, err := web.PrepareTLS(base.TLS)
 	if err != nil {
 		return err
 	}
@@ -86,15 +96,15 @@ func (s Site) run(ctx context.Context, opts Options, c Config) error {
 		ServiceName:    opts.ServiceName,
 		StartupTimeout: opts.StartupTimeout,
 		Role:           pgapi.App,
-		Postgres:       c.Postgres,
-		Telemetry:      c.Telemetry,
+		Postgres:       base.Postgres,
+		Telemetry:      base.Telemetry,
 	}, func(life *proc.Scope) (pgapi.BuildServer, error) {
-		trust, err := trustassembly.AttachTrust(life, c.Identity.TrustSource)
+		trust, err := trustassembly.AttachTrust(life, base.Identity.TrustSource)
 		if err != nil {
 			return nil, err
 		}
 		return func(start context.Context, pool *pgxpool.Pool, life *proc.Scope) (*web.Server, error) {
-			server, err := s.server(c.Server, cfg, trust, pool, tls)
+			server, err := s.server(c, cfg, trust, pool, life, tls)
 			if err != nil {
 				return nil, err
 			}
@@ -108,12 +118,14 @@ func (s Site) run(ctx context.Context, opts Options, c Config) error {
 
 // Local constructs a loopback-only *web.Server wired with browser sessions and
 // combined browser + product PostgreSQL readiness checks for local development
-// and integration tests. Callers own the lifecycle of trust, pool, and serving.
-func Local(c service.LocalConfig, cfg browser.Config, trust *identity.Trust, pool *pgxpool.Pool, site Site) (*web.Server, error) {
+// and integration tests. Callers own the lifecycle of trust, pool, and serving;
+// site.Mount receives a Config populated with the resolved local Server and a
+// nil *proc.Scope.
+func Local(c service.LocalConfig, cfg browser.Config, trust *identity.Trust, pool *pgxpool.Pool, site Site[Config]) (*web.Server, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
-	server, err := site.server(web.LocalServer(c), cfg, trust, pool)
+	server, err := site.server(Config{Server: web.LocalServer(c)}, cfg, trust, pool, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -121,7 +133,7 @@ func Local(c service.LocalConfig, cfg browser.Config, trust *identity.Trust, poo
 	return server, nil
 }
 
-func (s Site) access(pool *pgxpool.Pool) func(context.Context) error {
+func (s Site[C]) access(pool *pgxpool.Pool) func(context.Context) error {
 	return func(ctx context.Context) error {
 		err := browser.CheckAccess(ctx, pool)
 		if err == nil {
@@ -131,7 +143,7 @@ func (s Site) access(pool *pgxpool.Pool) func(context.Context) error {
 	}
 }
 
-func (s Site) server(c service.Server, cfg browser.Config, trust *identity.Trust, pool *pgxpool.Pool, options ...web.Option) (*web.Server, error) {
+func (s Site[C]) server(c C, cfg browser.Config, trust *identity.Trust, pool *pgxpool.Pool, life *proc.Scope, options ...web.Option) (*web.Server, error) {
 	if s.Mount == nil || s.CheckAccess == nil {
 		return nil, configerr.ErrAssembly
 	}
@@ -140,19 +152,21 @@ func (s Site) server(c service.Server, cfg browser.Config, trust *identity.Trust
 		return nil, err
 	}
 	mux := http.NewServeMux()
-	if err := s.Mount(mux, pool, c); err != nil {
+	if err := s.Mount(mux, pool, c, life); err != nil {
 		return nil, err
 	}
+	srvCfg := c.base().Server
 	var product http.Handler = mux
-	if c.MaxBytes < browser.BackchannelMaxBytes {
-		product = limitBody(mux, c.MaxBytes)
-		c.MaxBytes = browser.BackchannelMaxBytes
+	if srvCfg.MaxBytes < browser.BackchannelMaxBytes {
+		product = limitBody(mux, srvCfg.MaxBytes)
+		srvCfg.MaxBytes = browser.BackchannelMaxBytes
 	}
 	handler := auth.Handler(product)
 	if s.Home != nil {
 		handler = withHome(s.Home, handler)
 	}
-	return web.New(c, handler, options...)
+	allOpts := slices.Concat(options, []web.Option{web.WithMiddleware(s.Middleware)})
+	return web.New(srvCfg, handler, allOpts...)
 }
 
 func limitBody(next http.Handler, limit int64) http.Handler {

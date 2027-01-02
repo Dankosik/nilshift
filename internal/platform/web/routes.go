@@ -77,13 +77,13 @@ type routePlan struct {
 // runs before RoutePolicy.Protect on every request and translates errors via
 // Error. All assembly failures wrap configerr.ErrInvalid.
 func Protect(check func(context.Context, []string) error, groups ...Routes) (*http.ServeMux, error) {
-	return ProtectWithReservedPath(check, "", groups...)
+	return ProtectWithReservedPaths(check, nil, groups...)
 }
 
-// ProtectWithReservedPath behaves like Protect and additionally rejects any
-// route pattern that matches GET reserved (when reserved is non-empty),
+// ProtectWithReservedPaths behaves like Protect and additionally rejects any
+// route pattern that matches GET against any non-empty path in reserved,
 // returning a configerr.ErrInvalid error with reason "reserved_path".
-func ProtectWithReservedPath(check func(context.Context, []string) error, reserved string, groups ...Routes) (*http.ServeMux, error) {
+func ProtectWithReservedPaths(check func(context.Context, []string) error, reserved []string, groups ...Routes) (*http.ServeMux, error) {
 	if len(groups) == 0 {
 		return nil, errRoutes.WithReason("missing_routes")
 	}
@@ -102,17 +102,26 @@ func ProtectWithReservedPath(check func(context.Context, []string) error, reserv
 	return mux, nil
 }
 
-func (route stagedRoute) register(mux *http.ServeMux, reserved string) (err error) {
+func (route stagedRoute) register(mux *http.ServeMux, reserved []string) (err error) {
 	defer func() {
 		if recover() != nil {
 			err = errRoutes.WithReason("invalid_pattern")
 		}
 	}()
 	mux.Handle(route.pattern, route.handler)
-	if reserved != "" {
-		paths := http.NewServeMux()
-		paths.Handle(route.pattern[strings.IndexByte(route.pattern, '/'):], http.NotFoundHandler())
-		check := &http.Request{Method: http.MethodGet, URL: &url.URL{Path: reserved}}
+	if len(reserved) == 0 {
+		return nil
+	}
+	var paths *http.ServeMux
+	for _, target := range reserved {
+		if target == "" {
+			continue
+		}
+		if paths == nil {
+			paths = http.NewServeMux()
+			paths.Handle(route.pattern[strings.IndexByte(route.pattern, '/'):], http.NotFoundHandler())
+		}
+		check := &http.Request{Method: http.MethodGet, URL: &url.URL{Path: target}}
 		if _, match := paths.Handler(check); match != "" {
 			return errRoutes.WithReason("reserved_path")
 		}

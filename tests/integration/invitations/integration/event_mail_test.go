@@ -81,7 +81,7 @@ type eventMailSuite struct {
 	publisher      *jetstream.Client
 	recovery       *jetstream.Client
 	resendClient   *resend.Client
-	mailRunner     runner.Subscriber
+	mailRunner     runner.Subscriber[runner.Config]
 	generation     string
 }
 
