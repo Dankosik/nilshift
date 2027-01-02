@@ -8,7 +8,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"example.com/backend/internal/platform/mail/migrate"
+	"example.com/backend/internal/platform/mail/mailmigrate"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/tests/fixtures/pgtest"
 )
@@ -22,10 +22,10 @@ func testLabReceiptUpgrade(t *testing.T, c *pgtest.Cluster) {
 	files := fstest.MapFS{"00001_receipt.sql": snapshot("idempotency/schema.sql")}
 	base := migrate.Input{FS: files}
 	extra := fstest.MapFS{
-		"00003_river.sql":    snapshot("jobs/migrate/schema.sql"),
-		"00004_enqueue.sql":  snapshot("jobs/migrate/enqueue_app.sql"),
-		"00005_mail.sql":     snapshot("mail/enqueue/schema.sql"),
-		"00006_mail_app.sql": snapshot("mail/enqueue/enqueue_app.sql"),
+		"00003_river.sql":    snapshot("jobs/jobsmigrate/schema.sql"),
+		"00004_enqueue.sql":  snapshot("jobs/jobsmigrate/enqueue_app.sql"),
+		"00005_mail.sql":     snapshot("mail/mailenqueue/schema.sql"),
+		"00006_mail_app.sql": snapshot("mail/mailenqueue/enqueue_app.sql"),
 	}
 	release := func(o migrate.Options, want int, failure error) {
 		t.Helper()

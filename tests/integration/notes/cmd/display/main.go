@@ -6,9 +6,9 @@ import (
 	"github.com/redis/go-redis/v9/logging"
 
 	"example.com/backend/internal/platform/cache/redis"
-	"example.com/backend/internal/platform/cache/valkey"
+	"example.com/backend/internal/platform/cache/valkeyview"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/web/managed"
+	"example.com/backend/internal/platform/web/managedhttp"
 	"example.com/backend/tests/integration/notes/internal/display"
 )
 

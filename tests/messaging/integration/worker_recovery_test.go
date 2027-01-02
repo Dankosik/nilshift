@@ -20,7 +20,7 @@ import (
 
 	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/messaging/jetstream"
-	"example.com/backend/internal/platform/messaging/outbox/record"
+	"example.com/backend/internal/platform/messaging/outbox"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/pgtest"

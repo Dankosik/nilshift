@@ -15,7 +15,7 @@ import (
 
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
-	"example.com/backend/internal/platform/jobs/migrate"
+	"example.com/backend/internal/platform/jobs/jobsmigrate"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -41,8 +41,8 @@ func TestWorkerCompatibility(t *testing.T) {
 	c := pgtest.Start(t)
 	c.Prepare(t, "courier", "app,worker")
 	opts := jobsmigrate.AppProducer("courier", migrate.Input{FS: fstest.MapFS{
-		"00001_river.sql":   {Data: []byte(pgtest.ReadSQL(t, "internal/platform/jobs/migrate/schema.sql"))},
-		"00002_enqueue.sql": {Data: []byte(pgtest.ReadSQL(t, "internal/platform/jobs/migrate/enqueue_app.sql"))},
+		"00001_river.sql":   {Data: []byte(pgtest.ReadSQL(t, "internal/platform/jobs/jobsmigrate/schema.sql"))},
+		"00002_enqueue.sql": {Data: []byte(pgtest.ReadSQL(t, "internal/platform/jobs/jobsmigrate/enqueue_app.sql"))},
 		"00003_bonus.sql": {Data: []byte(`-- +goose Up
 			CREATE TABLE app.notice(event_id text PRIMARY KEY, shipment int NOT NULL, status text NOT NULL);
 			CREATE TABLE app.shipment(id int PRIMARY KEY, status text NOT NULL);

@@ -233,9 +233,9 @@ func TestMigrationsScriptContract(t *testing.T) {
 	t.Run("grants_require_earlier_tables", func(t *testing.T) {
 		for _, tc := range []struct{ feature, grant, path string }{
 			{"sessions", "grant_sessions", "identity/browser/grant_app.sql"},
-			{"jobs-app", "enqueue_app", "jobs/migrate/enqueue_app.sql"},
-			{"mail-app", "mail_app", "mail/enqueue/enqueue_app.sql"},
-			{"mail-worker", "mail_worker", "mail/enqueue/enqueue_worker.sql"},
+			{"jobs-app", "enqueue_app", "jobs/jobsmigrate/enqueue_app.sql"},
+			{"mail-app", "mail_app", "mail/mailenqueue/enqueue_app.sql"},
+			{"mail-worker", "mail_worker", "mail/mailenqueue/enqueue_worker.sql"},
 		} {
 			dir := t.TempDir()
 			sql, err := os.ReadFile(filepath.Join(root, "internal", "platform", tc.path))

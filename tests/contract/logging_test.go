@@ -11,8 +11,8 @@ import (
 	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/browser"
 	"example.com/backend/internal/platform/mail/resend"
-	payenqueue "example.com/backend/internal/platform/payments/job"
-	payworker "example.com/backend/internal/platform/payments/worker"
+	"example.com/backend/internal/platform/payments/payenqueue"
+	"example.com/backend/internal/platform/payments/payworker"
 	"example.com/backend/internal/platform/telemetry/correlation"
 )
 

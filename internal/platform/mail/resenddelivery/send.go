@@ -13,10 +13,10 @@ import (
 
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/mail"
+	"example.com/backend/internal/platform/mail/mailtemplate"
+	"example.com/backend/internal/platform/mail/mailworker"
 	"example.com/backend/internal/platform/mail/resend"
 	"example.com/backend/internal/platform/mail/resenddelivery/internal/privileges"
-	"example.com/backend/internal/platform/mail/template"
-	mailworker "example.com/backend/internal/platform/mail/worker"
 	"example.com/backend/internal/platform/webhook/resendhook"
 )
 

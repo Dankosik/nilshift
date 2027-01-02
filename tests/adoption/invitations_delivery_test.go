@@ -16,7 +16,7 @@ import (
 	"github.com/cenkalti/backoff/v7"
 
 	"example.com/backend/internal/platform/messaging/event"
-	"example.com/backend/internal/platform/messaging/outbox/record"
+	"example.com/backend/internal/platform/messaging/outbox"
 	"example.com/backend/tests/fixtures/adoptiontest"
 	"example.com/backend/tests/fixtures/probe"
 )

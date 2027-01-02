@@ -22,9 +22,9 @@ import (
 
 	"example.com/backend/internal/platform/jobs"
 	jobenqueue "example.com/backend/internal/platform/jobs/enqueue"
-	payenqueue "example.com/backend/internal/platform/payments/job"
-	payments "example.com/backend/internal/platform/payments/schema"
-	payworker "example.com/backend/internal/platform/payments/worker"
+	"example.com/backend/internal/platform/payments/payenqueue"
+	payments "example.com/backend/internal/platform/payments/paymentschema"
+	"example.com/backend/internal/platform/payments/payworker"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/service"

@@ -16,9 +16,9 @@ import (
 
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
-	payenqueue "example.com/backend/internal/platform/payments/job"
-	"example.com/backend/internal/platform/payments/relay"
-	payments "example.com/backend/internal/platform/payments/schema"
+	"example.com/backend/internal/platform/payments/payenqueue"
+	"example.com/backend/internal/platform/payments/paymentrelay"
+	payments "example.com/backend/internal/platform/payments/paymentschema"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/integration/payments/events/outcome"

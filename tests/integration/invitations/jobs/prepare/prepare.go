@@ -9,8 +9,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/jobs"
-	mailtemplate "example.com/backend/internal/platform/mail/template"
-	mailworker "example.com/backend/internal/platform/mail/worker"
+	"example.com/backend/internal/platform/mail/mailtemplate"
+	"example.com/backend/internal/platform/mail/mailworker"
 	"example.com/backend/tests/integration/invitations/jobs/intent"
 )
 

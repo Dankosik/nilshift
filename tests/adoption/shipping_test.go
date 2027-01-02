@@ -21,7 +21,7 @@ func TestShippingAdoption(t *testing.T) {
 		},
 	})
 	api := strings.Fields(run(t, dir, "go", "list", "-mod=readonly", "-deps", "./shipping"))
-	adoptiontest.Paths(api).Reject(t, "example.org/acme/internal/platform/exports/worker", "example.org/acme/internal/platform/jobs", "example.org/acme/internal/platform/postgres/migrate")
+	adoptiontest.Paths(api).Reject(t, "example.org/acme/internal/platform/exports/exportworker", "example.org/acme/internal/platform/jobs", "example.org/acme/internal/platform/postgres/migrate")
 	deps := strings.Fields(run(t, dir, "go", "list", "-mod=readonly", "-tags=integration", "-deps", "-test", "./shipping"))
 	adoptiontest.Paths(deps).Reject(t, "github.com/aws/aws-sdk-go-v2/", "github.com/nats-io/")
 	cluster := pgtest.StartFrom(t, dir)

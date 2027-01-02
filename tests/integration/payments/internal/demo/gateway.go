@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 
-	payworker "example.com/backend/internal/platform/payments/worker"
+	"example.com/backend/internal/platform/payments/payworker"
 	"example.com/backend/internal/platform/proc"
 )
 

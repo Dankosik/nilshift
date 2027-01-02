@@ -40,8 +40,8 @@ func TestIndependentCapabilities(t *testing.T) {
 		{"internal/platform/rpc/delegation", "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp", false},
 		{"internal/platform/rpc/delegatedrpc", platform + "web", false},
 		{"internal/platform/rpc/delegation/portal", platform + "proc", true},
-		{"internal/platform/mail/enqueue", platform + "jobs", false},
-		{"internal/platform/payments/stripe/client", platform + "payments/worker", false},
+		{"internal/platform/mail/mailenqueue", platform + "jobs", false},
+		{"internal/platform/payments/stripe/stripeclient", platform + "payments/payworker", false},
 		{"internal/platform/webhook/resendhook", platform + "webhook/ingest", false},
 		{"internal/platform/postgres", platform + "worker", false},
 		{"internal/platform/jobs/enqueue", platform + "jobs", false},
@@ -53,10 +53,13 @@ func TestIndependentCapabilities(t *testing.T) {
 		{"internal/platform/jobs", platform + "jobs/enqueue", true},
 		{"internal/platform/jobs", platform + "worker", true},
 		{"internal/platform/web/pgapi", platform + "proc", true},
-		{"internal/platform/cache/shared", platform + "proc", true},
-		{"internal/platform/cache/shared", "github.com/redis/go-redis/v9", false},
-		{"internal/platform/cache/shared", "github.com/jackc/pgx/v5/pgxpool", false},
-		{"internal/platform/cache/valkey", "github.com/redis/go-redis/v9", true},
+		{"internal/platform/cache/sharedread", platform + "proc", true},
+		{"internal/platform/cache/sharedread", "github.com/redis/go-redis/v9", false},
+		{"internal/platform/cache/sharedread", "github.com/jackc/pgx/v5/pgxpool", false},
+		{"internal/platform/cache/valkeyview", "github.com/redis/go-redis/v9", true},
+		{"internal/platform/messaging/outbox", platform + "proc", false},
+		{"internal/platform/messaging/outbox/outboxjob", platform + "proc", true},
+		{"internal/platform/messaging/outbox/relay", platform + "worker", true},
 		{"examples/http/cmd/api", "google.golang.org/grpc", false},
 		{"examples/http/cmd/api", "go.opentelemetry.io/otel/sdk/trace", true},
 		{"examples/http/cmd/api", "go.opentelemetry.io/otel/exporters/otlp/otlptrace", false},
@@ -66,6 +69,24 @@ func TestIndependentCapabilities(t *testing.T) {
 		if (err == nil) != tc.allowed {
 			t.Errorf("%s depending on %s: got %v, want allowed=%t", tc.from, tc.dep, err, tc.allowed)
 		}
+	}
+}
+
+func TestPlatformPackageMatchesDirectory(t *testing.T) {
+	okErr := checkPackage(testModulePrefix, listedPackage{
+		ImportPath: testModulePrefix + "internal/platform/web/managedhttp",
+		Name:       "managedhttp",
+	})
+	if okErr != nil {
+		t.Fatalf("matching platform package name: %v", okErr)
+	}
+	err := checkPackage(testModulePrefix, listedPackage{
+		ImportPath: testModulePrefix + "internal/platform/web/managed",
+		Name:       "managedhttp",
+	})
+	const want = "declares package managedhttp: platform package name must match directory managed"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("mismatched platform package name = %v, want %q", err, want)
 	}
 }
 

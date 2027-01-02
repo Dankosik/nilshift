@@ -7,7 +7,7 @@ import (
 	"example.com/backend/internal/platform/rpc/peerclient"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
-	"example.com/backend/internal/platform/web/managed"
+	"example.com/backend/internal/platform/web/managedhttp"
 	pb "example.com/backend/timetable/gen/timetablev1"
 )
 

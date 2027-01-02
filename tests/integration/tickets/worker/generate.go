@@ -7,8 +7,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"example.com/backend/internal/platform/exports/job"
-	"example.com/backend/internal/platform/exports/worker"
+	"example.com/backend/internal/platform/exports/exportjob"
+	"example.com/backend/internal/platform/exports/exportworker"
 	"example.com/backend/tests/integration/tickets/internal/export"
 )
 

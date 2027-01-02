@@ -16,7 +16,7 @@ Build every HTTP or worker binary in four steps:
 | Need | Runner package | Product supplies |
 | --- | --- | --- |
 | Loopback routes without database or export | `internal/platform/web/httpapi` (`httpapi.Main`) | Service name, default configuration path, and routes receiving configured limits |
-| Managed local HTTP or public HTTPS without PostgreSQL | `internal/platform/web/managed` (`managedhttp.MainLocal`, `managedhttp.MainPublicHTTPS`) | Product settings, outbound clients, or OTLP export; add startup deadline, TLS certificate/key, and required dependencies for public HTTPS |
+| Managed local HTTP or public HTTPS without PostgreSQL | `internal/platform/web/managedhttp` (`managedhttp.MainLocal`, `managedhttp.MainPublicHTTPS`) | Product settings, outbound clients, or OTLP export; add startup deadline, TLS certificate/key, and required dependencies for public HTTPS |
 | Local or public HTTP/HTTPS API with PostgreSQL | `internal/platform/web/pgapi` (`pgapi.MainLocal`, `pgapi.MainPublicHTTPS`, `pgapi.MainPublicHTTPSPrepared`) | Role (`pgapi.App`, `pgapi.Webhook`, or `pgapi.Reader` with `ReaderView`), settings, routes on the supplied pool, write budgets, and schema/access checks |
 | Bearer API without PostgreSQL | `internal/platform/web/bearerhttp` (`bearerhttp.Main`) | Token profile, protected routes, optional `PublicGET`, and required dependencies |
 | Bearer API with PostgreSQL | `internal/platform/web/bearerapi` (`bearerapi.Main`, `bearerapi.MainPrepared`) | Permissions policy, protected routes, optional `PublicGET` or `SignedPOST`, write budgets, and storage checks |

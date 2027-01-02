@@ -15,7 +15,7 @@ func TestDeliveryColumnsMatchInstalledGrants(t *testing.T) {
 		{"enqueue_worker.sql", "GRANT INSERT", privileges.DeliveryInsertColumns},
 		{"schema.sql", "GRANT SELECT, UPDATE", privileges.DeliveryUpdateColumns},
 	} {
-		ddl, err := os.ReadFile("../../enqueue/" + grant.file)
+		ddl, err := os.ReadFile("../../mailenqueue/" + grant.file)
 		if err != nil {
 			t.Fatal(err)
 		}

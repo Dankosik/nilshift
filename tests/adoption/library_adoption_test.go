@@ -76,7 +76,7 @@ var selectedStandalonePlatform = []string{
 }
 
 var selectedStandaloneWebSkip = map[string]bool{
-	"bearerapi": true, "bearerhttp": true, "browserapi": true, "httpclient": true, "managed": true, "pgapi": true, "provider": true,
+	"bearerapi": true, "bearerhttp": true, "browserapi": true, "httpclient": true, "managedhttp": true, "pgapi": true, "providerhttp": true,
 }
 
 func prepareAdoptedStandalone(t *testing.T, root, name, module string, wholeLibrary bool) *adoptedStandalone {
@@ -148,13 +148,13 @@ func prepareAdoptedStandalone(t *testing.T, root, name, module string, wholeLibr
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/files/filecleanup", Test: "TestOpenValidation"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/files/fileflow", Test: "TestUploadDecision"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/web/httpclient", Test: "TestRequestDestination"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/web/provider", Test: "TestReadCompleteResponse"},
+			adoptiontest.RequiredTest{Package: module + "/internal/platform/web/providerhttp", Test: "TestReadCompleteResponse"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/idempotency/command", Test: "TestExplicitRenameWithoutPool"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/idempotency/command", Test: "TestJSONCreateReplayAndGetWithoutPool"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/idempotency/httpcommand", Test: "TestKey"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/identity", Test: "TestVerifiedSubjectBindsOnlySignedAccess"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/identity/bearer", Test: "TestBearerRejectsInvalidCredentialsBeforeOperation"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/messaging/inbox/consume", Test: "TestSubscriberUsesValidatedConsumerInfo"},
+			adoptiontest.RequiredTest{Package: module + "/internal/platform/messaging/inbox", Test: "TestSubscriberUsesValidatedConsumerInfo"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/messaging/jetstream", Test: "TestBindValidation"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/messaging/event", Test: "TestEvent"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/messaging/outbox/relay", Test: "TestRelayRefusesUnconfirmedOrUnauthorizedPublication"},
@@ -163,8 +163,8 @@ func prepareAdoptedStandalone(t *testing.T, root, name, module string, wholeLibr
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/jobs/producer", Test: "TestEstimateReviseAndRevokeWithoutPool"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/mail/resend", Test: "TestConfigValidationAndRedaction"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/mail/smtp", Test: "TestConfigValidationAndRedaction"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/mail/worker", Test: "TestWorkerValidation"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/messaging/outbox/record", Test: "TestPublication"},
+			adoptiontest.RequiredTest{Package: module + "/internal/platform/mail/mailworker", Test: "TestWorkerValidation"},
+			adoptiontest.RequiredTest{Package: module + "/internal/platform/messaging/outbox", Test: "TestPublication"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/pagination", Test: "TestContinuation"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/postgres", Test: "TestCommitOutcome"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/cache/redis", Test: "TestNewClientRejectsInvalidConfig"},
@@ -312,7 +312,7 @@ func assertStandaloneCommandDependencies(t *testing.T, full, selected *adoptedSt
 		"internal/platform/pagination",
 		"internal/platform/rpc/peer",
 		"internal/platform/postgres",
-		"internal/platform/web/provider",
+		"internal/platform/web/providerhttp",
 		"internal/platform/cache/redis",
 		"internal/platform/files/s3store",
 		"internal/platform/web/webtest",

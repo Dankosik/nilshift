@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/cache/pgview"
-	"example.com/backend/internal/platform/cache/shared"
+	"example.com/backend/internal/platform/cache/sharedread"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service/configerr"
 )

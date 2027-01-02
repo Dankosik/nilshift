@@ -14,7 +14,7 @@ import (
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/web"
-	"example.com/backend/internal/platform/web/managed"
+	"example.com/backend/internal/platform/web/managedhttp"
 )
 
 // Config is the base YAML configuration for a stateless bearer-authenticated

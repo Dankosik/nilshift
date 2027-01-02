@@ -15,9 +15,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"example.com/backend/internal/platform/jobs"
-	payenqueue "example.com/backend/internal/platform/payments/job"
-	"example.com/backend/internal/platform/payments/stripe/pay"
-	payworker "example.com/backend/internal/platform/payments/worker"
+	"example.com/backend/internal/platform/payments/payenqueue"
+	"example.com/backend/internal/platform/payments/payworker"
+	"example.com/backend/internal/platform/payments/stripe/stripepay"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/integration/payments/events/outcome"

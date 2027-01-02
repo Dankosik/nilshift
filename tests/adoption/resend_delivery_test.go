@@ -18,11 +18,11 @@ func TestResendDeliveryAdoption(t *testing.T) {
 		beforeRewrite: func(root, dir string) {
 			platform := filepath.Join(root, "internal", "platform")
 			for snapshot, source := range map[string]string{
-				"queue/00001_river.sql":      "jobs/migrate/schema.sql",
-				"queue/00002_producer.sql":   "jobs/migrate/enqueue_app.sql",
-				"mail/00003_mail.sql":        "mail/enqueue/schema.sql",
-				"mail/00004_sender.sql":      "mail/enqueue/enqueue_app.sql",
-				"mail/00005_status.sql":      "mail/state/acceptance.sql",
+				"queue/00001_river.sql":      "jobs/jobsmigrate/schema.sql",
+				"queue/00002_producer.sql":   "jobs/jobsmigrate/enqueue_app.sql",
+				"mail/00003_mail.sql":        "mail/mailenqueue/schema.sql",
+				"mail/00004_sender.sql":      "mail/mailenqueue/enqueue_app.sql",
+				"mail/00005_status.sql":      "mail/mailstate/acceptance.sql",
 				"tracked/00006_tracking.sql": "mail/resenddelivery/schema/schema.sql",
 				"tracked/00007_webhooks.sql": "webhook/ingest/schema.sql",
 				"tracked/00008_recovery.sql": "webhook/ingest/redrive.sql",

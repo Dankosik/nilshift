@@ -11,8 +11,8 @@ import (
 	"google.golang.org/grpc/status"
 
 	"example.com/backend/internal/platform/mail"
-	mailtemplate "example.com/backend/internal/platform/mail/template"
-	mailworker "example.com/backend/internal/platform/mail/worker"
+	"example.com/backend/internal/platform/mail/mailtemplate"
+	"example.com/backend/internal/platform/mail/mailworker"
 	mailsource "example.com/backend/tests/integration/invitations/events/mail/source"
 	invmailv1 "example.com/backend/tests/integration/invitations/rpc/gen/invitationsmailv1"
 )

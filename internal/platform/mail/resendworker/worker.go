@@ -12,8 +12,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/jobs"
+	"example.com/backend/internal/platform/mail/mailworker"
 	"example.com/backend/internal/platform/mail/resend"
-	mailworker "example.com/backend/internal/platform/mail/worker"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/worker"
 )

@@ -10,9 +10,9 @@ import (
 	"google.golang.org/grpc"
 
 	"example.com/backend/internal/platform/jobs"
+	"example.com/backend/internal/platform/mail/mailworker"
 	"example.com/backend/internal/platform/mail/resend"
 	"example.com/backend/internal/platform/mail/resendworker"
-	mailworker "example.com/backend/internal/platform/mail/worker"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/rpc/peer/rpcclient"
 	"example.com/backend/internal/platform/rpc/peer/rpctls"

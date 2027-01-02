@@ -16,7 +16,7 @@ import (
 
 	"example.com/backend/internal/platform/rpc/peer/peertest"
 	"example.com/backend/internal/platform/service"
-	"example.com/backend/internal/platform/web/managed"
+	"example.com/backend/internal/platform/web/managedhttp"
 	"example.com/backend/timetable"
 	pb "example.com/backend/timetable/gen/timetablev1"
 )

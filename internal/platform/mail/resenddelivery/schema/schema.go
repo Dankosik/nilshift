@@ -6,7 +6,7 @@ import (
 	"io/fs"
 
 	"example.com/backend/internal/platform/internal/tablecheck"
-	"example.com/backend/internal/platform/mail/migrate"
+	"example.com/backend/internal/platform/mail/mailmigrate"
 	"example.com/backend/internal/platform/mail/resenddelivery/internal/privileges"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/webhook/ingest/schema"

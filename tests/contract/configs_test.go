@@ -17,7 +17,7 @@ import (
 	"example.com/backend/internal/platform/mail/resendworker"
 	"example.com/backend/internal/platform/messaging/inbox/runner"
 	"example.com/backend/internal/platform/messaging/outbox/relay"
-	"example.com/backend/internal/platform/payments/worker"
+	"example.com/backend/internal/platform/payments/payworker"
 	"example.com/backend/internal/platform/rpc/pgpeer"
 	"example.com/backend/internal/platform/service"
 )

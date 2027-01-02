@@ -4,7 +4,7 @@ import (
 	"time"
 
 	"example.com/backend/internal/platform/mail"
-	mailenqueue "example.com/backend/internal/platform/mail/enqueue"
+	"example.com/backend/internal/platform/mail/mailenqueue"
 	"example.com/backend/tests/integration/invitations/notice"
 )
 

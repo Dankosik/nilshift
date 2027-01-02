@@ -5,7 +5,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/internal/platform/mail/enqueue"
+	"example.com/backend/internal/platform/mail/mailenqueue"
 	"example.com/backend/internal/platform/mail/mailjob"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/tests/integration/booking/internal/svc"

@@ -10,8 +10,8 @@ import (
 
 	"example.com/backend/internal/platform/cache/pgview"
 	"example.com/backend/internal/platform/cache/redis"
-	"example.com/backend/internal/platform/cache/shared"
-	"example.com/backend/internal/platform/cache/valkey"
+	"example.com/backend/internal/platform/cache/sharedread"
+	"example.com/backend/internal/platform/cache/valkeyview"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"

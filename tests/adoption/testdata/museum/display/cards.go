@@ -9,7 +9,7 @@ import (
 	"example.org/museum/display/internal/api"
 	"example.org/museum/internal/catalog"
 	"example.org/museum/internal/platform/cache/pgview"
-	"example.org/museum/internal/platform/cache/shared"
+	"example.org/museum/internal/platform/cache/sharedread"
 	"example.org/museum/internal/platform/postgres"
 	"example.org/museum/internal/platform/proc"
 	"example.org/museum/internal/platform/service/configerr"

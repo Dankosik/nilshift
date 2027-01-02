@@ -13,8 +13,8 @@ import (
 	health "google.golang.org/grpc/health/grpc_health_v1"
 
 	"example.com/backend/internal/platform/jobs"
+	"example.com/backend/internal/platform/mail/mailworker"
 	"example.com/backend/internal/platform/mail/resendremote"
-	mailworker "example.com/backend/internal/platform/mail/worker"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/rpc/peer/peertest"
 )

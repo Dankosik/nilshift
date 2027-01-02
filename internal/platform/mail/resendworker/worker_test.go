@@ -18,9 +18,9 @@ import (
 
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/mail"
+	"example.com/backend/internal/platform/mail/mailworker"
 	"example.com/backend/internal/platform/mail/resend"
 	"example.com/backend/internal/platform/mail/resendworker"
-	mailworker "example.com/backend/internal/platform/mail/worker"
 )
 
 type stubSender struct{}

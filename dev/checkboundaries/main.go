@@ -42,8 +42,8 @@ var (
 		"go.uber.org/multierr",
 	}
 	forbiddenLocalServingDeps = []string{
-		"internal/platform/mail/template",
-		"internal/platform/mail/worker",
+		"internal/platform/mail/mailtemplate",
+		"internal/platform/mail/mailworker",
 		"internal/platform/mail/resend",
 		"internal/platform/mail/resendworker",
 		"internal/platform/mail/smtp",
@@ -64,6 +64,7 @@ var (
 
 type listedPackage struct {
 	ImportPath string   `json:"ImportPath"`
+	Name       string   `json:"Name"`
 	ForTest    string   `json:"ForTest"`
 	Imports    []string `json:"Imports"`
 	Deps       []string `json:"Deps"`
@@ -128,7 +129,7 @@ func checkTarget(ctx context.Context, dir, modulePrefix string, target []string)
 		label = dir + " (" + label + ")"
 	}
 	cmd := exec.CommandContext(ctx, "go", "list", "-tags="+suiteTagList, "-deps", "-test",
-		"-json=ImportPath,ForTest,Imports,Deps", "./...")
+		"-json=ImportPath,Name,ForTest,Imports,Deps", "./...")
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GOWORK=off")
 	cmd.Env = append(cmd.Env, target...)
@@ -167,6 +168,9 @@ func checkPackage(modulePrefix string, pkg listedPackage) error {
 	}
 	if pkg.ForTest != "" {
 		return nil
+	}
+	if strings.HasPrefix(from, "internal/platform/") && pkg.Name != "" && pkg.Name != path.Base(from) {
+		return fmt.Errorf("%s declares package %s: platform package name must match directory %s", name, pkg.Name, path.Base(from))
 	}
 	if err := checkCommandDeps(modulePrefix, name, from, pkg.Deps); err != nil {
 		return err
@@ -296,7 +300,7 @@ func checkOptionalDeps(modulePrefix, name, from, dep string) error {
 		if matchesPrefix(dep, "github.com/jackc/pgx") {
 			return fmt.Errorf("%s links %s: HTTP commands must work without PostgreSQL", name, dep)
 		}
-	case "internal/platform/cache/shared":
+	case "internal/platform/cache/sharedread":
 		if matchesPrefix(dep, "github.com/redis/go-redis", "github.com/jackc/pgx") {
 			return fmt.Errorf("%s links %s: shared reads cannot require storage drivers", name, dep)
 		}
@@ -326,14 +330,14 @@ func isBrick(rel string) bool {
 		return false
 	}
 	switch pkg {
-	case "idempotency", "jobs/privileges", "mail", "mail/enqueue", "payments/stripe/client", "postgres", "rpc/delegation", "web", "web/httpclient", "web/webtest", "webhook/resendhook":
+	case "idempotency", "jobs/privileges", "mail", "mail/mailenqueue", "messaging/outbox", "payments/stripe/stripeclient", "postgres", "rpc/delegation", "web", "web/httpclient", "web/webtest", "webhook/resendhook":
 		return true
 	}
 	return matchesPrefix(pkg,
 		"cache/redis", "files/s3store", "identity",
 		"internal/drain", "internal/httpscheck", "internal/runtimemetrics", "internal/tablecheck",
-		"jobs/enqueue", "mail/internal", "mail/resend", "mail/smtp", "mail/template",
-		"messaging/event", "messaging/jetstream", "messaging/outbox/record",
+		"jobs/enqueue", "mail/internal", "mail/resend", "mail/smtp", "mail/mailtemplate",
+		"messaging/event", "messaging/jetstream",
 		"pagination/cursor", "rpc/peer", "service", "telemetry",
 		"webhook/stripe", "webhook/svix")
 }

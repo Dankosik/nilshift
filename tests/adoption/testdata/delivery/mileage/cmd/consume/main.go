@@ -8,7 +8,7 @@ import (
 	"example.com/backend/delivery"
 	"example.com/backend/delivery/mileage"
 	"example.com/backend/internal/platform/messaging/event"
-	"example.com/backend/internal/platform/messaging/inbox/consume"
+	"example.com/backend/internal/platform/messaging/inbox"
 	"example.com/backend/internal/platform/messaging/inbox/runner"
 )
 

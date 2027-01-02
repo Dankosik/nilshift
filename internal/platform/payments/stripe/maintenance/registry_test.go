@@ -9,8 +9,8 @@ import (
 	"github.com/riverqueue/river"
 
 	"example.com/backend/internal/platform/jobs"
-	"example.com/backend/internal/platform/messaging/outbox/record"
-	payenqueue "example.com/backend/internal/platform/payments/job"
+	"example.com/backend/internal/platform/messaging/outbox"
+	"example.com/backend/internal/platform/payments/payenqueue"
 	"example.com/backend/internal/platform/payments/stripe/maintenance"
 	"example.com/backend/internal/platform/webhook/ingest"
 )

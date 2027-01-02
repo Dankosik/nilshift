@@ -14,7 +14,7 @@ import (
 	"example.org/museum/internal/platform/identity"
 	"example.org/museum/internal/platform/identity/bearer"
 	"example.org/museum/internal/platform/mail"
-	"example.org/museum/internal/platform/mail/enqueue"
+	"example.org/museum/internal/platform/mail/mailenqueue"
 	"example.org/museum/internal/platform/mail/mailjob"
 	"example.org/museum/internal/platform/postgres"
 	"example.org/museum/internal/platform/proc"

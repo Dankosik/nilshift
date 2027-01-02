@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"time"
 
-	"example.com/backend/internal/platform/cache/shared"
-	"example.com/backend/internal/platform/cache/valkey"
+	"example.com/backend/internal/platform/cache/sharedread"
+	"example.com/backend/internal/platform/cache/valkeyview"
 	"example.com/backend/tests/integration/notes/internal/title"
 )
 

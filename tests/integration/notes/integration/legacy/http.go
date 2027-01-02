@@ -7,7 +7,7 @@ import (
 	"math"
 	"net/http"
 
-	"example.com/backend/internal/platform/cache/shared"
+	"example.com/backend/internal/platform/cache/sharedread"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/integration/notes/internal/display"

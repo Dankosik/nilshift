@@ -78,13 +78,13 @@ add_snapshots() {
     snapshot sessions identity/browser/schema.sql
     snapshot grant_sessions identity/browser/grant_app.sql sessions
   fi
-  if $inbox; then snapshot inbox messaging/inbox/consume/schema.sql; fi
-  if $river; then snapshot river jobs/migrate/schema.sql; fi
-  if $app; then snapshot enqueue_app jobs/migrate/enqueue_app.sql river; fi
-  if $mail; then snapshot mail mail/enqueue/schema.sql; fi
-  if $sender; then snapshot mail_app mail/enqueue/enqueue_app.sql mail; fi
-  if $subscriber; then snapshot mail_worker mail/enqueue/enqueue_worker.sql mail; fi
-  if $exports; then snapshot exports exports/job/schema.sql; fi
+  if $inbox; then snapshot inbox messaging/inbox/schema.sql; fi
+  if $river; then snapshot river jobs/jobsmigrate/schema.sql; fi
+  if $app; then snapshot enqueue_app jobs/jobsmigrate/enqueue_app.sql river; fi
+  if $mail; then snapshot mail mail/mailenqueue/schema.sql; fi
+  if $sender; then snapshot mail_app mail/mailenqueue/enqueue_app.sql mail; fi
+  if $subscriber; then snapshot mail_worker mail/mailenqueue/enqueue_worker.sql mail; fi
+  if $exports; then snapshot exports exports/exportjob/schema.sql; fi
   ((${#names[@]} > 0)) || die "All requested snapshots are already present."
   ((last + ${#names[@]} <= 99999)) || die "Migration version exhausted"
   mkdir -p -- "$dir"

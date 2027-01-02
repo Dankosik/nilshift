@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/jobs/enqueue"
-	jobsmigrate "example.com/backend/internal/platform/jobs/migrate"
+	"example.com/backend/internal/platform/jobs/jobsmigrate"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/web/pgapi"
 	"example.com/backend/internal/platform/webhook/ingest/schema"
@@ -43,7 +43,7 @@ func setup(t *testing.T) database {
 	check(t, err)
 	defer migrator.Close()
 	check(t, jobsmigrate.Apply(ctx, migrator))
-	for _, file := range []string{"jobs/migrate/schema.sql", "jobs/migrate/enqueue_app.sql", "webhook/ingest/schema.sql"} {
+	for _, file := range []string{"jobs/jobsmigrate/schema.sql", "jobs/jobsmigrate/enqueue_app.sql", "webhook/ingest/schema.sql"} {
 		script, err := os.ReadFile("../../../internal/platform/" + file)
 		check(t, err)
 		_, err = migrator.Exec(ctx, string(script))

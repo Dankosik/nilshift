@@ -7,7 +7,7 @@ import (
 	"uuid"
 
 	"example.com/backend/internal/platform/messaging/event"
-	"example.com/backend/internal/platform/messaging/inbox/consume"
+	"example.com/backend/internal/platform/messaging/inbox"
 	"example.com/backend/tests/integration/inventory/events/subscriber"
 	v1 "example.com/backend/tests/integration/payments/events/gen/events/payments/v1"
 )
