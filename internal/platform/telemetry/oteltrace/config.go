@@ -17,7 +17,10 @@ import (
 // redacted slog.Warn OpenTelemetry error handler.
 func Configure() {
 	if _, ok := otel.GetTracerProvider().(*sdktrace.TracerProvider); !ok {
-		otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.NeverSample())))
+		otel.SetTracerProvider(sdktrace.NewTracerProvider(
+			sdktrace.WithoutPanicRecording(),
+			sdktrace.WithSampler(sdktrace.NeverSample()),
+		))
 	}
 	otel.SetTextMapPropagator(correlation.TraceparentOnly{})
 	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(error) {

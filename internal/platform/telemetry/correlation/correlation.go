@@ -17,7 +17,11 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-const traceparentV0Len = 55
+const (
+	traceparentHeader = "traceparent"
+	traceparentV0Len  = 55
+	operationRefLen   = 16
+)
 
 type operationRefKey struct{}
 
@@ -25,7 +29,7 @@ type operationRefKey struct{}
 // reference (logged as "op_ref") to ctx. Invalid values are ignored and ctx is
 // returned unchanged.
 func WithOperationRef(ctx context.Context, ref string) context.Context {
-	if len(ref) != 16 || strings.Trim(ref, "0123456789abcdef") != "" {
+	if len(ref) != operationRefLen || strings.Trim(ref, "0123456789abcdef") != "" {
 		return ctx
 	}
 	return context.WithValue(ctx, operationRefKey{}, ref)
@@ -46,20 +50,20 @@ type TraceparentOnly struct{}
 // "traceparent" header.
 func (TraceparentOnly) Inject(ctx context.Context, carrier propagation.TextMapCarrier) {
 	if parent := Traceparent(ctx); parent != "" {
-		carrier.Set("traceparent", parent)
+		carrier.Set(traceparentHeader, parent)
 	}
 }
 
 // Extract reads only the "traceparent" header from carrier and attaches any
 // valid remote span context to ctx.
 func (TraceparentOnly) Extract(ctx context.Context, carrier propagation.TextMapCarrier) context.Context {
-	parent := traceparentCarrier{parent: carrier.Get("traceparent")}
+	parent := traceparentCarrier{parent: carrier.Get(traceparentHeader)}
 	return propagation.TraceContext{}.Extract(ctx, &parent)
 }
 
 // Fields returns the sole propagated header name ("traceparent").
 func (TraceparentOnly) Fields() []string {
-	return []string{"traceparent"}
+	return []string{traceparentHeader}
 }
 
 type traceparentCarrier struct {
@@ -67,14 +71,14 @@ type traceparentCarrier struct {
 }
 
 func (c *traceparentCarrier) Get(key string) string {
-	if key == "traceparent" {
+	if key == traceparentHeader {
 		return c.parent
 	}
 	return ""
 }
 
 func (c *traceparentCarrier) Set(key, value string) {
-	if key == "traceparent" {
+	if key == traceparentHeader {
 		c.parent = value
 	}
 }
@@ -83,7 +87,7 @@ func (c *traceparentCarrier) Keys() []string {
 	if c.parent == "" {
 		return nil
 	}
-	return []string{"traceparent"}
+	return []string{traceparentHeader}
 }
 
 // Traceparent formats the active valid span context in ctx as a W3C

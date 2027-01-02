@@ -47,6 +47,44 @@ func TestShutdownRedactsCollectorReply(t *testing.T) {
 	}
 }
 
+func TestShutdownNilHandleAndDefaultTimeout(t *testing.T) {
+	var nilHandle *telemetry.Handle
+	if err := nilHandle.Shutdown(t.Context(), 0); err != nil {
+		t.Fatalf("nil Handle.Shutdown() = %v, want nil", err)
+	}
+	for _, tc := range []struct {
+		name    string
+		timeout time.Duration
+	}{
+		{"zero", 0},
+		{"negative", -time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			saveGlobals(t)
+			srv, caFile, captured := newTLSCollector(t, http.StatusOK)
+			tel, err := telemetry.Start(t.Context(), "sample", telemetry.Config{
+				Enabled:              true,
+				Endpoint:             strings.TrimPrefix(srv.URL, "https://"),
+				CAFile:               caFile,
+				SampleRatio:          1,
+				ExportIntervalMillis: 60_000,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = tel.Shutdown(context.WithoutCancel(t.Context()), time.Second) })
+			emitSampleTelemetry(t, "default.timeout", "default_timeout_total")
+			if err := tel.Shutdown(context.WithoutCancel(t.Context()), tc.timeout); err != nil {
+				t.Fatalf("Shutdown(%v) = %v, want nil", tc.timeout, err)
+			}
+			traces, metrics := captured.snapshot()
+			if len(traces) == 0 || len(metrics) == 0 {
+				t.Fatalf("Shutdown(%v) exported traces=%d metrics=%d, want both >0", tc.timeout, len(traces), len(metrics))
+			}
+		})
+	}
+}
+
 func TestShutdownStopsBothExporters(t *testing.T) {
 	for _, blocked := range []string{"metrics", "traces"} {
 		t.Run(blocked, func(t *testing.T) {
