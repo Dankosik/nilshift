@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 )
@@ -64,9 +65,16 @@ func (p *ActorPolicy[A]) protect(next http.Handler) http.Handler {
 		ctx := r.Context()
 		actor, err := p.Authorize(ctx)
 		if err != nil {
-			errorWithContext(ctx, w, err, func(w http.ResponseWriter, err error) {
+			if w, handled := tryErrorHandle(w, err, func(w http.ResponseWriter, err error) {
 				p.Problem(ctx, w, err)
-			})
+			}); !handled {
+				resetHeaders(w)
+				if errors.Is(ctx.Err(), context.Canceled) {
+					RequestCanceled(w)
+				} else {
+					Error(w, err)
+				}
+			}
 			return
 		}
 		granted := context.WithValue(ctx, grantKey{}, grant[A]{policy: p, actor: actor})

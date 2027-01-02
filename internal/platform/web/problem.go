@@ -70,31 +70,26 @@ func (s StatusError) Error() string { return http.StatusText(int(s)) }
 // yet, falling back to resetting headers and calling Error(w, err) when handle
 // is nil or returns without writing a status.
 func ErrorWith(w http.ResponseWriter, err error, handle func(http.ResponseWriter, error)) {
-	errorWithContext(context.Background(), w, err, handle)
-}
-
-func errorWithContext(ctx context.Context, w http.ResponseWriter, err error, handle func(http.ResponseWriter, error)) {
 	if handle == nil {
 		Error(w, err)
 		return
 	}
+	if w, handled := tryErrorHandle(w, err, handle); !handled {
+		resetHeaders(w)
+		Error(w, err)
+	}
+}
+
+func tryErrorHandle(w http.ResponseWriter, err error, handle func(http.ResponseWriter, error)) (http.ResponseWriter, bool) {
 	rw := observedResponse(w)
 	if rw == nil {
 		rw = newResponse(w, nil)
 		w = rw
 	} else if rw.status != 0 {
-		return
+		return w, true
 	}
 	handle(w, err)
-	if rw.status != 0 {
-		return
-	}
-	if errors.Is(ctx.Err(), context.Canceled) {
-		interruptedRequest(w, ctx.Err())
-		return
-	}
-	resetHeaders(w)
-	Error(w, err)
+	return w, rw.status != 0
 }
 
 // Error writes a redacted problem response for err: ErrInvalidCursor maps to
