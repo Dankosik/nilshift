@@ -1,0 +1,15 @@
+# Mutual TLS unary gRPC peer configuration for Pricing.
+# All certificate and key files are read once at startup; rotate them via rolling restart.
+Server:
+  ListenOn: 127.0.0.1:9443
+  TimeoutMillis: 1000
+  ShutdownWaitMillis: 5000
+  MaxConcurrent: 16
+  MaxBytes: 4096
+TLS:
+  CAFile: /config/ca.pem
+  CertFile: /config/server.pem
+  KeyFile: /config/server.key
+AllowedPeers:
+  - checkout.test
+  - probe.test

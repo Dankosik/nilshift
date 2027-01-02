@@ -109,7 +109,7 @@ Verify authoritative state before repair. Never edit jobs manually or automatica
 | Subscriber failure | Separate processing and broker errors. Restore missing grants. After lost commit replies or ACKs check receipts and consumer position. Temporary failures, including serialization rollbacks, leave messages unacknowledged. Check ACK deadlines and delivery limits |
 | Quarantine | Monitor unresolved age. Check obligations and retained stream for missed or exhausted deliveries. Preserve bytes and coordinates. Investigate uncertainty on primary. Fix cause, authorize replay and verify subscriber decision and work before closure. Discard cannot prevent live delivery |
 
-### Ticket export recovery
+### Export recovery
 
 Incompatible export storage or request-binding upgrades require downtime, stopped writers and workers and a recoverable backup.
 
