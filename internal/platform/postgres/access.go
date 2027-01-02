@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -19,44 +20,80 @@ const (
 	WritableSQL = `(` + PrimarySQL + ` AND ` + transactionWritableSQL + `)`
 )
 
-// TableAccess declares required SELECT, INSERT, and per-column UPDATE
-// privileges on a single table.
+// TableAccess declares required table-level or per-column SELECT, INSERT, and
+// per-column UPDATE privileges on a single table.
 type TableAccess struct {
-	// Table is the unqualified table name in search_path.
+	// Table is the schema-qualified or search_path-resolved table name.
 	Table string
-	// Select requires table-level SELECT privilege.
+	// Select requires table-level SELECT privilege. Mutually exclusive with
+	// SelectColumns.
 	Select bool
-	// Insert requires table-level INSERT privilege.
+	// SelectColumns lists columns that must each grant SELECT privilege.
+	// Mutually exclusive with Select.
+	SelectColumns []string
+	// Insert requires table-level INSERT privilege. Mutually exclusive with
+	// InsertColumns.
 	Insert bool
+	// InsertColumns lists columns that must each grant INSERT privilege.
+	// Mutually exclusive with Insert.
+	InsertColumns []string
 	// Update lists columns that must each grant UPDATE privilege.
 	Update []string
 }
 
-// Valid reports whether Table and Update contain valid SQL identifiers and at
-// least one privilege (Select, Insert, or Update) is requested.
+func validColumns(columns []string) bool {
+	if len(columns) == 0 {
+		return true
+	}
+	if !tablecheck.ValidNames(columns...) {
+		return false
+	}
+	for i, column := range columns {
+		if slices.Contains(columns[:i], column) {
+			return false
+		}
+	}
+	return true
+}
+
+// Valid reports whether Table and all declared column lists contain valid,
+// unique SQL identifiers, table-level flags do not conflict with column lists,
+// and at least one privilege is requested.
 func (a TableAccess) Valid() bool {
 	if !tablecheck.ValidNames(a.Table) {
 		return false
 	}
-	if len(a.Update) != 0 {
-		return tablecheck.ValidNames(a.Update...)
+	if (a.Select && len(a.SelectColumns) != 0) || (a.Insert && len(a.InsertColumns) != 0) {
+		return false
 	}
-	return a.Select || a.Insert
+	if !validColumns(a.SelectColumns) || !validColumns(a.InsertColumns) || !validColumns(a.Update) {
+		return false
+	}
+	return a.Select || len(a.SelectColumns) != 0 || a.Insert || len(a.InsertColumns) != 0 || len(a.Update) != 0
 }
 
-// CheckAccess verifies that pool holds every privilege declared in a, returning
-// ErrTarget when a is invalid or any requested privilege is missing.
+// CheckAccess verifies that pool targets a primary server (and a writable
+// session when any INSERT or UPDATE privilege is declared) and holds every
+// privilege declared in a, returning ErrTarget when a is invalid, pool is nil,
+// or any required target or privilege check fails.
 func (a TableAccess) CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	if !a.Valid() {
 		return ErrTarget
 	}
+	requiresWrite := a.Insert || len(a.InsertColumns) != 0 || len(a.Update) != 0
 	observer := Observer{Pool: pool, Message: "table access"}
-	return observer.CheckAccess(ctx, "table_access", `SELECT
-		(NOT $2::boolean OR has_table_privilege($1::regclass,'SELECT'))
-		AND (NOT $3::boolean OR has_table_privilege($1::regclass,'INSERT'))
+	return RequiredAccessError(ctx, observer.CheckAccess(ctx, "table_access", `SELECT
+		`+PrimarySQL+`
+		AND (NOT $2::boolean OR `+transactionWritableSQL+`)
+		AND (NOT $3::boolean OR has_table_privilege($1::regclass,'SELECT'))
 		AND NOT EXISTS (SELECT FROM unnest($4::text[]) col
+			WHERE has_column_privilege($1::regclass,col,'SELECT') IS NOT TRUE)
+		AND (NOT $5::boolean OR has_table_privilege($1::regclass,'INSERT'))
+		AND NOT EXISTS (SELECT FROM unnest($6::text[]) col
+			WHERE has_column_privilege($1::regclass,col,'INSERT') IS NOT TRUE)
+		AND NOT EXISTS (SELECT FROM unnest($7::text[]) col
 			WHERE has_column_privilege($1::regclass,col,'UPDATE') IS NOT TRUE)`,
-		a.Table, a.Select, a.Insert, a.Update)
+		a.Table, requiresWrite, a.Select, a.SelectColumns, a.Insert, a.InsertColumns, a.Update))
 }
 
 // CheckInsertColumns verifies that table exists, every listed column is a

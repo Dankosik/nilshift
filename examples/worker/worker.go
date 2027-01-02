@@ -107,15 +107,14 @@ func Attach(life *proc.Scope, pool *pgxpool.Pool) (*Producer, error) {
 	if err != nil {
 		return nil, err
 	}
-	obs := postgres.Observer{Pool: pool, Message: "holds_producer"}
-	const accessSQL = `SELECT has_column_privilege('app.holds', 'id', 'INSERT')
-		AND has_column_privilege('app.holds', 'sku', 'INSERT')
-		AND has_column_privilege('app.holds', 'quantity', 'INSERT')
-		AND has_column_privilege('app.holds', 'id', 'SELECT')
-		AND has_column_privilege('app.holds', 'status', 'SELECT')
-		AND has_column_privilege('app.holds', 'status', 'UPDATE')`
+	holdsAccess := postgres.TableAccess{
+		Table:         "app.holds",
+		SelectColumns: []string{"id", "status"},
+		InsertColumns: []string{"id", "sku", "quantity"},
+		Update:        []string{"status"},
+	}
 	if err := life.Require(func(ctx context.Context) error {
-		return obs.CheckAccess(ctx, "holds_access", accessSQL)
+		return holdsAccess.CheckAccess(ctx, pool)
 	}); err != nil {
 		return nil, err
 	}
@@ -203,13 +202,12 @@ func (c Config) Validate() error {
 
 // CheckAccess verifies least-privilege worker SELECT and UPDATE grants on app.holds.
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
-	const accessSQL = `SELECT has_column_privilege('app.holds', 'id', 'SELECT')
-		AND has_column_privilege('app.holds', 'status', 'SELECT')
-		AND has_column_privilege('app.holds', 'release_count', 'SELECT')
-		AND has_column_privilege('app.holds', 'status', 'UPDATE')
-		AND has_column_privilege('app.holds', 'release_count', 'UPDATE')
-		AND has_column_privilege('app.holds', 'released_at', 'UPDATE')`
-	return jobs.CheckAccessFor(ctx, pool, "holds_access", accessSQL)
+	holdsAccess := postgres.TableAccess{
+		Table:         "app.holds",
+		SelectColumns: []string{"id", "status", "release_count"},
+		Update:        []string{"status", "release_count", "released_at"},
+	}
+	return jobs.RequiredAccessError(holdsAccess.CheckAccess(ctx, pool))
 }
 
 // Registry constructs a [jobs.Registry] running [ApplyRelease]
