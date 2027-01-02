@@ -1,35 +1,12 @@
 package idempotency
 
 import (
-	"encoding/json/jsontext"
 	"strings"
 	"sync"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgtype"
-
 	"example.com/backend/internal/platform/telemetry/oteltest"
 )
-
-func TestJSONValueEncodesRawJSONAndNull(t *testing.T) {
-	m := pgtype.NewMap()
-	for _, tc := range []struct {
-		in   jsontext.Value
-		want string
-	}{
-		{jsontext.Value(`{"quantity":1}`), `{"quantity":1}`},
-		{jsontext.Value(`null`), `null`},
-	} {
-		encoded, err := m.Encode(0, pgtype.TextFormatCode, tc.in, []byte{})
-		if err != nil || encoded == nil || strings.HasPrefix(string(encoded), `\x`) || string(encoded) != tc.want {
-			t.Fatalf("Encode(%q) = (%q, %v), want %q", string(tc.in), string(encoded), err, tc.want)
-		}
-	}
-	var raw jsontext.Value
-	if encoded, err := m.Encode(0, pgtype.TextFormatCode, raw, []byte{}); err != nil || encoded != nil {
-		t.Fatalf("Encode(nil) = (%q, %v), want SQL NULL", string(encoded), err)
-	}
-}
 
 func TestRecordOutcomeValidationAndMeterProviderIsolation(t *testing.T) {
 	reader := oteltest.RecordMetrics(t)

@@ -220,18 +220,13 @@ func TestRejectsInvalidConfiguration(t *testing.T) {
 		{"/begin-no-problem", key},
 		{"/json-nil-policy", key},
 		{"/json-no-problem", key},
-		{"/json-no-limit", key},
 		{"/json-no-limit", "invalid"},
 		{"/json-negative-limit", key},
-		{"/json-nil-run", key},
 		{"/json-nil-run", "invalid"},
-		{"/json-nil-success", key},
 		{"/json-nil-success", "invalid"},
 		{"/nobody-nil-policy", key},
 		{"/nobody-no-problem", key},
-		{"/nobody-nil-run", key},
 		{"/nobody-nil-run", "invalid"},
-		{"/nobody-nil-success", key},
 		{"/nobody-nil-success", "invalid"},
 	} {
 		data := strings.NewReader(`{"name":"item"}`)

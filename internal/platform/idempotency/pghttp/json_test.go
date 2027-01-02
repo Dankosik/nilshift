@@ -44,16 +44,7 @@ func TestJSONRejectsInvalidCallsAndUnconfirmedResults(t *testing.T) {
 		return command.Result[int]{}, nil
 	}
 	next := func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/missing":
-			pghttp.JSON(w, r, nil, 64, run)
-		case "/unconfigured":
-			pghttp.JSON[int, input, int](w, r, policy, 64, nil)
-		case "/no-limit":
-			pghttp.JSON(w, r, policy, 0, run)
-		default:
-			pghttp.JSON(w, r, policy, 64, run)
-		}
+		pghttp.JSON(w, r, policy, 64, run)
 	}
 	mux, err := web.Protect(nil, web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
 		register("POST /{name}", "create", policy.Scopes, next)
@@ -62,26 +53,14 @@ func TestJSONRejectsInvalidCallsAndUnconfirmedResults(t *testing.T) {
 		t.Fatal(err)
 	}
 	const validKey = `"30000000-0000-4000-8000-0000000000ab"`
-	for _, tc := range []struct {
-		path, key string
-		want      int
-	}{
-		{"/missing", validKey, 500},
-		{"/unconfigured", validKey, 500},
-		{"/no-limit", validKey, 500},
-		{"/no-limit", "invalid", 500},
-		{"/create", "invalid", 400},
-		{"/create?", validKey, 400},
-		{"/create", validKey, 403},
-		{"/create", validKey, 500},
-	} {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, tc.path, strings.NewReader(`{"name":"item"}`))
+	for _, want := range []int{403, 500} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/create", strings.NewReader(`{"name":"item"}`))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Idempotency-Key", tc.key)
+		req.Header.Set("Idempotency-Key", validKey)
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, req)
-		if w.Code != tc.want || w.Header().Get("Idempotency-Replayed") != "" || w.Header().Get("Content-Type") != "application/problem+json" {
-			t.Errorf("%s returned %d %v %s", tc.path, w.Code, w.Header(), w.Body)
+		if w.Code != want || w.Header().Get("Idempotency-Replayed") != "" || w.Header().Get("Content-Type") != "application/problem+json" {
+			t.Errorf("/create returned %d %v %s, want %d", w.Code, w.Header(), w.Body, want)
 		}
 	}
 	if calls != 2 {

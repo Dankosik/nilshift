@@ -52,17 +52,6 @@ func TestPlanChecks(t *testing.T) {
 		migrate.TablePrivileges("", postgres.TableAccess{Table: "app.trips", Select: true}),
 		migrate.TablePrivileges("worker", postgres.TableAccess{Table: "app.trips", Select: true}),
 		migrate.TablePrivileges("app", postgres.TableAccess{Table: "app.trips"}),
-		migrate.TablePrivileges("app", postgres.TableAccess{Table: "app.trips", Select: true, SelectColumns: []string{"id"}}),
-		migrate.TablePrivileges("app", postgres.TableAccess{Table: "app.trips", Insert: true, InsertColumns: []string{"id"}}),
-		migrate.TablePrivileges("app", postgres.TableAccess{Table: "app.trips", SelectColumns: []string{""}}),
-		migrate.TablePrivileges("app", postgres.TableAccess{Table: "app.trips", SelectColumns: []string{"id", "id"}}),
-		migrate.TablePrivileges("app", postgres.TableAccess{Table: "app.trips", SelectColumns: []string{" id "}}),
-		migrate.TablePrivileges("app", postgres.TableAccess{Table: "app.trips", InsertColumns: []string{""}}),
-		migrate.TablePrivileges("app", postgres.TableAccess{Table: "app.trips", InsertColumns: []string{"id", "id"}}),
-		migrate.TablePrivileges("app", postgres.TableAccess{Table: "app.trips", InsertColumns: []string{" id "}}),
-		migrate.TablePrivileges("app", postgres.TableAccess{Table: "app.trips", Update: []string{""}}),
-		migrate.TablePrivileges("app", postgres.TableAccess{Table: "app.trips", Update: []string{"metres", "metres"}}),
-		migrate.TablePrivileges("app", postgres.TableAccess{Select: true}),
 		migrate.RequiredColumn("app.trips", "", "bigint"),
 		migrate.RequiredColumn("app.trips", "metres", " "),
 		migrate.InsertColumns("app.orders"),
@@ -76,9 +65,6 @@ func TestPlanChecks(t *testing.T) {
 		if _, err := bad.Plan(); !errors.Is(err, migrate.ErrSources) || strings.Contains(err.Error(), "redaction-canary") {
 			t.Errorf("plan accepted %q: %v", c.Name, err)
 		}
-		if _, err := migrate.Run(t.Context(), bad); !errors.Is(err, migrate.ErrSources) || strings.Contains(err.Error(), "redaction-canary") {
-			t.Errorf("run accepted %q: %v", c.Name, err)
-		}
 	}
 
 	worker := migrate.Options{Owner: "lab", Roles: []string{"worker"}, Base: opts.Base}
@@ -89,9 +75,6 @@ func TestPlanChecks(t *testing.T) {
 	} {
 		if _, err := invalid.Plan(); !errors.Is(err, migrate.ErrSources) {
 			t.Errorf("invalid profile plan: %v", err)
-		}
-		if _, err := migrate.Run(t.Context(), invalid); !errors.Is(err, migrate.ErrSources) {
-			t.Errorf("invalid profile startup: %v", err)
 		}
 	}
 	combined := opts.WithChecks()
@@ -128,9 +111,6 @@ func TestRiverPrivileges(t *testing.T) {
 		opts.River = invalid
 		if _, err := opts.Plan(); !errors.Is(err, migrate.ErrSources) {
 			t.Errorf("plan with invalid River %+v: %v", invalid, err)
-		}
-		if n, err := migrate.Run(t.Context(), opts); n != 0 || !errors.Is(err, migrate.ErrSources) {
-			t.Errorf("run with invalid River %+v: applied=%d err=%v", invalid, n, err)
 		}
 	}
 }

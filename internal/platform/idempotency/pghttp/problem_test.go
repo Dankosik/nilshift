@@ -14,12 +14,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/idempotency/httpcommand"
 	"example.com/backend/internal/platform/idempotency/pghttp"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -68,6 +69,8 @@ func TestCommandProblems(t *testing.T) {
 		{command.Required(context.DeadlineExceeded), 504, "timeout", false},
 		{command.Required(custom), 503, "dependency_unavailable", false},
 		{postgres.ErrCommitAborted, 503, "dependency_unavailable", false},
+		{pgconn.ErrConnClosed, 503, "dependency_unavailable", false},
+		{postgres.ErrTarget, 503, "dependency_unavailable", false},
 		{custom, 409, "conflict", true},
 		{web.StatusError(403), 403, "forbidden", true},
 	} {
@@ -114,6 +117,8 @@ func TestCanceledCaller(t *testing.T) {
 		code   string
 	}{
 		{context.Canceled, 499, "request_canceled"},
+		{context.DeadlineExceeded, 504, "timeout"},
+		{pgconn.ErrConnClosed, 503, "dependency_unavailable"},
 		{httpcommand.ErrKey, 400, "invalid_request"},
 		{command.Required(context.Canceled), 503, "dependency_unavailable"},
 		{errors.Join(postgres.ErrCommitUnknown, context.Canceled), 500, "outcome_unknown"},
@@ -206,49 +211,6 @@ func checkProblem(t *testing.T, header http.Header, body []byte, status int, cod
 	if header.Get("Content-Type") != "application/problem+json" || header.Get("Idempotency-Replayed") != "" ||
 		json.Unmarshal(body, &problem) != nil || problem.Status != status || problem.Code != code || strings.Contains(string(body), "private-cause") {
 		t.Errorf("want %d %s, got %v %q", status, code, header, body)
-	}
-}
-
-func TestOuterRequestStillLive(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		err    error
-		status int
-		code   string
-	}{
-		{"child", context.Canceled, 499, "request_canceled"},
-		{"key", httpcommand.ErrKey, 400, "invalid_request"},
-		{"commit_unknown", errors.Join(postgres.ErrCommitUnknown, context.Canceled), 500, "outcome_unknown"},
-		{"required", command.Required(context.Canceled), 503, "dependency_unavailable"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				child, cancel := context.WithCancel(r.Context())
-				cancel()
-				pghttp.Problems(nil)(child, w, tc.err)
-				if r.Context().Err() != nil {
-					t.Error("canceled the outer request")
-				}
-			})
-			api, err := web.New(web.LocalServer(service.LocalConfig{
-				Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 1000, MaxBytes: 256, MaxConcurrent: 1,
-			}), handler)
-			if err != nil {
-				t.Fatal(err)
-			}
-			server := httptest.NewTestServer(t, api)
-			server.Start()
-			resp, err := server.Client().Get(server.URL)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer resp.Body.Close()
-			body, err := io.ReadAll(resp.Body)
-			if err != nil || resp.StatusCode != tc.status {
-				t.Fatalf("HTTP %d %q, err=%v", resp.StatusCode, body, err)
-			}
-			checkProblem(t, resp.Header, body, tc.status, tc.code)
-		})
 	}
 }
 

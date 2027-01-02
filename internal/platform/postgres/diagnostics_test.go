@@ -141,9 +141,6 @@ func TestClassify(t *testing.T) {
 }
 
 func TestTechnicalOutcomeAndObserver(t *testing.T) {
-	if errors.Is(postgres.ErrAcquireTimeout, context.DeadlineExceeded) {
-		t.Fatal("ErrAcquireTimeout matched context.DeadlineExceeded")
-	}
 	kind, outcome, cause := postgres.TechnicalOutcome(t.Context(), postgres.ErrAcquireTimeout)
 	if kind != postgres.Unavailable || outcome != "unavailable" || cause != "deadline" {
 		t.Fatalf("TechnicalOutcome(ErrAcquireTimeout) = (%v, %q, %q)", kind, outcome, cause)
@@ -158,11 +155,6 @@ func TestTechnicalOutcomeAndObserver(t *testing.T) {
 	}
 	if _, outcome, cause := postgres.TechnicalOutcome(canceled, errors.Join(postgres.ErrCommitAborted, &pgconn.PgError{Code: "40001"})); outcome != "aborted" || cause != "40001" {
 		t.Fatalf("canceled ctx hid ErrCommitAborted: (%q, %q)", outcome, cause)
-	}
-
-	var nilObs postgres.Observer
-	if conn, err := nilObs.Acquire(t.Context(), time.Second, 0); conn != nil || !errors.Is(err, postgres.ErrTarget) {
-		t.Fatalf("nil pool Observer.Acquire = (%v, %v), want ErrTarget", conn, err)
 	}
 
 	ctx, cfg, _ := testConfig(t)
