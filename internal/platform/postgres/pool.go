@@ -5,6 +5,7 @@ package postgres
 import (
 	"cmp"
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"math"
@@ -59,28 +60,34 @@ type Config struct {
 }
 
 const (
-	maxPostgresBackends          = 1<<18 - 1
-	defaultConnectTimeoutMillis  = 500
-	defaultLockTimeoutMillis     = 75
-	defaultStatementTimeoutMs    = 250
-	defaultIdleInTxTimeoutMillis = 2000
-	defaultWriteLockTimeoutMs    = 650
-	defaultWriteStatementMs      = 750
-	defaultMigrationLockMs       = 25
-	defaultMigrationStatementMs  = 5000
-	maxConnectTimeoutMillis      = 60000
-	maxLockTimeoutMillis         = 60000
-	maxStatementTimeoutMillis    = 300000
-	maxIdleInTxTimeoutMillis     = 300000
-	writeOptionsKey              = "example.com/backend/internal/platform/postgres.writeOptions"
-)
+	maxPostgresBackends             = 1<<18 - 1
+	defaultConnectTimeoutMillis     = 500
+	defaultLockTimeoutMillis        = 75
+	defaultStatementTimeoutMillis   = 250
+	defaultIdleInTxTimeoutMillis    = 2000
+	defaultWriteLockTimeoutMillis   = 650
+	defaultWriteStatementMillis     = 750
+	defaultMigrationLockMillis      = 25
+	defaultMigrationStatementMillis = 5000
+	maxConnectTimeoutMillis         = 60000
+	maxLockTimeoutMillis            = 60000
+	maxStatementTimeoutMillis       = 300000
+	maxIdleInTxTimeoutMillis        = 300000
+	sessionCheckTimeout             = 250 * time.Millisecond
+	writeOptionsKey                 = "example.com/backend/internal/platform/postgres.writeOptions"
 
-type poolTimeouts struct {
-	lockMillis      int
-	statementMillis int
-	idleInTxMillis  int
-	write           pgx.TxOptions
-}
+	sessionCheckSQL = `SELECT current_database()::text = $1
+		AND session_user::text = $2 AND current_user::text = $2
+		AND current_setting('search_path') = 'app, pg_temp'
+		AND current_schemas(false) = ARRAY['app']::name[]
+		AND ` + PrimarySQL + ` AND ($4 OR ` + transactionWritableSQL + `)
+		AND has_database_privilege(d.oid, 'CONNECT')
+		AND ` + tablecheck.RoleScopeSQL + `
+	FROM pg_catalog.pg_roles r
+	JOIN pg_catalog.pg_database d ON d.datname = current_database()
+	CROSS JOIN (VALUES ($3::boolean)) AS profile(is_migrator)
+	WHERE r.rolname = session_user`
+)
 
 var (
 	// ErrConfig wraps invalid or conflicting PostgreSQL pool configuration errors.
@@ -91,64 +98,21 @@ var (
 	ErrAcquireTimeout = errors.New("postgres acquire wait exceeded")
 	errSessionTimeout = fmt.Errorf("postgres session check: %w", context.DeadlineExceeded)
 	ownerName         = regexp.MustCompile("^[a-z][a-z0-9]{0,30}$")
+
+	defaultWriteOptions = writeOptions(defaultWriteLockTimeoutMillis, defaultWriteStatementMillis)
 )
 
-func resolveMillis(val, def, maxVal int) (int, bool) {
-	if val < 0 || val > maxVal {
-		return 0, false
-	}
-	return cmp.Or(val, def), true
+type poolTimeouts struct {
+	lockMillis      int
+	statementMillis int
+	idleInTxMillis  int
+	write           pgx.TxOptions
 }
 
-func resolveTimeouts(cfg Config, lockDefault, statementDefault int) (poolTimeouts, error) {
-	lock, ok := resolveMillis(cfg.LockTimeoutMillis, lockDefault, maxLockTimeoutMillis)
-	if !ok {
-		return poolTimeouts{}, ErrConfig.Field("LockTimeoutMillis", configerr.OutOfRange)
-	}
-	stmt, ok := resolveMillis(cfg.StatementTimeoutMillis, statementDefault, maxStatementTimeoutMillis)
-	if !ok {
-		return poolTimeouts{}, ErrConfig.Field("StatementTimeoutMillis", configerr.OutOfRange)
-	}
-	idle, ok := resolveMillis(cfg.IdleInTxTimeoutMillis, defaultIdleInTxTimeoutMillis, maxIdleInTxTimeoutMillis)
-	if !ok {
-		return poolTimeouts{}, ErrConfig.Field("IdleInTxTimeoutMillis", configerr.OutOfRange)
-	}
-	writeLock, ok := resolveMillis(cfg.WriteLockTimeoutMillis, defaultWriteLockTimeoutMs, maxLockTimeoutMillis)
-	if !ok {
-		return poolTimeouts{}, ErrConfig.Field("WriteLockTimeoutMillis", configerr.OutOfRange)
-	}
-	writeStmt, ok := resolveMillis(cfg.WriteStatementTimeoutMillis, defaultWriteStatementMs, maxStatementTimeoutMillis)
-	if !ok {
-		return poolTimeouts{}, ErrConfig.Field("WriteStatementTimeoutMillis", configerr.OutOfRange)
-	}
-	return poolTimeouts{
-		lockMillis:      lock,
-		statementMillis: stmt,
-		idleInTxMillis:  idle,
-		write:           writeOptions(writeLock, writeStmt),
-	}, nil
-}
-
-func writeOptions(lockMillis, statementMillis int) pgx.TxOptions {
-	return pgx.TxOptions{BeginQuery: fmt.Sprintf(
-		"BEGIN ISOLATION LEVEL READ COMMITTED; SET LOCAL lock_timeout='%s'; SET LOCAL statement_timeout='%s'",
-		formatPGMillis(lockMillis), formatPGMillis(statementMillis))}
-}
-
-var defaultWriteOptions = writeOptions(defaultWriteLockTimeoutMs, defaultWriteStatementMs)
-
-func connectionWriteOptions(conn *pgxpool.Conn) pgx.TxOptions {
-	if opts, ok := conn.Conn().PgConn().CustomData()[writeOptionsKey].(pgx.TxOptions); ok {
-		return opts
-	}
-	return defaultWriteOptions
-}
-
-func formatPGMillis(ms int) string {
-	if ms%1000 == 0 {
-		return strconv.Itoa(ms/1000) + "s"
-	}
-	return strconv.Itoa(ms) + "ms"
+type poolTarget struct {
+	host           string
+	port           uint16
+	connectTimeout time.Duration
 }
 
 type sessionProfile uint8
@@ -167,7 +131,8 @@ func NewPool(ctx context.Context, owner string, cfg Config) (*pgxpool.Pool, erro
 }
 
 // PreparePool validates cfg and returns a deferred opener for an owner_app
-// writable primary pool without opening network connections yet.
+// writable primary pool without opening network connections yet. The context
+// must carry a deadline and also governs the deferred open.
 func PreparePool(ctx context.Context, owner string, cfg Config) (func() (*pgxpool.Pool, error), error) {
 	return prepareRuntimePool(ctx, owner, owner+"_app", writePrimary, cfg)
 }
@@ -194,8 +159,63 @@ func NewWorkerPool(ctx context.Context, owner string, cfg Config) (*pgxpool.Pool
 	return openPrepared(prepareRuntimePool(ctx, owner, owner+"_worker", writePrimary, cfg))
 }
 
-// ClosePool closes pool and waits until closing finishes or ctx expires. A nil
-// pool is a no-op.
+// NewJobCleanupPool opens a writable primary pool for the owner_cleanup role.
+func NewJobCleanupPool(ctx context.Context, owner string, cfg Config) (*pgxpool.Pool, error) {
+	return openPrepared(prepareRuntimePool(ctx, owner, owner+"_cleanup", writePrimary, cfg))
+}
+
+// NewOperatorPool opens a writable primary pool for the owner_operator role.
+func NewOperatorPool(ctx context.Context, owner string, cfg Config) (*pgxpool.Pool, error) {
+	return openPrepared(prepareRuntimePool(ctx, owner, owner+"_operator", writePrimary, cfg))
+}
+
+// NewMigrationPool opens a single-connection writable primary pool for the
+// owner_migrator role. cfg.MaxConns must be 1, and the pool rejects any
+// reconnect after its initial verified session so session-scoped migration
+// locks cannot silently drop and re-acquire on a fresh backend.
+func NewMigrationPool(ctx context.Context, owner string, cfg Config) (*pgxpool.Pool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if cfg.MaxConns != 1 {
+		return nil, fmt.Errorf("MaxConns must be 1 for migrations: %w", ErrConfig.Field("MaxConns", configerr.Conflict))
+	}
+	timeouts, err := resolveTimeouts(cfg, defaultMigrationLockMillis, defaultMigrationStatementMillis)
+	if err != nil {
+		return nil, err
+	}
+	poolCfg, err := connectionConfig(ctx, owner, owner+"_migrator", cfg)
+	if err != nil {
+		return nil, err
+	}
+	poolCfg.MaxConnLifetime = 0
+	poolCfg.MaxConnIdleTime = math.MaxInt64
+	params := poolCfg.ConnConfig.RuntimeParams
+	params["lock_timeout"] = formatPGMillis(timeouts.lockMillis)
+	params["statement_timeout"] = formatPGMillis(timeouts.statementMillis)
+	if cfg.IdleInTxTimeoutMillis != 0 {
+		params["idle_in_transaction_session_timeout"] = formatPGMillis(timeouts.idleInTxMillis)
+	}
+	var opened atomic.Bool
+	poolCfg.BeforeConnect = func(context.Context, *pgx.ConnConfig) error {
+		if opened.Load() {
+			return ErrTarget
+		}
+		return nil
+	}
+	poolCfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		if err := checkTarget(ctx, conn, owner, owner+"_migrator", migratePrimary); err != nil {
+			return err
+		}
+		opened.Store(true)
+		return nil
+	}
+	return pgxpool.NewWithConfig(ctx, poolCfg)
+}
+
+// ClosePool closes pool and waits until closing finishes or ctx expires.
+// Idle connections close immediately while borrowed connections remain usable
+// until released. A nil pool is a no-op.
 func ClosePool(ctx context.Context, pool *pgxpool.Pool) error {
 	if pool == nil {
 		return nil
@@ -211,6 +231,24 @@ func ClosePool(ctx context.Context, pool *pgxpool.Pool) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// ValidOwner reports whether owner is a valid lowercase database owner name
+// (1-31 ASCII lowercase letters or digits starting with a letter).
+func ValidOwner(owner string) bool {
+	return ownerName.MatchString(owner)
+}
+
+// CheckAppSession verifies that an idle conn is connected to owner's writable
+// primary as owner_app with search_path = app, pg_temp and least-privilege role scope.
+func CheckAppSession(ctx context.Context, conn *pgx.Conn, owner string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if conn == nil || !ValidOwner(owner) || conn.PgConn().TxStatus() != 'I' {
+		return ErrTarget
+	}
+	return checkTarget(ctx, conn, owner, owner+"_app", writePrimary)
 }
 
 type poolAcquireError struct {
@@ -260,7 +298,7 @@ func prepareRuntimePool(ctx context.Context, owner, login string, profile sessio
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	timeouts, err := resolveTimeouts(cfg, defaultLockTimeoutMillis, defaultStatementTimeoutMs)
+	timeouts, err := resolveTimeouts(cfg, defaultLockTimeoutMillis, defaultStatementTimeoutMillis)
 	if err != nil {
 		return nil, err
 	}
@@ -272,10 +310,9 @@ func prepareRuntimePool(ctx context.Context, owner, login string, profile sessio
 	params["lock_timeout"] = formatPGMillis(timeouts.lockMillis)
 	params["statement_timeout"] = formatPGMillis(timeouts.statementMillis)
 	params["idle_in_transaction_session_timeout"] = formatPGMillis(timeouts.idleInTxMillis)
-	check := checkTarget(owner, login, profile)
 	poolCfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
 		conn.PgConn().CustomData()[writeOptionsKey] = timeouts.write
-		return check(ctx, conn)
+		return checkTarget(ctx, conn, owner, login, profile)
 	}
 	return func() (*pgxpool.Pool, error) {
 		if err := ctx.Err(); err != nil {
@@ -285,103 +322,87 @@ func prepareRuntimePool(ctx context.Context, owner, login string, profile sessio
 	}, nil
 }
 
-// NewMigrationPool opens a single-connection writable primary pool for the
-// owner_migrator role. cfg.MaxConns must be 1, and the pool rejects any
-// reconnect after its initial verified session so session-scoped migration
-// locks cannot silently drop and re-acquire on a fresh backend.
-func NewMigrationPool(ctx context.Context, owner string, cfg Config) (*pgxpool.Pool, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if cfg.MaxConns != 1 {
-		return nil, fmt.Errorf("MaxConns must be 1 for migrations: %w", ErrConfig.Field("MaxConns", configerr.Conflict))
-	}
-	timeouts, err := resolveTimeouts(cfg, defaultMigrationLockMs, defaultMigrationStatementMs)
-	if err != nil {
-		return nil, err
-	}
-	pool, err := connectionConfig(ctx, owner, owner+"_migrator", cfg)
-	if err != nil {
-		return nil, err
-	}
-	pool.MaxConnLifetime = 0
-	pool.MaxConnIdleTime = math.MaxInt64
-	params := pool.ConnConfig.RuntimeParams
-	params["lock_timeout"] = formatPGMillis(timeouts.lockMillis)
-	params["statement_timeout"] = formatPGMillis(timeouts.statementMillis)
-	if cfg.IdleInTxTimeoutMillis != 0 {
-		params["idle_in_transaction_session_timeout"] = formatPGMillis(timeouts.idleInTxMillis)
-	}
-	var opened atomic.Bool
-	pool.BeforeConnect = func(context.Context, *pgx.ConnConfig) error {
-		if opened.Load() {
-			return ErrTarget
-		}
-		return nil
-	}
-	check := checkTarget(owner, owner+"_migrator", migratePrimary)
-	pool.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
-		if err := check(ctx, conn); err != nil {
-			return err
-		}
-		opened.Store(true)
-		return nil
-	}
-	return pgxpool.NewWithConfig(ctx, pool)
-}
-
-// ValidOwner reports whether owner is a valid lowercase database owner name
-// (1-31 ASCII lowercase letters or digits starting with a letter).
-func ValidOwner(owner string) bool {
-	return ownerName.MatchString(owner)
-}
-
-// CheckAppSession verifies that an idle conn is connected to owner's writable
-// primary as owner_app with search_path = app, pg_temp and least-privilege role scope.
-func CheckAppSession(ctx context.Context, conn *pgx.Conn, owner string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if conn == nil || !ValidOwner(owner) || conn.PgConn().TxStatus() != 'I' {
-		return ErrTarget
-	}
-	return checkTarget(owner, owner+"_app", writePrimary)(ctx, conn)
-}
-
 func connectionConfig(ctx context.Context, owner, user string, cfg Config) (*pgxpool.Config, error) {
+	target, err := validatePoolTarget(ctx, owner, user, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := rejectPostgresEnv(); err != nil {
+		return nil, err
+	}
+	roots, err := loadPoolTLS(cfg.CAFile)
+	if err != nil {
+		return nil, err
+	}
+	poolCfg, err := parsePoolConfig(cfg, target, roots)
+	if err != nil {
+		return nil, err
+	}
+	password, err := secretfile.Read(cfg.PasswordFile)
+	if err != nil {
+		return nil, ErrConfig.File("PasswordFile", err, secretfile.ErrInvalid)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	poolCfg.ConnConfig.Password = password
+	poolCfg.ConnConfig.ConnectTimeout = target.connectTimeout
+	poolCfg.MaxConns = cfg.MaxConns
+	poolCfg.MinConns = 0
+	poolCfg.MinIdleConns = 0
+	return poolCfg, nil
+}
+
+func validatePoolTarget(ctx context.Context, owner, user string, cfg Config) (poolTarget, error) {
 	connectMs, ok := resolveMillis(cfg.ConnectTimeoutMillis, defaultConnectTimeoutMillis, maxConnectTimeoutMillis)
 	if !ok {
-		return nil, ErrConfig.Field("ConnectTimeoutMillis", configerr.OutOfRange)
+		return poolTarget{}, ErrConfig.Field("ConnectTimeoutMillis", configerr.OutOfRange)
 	}
 	switch {
 	case !ValidOwner(owner):
-		return nil, fmt.Errorf("invalid owner: %w", ErrConfig.Field("Owner", configerr.Invalid))
+		return poolTarget{}, fmt.Errorf("invalid owner: %w", ErrConfig.Field("Owner", configerr.Invalid))
 	case cfg.Database != owner:
-		return nil, fmt.Errorf("expected Database to match owner: %w", ErrConfig.Field("Database", configerr.Conflict))
+		return poolTarget{}, fmt.Errorf("expected Database to match owner: %w", ErrConfig.Field("Database", configerr.Conflict))
 	case cfg.User != user:
-		return nil, fmt.Errorf("expected User to match role: %w", ErrConfig.Field("User", configerr.Conflict))
+		return poolTarget{}, fmt.Errorf("expected User to match role: %w", ErrConfig.Field("User", configerr.Conflict))
 	case cfg.MaxConns < 1 || cfg.MaxConns > maxPostgresBackends:
-		return nil, fmt.Errorf("MaxConns out of range: %w", ErrConfig.Field("MaxConns", configerr.OutOfRange))
+		return poolTarget{}, fmt.Errorf("MaxConns out of range: %w", ErrConfig.Field("MaxConns", configerr.OutOfRange))
 	}
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-		return nil, fmt.Errorf("context deadline required: %w", configerr.ErrAssembly)
+		return poolTarget{}, fmt.Errorf("context deadline required: %w", configerr.ErrAssembly)
 	}
 	host, port, err := endpoint.Target(cfg.Address)
 	if err != nil {
-		return nil, ErrConfig.Field("Address", configerr.Invalid)
+		return poolTarget{}, ErrConfig.Field("Address", configerr.Invalid)
 	}
+	return poolTarget{
+		host:           host,
+		port:           port,
+		connectTimeout: time.Duration(connectMs) * time.Millisecond,
+	}, nil
+}
+
+func rejectPostgresEnv() error {
 	for _, entry := range os.Environ() {
 		if strings.HasPrefix(entry, "PG") {
-			return nil, fmt.Errorf("unexpected PG environment variable: %w", ErrConfig.Field("Environment", configerr.Conflict))
+			return fmt.Errorf("unexpected PG environment variable: %w", ErrConfig.Field("Environment", configerr.Conflict))
 		}
 	}
-	if cfg.CAFile == tlsroots.System {
+	return nil
+}
+
+func loadPoolTLS(caFile string) (*x509.CertPool, error) {
+	if caFile == tlsroots.System {
 		return nil, fmt.Errorf("CAFile must specify a file: %w", ErrConfig.Field("CAFile", configerr.Unsupported))
 	}
-	roots, err := tlsroots.LoadFile(cfg.CAFile)
+	roots, err := tlsroots.LoadFile(caFile)
 	if err != nil {
 		return nil, ErrConfig.File("CAFile", err, tlsroots.ErrInvalid)
 	}
+	return roots, nil
+}
+
+func parsePoolConfig(cfg Config, target poolTarget, roots *x509.CertPool) (*pgxpool.Config, error) {
 	params := url.Values{
 		"sslmode":      {"verify-full"},
 		"sslcertmode":  {"disable"},
@@ -392,64 +413,96 @@ func connectionConfig(ctx context.Context, owner, user string, cfg Config) (*pgx
 	dsn := url.URL{
 		Scheme:   "postgres",
 		Host:     cfg.Address,
-		User:     url.User(user),
-		Path:     "/" + owner,
+		User:     url.User(cfg.User),
+		Path:     "/" + cfg.Database,
 		RawQuery: params.Encode(),
 	}
-	pool, err := pgxpool.ParseConfig(dsn.String())
+	poolCfg, err := pgxpool.ParseConfig(dsn.String())
 	if err != nil {
 		return nil, fmt.Errorf("parse connection settings: %w", ErrConfig.Field("Address", configerr.Invalid))
 	}
-	conn := pool.ConnConfig
-	if conn.Host != host || conn.Port != port || conn.Database != owner || conn.User != user ||
+	conn := poolCfg.ConnConfig
+	if conn.Host != target.host || conn.Port != target.port || conn.Database != cfg.Database || conn.User != cfg.User ||
 		len(conn.Fallbacks) != 0 || conn.TLSConfig == nil || conn.TLSConfig.InsecureSkipVerify ||
 		conn.TLSConfig.ServerName != conn.Host || conn.SSLCertMode != "disable" {
 		return nil, fmt.Errorf("unexpected connection target or TLS settings: %w", ErrConfig.Field("Address", configerr.Conflict))
 	}
 	conn.TLSConfig.RootCAs = roots
-	password, err := secretfile.Read(cfg.PasswordFile)
-	if err != nil {
-		return nil, ErrConfig.File("PasswordFile", err, secretfile.ErrInvalid)
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	conn.Password = password
-	conn.ConnectTimeout = time.Duration(connectMs) * time.Millisecond
-	pool.MaxConns = cfg.MaxConns
-	pool.MinConns = 0
-	pool.MinIdleConns = 0
-	return pool, nil
+	return poolCfg, nil
 }
 
-func checkTarget(database, user string, profile sessionProfile) func(context.Context, *pgx.Conn) error {
-	return func(parent context.Context, conn *pgx.Conn) error {
-		ctx, cancel := context.WithTimeoutCause(parent, 250*time.Millisecond, errSessionTimeout)
-		defer cancel()
-		var ok bool
-		err := conn.QueryRow(ctx, `SELECT current_database()::text = $1
-			AND session_user::text = $2 AND current_user::text = $2
-			AND current_setting('search_path') = 'app, pg_temp'
-			AND current_schemas(false) = ARRAY['app']::name[]
-			AND `+PrimarySQL+` AND ($4 OR `+transactionWritableSQL+`)
-			AND has_database_privilege(d.oid, 'CONNECT')
-			AND `+tablecheck.RoleScopeSQL+`
-			FROM pg_catalog.pg_roles r
-			JOIN pg_catalog.pg_database d ON d.datname = current_database()
-			CROSS JOIN (VALUES ($3::boolean)) AS profile(is_migrator)
-			WHERE r.rolname = session_user`, database, user, profile == migratePrimary, profile == readPrimary).Scan(&ok)
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			if errors.Is(context.Cause(ctx), errSessionTimeout) {
-				return errSessionTimeout
-			}
-			return ctxErr
-		}
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return ErrTarget
-		}
-		return nil
+func resolveMillis(val, def, maxVal int) (int, bool) {
+	if val < 0 || val > maxVal {
+		return 0, false
 	}
+	return cmp.Or(val, def), true
+}
+
+func resolveTimeouts(cfg Config, lockDefault, statementDefault int) (poolTimeouts, error) {
+	lock, ok := resolveMillis(cfg.LockTimeoutMillis, lockDefault, maxLockTimeoutMillis)
+	if !ok {
+		return poolTimeouts{}, ErrConfig.Field("LockTimeoutMillis", configerr.OutOfRange)
+	}
+	stmt, ok := resolveMillis(cfg.StatementTimeoutMillis, statementDefault, maxStatementTimeoutMillis)
+	if !ok {
+		return poolTimeouts{}, ErrConfig.Field("StatementTimeoutMillis", configerr.OutOfRange)
+	}
+	idle, ok := resolveMillis(cfg.IdleInTxTimeoutMillis, defaultIdleInTxTimeoutMillis, maxIdleInTxTimeoutMillis)
+	if !ok {
+		return poolTimeouts{}, ErrConfig.Field("IdleInTxTimeoutMillis", configerr.OutOfRange)
+	}
+	writeLock, ok := resolveMillis(cfg.WriteLockTimeoutMillis, defaultWriteLockTimeoutMillis, maxLockTimeoutMillis)
+	if !ok {
+		return poolTimeouts{}, ErrConfig.Field("WriteLockTimeoutMillis", configerr.OutOfRange)
+	}
+	writeStmt, ok := resolveMillis(cfg.WriteStatementTimeoutMillis, defaultWriteStatementMillis, maxStatementTimeoutMillis)
+	if !ok {
+		return poolTimeouts{}, ErrConfig.Field("WriteStatementTimeoutMillis", configerr.OutOfRange)
+	}
+	return poolTimeouts{
+		lockMillis:      lock,
+		statementMillis: stmt,
+		idleInTxMillis:  idle,
+		write:           writeOptions(writeLock, writeStmt),
+	}, nil
+}
+
+func writeOptions(lockMillis, statementMillis int) pgx.TxOptions {
+	return pgx.TxOptions{BeginQuery: fmt.Sprintf(
+		"BEGIN ISOLATION LEVEL READ COMMITTED; SET LOCAL lock_timeout='%s'; SET LOCAL statement_timeout='%s'",
+		formatPGMillis(lockMillis), formatPGMillis(statementMillis))}
+}
+
+func connectionWriteOptions(conn *pgxpool.Conn) pgx.TxOptions {
+	if opts, ok := conn.Conn().PgConn().CustomData()[writeOptionsKey].(pgx.TxOptions); ok {
+		return opts
+	}
+	return defaultWriteOptions
+}
+
+func formatPGMillis(ms int) string {
+	if ms%1000 == 0 {
+		return strconv.Itoa(ms/1000) + "s"
+	}
+	return strconv.Itoa(ms) + "ms"
+}
+
+func checkTarget(parent context.Context, conn *pgx.Conn, database, user string, profile sessionProfile) error {
+	ctx, cancel := context.WithTimeoutCause(parent, sessionCheckTimeout, errSessionTimeout)
+	defer cancel()
+	var ok bool
+	err := conn.QueryRow(ctx, sessionCheckSQL, database, user, profile == migratePrimary, profile == readPrimary).Scan(&ok)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		if errors.Is(context.Cause(ctx), errSessionTimeout) {
+			return errSessionTimeout
+		}
+		return ctxErr
+	}
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrTarget
+	}
+	return nil
 }

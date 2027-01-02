@@ -3,6 +3,7 @@ package exportjob
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/command"
+	"example.com/backend/internal/platform/postgres"
 )
 
 type stubRow struct {
@@ -39,10 +41,8 @@ func TestSubmissionReplayOrderingAndInvariants(t *testing.T) {
 		Queue: "statements", IntentVersion: 1, MaxResultBytes: 1024, ResultTTL: time.Hour,
 		Validate: func(f sampleFilter) bool { return f.Warehouse != "" },
 	}
-	format := idempotency.JSON[sampleFilter, acceptance]{
-		ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: AcceptedStatus,
-	}
-	binding := request{Operation: operation, Key: key}
+	format := acceptanceFormat[sampleFilter]()
+	binding := requestBinding{Operation: operation, Key: key}
 	storedRaw, err := profile.encode(sampleFilter{Warehouse: "north"}, &binding)
 	if err != nil {
 		t.Fatal(err)
@@ -110,7 +110,7 @@ func TestSubmissionReplayOrderingAndInvariants(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		wrongKey := request{Operation: operation, Key: "019a0000-0000-7000-8000-000000000099"}
+		wrongKey := requestBinding{Operation: operation, Key: "019a0000-0000-7000-8000-000000000099"}
 		wrongRaw, err := profile.encode(sampleFilter{Warehouse: "north"}, &wrongKey)
 		if err != nil {
 			t.Fatal(err)
@@ -173,4 +173,42 @@ func TestSubmissionReplayOrderingAndInvariants(t *testing.T) {
 			t.Fatalf("replay(different filter) = (%+v, %v), want ErrMismatch", got, err)
 		}
 	})
+}
+
+type failingMarshalFilter struct{}
+
+func (failingMarshalFilter) MarshalJSON() ([]byte, error) {
+	return nil, errors.New("marshal failed")
+}
+
+func TestProfileEncodeBounds(t *testing.T) {
+	type sampleFilter struct {
+		Warehouse string `json:"warehouse"`
+	}
+	profile := Profile[sampleFilter]{
+		Queue: "statements", IntentVersion: 1, MaxResultBytes: 1024, ResultTTL: time.Hour,
+		Validate: func(f sampleFilter) bool { return f.Warehouse != "" },
+	}
+	const inputLimit = 16 << 10
+	empty, err := profile.encode(sampleFilter{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fit := sampleFilter{Warehouse: strings.Repeat("a", inputLimit-len(empty))}
+	raw, err := profile.encode(fit, nil)
+	if err != nil || len(raw) != inputLimit {
+		t.Fatalf("encode(exact limit) = (len=%d, %v), want len=%d", len(raw), err, inputLimit)
+	}
+	tooBig := sampleFilter{Warehouse: fit.Warehouse + "a"}
+	if raw, err := profile.encode(tooBig, nil); raw != nil || !errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("encode(oversized) = (%d bytes, %v), want %v", len(raw), err, postgres.ErrTarget)
+	}
+
+	broken := Profile[failingMarshalFilter]{
+		Queue: "statements", IntentVersion: 1, MaxResultBytes: 1024, ResultTTL: time.Hour,
+		Validate: func(failingMarshalFilter) bool { return true },
+	}
+	if raw, err := broken.encode(failingMarshalFilter{}, nil); raw != nil || !errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("encode(marshal error) = (%d bytes, %v), want %v", len(raw), err, postgres.ErrTarget)
+	}
 }

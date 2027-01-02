@@ -208,7 +208,7 @@ func TestVerifyLoginIDAndLogoutRejectMisdirectedOrUnverifiedTokens(t *testing.T)
 			rejectLogout(t, key.Sign(t, "logout+jwt", c))
 		}
 		for name, value := range map[string]any{
-			"exp": iss.Clock.Load() - 5, "azp": "other", "nonce": nil, "jti": " ", "sub": nil,
+			"exp": iss.Clock.Load() - 5, "azp": "other", "nonce": nil, "jti": " ", "sid": " ", "sub": nil,
 			"events": map[string]any{"http://schemas.openid.net/event/backchannel-logout": nil},
 		} {
 			c := iss.Claims("logout+jwt")

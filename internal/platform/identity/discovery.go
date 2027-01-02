@@ -22,21 +22,27 @@ type Endpoints struct {
 }
 
 func (t *Trust) metadata(ctx context.Context) (Endpoints, error) {
-	if !t.initialized() || t.ctx.Err() != nil {
+	if !t.initialized() {
 		return Endpoints{}, ErrUnavailable
+	}
+	if err := t.contextErr(ctx); err != nil {
+		return Endpoints{}, err
 	}
 	t.mu.Lock()
 	ep := t.endpoints
 	t.mu.Unlock()
-	if ep.JWKSURL == "" {
-		if err := t.Ready(ctx); err != nil {
-			return Endpoints{}, err
-		}
-		t.mu.Lock()
-		ep = t.endpoints
-		t.mu.Unlock()
+	if ep.JWKSURL != "" {
+		return ep, nil
 	}
-	return ep, nil
+	if err := t.Ready(ctx); err != nil {
+		return Endpoints{}, err
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if err := t.contextErr(ctx); err != nil {
+		return Endpoints{}, err
+	}
+	return t.endpoints, nil
 }
 
 func validOAuthEndpoint(raw string) bool {

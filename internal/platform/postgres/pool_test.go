@@ -267,9 +267,16 @@ func TestConstructorsRequireTheSelectedOwnerAndRole(t *testing.T) {
 		{"ledger2_app", postgres.NewPrimaryReadPool},
 		{"ledger2_worker", postgres.NewWorkerPool},
 		{"ledger2_webhook", postgres.NewWebhookPool},
+		{"ledger2_cleanup", postgres.NewJobCleanupPool},
+		{"ledger2_operator", postgres.NewOperatorPool},
+		{"ledger2_reader", postgres.NewReaderPool},
 		{"ledger2_migrator", postgres.NewMigrationPool},
 	}
-	for _, user := range []string{"", "postgres", "other_app", "ledger2_app", "ledger2_worker", "ledger2_webhook", "ledger2_migrator"} {
+	for _, user := range []string{
+		"", "postgres", "other_app",
+		"ledger2_app", "ledger2_worker", "ledger2_webhook",
+		"ledger2_cleanup", "ledger2_operator", "ledger2_reader", "ledger2_migrator",
+	} {
 		for _, r := range roles {
 			cfg := base
 			cfg.User = user
@@ -301,6 +308,38 @@ func TestConstructorsRequireLiveBoundedContext(t *testing.T) {
 	expired, expire := context.WithDeadline(ctx, time.Now().Add(-time.Second))
 	defer expire()
 	requireRefusal(t, expired, cfg.Database, cfg, context.DeadlineExceeded)
+}
+
+func TestPrepareConstructorsHonorDeferredCancellation(t *testing.T) {
+	ctx, base, _ := testConfig(t)
+	for _, tc := range []struct {
+		name    string
+		user    string
+		prepare func(context.Context, string, postgres.Config) (func() (*pgxpool.Pool, error), error)
+	}{
+		{"app", "ledger2_app", postgres.PreparePool},
+		{"webhook", "ledger2_webhook", postgres.PrepareWebhookPool},
+		{"reader", "ledger2_reader", postgres.PrepareReaderPool},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := base
+			cfg.User = tc.user
+			call, cancel := context.WithCancel(ctx)
+			open, err := tc.prepare(call, "ledger2", cfg)
+			if err != nil {
+				cancel()
+				t.Fatalf("prepare %s: %v", tc.name, err)
+			}
+			cancel()
+			pool, err := open()
+			if pool != nil {
+				pool.Close()
+			}
+			if pool != nil || !errors.Is(err, context.Canceled) {
+				t.Fatalf("deferred open %s after cancel = (%v, %v), want nil and context.Canceled", tc.name, pool, err)
+			}
+		})
+	}
 }
 
 func TestCheckAppSessionRequiresConnection(t *testing.T) {
@@ -492,6 +531,19 @@ func TestConfigCustomAndInvalidTimeouts(t *testing.T) {
 	if !maps.Equal(migParams, wantParams) {
 		t.Fatalf("migration params=%v, want %v", migParams, wantParams)
 	}
+
+	maxCaps := base
+	maxCaps.ConnectTimeoutMillis = 60000
+	maxCaps.LockTimeoutMillis = 60000
+	maxCaps.StatementTimeoutMillis = 300000
+	maxCaps.IdleInTxTimeoutMillis = 300000
+	maxCaps.WriteLockTimeoutMillis = 60000
+	maxCaps.WriteStatementTimeoutMillis = 300000
+	maxPool, err := postgres.NewPool(ctx, "ledger2", maxCaps)
+	if err != nil {
+		t.Fatalf("NewPool at exact timeout caps: %v", err)
+	}
+	maxPool.Close()
 
 	for _, tc := range []struct {
 		name  string

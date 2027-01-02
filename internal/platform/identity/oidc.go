@@ -69,24 +69,42 @@ func (t *Trust) VerifyLoginID(ctx context.Context, raw string, want IDBinding) (
 	if err != nil {
 		return Principal{}, err
 	}
-	sub, sid := stringClaim(claims.Subject), stringClaim(claims.SessionID)
-	nonce := stringClaim(claims.Nonce)
-	if !strict.CleanToken(sub) || !strict.CleanToken(sid) ||
-		subtle.ConstantTimeCompare([]byte(nonce), []byte(want.Nonce)) != 1 {
+	sub, ok := stringClaim(claims.Subject)
+	if !ok || !strict.CleanToken(sub) {
 		return Principal{}, ErrInvalid
 	}
-	if claims.AccessHash != nil {
-		tok, err := oidc.NewVerifier(t.cfg.Issuer, verifiedPayloadKeySet(claims.payload), &oidc.Config{
-			ClientID:             want.ClientID,
-			SupportedSigningAlgs: t.cfg.AllowedAlgs,
-			SkipExpiryCheck:      true,
-		}).Verify(ctx, raw)
-		if err != nil || want.AccessToken == "" || tok.AccessTokenHash != stringClaim(claims.AccessHash) ||
-			tok.VerifyAccessToken(want.AccessToken) != nil {
-			return Principal{}, ErrInvalid
-		}
+	sid, ok := stringClaim(claims.SessionID)
+	if !ok || !strict.CleanToken(sid) {
+		return Principal{}, ErrInvalid
+	}
+	nonce, ok := stringClaim(claims.Nonce)
+	if !ok || subtle.ConstantTimeCompare([]byte(nonce), []byte(want.Nonce)) != 1 {
+		return Principal{}, ErrInvalid
+	}
+	if err := t.verifyAccessHash(ctx, raw, claims, want); err != nil {
+		return Principal{}, err
 	}
 	return Principal{Issuer: t.cfg.Issuer, Subject: sub, SID: sid}, nil
+}
+
+func (t *Trust) verifyAccessHash(ctx context.Context, raw string, claims *tokenClaims, want IDBinding) error {
+	if claims.AccessHash == nil {
+		return nil
+	}
+	wantHash, ok := stringClaim(claims.AccessHash)
+	if !ok || wantHash == "" || want.AccessToken == "" {
+		return ErrInvalid
+	}
+	verifier := oidc.NewVerifier(t.cfg.Issuer, verifiedPayloadKeySet(claims.payload), &oidc.Config{
+		ClientID:             want.ClientID,
+		SupportedSigningAlgs: t.cfg.AllowedAlgs,
+		SkipExpiryCheck:      true,
+	})
+	tok, err := verifier.Verify(ctx, raw)
+	if err != nil || tok.AccessTokenHash != wantHash || tok.VerifyAccessToken(want.AccessToken) != nil {
+		return ErrInvalid
+	}
+	return nil
 }
 
 // VerifyLogout validates an OIDC backchannel logout token (typ logout+jwt) for
@@ -106,11 +124,16 @@ func (t *Trust) VerifyLogout(ctx context.Context, raw, clientID string) (Princip
 	if claims.Nonce != nil {
 		return Principal{}, ErrInvalid
 	}
-	sub, sid := stringClaim(claims.Subject), stringClaim(claims.SessionID)
-	if !strict.CleanToken(stringClaim(claims.TokenID)) || !strict.CleanToken(sid) {
+	jti, ok := stringClaim(claims.TokenID)
+	if !ok || !strict.CleanToken(jti) {
 		return Principal{}, ErrInvalid
 	}
-	if claims.Subject != nil && !strict.CleanToken(sub) {
+	sid, ok := stringClaim(claims.SessionID)
+	if !ok || !strict.CleanToken(sid) {
+		return Principal{}, ErrInvalid
+	}
+	sub, ok := optionalStringClaim(claims.Subject, strict.CleanToken)
+	if !ok {
 		return Principal{}, ErrInvalid
 	}
 	var events map[string]jsontext.Value
@@ -120,12 +143,12 @@ func (t *Trust) VerifyLogout(ctx context.Context, raw, clientID string) (Princip
 	return Principal{Issuer: t.cfg.Issuer, Subject: sub, SID: sid}, nil
 }
 
-func (t *Trust) verifyOIDC(ctx context.Context, raw, tokenType, clientID string) (*tokenClaims, error) {
+func (t *Trust) verifyOIDC(ctx context.Context, raw string, tokenType jwtType, clientID string) (*tokenClaims, error) {
 	claims, err := t.verifyClaims(ctx, raw, tokenType, clientID)
 	if err != nil {
 		return nil, err
 	}
-	if claims.AuthorizedParty != nil && stringClaim(claims.AuthorizedParty) != clientID {
+	if _, ok := optionalStringClaim(claims.AuthorizedParty, func(azp string) bool { return azp == clientID }); !ok {
 		return nil, ErrInvalid
 	}
 	if _, err := claims.validateTimes(t.cfg.Now(), t.cfg.ClockSkew); err != nil {
