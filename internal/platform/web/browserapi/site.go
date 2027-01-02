@@ -49,7 +49,8 @@ type Site[C Settings] struct {
 	// Home optionally serves unauthenticated GET and HEAD requests to "/" with
 	// Cache-Control: no-store, Referrer-Policy: no-referrer, and no body.
 	Home http.Handler
-	// Accounts maps verified OIDC subjects to product accounts during login.
+	// Accounts maps verified OIDC subjects to product accounts during login and
+	// on every protected request; Accounts.Lookup must be non-nil.
 	Accounts browser.Accounts
 	// CheckSchema optionally verifies product schema state once at startup
 	// before CheckAccess and OIDC discovery; it is not repeated on /readyz.
@@ -71,6 +72,10 @@ type Site[C Settings] struct {
 	Mount func(*http.ServeMux, *pgxpool.Pool, C, *proc.Scope) error
 }
 
+func (s Site[C]) incomplete() bool {
+	return s.Mount == nil || s.CheckAccess == nil || s.Accounts.Lookup == nil
+}
+
 // Main is the CLI entry point for a browser-session HTTPS application backed
 // by PostgreSQL. It loads strict YAML configuration C (defaulting to
 // opts.ConfigFile when non-empty, overridable via -f) and handles
@@ -84,7 +89,7 @@ func Main[C Settings](opts Options, site Site[C]) {
 // and PostgreSQL schema/access, and serves HTTPS until ctx is canceled or an
 // error occurs.
 func Run[C Settings](ctx context.Context, opts Options, c C, site Site[C]) error {
-	if site.Mount == nil || site.CheckAccess == nil {
+	if site.incomplete() {
 		return configerr.ErrAssembly
 	}
 	if err := service.ValidateConfig(&c); err != nil {
@@ -94,14 +99,14 @@ func Run[C Settings](ctx context.Context, opts Options, c C, site Site[C]) error
 }
 
 func (s Site[C]) run(ctx context.Context, opts Options, c C) error {
-	if s.Mount == nil || s.CheckAccess == nil {
+	if s.incomplete() {
 		return configerr.ErrAssembly
 	}
 	base := c.base()
 	if err := pgapi.ValidateWrites(base.TimeoutMillis, opts.Writes); err != nil {
 		return err
 	}
-	cfg, err := base.loadSessionConfig()
+	cfg, err := base.Identity.loadBrowserConfig()
 	if err != nil {
 		return err
 	}
@@ -109,19 +114,20 @@ func (s Site[C]) run(ctx context.Context, opts Options, c C) error {
 	if err != nil {
 		return err
 	}
-	return pgapi.RunPrepared(ctx, pgapi.Options{
+	pgOpts := pgapi.Options{
 		Owner:          opts.Owner,
 		ServiceName:    opts.ServiceName,
 		StartupTimeout: opts.StartupTimeout,
 		Role:           pgapi.App,
 		Postgres:       base.Postgres,
 		Telemetry:      base.Telemetry,
-	}, func(life *proc.Scope) (pgapi.BuildServer, error) {
+	}
+	return pgapi.RunPrepared(ctx, pgOpts, func(life *proc.Scope) (pgapi.BuildServer, error) {
 		trust, err := trustassembly.AttachTrust(life, base.Identity.TrustSource)
 		if err != nil {
 			return nil, err
 		}
-		return func(start context.Context, pool *pgxpool.Pool, life *proc.Scope) (*web.Server, error) {
+		return func(start context.Context, pool *pgxpool.Pool, _ *proc.Scope) (*web.Server, error) {
 			if s.CheckSchema != nil {
 				if err := postgres.RequiredAccessError(start, s.CheckSchema(start, pool)); err != nil {
 					return nil, err
@@ -177,7 +183,7 @@ func (s Site[C]) access(pool *pgxpool.Pool) func(context.Context) error {
 }
 
 func (s Site[C]) server(c C, cfg browser.Config, trust *identity.Trust, pool *pgxpool.Pool, life *proc.Scope, options ...web.Option) (*web.Server, error) {
-	if s.Mount == nil || s.CheckAccess == nil {
+	if s.incomplete() {
 		return nil, configerr.ErrAssembly
 	}
 	auth, err := browser.New(cfg, trust, pool, s.Accounts)
@@ -195,7 +201,7 @@ func (s Site[C]) server(c C, cfg browser.Config, trust *identity.Trust, pool *pg
 		srvCfg.MaxBytes = browser.BackchannelMaxBytes
 	}
 	handler := auth.Handler(product)
-	if s.Home != nil {
+	if !web.MissingHandler(s.Home) {
 		handler = withHome(s.Home, handler)
 	}
 	allOpts := slices.Concat(options, []web.Option{web.WithMiddleware(s.Middleware)})

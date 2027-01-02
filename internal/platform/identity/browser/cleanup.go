@@ -16,6 +16,17 @@ const (
 	pruneBatch     = 1000
 	sessionExpiry  = `LEAST(idle_until, absolute_until)`
 	expiredSession = sessionExpiry + ` <= statement_timestamp()`
+
+	cleanupModeOff     = "off"
+	cleanupModePreview = "preview"
+	cleanupModeExecute = "execute"
+	cleanupModeInvalid = "invalid"
+
+	cleanupOutcomeOK       = "ok"
+	cleanupOutcomeSkipped  = "skipped"
+	cleanupOutcomeUnknown  = "unknown"
+	cleanupOutcomeCanceled = "canceled"
+	cleanupOutcomeError    = "error"
 )
 
 // SessionCleanupResult reports the mode, outcome, timing, and counts produced
@@ -39,15 +50,15 @@ type SessionCleanupResult struct {
 func RunSessionCleanup(ctx context.Context, pool *pgxpool.Pool, mode string, budget time.Duration) (result SessionCleanupResult, err error) {
 	started := time.Now()
 	defer func() { result.DurationSeconds = time.Since(started).Seconds() }()
-	result.Outcome = "error"
+	result.Outcome = cleanupOutcomeError
 	switch mode {
-	case "", "off":
-		result.Mode, result.Outcome = "off", "skipped"
+	case "", cleanupModeOff:
+		result.Mode, result.Outcome = cleanupModeOff, cleanupOutcomeSkipped
 		return result, nil
-	case "preview", "execute":
+	case cleanupModePreview, cleanupModeExecute:
 		result.Mode = mode
 	default:
-		result.Mode = "invalid"
+		result.Mode = cleanupModeInvalid
 		return result, errors.New("invalid session cleanup mode")
 	}
 	if budget <= 0 {
@@ -56,7 +67,7 @@ func RunSessionCleanup(ctx context.Context, pool *pgxpool.Pool, mode string, bud
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	var count int64
-	if mode == "preview" {
+	if mode == cleanupModePreview {
 		count, result.OldestEligibleSeconds, err = previewExpiredSessions(ctx, pool)
 		if err == nil {
 			result.EligibleCount = &count
@@ -68,33 +79,40 @@ func RunSessionCleanup(ctx context.Context, pool *pgxpool.Pool, mode string, bud
 			result.LastSuccessAt = time.Now().UTC()
 		}
 	}
-	switch {
-	case err == nil:
-		result.Outcome = "ok"
-	case errors.Is(err, postgres.ErrCommitUnknown):
-		result.Outcome = "unknown"
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		result.Outcome = "canceled"
-	}
+	result.Outcome = cleanupOutcome(err)
 	return result, err
 }
+
+func cleanupOutcome(err error) string {
+	switch {
+	case err == nil:
+		return cleanupOutcomeOK
+	case errors.Is(err, postgres.ErrCommitUnknown):
+		return cleanupOutcomeUnknown
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return cleanupOutcomeCanceled
+	default:
+		return cleanupOutcomeError
+	}
+}
+
+const previewExpiredSessionsSQL = `SELECT count(*),
+		extract(epoch FROM statement_timestamp() - min(` + sessionExpiry + `))::float8
+	FROM identity_sessions WHERE ` + expiredSession + `
+	HAVING ` + postgres.PrimarySQL
 
 func previewExpiredSessions(ctx context.Context, pool *pgxpool.Pool) (eligible int64, oldestSeconds *float64, err error) {
 	if pool == nil {
 		return 0, nil, identity.ErrUnavailable
 	}
-	const query = `SELECT count(*),
-			extract(epoch FROM statement_timestamp() - min(` + sessionExpiry + `))::float8
-		FROM identity_sessions WHERE ` + expiredSession + `
-		HAVING ` + postgres.PrimarySQL
-	if err := pool.QueryRow(ctx, query).Scan(&eligible, &oldestSeconds); err != nil {
+	if err := pool.QueryRow(ctx, previewExpiredSessionsSQL).Scan(&eligible, &oldestSeconds); err != nil {
 		return 0, nil, dbErr(ctx)
 	}
 	return eligible, oldestSeconds, nil
 }
 
-func pruneExpiredSessions(ctx context.Context, pool *pgxpool.Pool) (confirmed int64, err error) {
-	const sessions = `WITH batch AS (
+const (
+	pruneExpiredSessionsSQL = `WITH batch AS (
 			SELECT cookie_hash FROM identity_sessions
 			WHERE ` + expiredSession + `
 			LIMIT $1
@@ -102,17 +120,25 @@ func pruneExpiredSessions(ctx context.Context, pool *pgxpool.Pool) (confirmed in
 		)
 		DELETE FROM identity_sessions USING batch
 		WHERE identity_sessions.cookie_hash=batch.cookie_hash`
-	const revocations = `WITH batch AS (
+
+	pruneExpiredRevocationsSQL = `WITH batch AS (
 			SELECT issuer, client_id, sid FROM identity_session_revocations
 			WHERE expires_at <= statement_timestamp()
 			LIMIT $1 FOR UPDATE SKIP LOCKED
 		)
 		DELETE FROM identity_session_revocations r USING batch b
 		WHERE (r.issuer, r.client_id, r.sid) = (b.issuer, b.client_id, b.sid)`
-	confirmed, err = pruneExpired(ctx, pool, sessions)
-	if err == nil {
-		_, err = pruneExpired(ctx, pool, revocations)
+)
+
+func pruneExpiredSessions(ctx context.Context, pool *pgxpool.Pool) (confirmed int64, err error) {
+	if pool == nil {
+		return 0, identity.ErrUnavailable
 	}
+	confirmed, err = pruneExpired(ctx, pool, pruneExpiredSessionsSQL)
+	if err != nil {
+		return confirmed, err
+	}
+	_, err = pruneExpired(ctx, pool, pruneExpiredRevocationsSQL)
 	return confirmed, err
 }
 

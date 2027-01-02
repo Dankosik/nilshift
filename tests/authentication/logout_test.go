@@ -212,6 +212,8 @@ func (s authSuite) testInvalidBackchannelLogoutCannotChangeASession(t *testing.T
 	chunkedOversized.ContentLength = -1
 	withQuery := notice(valid)
 	withQuery.URL.RawQuery = "extra=1"
+	withBareQuery := notice(valid)
+	withBareQuery.URL.ForceQuery = true
 	compressed := notice(valid)
 	compressed.Header.Set("Content-Encoding", "gzip")
 	extraField := post("/auth/backchannel-logout", nil, url.Values{"logout_token": {valid}, "extra": {"1"}}.Encode())
@@ -221,7 +223,7 @@ func (s authSuite) testInvalidBackchannelLogoutCannotChangeASession(t *testing.T
 	for _, r := range []*http.Request{
 		notice(f.idp.SignLogout(t, map[string]any{"sub": "other"})),
 		notice(f.idp.Latest().ID), notice(valid, valid), wrongMedia,
-		notice(oversized), chunkedOversized, withQuery, compressed, extraField,
+		notice(oversized), chunkedOversized, withQuery, withBareQuery, compressed, extraField,
 	} {
 		expect(t, f.api, r, 400)
 		checkSession(t, f.api, c)
@@ -366,6 +368,9 @@ func (s authSuite) testDirectHandlerDeadline(t *testing.T) {
 	expect(t, api, post(logout, current, "").WithContext(ctx), http.StatusServiceUnavailable)
 	expect(t, api, f.idp.LogoutRequest(t, origin, "employee", "current").WithContext(ctx), http.StatusServiceUnavailable)
 	checkSession(t, api, current)
+	if w := send(auth.Handler(http.HandlerFunc(nil)), get("/missing", current)); w.Code != http.StatusNotFound {
+		t.Fatalf("typed-nil protected handler returned %d, want 404", w.Code)
+	}
 	expect(t, api, f.idp.LogoutRequest(t, origin, "employee", "current"), http.StatusOK)
 	expect(t, api, get(session, current), http.StatusUnauthorized)
 }

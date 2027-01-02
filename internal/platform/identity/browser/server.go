@@ -98,6 +98,11 @@ func (Config) GoString() string { return "browser.Config{[redacted]}" }
 // LogValue redacts Config secrets from structured logs.
 func (Config) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
+// MarshalText refuses serialization so Config secrets cannot leak into text formats.
+func (Config) MarshalText() ([]byte, error) {
+	return nil, errors.New("browser config cannot be marshaled")
+}
+
 // Server serves BFF OIDC login, callback, session inspection, logout, and
 // backchannel-logout routes and guards protected HTTP handlers with server-side
 // PostgreSQL sessions. Safe for concurrent use; all formatting/logging methods redact secrets.
@@ -120,6 +125,10 @@ func (Server) GoString() string { return "browser.Server{[redacted]}" }
 
 // LogValue redacts Server secrets from structured logs.
 func (*Server) LogValue() slog.Value { return slog.StringValue("[redacted]") }
+
+func (s *Server) initialized() bool {
+	return s != nil && s.pool != nil
+}
 
 // New validates cfg, trust, pool, and accounts.Lookup, initializes AES-256-GCM
 // state-cookie ciphers bound to issuer+clientID+origin AAD, and returns a Server.
@@ -194,9 +203,9 @@ func (cfg Config) Validate() error {
 	case len(cfg.CookieKey) != CookieKeyBytes:
 		return fmt.Errorf("browser cookie key must be %d bytes: %w", CookieKeyBytes, identity.ErrConfig.Field("CookieKey", configerr.Invalid))
 	}
-	for _, k := range cfg.PreviousCookieKeys {
-		if len(k) != CookieKeyBytes {
-			return identity.ErrConfig.Field("PreviousCookieKeys", configerr.Invalid)
+	for _, key := range cfg.PreviousCookieKeys {
+		if len(key) != CookieKeyBytes {
+			return fmt.Errorf("browser previous cookie key must be %d bytes: %w", CookieKeyBytes, identity.ErrConfig.Field("PreviousCookieKeys", configerr.Invalid))
 		}
 	}
 	return nil

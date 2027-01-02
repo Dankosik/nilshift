@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -199,6 +200,12 @@ func checkRedaction(t *testing.T, auth *browser.Server, cfg browser.Config) {
 	if strings.Contains(fmt.Sprintf("%v %+v %#v", cfg, cfg, cfg), cfg.ClientSecret) {
 		t.Fatal("browser config leaked secret in formatting")
 	}
+	if raw, err := cfg.MarshalText(); err == nil || len(raw) != 0 {
+		t.Fatalf("browser.Config.MarshalText() = (%q, %v), want error and empty output", raw, err)
+	}
+	if raw, err := json.Marshal(cfg); err == nil || bytes.Contains(raw, []byte(cfg.ClientSecret)) {
+		t.Fatalf("json.Marshal(browser.Config) = (%q, %v), want error without secret", raw, err)
+	}
 	for _, sensitive := range []string{cfg.ClientSecret, wantBasic} {
 		if strings.Contains(formatted, sensitive) {
 			t.Fatalf("Server formatting exposed sensitive credential %q: %s", sensitive, formatted)
@@ -263,11 +270,15 @@ func checkRoutes(t *testing.T, auth *browser.Server) {
 		{"signed_out_wrong_host", http.MethodGet, "https://evil.example/auth/signed-out", nil, http.StatusBadRequest},
 		{"login_path_traversal", http.MethodGet, origin + "/a/../auth/login", nil, http.StatusBadRequest},
 		{"login_percent_encoded_bypass", http.MethodGet, origin + "/%61uth/login", nil, http.StatusBadRequest},
+		{"login_bare_query", http.MethodGet, origin + "/auth/login?", nil, http.StatusBadRequest},
 		{"login_duplicate_authorization_cookie", http.MethodGet, origin + "/auth/login", http.Header{
 			"Cookie": {"__Host-authorization=first", "__Host-authorization=second"},
 		}, http.StatusBadRequest},
 		{"ambiguous_cookie_and_bearer", http.MethodGet, origin + "/new", http.Header{
 			"Cookie": {session}, "Authorization": {"Bearer tok"},
+		}, http.StatusUnauthorized},
+		{"malformed_cookie_header_on_protected", http.MethodGet, origin + "/new", http.Header{
+			"Cookie": {session + "; malformed"},
 		}, http.StatusUnauthorized},
 		{"duplicate_session_cookie", http.MethodGet, origin + "/new", http.Header{
 			"Cookie": {session + "; __Host-session=sess-2"},
@@ -306,9 +317,18 @@ func checkRoutes(t *testing.T, auth *browser.Server) {
 			"Cookie": {session}, "Origin": {"https://evil.example"},
 		}, http.StatusForbidden},
 		{"logout_missing_origin_and_fetch_site", http.MethodPost, origin + "/auth/logout", nil, http.StatusForbidden},
+		{"logout_empty_session_cookie", http.MethodPost, origin + "/auth/logout", http.Header{
+			"Cookie": {"__Host-session="}, "Origin": {origin},
+		}, http.StatusUnauthorized},
 		{"logout_sso_cross_site", http.MethodPost, origin + "/auth/logout/sso", http.Header{
 			"Origin": {origin}, "Sec-Fetch-Site": {"cross-site"},
 		}, http.StatusForbidden},
+		{"post_same_origin_fetch_site_passes_csrf", http.MethodPost, origin + "/mutate", http.Header{
+			"Cookie": {session}, "Sec-Fetch-Site": {"same-origin"},
+		}, http.StatusServiceUnavailable},
+		{"post_none_fetch_site_passes_csrf", http.MethodPost, origin + "/mutate", http.Header{
+			"Cookie": {session}, "Sec-Fetch-Site": {"none"},
+		}, http.StatusServiceUnavailable},
 	} {
 		t.Run("routes/"+tc.name, func(t *testing.T) {
 			r := httptest.NewRequestWithContext(t.Context(), tc.method, tc.target, http.NoBody)
@@ -323,6 +343,30 @@ func checkRoutes(t *testing.T, auth *browser.Server) {
 			}
 		})
 	}
+	t.Run("routes/backchannel_bare_query", func(t *testing.T) {
+		const payload = "logout_token=tok"
+		body := strings.NewReader(payload)
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, origin+"/auth/backchannel-logout?", body)
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusBadRequest || body.Len() != len(payload) {
+			t.Fatalf("backchannel with bare query returned %d after reading %d bytes, want 400 without reading body", w.Code, len(payload)-body.Len())
+		}
+	})
+	t.Run("routes/backchannel_nil_body", func(t *testing.T) {
+		r := &http.Request{
+			Method: http.MethodPost,
+			URL:    &url.URL{Scheme: "https", Host: "accounts.example", Path: "/auth/backchannel-logout"},
+			Host:   "accounts.example",
+			Header: http.Header{"Content-Type": {"application/x-www-form-urlencoded"}},
+		}
+		w := httptest.NewRecorder()
+		auth.Handler(nil).ServeHTTP(w, r)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("backchannel with nil body returned %d, want 400", w.Code)
+		}
+	})
 }
 
 func TestZeroBrowserServerFailsClosed(t *testing.T) {
@@ -336,6 +380,9 @@ func TestZeroBrowserServerFailsClosed(t *testing.T) {
 	pool := postgrestest.UnreachablePool(t)
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
+	if _, err := browser.RunSessionCleanup(canceled, nil, "execute", time.Second); !errors.Is(err, identity.ErrUnavailable) {
+		t.Fatalf("canceled cleanup without a pool = %v, want ErrUnavailable", err)
+	}
 	result, err := browser.RunSessionCleanup(canceled, pool, "execute", time.Second)
 	if !errors.Is(err, context.Canceled) || result.Outcome != "canceled" || result.ConfirmedDeletedCount == nil ||
 		*result.ConfirmedDeletedCount != 0 || !result.LastSuccessAt.IsZero() {

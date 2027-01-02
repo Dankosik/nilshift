@@ -85,7 +85,15 @@ func TestBrowserPreflight(t *testing.T) {
 			t.Errorf("expected startup to reject %s before reading secrets, got %+v", test.field, d)
 		}
 	}
-	for _, incomplete := range []browserapi.Site[browserapi.Config]{{}, {Mount: site.Mount}, {CheckAccess: site.CheckAccess}} {
+	for _, incomplete := range []browserapi.Site[browserapi.Config]{
+		{},
+		{Mount: site.Mount},
+		{CheckAccess: site.CheckAccess},
+		{Accounts: site.Accounts},
+		{Mount: site.Mount, CheckAccess: site.CheckAccess},
+		{Mount: site.Mount, Accounts: site.Accounts},
+		{CheckAccess: site.CheckAccess, Accounts: site.Accounts},
+	} {
 		if err := browserapi.Run(t.Context(), opts, browserapi.Config{}, incomplete); !errors.Is(err, configerr.ErrAssembly) {
 			t.Errorf("incomplete site with invalid config %+v = %v, want ErrAssembly", incomplete, err)
 		}
@@ -189,9 +197,14 @@ func TestProductConfigAndScopeCleanup(t *testing.T) {
 	opts := browserapi.Options{Owner: "staff", ServiceName: "staff-site", StartupTimeout: time.Second}
 	cfg := productSiteConfig{Config: base, Brand: "acme"}
 
+	denyAccounts := browser.Accounts{Lookup: func(context.Context, *pgxpool.Pool, browser.Identity) (uuid.UUID, error) {
+		return uuid.Nil(), browser.ErrForbidden
+	}}
+
 	badBrand := cfg
 	badBrand.Brand = ""
 	if d, ok := configerr.Details(browserapi.Run(t.Context(), opts, badBrand, browserapi.Site[productSiteConfig]{
+		Accounts:    denyAccounts,
 		CheckAccess: func(context.Context, *pgxpool.Pool) error { return nil },
 		Mount: func(*http.ServeMux, *pgxpool.Pool, productSiteConfig, *proc.Scope) error {
 			t.Fatal("invalid brand reached mount")
@@ -204,6 +217,7 @@ func TestProductConfigAndScopeCleanup(t *testing.T) {
 	badBase := cfg
 	badBase.Identity.Origin = "http://staff.example"
 	if d, ok := configerr.Details(browserapi.Run(t.Context(), opts, badBase, browserapi.Site[productSiteConfig]{
+		Accounts:    denyAccounts,
 		CheckAccess: func(context.Context, *pgxpool.Pool) error { return nil },
 		Mount: func(*http.ServeMux, *pgxpool.Pool, productSiteConfig, *proc.Scope) error {
 			t.Fatal("invalid embedded base reached mount")
@@ -216,9 +230,7 @@ func TestProductConfigAndScopeCleanup(t *testing.T) {
 	schemaErr := &pgconn.PgError{Code: pgerrcode.UndefinedTable}
 	var schemaRuns int
 	schemaFailSite := browserapi.Site[productSiteConfig]{
-		Accounts: browser.Accounts{Lookup: func(context.Context, *pgxpool.Pool, browser.Identity) (uuid.UUID, error) {
-			return uuid.Nil(), browser.ErrForbidden
-		}},
+		Accounts: denyAccounts,
 		CheckSchema: func(context.Context, *pgxpool.Pool) error {
 			schemaRuns++
 			return schemaErr
@@ -238,9 +250,7 @@ func TestProductConfigAndScopeCleanup(t *testing.T) {
 	var gotBrand string
 	var closed int
 	site := browserapi.Site[productSiteConfig]{
-		Accounts: browser.Accounts{Lookup: func(context.Context, *pgxpool.Pool, browser.Identity) (uuid.UUID, error) {
-			return uuid.Nil(), browser.ErrForbidden
-		}},
+		Accounts: denyAccounts,
 		CheckSchema: func(context.Context, *pgxpool.Pool) error {
 			schemaRuns++
 			return nil
@@ -293,6 +303,30 @@ func TestSiteHomeAndMiddleware(t *testing.T) {
 	}
 	if srv, res, err := browserapi.Local(localCfg, browserCfg, trust, pool, nilMWSite); srv != nil || res != nil || !errors.Is(err, configerr.ErrAssembly) || unwound != 1 {
 		t.Fatalf("nil-returning middleware = (%v, %v, %v) unwound=%d, want ErrAssembly with cleanup", srv, res, err, unwound)
+	}
+	typedNilHome := browserapi.Site[browserapi.Config]{
+		Home: http.HandlerFunc(nil),
+		Accounts: browser.Accounts{Lookup: func(context.Context, *pgxpool.Pool, browser.Identity) (uuid.UUID, error) {
+			return uuid.Nil(), browser.ErrForbidden
+		}},
+		CheckAccess: func(context.Context, *pgxpool.Pool) error { return nil },
+		Mount:       func(*http.ServeMux, *pgxpool.Pool, browserapi.Config, *proc.Scope) error { return nil },
+	}
+	typedNilSrv, typedNilRes, err := browserapi.Local(localCfg, browserCfg, trust, pool, typedNilHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cleanup, cancel := proc.CleanupContext(t.Context(), time.Time{}, time.Second)
+		defer cancel()
+		if err := typedNilRes.Close(cleanup); err != nil {
+			t.Errorf("close typed-nil home resources: %v", err)
+		}
+	})
+	homeRec := httptest.NewRecorder()
+	typedNilSrv.ServeHTTP(homeRec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://staff.example/", http.NoBody))
+	if homeRec.Code != http.StatusUnauthorized {
+		t.Fatalf("typed-nil Home GET / = %d, want 401", homeRec.Code)
 	}
 
 	var localClosed int

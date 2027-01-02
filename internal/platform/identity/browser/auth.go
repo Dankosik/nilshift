@@ -27,8 +27,41 @@ const (
 	signedOutPath       = "/auth/signed-out"
 )
 
+type authAction string
+
+const (
+	actionServer      authAction = "server"
+	actionRoute       authAction = "route"
+	actionSession     authAction = "session"
+	actionCSRF        authAction = "csrf"
+	actionAccount     authAction = "account"
+	actionLogin       authAction = "login"
+	actionCallback    authAction = "callback"
+	actionExchange    authAction = "exchange"
+	actionIDToken     authAction = "id_token"
+	actionAccessToken authAction = "access_token"
+	actionScope       authAction = "scope"
+	actionLogout      authAction = "logout"
+	actionSSO         authAction = "sso"
+	actionBackchannel authAction = "backchannel"
+)
+
+type authOutcome string
+
+const (
+	outcomeAccepted     authOutcome = "accepted"
+	outcomeStarted      authOutcome = "started"
+	outcomeReturned     authOutcome = "returned"
+	outcomeDenied       authOutcome = "denied"
+	outcomeUnavailable  authOutcome = "unavailable"
+	outcomeTimeout      authOutcome = "timeout"
+	outcomeInvalidReply authOutcome = "invalid_reply"
+	outcomeUnknown      authOutcome = "outcome_unknown"
+)
+
 type authRoute struct {
-	method, path   string
+	method         string
+	path           string
 	providerReturn bool
 	handle         func(*Server, http.ResponseWriter, *http.Request)
 }
@@ -59,14 +92,14 @@ func AccountID(ctx context.Context) (uuid.UUID, bool) {
 // CSRF checks on non-safe methods, extend idle_until up to absolute_until,
 // recheck Accounts.Lookup, and attach the account UUID for AccountID.
 func (s *Server) Handler(protected http.Handler) http.Handler {
-	if protected == nil {
+	if web.MissingHandler(protected) {
 		protected = http.NotFoundHandler()
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		if s == nil || s.pool == nil {
-			reject(w, r, "server", http.StatusServiceUnavailable)
+		if !s.initialized() {
+			reject(w, r, actionServer, http.StatusServiceUnavailable)
 			return
 		}
 		if s.serveAuthRoute(w, r) {
@@ -88,7 +121,7 @@ func (s *Server) serveAuthRoute(w http.ResponseWriter, r *http.Request) bool {
 			continue
 		}
 		if r.URL.EscapedPath() != route.path || (route.providerReturn && !s.atOrigin(r)) {
-			reject(w, r, "route", http.StatusBadRequest)
+			reject(w, r, actionRoute, http.StatusBadRequest)
 			return true
 		}
 		r.Pattern = route.method + " " + route.path
@@ -102,21 +135,21 @@ func (s *Server) atOrigin(r *http.Request) bool {
 	return "https://"+r.Host == s.settings.Origin && (r.URL.Scheme == "" || r.URL.Scheme == "https")
 }
 
-func (s *Server) providerReturn(r *http.Request, flow authFlow) (url.Values, *authState) {
+func (s *Server) verifyProviderReturn(r *http.Request, flow authFlow) (url.Values, *authState, bool) {
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil || query.Has("error") {
-		return nil, nil
+		return nil, nil, false
 	}
-	state := one(query["state"])
+	state := singleValue(query["state"])
 	value, err := stateCookie(r)
 	if err != nil || state == "" {
-		return nil, nil
+		return nil, nil, false
 	}
 	attempt := s.unsealState(value, flow)
 	if attempt == nil || subtle.ConstantTimeCompare([]byte(state), []byte(attempt.State)) != 1 {
-		return nil, nil
+		return nil, nil, false
 	}
-	return query, attempt
+	return query, attempt, true
 }
 
 func (s *Server) sessionView(w http.ResponseWriter, r *http.Request) {
@@ -132,49 +165,67 @@ func (s *Server) sessionView(w http.ResponseWriter, r *http.Request) {
 func (s *Server) authorize(w http.ResponseWriter, r *http.Request, mode idleDeadlineMode) (uuid.UUID, bool) {
 	cookie, err := sessionCookie(r)
 	if err != nil || cookie == "" {
-		reject(w, r, "session", http.StatusUnauthorized)
+		reject(w, r, actionSession, http.StatusUnauthorized)
 		return uuid.Nil(), false
 	}
-	if !s.checkCSRF(w, r, "csrf") {
+	if !s.checkCSRF(w, r, actionCSRF) {
 		return uuid.Nil(), false
 	}
 	row, err := s.loadSession(r.Context(), cookie, mode)
 	if errors.Is(err, identity.ErrInvalid) {
-		reject(w, r, "session", http.StatusUnauthorized)
+		reject(w, r, actionSession, http.StatusUnauthorized)
 		return uuid.Nil(), false
 	}
 	if err != nil {
-		rejectUnavailable(w, r, "session", err)
+		rejectUnavailable(w, r, actionSession, err)
 		return uuid.Nil(), false
 	}
 	current, err := s.resolveAccount(r.Context(), Identity{Issuer: s.trust.Issuer(), Subject: row.subject})
 	if err != nil {
-		rejectErr(w, r, "account", err)
+		rejectErr(w, r, actionAccount, err)
 		return uuid.Nil(), false
 	}
 	if current != row.account {
-		reject(w, r, "account", http.StatusForbidden)
+		reject(w, r, actionAccount, http.StatusForbidden)
 		return uuid.Nil(), false
 	}
-	record(r.Context(), "session", "accepted")
+	record(r.Context(), actionSession, outcomeAccepted)
 	return current, true
 }
 
-func (s *Server) checkCSRF(w http.ResponseWriter, r *http.Request, action string) bool {
-	switch r.Method {
-	case http.MethodGet, http.MethodHead, http.MethodOptions:
-		return true
-	}
-	origins := r.Header.Values("Origin")
-	sites := r.Header.Values("Sec-Fetch-Site")
-	site := one(sites)
-	originOK := len(origins) == 0 || one(origins) == s.settings.Origin
-	siteOK := len(sites) == 0 || site == "same-origin" || site == "none"
-	if (len(origins) > 0 || len(sites) > 0) && originOK && siteOK {
+func (s *Server) checkCSRF(w http.ResponseWriter, r *http.Request, action authAction) bool {
+	if isSafeMethod(r.Method) || s.isSameOrigin(r) {
 		return true
 	}
 	reject(w, r, action, http.StatusForbidden)
 	return false
+}
+
+func isSafeMethod(method string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Server) isSameOrigin(r *http.Request) bool {
+	origins := r.Header.Values("Origin")
+	sites := r.Header.Values("Sec-Fetch-Site")
+	if len(origins) == 0 && len(sites) == 0 {
+		return false
+	}
+	if len(origins) != 0 && singleValue(origins) != s.settings.Origin {
+		return false
+	}
+	if len(sites) != 0 {
+		site := singleValue(sites)
+		if site != "same-origin" && site != "none" {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) resolveAccount(ctx context.Context, user Identity) (uuid.UUID, error) {
@@ -195,19 +246,28 @@ func accountError(ctx context.Context, err error) error {
 	return writeErr(ctx, err)
 }
 
-func one(values []string) string {
+func singleValue(values []string) string {
 	if len(values) != 1 {
 		return ""
 	}
 	return values[0]
 }
 
-func rejectErr(w http.ResponseWriter, r *http.Request, action string, err error) {
+func hasQuery(u *url.URL) bool {
+	return u.RawQuery != "" || u.ForceQuery
+}
+
+func redirectSeeOther(w http.ResponseWriter, location string) {
+	w.Header().Set("Location", location)
+	w.WriteHeader(http.StatusSeeOther)
+}
+
+func rejectErr(w http.ResponseWriter, r *http.Request, action authAction, err error) {
 	switch {
 	case errors.Is(err, postgres.ErrCommitUnknown):
 		ctx := r.Context()
-		record(context.WithoutCancel(ctx), action, "outcome_unknown")
-		trace.SpanFromContext(ctx).SetStatus(codes.Error, "outcome_unknown")
+		record(context.WithoutCancel(ctx), action, outcomeUnknown)
+		trace.SpanFromContext(ctx).SetStatus(codes.Error, string(outcomeUnknown))
 		web.CloseUnread(w, r)
 		if ctx.Err() == context.Canceled {
 			web.RequestCanceled(w)
@@ -223,7 +283,7 @@ func rejectErr(w http.ResponseWriter, r *http.Request, action string, err error)
 	}
 }
 
-func rejectUnavailable(w http.ResponseWriter, r *http.Request, action string, err error) {
+func rejectUnavailable(w http.ResponseWriter, r *http.Request, action authAction, err error) {
 	if r.Context().Err() == context.Canceled && errors.Is(err, context.Canceled) {
 		web.CloseUnread(w, r)
 		web.RequestCanceled(w)
@@ -232,25 +292,40 @@ func rejectUnavailable(w http.ResponseWriter, r *http.Request, action string, er
 	reject(w, r, action, http.StatusServiceUnavailable)
 }
 
-func record(ctx context.Context, action, outcome string) {
-	slog.LogAttrs(ctx, slog.LevelInfo, "browser authentication", slog.String("action", action), slog.String("outcome", outcome))
+func record(ctx context.Context, action authAction, outcome authOutcome) {
+	slog.LogAttrs(ctx, slog.LevelInfo, "browser authentication",
+		slog.String("action", string(action)),
+		slog.String("outcome", string(outcome)),
+	)
 	trace.SpanFromContext(ctx).AddEvent("browser authentication", trace.WithAttributes(
-		attribute.String("action", action), attribute.String("outcome", outcome)))
+		attribute.String("action", string(action)),
+		attribute.String("outcome", string(outcome)),
+	))
 }
 
-func reject(w http.ResponseWriter, r *http.Request, action string, code int) {
-	web.CloseUnread(w, r)
+func reject(w http.ResponseWriter, r *http.Request, action authAction, code int) {
+	rejectOutcome(w, r, action, outcomeForStatus(code), code)
+}
+
+func outcomeForStatus(code int) authOutcome {
 	switch code {
 	case http.StatusServiceUnavailable:
-		record(r.Context(), action, "unavailable")
+		return outcomeUnavailable
+	case http.StatusRequestTimeout:
+		return outcomeTimeout
+	case http.StatusBadGateway:
+		return outcomeInvalidReply
+	default:
+		return outcomeDenied
+	}
+}
+
+func rejectOutcome(w http.ResponseWriter, r *http.Request, action authAction, outcome authOutcome, code int) {
+	web.CloseUnread(w, r)
+	record(r.Context(), action, outcome)
+	if code == http.StatusServiceUnavailable {
 		web.DependencyUnavailable(w)
 		return
-	case http.StatusRequestTimeout:
-		record(r.Context(), action, "timeout")
-	case http.StatusBadGateway:
-		record(r.Context(), action, "invalid_reply")
-	default:
-		record(r.Context(), action, "denied")
 	}
 	web.Problem(w, code)
 }
