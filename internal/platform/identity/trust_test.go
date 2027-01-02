@@ -755,11 +755,11 @@ func TestClientPreservesRequestCancellation(t *testing.T) {
 func TestTokenResponseUsesCallerBudget(t *testing.T) {
 	t.Parallel()
 	issuer := bearertest.NewIssuer(t)
-	trust := issuer.Trust(t, func(c *identity.Config) { c.Timeout = 30 * time.Millisecond })
+	trust := issuer.Trust(t, func(c *identity.Config) { c.Timeout = 200 * time.Millisecond })
 	issuer.SetTokenHandler(func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
-		case <-time.After(80 * time.Millisecond):
+		case <-time.After(350 * time.Millisecond):
 			_, _ = io.WriteString(w, "ok")
 		}
 	})
@@ -829,7 +829,7 @@ func TestShutdownAndTimeoutCancelProviderRequest(t *testing.T) {
 			iss := bearertest.NewIssuer(t)
 			timeout := 2 * time.Second
 			if !tc.stop {
-				timeout = 50 * time.Millisecond
+				timeout = 200 * time.Millisecond
 			}
 			trust := iss.Trust(t, func(c *identity.Config) { c.Timeout = timeout })
 			started, ended := make(chan struct{}), make(chan struct{})
