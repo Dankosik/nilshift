@@ -59,9 +59,12 @@ func TestProfileValidBoundaries(t *testing.T) {
 		{"empty_queue", func(p *exportjob.Profile[filter]) { p.Queue = "" }, false},
 		{"invalid_queue", func(p *exportjob.Profile[filter]) { p.Queue = "reports.daily" }, false},
 		{"zero_intent_version", func(p *exportjob.Profile[filter]) { p.IntentVersion = 0 }, false},
+		{"negative_intent_version", func(p *exportjob.Profile[filter]) { p.IntentVersion = -1 }, false},
 		{"zero_max_result_bytes", func(p *exportjob.Profile[filter]) { p.MaxResultBytes = 0 }, false},
+		{"negative_max_result_bytes", func(p *exportjob.Profile[filter]) { p.MaxResultBytes = -1 }, false},
 		{"oversized_max_result_bytes", func(p *exportjob.Profile[filter]) { p.MaxResultBytes = (1 << 20) + 1 }, false},
 		{"zero_result_ttl", func(p *exportjob.Profile[filter]) { p.ResultTTL = 0 }, false},
+		{"negative_result_ttl", func(p *exportjob.Profile[filter]) { p.ResultTTL = -time.Microsecond }, false},
 		{"submicrosecond_result_ttl", func(p *exportjob.Profile[filter]) { p.ResultTTL = time.Nanosecond }, false},
 		{"non_microsecond_multiple_ttl", func(p *exportjob.Profile[filter]) { p.ResultTTL = time.Microsecond + time.Nanosecond }, false},
 		{"nil_validate", func(p *exportjob.Profile[filter]) { p.Validate = nil }, false},
@@ -147,15 +150,34 @@ func TestSchemaConstantsMatchInstalledDDL(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(ddl)
-	for _, state := range []string{
+
+	var ddlStates []string
+	remaining := text
+	for {
+		_, after, found := strings.Cut(remaining, "status = '")
+		if !found {
+			break
+		}
+		state, tail, closed := strings.Cut(after, "'")
+		if !closed {
+			t.Fatal("unterminated status literal in schema.sql")
+		}
+		if !slices.Contains(ddlStates, state) {
+			ddlStates = append(ddlStates, state)
+		}
+		remaining = tail
+	}
+	goStates := []string{
 		exportjob.StatePending,
 		exportjob.StateSucceeded,
 		exportjob.StateFailed,
-	} {
-		if !strings.Contains(text, "status = '"+state+"'") {
-			t.Errorf("schema.sql missing status %q", state)
-		}
 	}
+	slices.Sort(ddlStates)
+	slices.Sort(goStates)
+	if !slices.Equal(goStates, ddlStates) {
+		t.Fatalf("state constants = %v, schema.sql has %v", goStates, ddlStates)
+	}
+
 	_, rest, found := strings.Cut(text, "failure_code text CHECK (failure_code IN (")
 	list, _, closed := strings.Cut(rest, "))")
 	if !found || !closed {

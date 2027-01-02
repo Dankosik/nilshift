@@ -19,6 +19,8 @@ import (
 	"example.com/backend/internal/platform/telemetry/oteltest"
 )
 
+type unusedTx struct{ pgx.Tx }
+
 func TestAttachCommandValidationAndInvalidFilter(t *testing.T) {
 	pool, err := pgxpool.New(t.Context(), "postgres://127.0.0.1:1/exports")
 	if err != nil {
@@ -108,11 +110,18 @@ func TestAttachCommandValidationAndInvalidFilter(t *testing.T) {
 		UserID:   "019a0000-0000-7000-8000-000000000002",
 	}
 	const runID = "019a0000-0000-7000-8000-000000000003"
-	if err := submit(t.Context(), nil, "bad-id", actor, filter{Warehouse: "north"}); !errors.Is(err, postgres.ErrTarget) {
+	var tx pgx.Tx = unusedTx{}
+	if err := submit(t.Context(), tx, "bad-id", actor, filter{Warehouse: "north"}); !errors.Is(err, postgres.ErrTarget) {
 		t.Fatalf("submit invalid id = %v, want %v", err, postgres.ErrTarget)
 	}
-	if err := submit(t.Context(), nil, runID, actor, filter{}); !errors.Is(err, postgres.ErrTarget) {
+	if err := submit(t.Context(), tx, runID, exportjob.Actor{}, filter{Warehouse: "north"}); !errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("submit invalid actor = %v, want %v", err, postgres.ErrTarget)
+	}
+	if err := submit(t.Context(), tx, runID, actor, filter{}); !errors.Is(err, postgres.ErrTarget) {
 		t.Fatalf("submit invalid filter = %v, want %v", err, postgres.ErrTarget)
+	}
+	if err := submit(t.Context(), tx, runID, actor, filter{Warehouse: strings.Repeat("a", 16<<10)}); !errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("submit oversized filter = %v, want %v", err, postgres.ErrTarget)
 	}
 	if err := submit(t.Context(), nil, runID, actor, filter{Warehouse: "north"}); !errors.Is(err, postgres.ErrTarget) {
 		t.Fatalf("submit nil tx = %v, want %v", err, postgres.ErrTarget)

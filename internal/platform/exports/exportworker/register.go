@@ -37,7 +37,7 @@ type Workers[T any] struct {
 	Pool *pgxpool.Pool
 	// Profile defines the River queue, intent version, payload cap, result TTL, and filter validation.
 	Profile exportjob.Profile[T]
-	// Concurrency sets per-worker River concurrency; zero defaults to 2.
+	// Concurrency sets the River queue concurrency shared by Generate and Reconcile; zero defaults to 2.
 	Concurrency int
 	// BatchSize limits runs updated per reconciliation pass; zero uses DefaultBatchSize.
 	BatchSize int

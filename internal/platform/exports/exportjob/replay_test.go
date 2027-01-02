@@ -41,9 +41,7 @@ func TestSubmissionReplayOrderingAndInvariants(t *testing.T) {
 		Queue: "statements", IntentVersion: 1, MaxResultBytes: 1024, ResultTTL: time.Hour,
 		Validate: func(f sampleFilter) bool { return f.Warehouse != "" },
 	}
-	format := idempotency.JSON[sampleFilter, acceptance]{
-		ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: AcceptedStatus,
-	}
+	format := acceptanceFormat[sampleFilter]()
 	binding := requestBinding{Operation: operation, Key: key}
 	storedRaw, err := profile.encode(sampleFilter{Warehouse: "north"}, &binding)
 	if err != nil {
@@ -191,14 +189,15 @@ func TestProfileEncodeBounds(t *testing.T) {
 		Queue: "statements", IntentVersion: 1, MaxResultBytes: 1024, ResultTTL: time.Hour,
 		Validate: func(f sampleFilter) bool { return f.Warehouse != "" },
 	}
+	const inputLimit = 16 << 10
 	empty, err := profile.encode(sampleFilter{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	fit := sampleFilter{Warehouse: strings.Repeat("a", maxInputBytes-len(empty))}
+	fit := sampleFilter{Warehouse: strings.Repeat("a", inputLimit-len(empty))}
 	raw, err := profile.encode(fit, nil)
-	if err != nil || len(raw) != maxInputBytes {
-		t.Fatalf("encode(exact limit) = (len=%d, %v), want len=%d", len(raw), err, maxInputBytes)
+	if err != nil || len(raw) != inputLimit {
+		t.Fatalf("encode(exact limit) = (len=%d, %v), want len=%d", len(raw), err, inputLimit)
 	}
 	tooBig := sampleFilter{Warehouse: fit.Warehouse + "a"}
 	if raw, err := profile.encode(tooBig, nil); raw != nil || !errors.Is(err, postgres.ErrTarget) {
