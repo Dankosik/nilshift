@@ -6,6 +6,7 @@ package unary
 import (
 	"context"
 	"errors"
+	"math"
 	"time"
 
 	"google.golang.org/grpc"
@@ -58,7 +59,9 @@ func openClient[C any](name string, d Destination, newClient func(grpc.ClientCon
 	if newClient == nil {
 		return nil, nil, errors.New("delegation requires a client constructor")
 	}
-	if d.MinWriteBudget < 0 || d.Peer.TimeoutMillis <= d.MinWriteBudget.Milliseconds() {
+	if d.MinWriteBudget < 0 || d.Peer.TimeoutMillis <= 0 ||
+		d.Peer.TimeoutMillis > math.MaxInt64/int64(time.Millisecond) ||
+		time.Duration(d.Peer.TimeoutMillis)*time.Millisecond <= d.MinWriteBudget {
 		return nil, nil, errors.New("delegation requires time for the owner operation")
 	}
 	conn, err := rpcclient.ConnectTLS(name, d.Caller, d.Peer, d.TLS, d.ServerName)

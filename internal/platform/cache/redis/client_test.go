@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"math/big"
@@ -27,6 +28,9 @@ import (
 	"example.com/backend/internal/platform/cache/redis"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/service/regfile"
+	"example.com/backend/internal/platform/service/secretfile"
+	"example.com/backend/internal/platform/service/tlsroots"
 )
 
 const filePassword = " literal+%?&user=other@host "
@@ -273,29 +277,51 @@ func TestNewClientRejectsInvalidConfig(t *testing.T) {
 		requireRefusal(t, cfg, "MaxConns", configerr.OutOfRange)
 	}
 	missing := filepath.Join(dir, "missing-"+canary)
-	for _, tc := range []struct {
-		path   string
-		reason configerr.Reason
-	}{
-		{"", configerr.Invalid},
-		{missing, configerr.Unreadable},
-		{testFile(t, "ca.pem", "invalid "+canary), configerr.Invalid},
-	} {
-		cfg := base
-		cfg.CAFile = tc.path
-		requireRefusal(t, cfg, "CAFile", tc.reason)
+	requireRedactedFileRefusal := func(t *testing.T, cfg redis.Config, field string, reason configerr.Reason, cause error) {
+		t.Helper()
+		client, err := redis.NewClient(cfg)
+		if client != nil {
+			_ = client.Close()
+		}
+		want := configerr.Detail{Component: "redis", Field: field, Reason: string(reason)}
+		detail, ok := configerr.Details(err)
+		if client != nil || !errors.Is(err, redis.ErrConfig) || !errors.Is(err, cause) || !ok || detail != want {
+			t.Fatalf("NewClient = (handle=%t, %v), want %v wrapping %v", client != nil, err, want, cause)
+		}
+		if err.Error() != want.String() || fmt.Sprintf("%#v", err) != want.String() {
+			t.Fatalf("file error leaked raw detail: Error=%q GoString=%#v want=%q", err.Error(), err, want.String())
+		}
+		if strings.Contains(err.Error(), canary) || strings.Contains(err.Error(), cause.Error()) {
+			t.Fatalf("error disclosed sensitive or raw cause text: %q", err.Error())
+		}
 	}
 	for _, tc := range []struct {
 		path   string
 		reason configerr.Reason
+		cause  error
 	}{
-		{"", configerr.Unreadable},
-		{missing, configerr.Unreadable},
-		{testFile(t, "empty-"+canary, ""), configerr.Invalid},
-		{testFile(t, "password", canary+"\nsecond"), configerr.Invalid},
+		{"", configerr.Invalid, tlsroots.ErrInvalid},
+		{missing, configerr.Unreadable, regfile.ErrRead},
+		{dir, "not_regular", regfile.ErrNotRegular},
+		{testFile(t, "ca.pem", "invalid "+canary), configerr.Invalid, tlsroots.ErrInvalid},
+	} {
+		cfg := base
+		cfg.CAFile = tc.path
+		requireRedactedFileRefusal(t, cfg, "CAFile", tc.reason, tc.cause)
+	}
+	for _, tc := range []struct {
+		path   string
+		reason configerr.Reason
+		cause  error
+	}{
+		{"", configerr.Unreadable, regfile.ErrRead},
+		{missing, configerr.Unreadable, regfile.ErrRead},
+		{dir, "not_regular", regfile.ErrNotRegular},
+		{testFile(t, "empty-"+canary, ""), configerr.Invalid, secretfile.ErrInvalid},
+		{testFile(t, "password", canary+"\nsecond"), configerr.Invalid, secretfile.ErrInvalid},
 	} {
 		cfg := base
 		cfg.PasswordFile = tc.path
-		requireRefusal(t, cfg, "PasswordFile", tc.reason)
+		requireRedactedFileRefusal(t, cfg, "PasswordFile", tc.reason, tc.cause)
 	}
 }

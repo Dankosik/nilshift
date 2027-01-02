@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -85,6 +86,40 @@ func TestOpen(t *testing.T) {
 		const want = "delegation requires a client constructor"
 		if target, conn, err := unary.Open[health.HealthClient](ex, noTLS, nil); err == nil || err.Error() != want || target != nil || conn != nil {
 			t.Fatalf("Open with missing constructor = %v, want %q and nil handles", err, want)
+		}
+	})
+	t.Run("write_budget_bounds", func(t *testing.T) {
+		const want = "delegation requires time for the owner operation"
+		for _, tc := range []struct {
+			name    string
+			timeout int64
+			budget  time.Duration
+			valid   bool
+		}{
+			{"negative_subms", 600, -time.Nanosecond, false},
+			{"subms_positive_window", 600, 600*time.Millisecond - time.Nanosecond, true},
+			{"equal_timeout", 600, 600 * time.Millisecond, false},
+			{"subms_above_timeout", 600, 600*time.Millisecond + time.Nanosecond, false},
+			{"timeout_overflow", math.MaxInt64/int64(time.Millisecond) + 1, 0, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				cand := d
+				cand.Peer.TimeoutMillis = tc.timeout
+				cand.MinWriteBudget = tc.budget
+				target, conn, err := unary.Open(ex, cand, health.NewHealthClient)
+				if conn != nil {
+					_ = conn.Close()
+				}
+				if tc.valid {
+					if err != nil || target == nil || conn == nil {
+						t.Fatalf("Open(%s) = (%v, %v, %v), want valid target", tc.name, target, conn, err)
+					}
+					return
+				}
+				if err == nil || err.Error() != want || target != nil || conn != nil {
+					t.Fatalf("Open(%s) = (%v, %v, %v), want %q", tc.name, target, conn, err, want)
+				}
+			})
 		}
 	})
 	if _, _, err := unary.Open(ex, d, func(grpc.ClientConnInterface) health.HealthClient { return nil }); err == nil {

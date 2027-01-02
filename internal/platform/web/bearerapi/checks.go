@@ -3,7 +3,6 @@ package bearerapi
 import (
 	"context"
 	"net/http"
-	"strings"
 
 	"example.com/backend/internal/platform/internal/bearerassembly"
 	"example.com/backend/internal/platform/postgres"
@@ -39,59 +38,8 @@ type API struct {
 	Middleware func(http.Handler) http.Handler
 }
 
-func (api API) withSignedPOSTs(ctx context.Context, bearer func(http.Handler) http.Handler) (func(http.Handler) http.Handler, []string, error) {
-	if len(api.SignedPOSTs) == 0 {
-		return bearer, nil, nil
-	}
-	for _, build := range api.SignedPOSTs {
-		if build == nil {
-			return nil, nil, ErrConfig.Field("SignedPOSTs", configerr.Invalid)
-		}
-	}
-	publicPaths := make(map[string]struct{}, len(api.PublicGETs))
-	for _, entry := range api.PublicGETs {
-		publicPaths[entry.Path] = struct{}{}
-	}
-	targets := make(map[string]struct{}, len(api.SignedPOSTs))
-	paths := make([]string, 0, len(api.SignedPOSTs))
-	notices := http.NewServeMux()
-	for _, build := range api.SignedPOSTs {
-		pattern, signed, err := build(ctx)
-		if err != nil {
-			return nil, nil, err
-		}
-		target, ok := strings.CutPrefix(pattern, "POST ")
-		if !ok || missingHandler(signed) || !bearerassembly.ValidLiteralPath(target) {
-			return nil, nil, ErrConfig.Field("SignedPOSTs", configerr.Invalid)
-		}
-		if target == "/livez" || target == "/readyz" {
-			return nil, nil, ErrConfig.Field("SignedPOSTs", configerr.Conflict)
-		}
-		if _, dup := targets[target]; dup {
-			return nil, nil, ErrConfig.Field("SignedPOSTs", configerr.Conflict)
-		}
-		if _, overlap := publicPaths[target]; overlap {
-			return nil, nil, ErrConfig.Field("SignedPOSTs", configerr.Conflict)
-		}
-		targets[target] = struct{}{}
-		paths = append(paths, target)
-		notices.Handle(pattern, signed)
-	}
-	return func(next http.Handler) http.Handler {
-		protected := bearer(next)
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == r.URL.EscapedPath() {
-				if _, ok := targets[r.URL.Path]; ok {
-					notices.ServeHTTP(w, r)
-					return
-				}
-			}
-			protected.ServeHTTP(w, r)
-		})
-	}, paths, nil
-}
-
-func missingHandler(h http.Handler) bool {
-	f, ok := h.(http.HandlerFunc)
-	return h == nil || ok && f == nil
+func (api API) mountSignedPOSTs(ctx context.Context, protected *bearerassembly.Protected) error {
+	return bearerassembly.MountPOSTs(ctx, protected, api.SignedPOSTs, func(reason configerr.Reason) error {
+		return ErrConfig.Field("SignedPOSTs", reason)
+	})
 }

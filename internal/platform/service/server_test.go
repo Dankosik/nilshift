@@ -72,6 +72,40 @@ func TestPeerValidateCaller(t *testing.T) {
 	}
 }
 
+func TestPeerValidateTarget(t *testing.T) {
+	for _, valid := range []Peer{
+		{Target: "127.0.0.1:8443", TimeoutMillis: 25},
+		{Target: "[::1]:8443", TimeoutMillis: 500},
+		{Target: "peer.internal:443", TimeoutMillis: maxDurationMillis},
+	} {
+		if err := valid.ValidateTarget(); err != nil {
+			t.Errorf("ValidateTarget(%+v) = %v, want nil", valid, err)
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		peer   Peer
+		field  string
+		reason string
+	}{
+		{"empty_target", Peer{Target: "", TimeoutMillis: 25}, "Target", "invalid"},
+		{"wildcard_target", Peer{Target: "0.0.0.0:8443", TimeoutMillis: 25}, "Target", "invalid"},
+		{"leading_zero_port", Peer{Target: "peer.internal:0443", TimeoutMillis: 25}, "Target", "invalid"},
+		{"negative_timeout", Peer{Target: "peer.internal:443", TimeoutMillis: -1}, "TimeoutMillis", "out_of_range"},
+		{"zero_timeout", Peer{Target: "peer.internal:443", TimeoutMillis: 0}, "TimeoutMillis", "out_of_range"},
+		{"below_floor_timeout", Peer{Target: "peer.internal:443", TimeoutMillis: 24}, "TimeoutMillis", "out_of_range"},
+		{"overflow_timeout", Peer{Target: "peer.internal:443", TimeoutMillis: maxDurationMillis + 1}, "TimeoutMillis", "out_of_range"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.peer.ValidateTarget()
+			d, ok := configerr.Details(err)
+			if !ok || d.Component != "peer" || d.Field != tc.field || d.Reason != tc.reason {
+				t.Fatalf("ValidateTarget(%+v) = (%v, %+v), want component=peer field=%s reason=%s", tc.peer, err, d, tc.field, tc.reason)
+			}
+		})
+	}
+}
+
 func TestPeerTargetConflicts(t *testing.T) {
 	for _, tc := range []struct{ listen, target, reason string }{
 		{"127.0.0.1:443", "127.0.0.1:443", "conflict"},

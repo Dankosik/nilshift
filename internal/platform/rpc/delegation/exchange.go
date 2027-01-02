@@ -147,7 +147,7 @@ func NewExchanger(ctx context.Context, trust *identity.Trust, cfg ExchangerConfi
 	if cfg.MaxBytes <= 0 {
 		return nil, identity.ErrConfig.Field("MaxBytes", configerr.OutOfRange)
 	}
-	if cfg.Name == "" || strings.TrimSpace(cfg.Name) != cfg.Name {
+	if !strict.CleanTrimmed(cfg.Name) {
 		return nil, identity.ErrConfig.Field("Name", configerr.Invalid)
 	}
 	profile := identity.DelegatedProfile{DelegatorClientID: cfg.ClientID, Audience: cfg.Audience}
@@ -384,7 +384,7 @@ type exchangeResponse struct {
 func parseExchangeReply(body []byte) (string, error) {
 	var parsed exchangeResponse
 	if err := json.Unmarshal(body, &parsed); err != nil ||
-		!strings.EqualFold(parsed.TokenType, "Bearer") ||
+		!strict.EqualFoldASCII(parsed.TokenType, "Bearer") ||
 		parsed.AccessToken == "" ||
 		parsed.RefreshToken != "" ||
 		parsed.IDToken != "" ||
@@ -409,7 +409,7 @@ func classifyExchangeStatus(status int, body []byte) error {
 		return identity.ErrUnavailable
 	}
 	if status == http.StatusBadRequest && (parsed.Error == "invalid_grant" ||
-		(parsed.Error == "invalid_request" && strings.EqualFold(parsed.ErrorDescription, "Invalid token"))) {
+		(parsed.Error == "invalid_request" && strict.EqualFoldASCII(parsed.ErrorDescription, "Invalid token"))) {
 		return identity.ErrInvalid
 	}
 	return ErrExchangeDenied

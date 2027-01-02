@@ -105,6 +105,18 @@ func TestExchangerConfigurationAndZeroValue(t *testing.T) {
 	p := newExchangeProvider(t)
 	trust := p.trust(t)
 	validCfg := delegation.ExchangerConfig{ClientID: "portal-api", ClientSecret: "secret", Timeout: time.Second, MaxBytes: 4096, Name: "inv", Audience: "invitations-rpc"}
+	if ex, err := delegation.NewExchanger(t.Context(), trust, validCfg); err != nil || ex == nil || ex.Name() != "inv" {
+		t.Fatalf("valid exchanger configuration got (%v, %v)", ex, err)
+	}
+	for _, badName := range []string{"", " inv", "inv ", "inv\nforged", "inv\rforged", "inv\x00", "inv\tbad", "inv\xff"} {
+		cfg := validCfg
+		cfg.Name = badName
+		ex, err := delegation.NewExchanger(t.Context(), trust, cfg)
+		detail, ok := configerr.Details(err)
+		if ex != nil || !errors.Is(err, identity.ErrConfig) || !ok || detail.Field != "Name" || detail.Reason != string(configerr.Invalid) {
+			t.Fatalf("invalid name %q got (%v, %v, detail=%+v), want Name invalid", badName, ex, err, detail)
+		}
+	}
 	for _, tc := range []struct {
 		trust *identity.Trust
 		cfg   delegation.ExchangerConfig
@@ -440,6 +452,14 @@ func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
 		}
 	}
 	token := replyWithClaims(nil)["access_token"]
+	p.SetTokenHandler(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.MarshalWrite(w, map[string]string{
+			"access_token": token, "token_type": "bearer", "issued_token_type": validIssuedType,
+		})
+	})
+	if _, err := ex.Exchange(ctx, "invitations.get"); err != nil {
+		t.Fatalf("lowercase ASCII bearer token_type = %v, want nil", err)
+	}
 	badReplies := map[string]map[string]string{
 		"wrong_token_type":    {"access_token": token, "token_type": "MAC", "issued_token_type": validIssuedType},
 		"missing_issued_type": {"access_token": token, "token_type": "Bearer"},
@@ -503,6 +523,8 @@ func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
 	}{
 		{"invalid_grant", 400, `{"error":"invalid_grant"}`, identity.ErrInvalid, "invalid_grant"},
 		{"provider_invalid_token", 400, `{"error":"invalid_request","error_description":"Invalid token"}`, identity.ErrInvalid, "invalid_grant"},
+		{"provider_invalid_token_ascii_case", 400, `{"error":"invalid_request","error_description":"INVALID TOKEN"}`, identity.ErrInvalid, "invalid_grant"},
+		{"provider_invalid_token_kelvin", 400, "{\"error\":\"invalid_request\",\"error_description\":\"Invalid to\u212aen\"}", delegation.ErrExchangeDenied, "rejected"},
 		{"access_denied", 403, `{"error":"access_denied","error_description":"Client is not within the token audience"}`, delegation.ErrExchangeDenied, "rejected"},
 		{"at_limit_forbidden", 403, `{"error":"access_denied"}` + strings.Repeat(" ", 4071), delegation.ErrExchangeDenied, "rejected"},
 		{"empty_forbidden", 403, ``, delegation.ErrInvalidReply, "invalid_reply"},

@@ -19,7 +19,9 @@ import (
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/rpc/peer/peertest"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/internal/platform/web/bearerapi"
@@ -187,14 +189,16 @@ func TestHoursAlongsideSignedPOST(t *testing.T) {
 	}
 	cfg.Identity.TrustSource = issuer.TrustSource(t)
 	cfg.Identity.ClientID, cfg.Identity.Audience = "web", "shop"
-	var policyCalls atomic.Int32
+	var policyCalls, registerCalls, protectCalls atomic.Int32
 	mount := func(*pgxpool.Pool, bearerapi.Config, *proc.Scope) (bearerapi.API, error) {
 		accepted := func(context.Context) error { return nil }
 		private := web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+			registerCalls.Add(1)
 			register("GET /orders/{id}", "orders", []string{"orders"}, func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(http.StatusNoContent)
 			})
 		}, Policies: map[string]web.RoutePolicy{"orders": {Scopes: []string{"orders"}, Protect: func(h http.Handler) http.Handler {
+			protectCalls.Add(1)
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				policyCalls.Add(1)
 				h.ServeHTTP(w, r)
@@ -230,6 +234,9 @@ func TestHoursAlongsideSignedPOST(t *testing.T) {
 	client := bearertest.ReadyClient(t, dir+"/ca.pem", baseURL, func(ctx context.Context) error {
 		return bearerapi.Run(ctx, opts, cfg, mount)
 	})
+	if registerCalls.Load() != 1 || protectCalls.Load() != 1 {
+		t.Fatalf("routes registered %d times and protected %d times, want 1 each", registerCalls.Load(), protectCalls.Load())
+	}
 	for _, tc := range []struct {
 		method, target, token string
 		want                  int
@@ -286,11 +293,16 @@ func TestSignedPOSTCollisionWithProtectedRouteAndNilMiddlewareRejected(t *testin
 	cfg.Identity.TrustSource = issuer.TrustSource(t)
 	cfg.Identity.ClientID, cfg.Identity.Audience = "web", "shop"
 	accepted := func(context.Context) error { return nil }
+	var registerCalls, protectCalls atomic.Int32
 	private := web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+		registerCalls.Add(1)
 		register("GET /orders/{id}", "orders", []string{"orders"}, func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusNoContent)
 		})
-	}, Policies: map[string]web.RoutePolicy{"orders": {Scopes: []string{"orders"}, Protect: func(h http.Handler) http.Handler { return h }}}}
+	}, Policies: map[string]web.RoutePolicy{"orders": {Scopes: []string{"orders"}, Protect: func(h http.Handler) http.Handler {
+		protectCalls.Add(1)
+		return h
+	}}}}
 
 	err := bearerapi.Run(t.Context(), opts, cfg, func(*pgxpool.Pool, bearerapi.Config, *proc.Scope) (bearerapi.API, error) {
 		return bearerapi.API{
@@ -305,6 +317,9 @@ func TestSignedPOSTCollisionWithProtectedRouteAndNilMiddlewareRejected(t *testin
 	if d, ok := configerr.Details(err); !ok || d.Component != "routes" || d.Reason != "reserved_path" {
 		t.Fatalf("signed POST colliding with protected route: err=%v detail=%+v", err, d)
 	}
+	if registerCalls.Load() != 1 || protectCalls.Load() != 1 {
+		t.Fatalf("colliding signed POST registered %d times and protected %d times, want 1 each", registerCalls.Load(), protectCalls.Load())
+	}
 
 	err = bearerapi.Run(t.Context(), opts, cfg, func(*pgxpool.Pool, bearerapi.Config, *proc.Scope) (bearerapi.API, error) {
 		return bearerapi.API{
@@ -314,5 +329,35 @@ func TestSignedPOSTCollisionWithProtectedRouteAndNilMiddlewareRejected(t *testin
 	})
 	if !errors.Is(err, configerr.ErrAssembly) {
 		t.Fatalf("nil-returning middleware = %v, want ErrAssembly", err)
+	}
+}
+
+func TestConfigPromotedValidation(t *testing.T) {
+	valid := bearerapi.Config{
+		ListenOn:           "127.0.0.1:8443",
+		TimeoutMillis:      2000,
+		ShutdownWaitMillis: 5000,
+		MaxBytes:           4096,
+		MaxConcurrent:      8,
+	}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("valid.Validate() = %v", err)
+	}
+	if err := service.ValidateConfig(&valid); err != nil {
+		t.Fatalf("ValidateConfig(valid) = %v", err)
+	}
+	badShutdown := valid
+	badShutdown.ShutdownWaitMillis = 4500
+	for _, err := range []error{badShutdown.Validate(), service.ValidateConfig(&badShutdown)} {
+		if d, ok := configerr.Details(err); !ok || d.Component != "http" || d.Field != "ShutdownWaitMillis" {
+			t.Fatalf("invalid HTTPS shutdown = %v (detail=%+v)", err, d)
+		}
+	}
+	badTelemetry := valid
+	badTelemetry.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "invalid"}
+	for _, err := range []error{badTelemetry.Validate(), service.ValidateConfig(&badTelemetry)} {
+		if d, ok := configerr.Details(err); !ok || d.Component != "telemetry" {
+			t.Fatalf("invalid telemetry = %v (detail=%+v)", err, d)
+		}
 	}
 }
