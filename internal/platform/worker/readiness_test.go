@@ -59,6 +59,44 @@ func TestReadinessStopsAndJoinsProbes(t *testing.T) {
 	})
 }
 
+func TestZeroReadinessFailsClosedWithoutBlocking(t *testing.T) {
+	var r worker.Readiness
+	if r.Ready(t.Context()) {
+		t.Fatal("zero Readiness reported ready")
+	}
+	r.Start(func(context.Context) bool { return true })
+	if r.Ready(t.Context()) {
+		t.Fatal("zero Readiness accepted Start")
+	}
+	select {
+	case <-r.Close():
+	default:
+		t.Fatal("zero Readiness Close blocked instead of returning a closed channel")
+	}
+
+	probeCtx, cancelProbe := context.WithCancel(t.Context())
+	active := worker.NewReadiness(t.Context())
+	defer active.Close()
+	active.Start(func(context.Context) bool {
+		cancelProbe()
+		return true
+	})
+	if active.Ready(probeCtx) {
+		t.Fatal("ready despite probe context cancellation during check")
+	}
+
+	parentCtx, cancelParent := context.WithCancel(t.Context())
+	parentGate := worker.NewReadiness(parentCtx)
+	defer parentGate.Close()
+	parentGate.Start(func(context.Context) bool {
+		cancelParent()
+		return true
+	})
+	if parentGate.Ready(t.Context()) {
+		t.Fatal("ready despite parent context cancellation during check")
+	}
+}
+
 func TestWorkerSharesStartupBudget(t *testing.T) {
 	isolateTelemetry(t)
 	fix := postgrestest.WriteFixture(t, "worker-pass-canary\n")

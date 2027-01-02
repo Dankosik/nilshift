@@ -50,6 +50,11 @@ type attemptResult struct {
 	failed  bool
 }
 
+type cancelledFailure struct {
+	Attempt int    `json:"attempt"`
+	Reason  string `json:"reason"`
+}
+
 // ReasonError may be implemented by job errors to supply a safe,
 // low-cardinality reason token matching ^[a-z0-9][a-z0-9_-]{0,63}$ for spans,
 // metrics, and River error records instead of the generic "job_failed" token.
@@ -87,10 +92,10 @@ func observeAttempt(ctx context.Context, job *rivertype.JobRow, next func(contex
 			result = classifyFailure(spanCtx, err)
 		}
 		err = result.err
-		if result.failed && result.outcome == outcomeCancelled && isControlSignal(context.Cause(ctx), rivertype.ErrJobCancelledRemotely) {
-			failure := map[string]any{"attempt": job.Attempt, "reason": result.reason}
-			if setErr := river.MetadataSet(ctx, "cancelled_failure", failure); setErr != nil {
-				slog.ErrorContext(ctx, "river cancellation metadata unavailable", "job_id", job.ID)
+		if result.failed && result.outcome == outcomeCancelled && isRemotelyCancelled(spanCtx) {
+			failure := cancelledFailure{Attempt: job.Attempt, Reason: result.reason}
+			if setErr := river.MetadataSet(spanCtx, "cancelled_failure", failure); setErr != nil {
+				slog.ErrorContext(spanCtx, "river cancellation metadata unavailable", "job_id", job.ID)
 			}
 		}
 		result.record(spanCtx, job, span, start)
@@ -182,6 +187,10 @@ func isControlSignal(err, target error) bool {
 	return false
 }
 
+func isRemotelyCancelled(ctx context.Context) bool {
+	return isControlSignal(context.Cause(ctx), rivertype.ErrJobCancelledRemotely)
+}
+
 func remoteStop(err error) bool {
 	if cancel, ok := errors.AsType[*river.JobCancelError](err); ok {
 		return isControlSignal(cancel, rivertype.ErrJobCancelledRemotely)
@@ -190,7 +199,7 @@ func remoteStop(err error) bool {
 }
 
 func classifyFailure(ctx context.Context, err error) attemptResult {
-	remote := isControlSignal(context.Cause(ctx), rivertype.ErrJobCancelledRemotely)
+	remote := isRemotelyCancelled(ctx)
 	snooze, _ := errors.AsType[*river.JobSnoozeError](err)
 	validSnooze := snooze != nil && snooze.Duration >= 0 && isControlSignal(err, snooze)
 	if !remote && validSnooze {
@@ -214,10 +223,17 @@ func classifyFailure(ctx context.Context, err error) attemptResult {
 	return attemptWithError(outcomeFailed, reason)
 }
 
-func failureReason(ctx context.Context, err error) error {
+func isDatabaseError(err error) bool {
 	_, server := errors.AsType[*pgconn.PgError](err)
 	_, connect := errors.AsType[*pgconn.ConnectError](err)
-	if !server && !connect && !errors.Is(err, pgconn.ErrConnClosed) && !errors.Is(err, postgres.ErrAcquireTimeout) && !postgres.IsConnectionTimeout(err) {
+	return server || connect ||
+		errors.Is(err, pgconn.ErrConnClosed) ||
+		errors.Is(err, postgres.ErrAcquireTimeout) ||
+		postgres.IsConnectionTimeout(err)
+}
+
+func failureReason(ctx context.Context, err error) error {
+	if !isDatabaseError(err) {
 		return errFailed
 	}
 	switch kind, _ := postgres.Classify(context.WithoutCancel(ctx), err); kind {

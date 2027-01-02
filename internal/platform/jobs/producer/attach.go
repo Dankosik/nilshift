@@ -26,7 +26,7 @@ func Attach(life *proc.Scope, pool *pgxpool.Pool) (*river.Client[pgx.Tx], error)
 // telemetry phase, and an optional additionalSQL boolean predicate combined
 // via SQL AND with [postgres.WritableSQL] and [enqueue.InsertAccess].
 func AttachWithAccess(life *proc.Scope, db postgres.Observer, phase, additionalSQL string) (*river.Client[pgx.Tx], error) {
-	if db.Pool == nil || phase == "" {
+	if life == nil || db.Pool == nil || phase == "" {
 		return nil, proc.ErrRegistration
 	}
 	client, err := enqueue.NewInserter()

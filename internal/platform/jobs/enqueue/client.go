@@ -113,16 +113,20 @@ func mergeMetadata(raw []byte, meta TraceMetadata) []byte {
 	if err := json.Unmarshal(raw, &data); err != nil || data == nil {
 		return raw
 	}
+	fields := [2]struct{ key, value string }{
+		{"op_ref", meta.OperationRef},
+		{"traceparent", meta.Traceparent},
+	}
 	changed := false
-	for key, field := range map[string]string{"traceparent": meta.Traceparent, "op_ref": meta.OperationRef} {
-		if _, exists := data[key]; exists || field == "" {
+	for _, field := range fields {
+		if _, exists := data[field.key]; exists || field.value == "" {
 			continue
 		}
-		value, err := json.Marshal(field)
+		value, err := json.Marshal(field.value)
 		if err != nil {
 			return raw
 		}
-		data[key] = value
+		data[field.key] = value
 		changed = true
 	}
 	if !changed {

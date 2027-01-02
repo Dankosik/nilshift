@@ -57,7 +57,9 @@ type Command[C Settings] struct {
 }
 
 func (c Command[C]) valid() bool {
-	return (c.Prepare == nil) != (c.Assemble == nil) && worker.ValidIdentity(c.Owner, c.serviceName())
+	return (c.Prepare == nil) != (c.Assemble == nil) &&
+		(c.RunWithDiagnostics == nil || c.BeforeIntake == nil) &&
+		worker.ValidIdentity(c.Owner, c.serviceName())
 }
 
 // Main loads strict YAML configuration and runs the worker through
@@ -74,7 +76,18 @@ func (c Command[C]) serviceName() string {
 	if c.ServiceName != "" {
 		return c.ServiceName
 	}
+	if c.Owner == "" {
+		return ""
+	}
 	return c.Owner + "-jobs"
+}
+
+func (c Command[C]) label() string {
+	fallback := "jobs"
+	if c.Owner != "" {
+		fallback = c.Owner + " jobs"
+	}
+	return worker.CommandLabel(c.serviceName(), fallback)
 }
 
 func (c Command[C]) cli() worker.Command[C] {
@@ -83,7 +96,7 @@ func (c Command[C]) cli() worker.Command[C] {
 		reason = StartupReason
 	}
 	return worker.Command[C]{
-		Label:          worker.CommandLabel(c.ServiceName, c.Owner+" jobs"),
+		Label:          c.label(),
 		ConfigFile:     c.ConfigFile,
 		StartupTimeout: c.StartupTimeout,
 		Validate: func() error {
@@ -108,9 +121,6 @@ func (c Command[C]) Run(ctx context.Context, cfg C) error {
 
 func (c Command[C]) runValidated(ctx context.Context, cfg C) error {
 	if c.RunWithDiagnostics != nil {
-		if c.BeforeIntake != nil {
-			return ErrRegistry
-		}
 		return c.RunWithDiagnostics(ctx, cfg, func(life context.Context, bind worker.BeforeIntake) error {
 			return c.run(life, cfg, bind)
 		})

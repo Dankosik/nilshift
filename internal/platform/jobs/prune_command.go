@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
@@ -35,6 +37,14 @@ func (cfg pruneConfig) approvedCutoff() (time.Time, error) {
 		return time.Time{}, ErrPruneConfig
 	}
 	return pruneCutoff(cutoff)
+}
+
+type prunePlan struct {
+	execute   bool
+	postgres  postgres.Config
+	timeout   time.Duration
+	cutoff    time.Time
+	batchSize int
 }
 
 // Main runs [PruneCommand.Run] via [service.Main], logging redacted failure
@@ -77,41 +87,15 @@ func pruneReason(err error) string {
 // or [PruneCompleted] within TimeoutMillis, logs structured counts, and closes
 // the pool on exit.
 func (c PruneCommand) Run(ctx context.Context, args []string) (err error) {
-	name := c.Owner + "-cleanup"
-	if len(args) == 0 || !worker.ValidIdentity(c.Owner, name) {
-		return ErrPruneConfig
-	}
-	execute := args[0] == "execute"
-	if !execute && args[0] != "preview" {
-		return ErrPruneConfig
-	}
-	if err := c.Scope.validateScope(); err != nil {
-		return err
-	}
-	cfg, err := service.LoadConfig[pruneConfig](ctx, "", args[1:])
-	if err != nil {
-		if errors.Is(err, configerr.ErrInvalid) {
-			return fmt.Errorf("%w: %w", ErrPruneConfig, err)
-		}
-		return err
-	}
-	if cfg.TimeoutMillis <= 0 {
-		return ErrPruneConfig
-	}
-	cutoff, err := cfg.approvedCutoff()
+	plan, err := c.parsePlan(ctx, args)
 	if err != nil {
 		return err
-	}
-	if execute {
-		if err := validatePruneBatchSize(cfg.BatchSize); err != nil {
-			return err
-		}
 	}
 
 	start := time.Now()
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(cfg.TimeoutMillis)*time.Millisecond)
+	ctx, cancel := context.WithTimeout(ctx, plan.timeout)
 	defer cancel()
-	pool, err := postgres.NewJobCleanupPool(ctx, c.Owner, cfg.Postgres)
+	pool, err := postgres.NewJobCleanupPool(ctx, c.Owner, plan.postgres)
 	if err != nil {
 		return err
 	}
@@ -121,17 +105,70 @@ func (c PruneCommand) Run(ctx context.Context, args []string) (err error) {
 		err = errors.Join(err, postgres.ClosePool(closeCtx, pool))
 	}()
 
-	log := slog.Default().With("database", c.Owner, "queue", c.Scope.Queue, "kind", c.Scope.Kind, "cutoff", cutoff.UTC())
-	if execute {
-		count, err := PruneCompleted(ctx, pool, c.Scope, cutoff, cfg.BatchSize)
-		if err != nil {
-			return err
-		}
-		log.InfoContext(ctx, "job cleanup", "deleted_count", count, "last_success_at", time.Now().UTC(),
-			"duration_seconds", time.Since(start).Seconds())
-		return nil
+	log := slog.Default().With("database", c.Owner, "queue", c.Scope.Queue, "kind", c.Scope.Kind, "cutoff", plan.cutoff.UTC())
+	if plan.execute {
+		return c.runExecute(ctx, pool, log, start, plan)
 	}
+	return c.runPreview(ctx, pool, log, start, plan.cutoff)
+}
 
+func (c PruneCommand) parsePlan(ctx context.Context, args []string) (prunePlan, error) {
+	if len(args) == 0 || !worker.ValidIdentity(c.Owner, c.Owner+"-cleanup") {
+		return prunePlan{}, ErrPruneConfig
+	}
+	var execute bool
+	switch args[0] {
+	case "execute":
+		execute = true
+	case "preview":
+	default:
+		return prunePlan{}, ErrPruneConfig
+	}
+	if err := c.Scope.validateScope(); err != nil {
+		return prunePlan{}, err
+	}
+	cfg, err := service.LoadConfig[pruneConfig](ctx, "", args[1:])
+	if err != nil {
+		if errors.Is(err, configerr.ErrInvalid) {
+			return prunePlan{}, fmt.Errorf("%w: %w", ErrPruneConfig, err)
+		}
+		return prunePlan{}, err
+	}
+	if cfg.TimeoutMillis <= 0 {
+		return prunePlan{}, ErrPruneConfig
+	}
+	cutoff, err := cfg.approvedCutoff()
+	if err != nil {
+		return prunePlan{}, err
+	}
+	if execute {
+		if err := validatePruneBatchSize(cfg.BatchSize); err != nil {
+			return prunePlan{}, err
+		}
+	}
+	return prunePlan{
+		execute:   execute,
+		postgres:  cfg.Postgres,
+		timeout:   time.Duration(cfg.TimeoutMillis) * time.Millisecond,
+		cutoff:    cutoff,
+		batchSize: cfg.BatchSize,
+	}, nil
+}
+
+func (c PruneCommand) runExecute(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger, start time.Time, plan prunePlan) error {
+	count, err := PruneCompleted(ctx, pool, c.Scope, plan.cutoff, plan.batchSize)
+	if err != nil {
+		return err
+	}
+	log.InfoContext(ctx, "job cleanup",
+		"deleted_count", count,
+		"last_success_at", time.Now().UTC(),
+		"duration_seconds", time.Since(start).Seconds(),
+	)
+	return nil
+}
+
+func (c PruneCommand) runPreview(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger, start time.Time, cutoff time.Time) error {
 	preview, err := PreviewCompleted(ctx, pool, c.Scope, cutoff)
 	if err != nil {
 		return err
