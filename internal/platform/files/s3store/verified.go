@@ -62,9 +62,11 @@ func ValidKey(key string) bool {
 }
 
 // PutVerified uploads a defensive copy of body under key using If-None-Match:*
-// and a SHA-256 checksum. If the object already exists (PreconditionFailed), it
-// reads back and verifies identical content before succeeding. Versioned
-// responses fail with ErrIntegrity.
+// and a SHA-256 checksum, leaving callers free to reuse body after return. If
+// the object already exists (PreconditionFailed), it reads back and verifies
+// identical content before succeeding. Unopened stores return ErrConfig,
+// invalid keys return ErrInvalid, and versioned or mismatched responses fail
+// with ErrIntegrity.
 func (s *Store) PutVerified(ctx context.Context, key string, body []byte) (Object, error) {
 	if !s.ready() {
 		return Object{}, ErrConfig
@@ -124,6 +126,7 @@ func isAPIErrorCode(err error, code string) bool {
 
 // ReadVerified downloads the unversioned object described by obj within
 // maxBytes and verifies exact size, unversioned response, and SHA-256 digest.
+// Unopened stores return ErrConfig; invalid references return ErrInvalid.
 func (s *Store) ReadVerified(ctx context.Context, obj Object, maxBytes int64) ([]byte, error) {
 	body, err := s.read(ctx, obj, nil, maxBytes)
 	if err != nil && !errors.Is(err, ErrConfig) {
@@ -134,6 +137,8 @@ func (s *Store) ReadVerified(ctx context.Context, obj Object, maxBytes int64) ([
 
 // ReadVersionVerified downloads the specific versionID of obj within maxBytes
 // and verifies the returned version ID, exact size, and SHA-256 digest.
+// Unopened stores return ErrConfig; invalid references or version IDs return
+// ErrInvalid.
 func (s *Store) ReadVersionVerified(ctx context.Context, obj Object, versionID string, maxBytes int64) ([]byte, error) {
 	return s.read(ctx, obj, &versionID, maxBytes)
 }
@@ -154,10 +159,14 @@ func validateReadRequest(obj Object, versionID *string, maxBytes int64) error {
 	if !ValidKey(obj.Key) || maxBytes <= 0 || obj.Size < 0 || obj.Size > maxBytes || obj.Size >= math.MaxInt {
 		return ErrInvalid
 	}
-	if versionID != nil && (*versionID == "" || *versionID == "null") {
+	if versionID != nil && !validVersionID(*versionID) {
 		return ErrInvalid
 	}
 	return nil
+}
+
+func validVersionID(versionID string) bool {
+	return strict.CleanBounded(versionID, maxKeyBytes) && versionID != "null"
 }
 
 func (s *Store) readAndVerify(ctx context.Context, obj Object, versionID *string) ([]byte, error) {
@@ -219,13 +228,16 @@ func (s *Store) Delete(ctx context.Context, key string) error {
 }
 
 // Classify maps S3 SDK and context errors to context errors, fs.ErrPermission
-// (HTTP 403), ErrNotFound, ErrIntegrity (BadDigest), or ErrUnavailable.
+// (HTTP 403), ErrNotFound, ErrIntegrity (BadDigest), or ErrUnavailable. A nil
+// ctx skips context inspection without panicking.
 func Classify(ctx context.Context, err error) error {
 	if err == nil {
 		return nil
 	}
-	if cause := ctx.Err(); cause != nil {
-		return cause
+	if ctx != nil {
+		if cause := ctx.Err(); cause != nil {
+			return cause
+		}
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return context.DeadlineExceeded

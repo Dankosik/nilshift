@@ -47,9 +47,9 @@ func (Observation) GoString() string { return "fileflow.Observation{[redacted]}"
 func (Observation) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 // ShouldBind compares the pre-upload target with current state inside the
-// caller's binding transaction. It returns ErrBindingChanged if the object
-// binding changed or lost acceptance, and true only when uploaded bytes
-// matched and the target is not yet accepted.
+// caller's binding transaction. A zero Observation or changed object binding or
+// lost acceptance fails closed with ErrBindingChanged; it returns true only
+// when uploaded bytes matched and the target is not yet accepted.
 func (o Observation) ShouldBind(current Target) (bool, error) {
 	lostAcceptance := o.target.AlreadyAccepted && !current.AlreadyAccepted
 	if o.target.Key == "" || current.Object != o.target.Object || lostAcceptance {

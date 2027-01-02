@@ -144,7 +144,7 @@ func TestRejectInvalidReferenceBeforeNetwork(t *testing.T) {
 			t.Errorf("invalid versioned reference not rejected: %v", err)
 		}
 	}
-	for _, version := range []string{"", "null"} {
+	for _, version := range []string{"", "null", " v1", "v1\n", "v1\x00", strings.Repeat("v", 1025)} {
 		if body, err := store.ReadVersionVerified(t.Context(), reference(), version, 3); body != nil || !errors.Is(err, s3store.ErrInvalid) {
 			t.Errorf("invalid version %q not rejected: %v", version, err)
 		}
@@ -200,6 +200,9 @@ func TestClassify(t *testing.T) {
 		want error
 	}{
 		{"nil", t.Context(), nil, nil},
+		{"nil context with nil error", nil, nil, nil},
+		{"nil context with not found", nil, &smithy.GenericAPIError{Code: "NoSuchKey"}, s3store.ErrNotFound},
+		{"nil context with fallback", nil, errors.New("boom"), s3store.ErrUnavailable},
 		{"nil with canceled context", canceled, nil, nil},
 		{"canceled context", canceled, errors.New("other"), context.Canceled},
 		{"deadline error", t.Context(), context.DeadlineExceeded, context.DeadlineExceeded},

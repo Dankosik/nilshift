@@ -119,6 +119,7 @@ func TestLocalConfig(t *testing.T) {
 		"region scope":     func(c *s3store.Config) { c.Region = "us east" },
 		"bucket":           func(c *s3store.Config) { c.Bucket = "bad/path" },
 		"bucket escape":    func(c *s3store.Config) { c.Bucket = "bad%2Fpath" },
+		"bucket dots":      func(c *s3store.Config) { c.Bucket = "bad..bucket" },
 		"bucket ARN":       func(c *s3store.Config) { c.Bucket = "arn:aws:s3:us-east-1:123456789012:accesspoint/demo" },
 		"CA":               func(c *s3store.Config) { c.CAFile = c.AccessKeyIDFile },
 		"access":           func(c *s3store.Config) { c.AccessKeyIDFile = c.CAFile },
@@ -166,7 +167,7 @@ func TestCredentialFileDiagnostics(t *testing.T) {
 
 func TestShutdown(t *testing.T) {
 	t.Parallel()
-	conns := make(chan string, 3)
+	conns := make(chan string, 4)
 	cfg := config(t, func(w http.ResponseWriter, r *http.Request) {
 		conns <- r.RemoteAddr
 		if r.URL.Path != "/archive.2026/key" {
@@ -176,16 +177,23 @@ func TestShutdown(t *testing.T) {
 	})
 	cfg.Bucket = "archive.2026"
 	store := openStore(t, cfg)
-	for i := range 3 {
+	httpClient, ok := store.Client().Options().HTTPClient.(*http.Client)
+	if !ok {
+		t.Fatalf("unexpected SDK HTTPClient type %T", store.Client().Options().HTTPClient)
+	}
+	for i := range 4 {
 		if err := store.Delete(t.Context(), "key"); err != nil {
 			t.Fatal(err)
 		}
-		if i == 1 {
+		switch i {
+		case 1:
 			store.CloseIdleConnections()
+		case 2:
+			httpClient.CloseIdleConnections()
 		}
 	}
-	first, second, third := <-conns, <-conns, <-conns
-	if first != second || second == third {
+	first, second, third, fourth := <-conns, <-conns, <-conns, <-conns
+	if first != second || second == third || third == fourth {
 		t.Fatal("connection not returned to pool or not closed on shutdown")
 	}
 }
