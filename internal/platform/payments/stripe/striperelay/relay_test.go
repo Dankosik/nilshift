@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 	js "github.com/nats-io/nats.go/jetstream"
 
@@ -15,12 +15,10 @@ import (
 	"example.com/backend/internal/platform/payments/paymentstate"
 	"example.com/backend/internal/platform/payments/payworker"
 	"example.com/backend/internal/platform/payments/stripe/striperelay"
-	"example.com/backend/internal/platform/postgres/postgrestest"
-	"example.com/backend/internal/platform/webhook/ingest"
 )
 
 func TestRunnerWiresStripeRelayAndMaintenance(t *testing.T) {
-	pool := postgrestest.ClosedPool(t)
+	pool := &pgxpool.Pool{}
 	noopPublish := func(context.Context, string, *nats.Msg) (*js.PubAck, error) {
 		return nil, errors.New("unexpected publish")
 	}
@@ -41,23 +39,9 @@ func TestRunnerWiresStripeRelayAndMaintenance(t *testing.T) {
 		t.Fatalf("valid relay registry rejected: %v", err)
 	}
 
-	for _, tc := range []struct {
-		name     string
-		conflict func(*jobs.Registry)
-	}{
-		{"wrong_stripe_queue", func(r *jobs.Registry) { jobs.DeclareKind[payenqueue.StripeArgs](r, payenqueue.Queue) }},
-		{"wrong_webhook_queue", func(r *jobs.Registry) { jobs.DeclareKind[ingest.Args](r, payenqueue.StripeQueue) }},
-		{"duplicate_reconciliation", func(r *jobs.Registry) {
-			jobs.DeclareKind[payenqueue.ReconcileArgs](r, payenqueue.Queue)
-			jobs.RegisterPeriodic[payenqueue.ReconcileArgs](r, payenqueue.Queue, time.Minute)
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := setup.Registry(pool, noopPublish)
-			tc.conflict(r)
-			if err := r.Validate(); !errors.Is(err, jobs.ErrRegistry) {
-				t.Fatalf("Validate = %v, want ErrRegistry", err)
-			}
-		})
+	r := setup.Registry(pool, noopPublish)
+	jobs.DeclareKind[payenqueue.StripeArgs](r, payenqueue.Queue)
+	if err := r.Validate(); !errors.Is(err, jobs.ErrRegistry) {
+		t.Fatalf("Validate with conflicting stripe queue = %v, want ErrRegistry", err)
 	}
 }

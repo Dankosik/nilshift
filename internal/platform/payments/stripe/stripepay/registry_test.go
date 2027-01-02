@@ -3,15 +3,17 @@ package stripepay_test
 import (
 	"context"
 	"errors"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/payments/payworker"
 	"example.com/backend/internal/platform/payments/stripe/stripepay"
-	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/service/tlsroots"
 	"example.com/backend/internal/platform/webhook/stripe"
 )
@@ -19,7 +21,7 @@ import (
 func TestSettlementChecksAccessBeforePublication(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	pool := postgrestest.ClosedPool(t)
+	pool := &pgxpool.Pool{}
 	plan := payworker.EventsSettlement(payworker.Publication{})
 	registry, settle, err := stripepay.Settlement(ctx, pool, "acct_shop", plan, nil)
 	if registry != nil || settle != nil || !errors.Is(err, context.Canceled) {
@@ -51,8 +53,9 @@ func TestPrepareStripeTrustBeforeDatabase(t *testing.T) {
 
 func TestPrepareRestrictedKeysBeforeDatabase(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "credential")
-	writer := stripepay.WorkerCommand(payworker.LocalSettlement(), nil)
-	reader := stripepay.ReconcileCommand(payworker.LocalSettlement(), nil)
+	transport := &http.Transport{}
+	writer := stripepay.WorkerCommand(payworker.LocalSettlement(), transport)
+	reader := stripepay.ReconcileCommand(payworker.LocalSettlement(), transport)
 	execute := stripepay.WorkerConfig{AccountID: "acct_shop", WriteKeyFile: file}
 	inquire := stripepay.ReconcileConfig{AccountID: "acct_shop", ReadKeyFile: file}
 	for _, key := range []string{"rk_test_valid", "rk_live_denied", "sk_test_excessive"} {

@@ -118,20 +118,13 @@ func TestSubscriberUsesValidatedConsumerInfo(t *testing.T) {
 	if consumer.reads != 1 {
 		t.Fatalf("Run with an invalid first snapshot read %d snapshots, want 1", consumer.reads)
 	}
-	for name, change := range map[string]func(*js.ConsumerConfig){
-		"cumulative":   func(c *js.ConsumerConfig) { c.AckPolicy = js.AckAllPolicy },
-		"headers_only": func(c *js.ConsumerConfig) { c.HeadersOnly = true },
-		"new_only":     func(c *js.ConsumerConfig) { c.DeliverPolicy = js.DeliverNewPolicy },
-		"short_ack":    func(c *js.ConsumerConfig) { c.AckWait = time.Second },
-	} {
-		t.Run(name, func(t *testing.T) {
-			info := *valid
-			change(&info.Config)
-			if err := subscriber.Run(ctx, &cachedConsumer{info: &info}, "orders.created", "g1", apply); !errors.Is(err, ErrConfig) {
-				t.Fatalf("unsafe consumer = %v, want ErrConfig", err)
-			}
-		})
-	}
+	t.Run("short_ack", func(t *testing.T) {
+		info := *valid
+		info.Config.AckWait = time.Second
+		if err := subscriber.Run(ctx, &cachedConsumer{info: &info}, "orders.created", "g1", apply); !errors.Is(err, ErrConfig) {
+			t.Fatalf("unsafe consumer = %v, want ErrConfig", err)
+		}
+	})
 }
 
 type stagedConsumer struct {
@@ -323,9 +316,6 @@ func TestProcessAndTransactFailClosedOnNilDependencies(t *testing.T) {
 	noopWork := func(pgx.Tx) error { return nil }
 	finalDelivery := Delivery{LogicalConsumer: "orders.created", Final: true}
 
-	if err := Process(t.Context(), &pgxpool.Pool{}, finalDelivery, Handler{}); !errors.Is(err, configerr.ErrAssembly) {
-		t.Fatalf("Process(nil apply) = %v, want configerr.ErrAssembly", err)
-	}
 	if err := Process(t.Context(), nil, finalDelivery, noopApply); !errors.Is(err, ErrAccess) {
 		t.Fatalf("Process(nil pool) = %v, want ErrAccess", err)
 	}

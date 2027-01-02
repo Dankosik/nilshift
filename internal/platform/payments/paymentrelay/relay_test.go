@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 	js "github.com/nats-io/nats.go/jetstream"
 
@@ -16,11 +17,10 @@ import (
 	"example.com/backend/internal/platform/payments/paymentrelay"
 	"example.com/backend/internal/platform/payments/paymentstate"
 	"example.com/backend/internal/platform/payments/payworker"
-	"example.com/backend/internal/platform/postgres/postgrestest"
 )
 
 func TestRunnerWiresPaymentRelayAndMaintenance(t *testing.T) {
-	pool := postgrestest.ClosedPool(t)
+	pool := &pgxpool.Pool{}
 	noopPublish := func(context.Context, string, *nats.Msg) (*js.PubAck, error) {
 		return nil, errors.New("unexpected publish")
 	}
@@ -59,7 +59,7 @@ func TestRunnerWiresPaymentRelayAndMaintenance(t *testing.T) {
 }
 
 func TestRunnerForGuardsAndDelegation(t *testing.T) {
-	pool := postgrestest.ClosedPool(t)
+	pool := &pgxpool.Pool{}
 	noopPublish := func(context.Context, string, *nats.Msg) (*js.PubAck, error) {
 		return nil, errors.New("unexpected publish")
 	}

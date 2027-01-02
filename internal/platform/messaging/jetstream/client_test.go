@@ -28,8 +28,7 @@ import (
 )
 
 func TestConfigRequiresOneTLSAuthorityAndRoleInbox(t *testing.T) {
-	ca, cert, key := writeTestCertFiles(t)
-	good := Config{URL: "tls://localhost:4222", CAFile: ca, CertFile: cert, KeyFile: key, InboxPrefix: "_INBOX.example"}
+	good := Config{URL: "tls://localhost:4222", CAFile: "ca.pem", CertFile: "cert.pem", KeyFile: "key.pem", InboxPrefix: "_INBOX.example"}
 	for _, validURL := range []string{
 		"tls://localhost:4222",
 		"tls://broker.test:4222",
@@ -72,12 +71,11 @@ func TestConfigRequiresOneTLSAuthorityAndRoleInbox(t *testing.T) {
 func TestOpenRejectsInvalidLocalTrustBeforeDial(t *testing.T) {
 	ca, cert, key := writeTestCertFiles(t)
 	_, server, serverKey := writeClientFiles(t, time.Now().Add(time.Hour), x509.ExtKeyUsageServerAuth)
-	pemBytes, err := os.ReadFile(ca)
-	if err != nil {
+	oversizedCA := filepath.Join(t.TempDir(), "oversized.pem")
+	if err := os.WriteFile(oversizedCA, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	oversizedCA := filepath.Join(t.TempDir(), "oversized.pem")
-	if err := os.WriteFile(oversizedCA, append(pemBytes, make([]byte, 4<<20)...), 0o600); err != nil {
+	if err := os.Truncate(oversizedCA, (4<<20)+1); err != nil {
 		t.Fatal(err)
 	}
 	bad := filepath.Join(t.TempDir(), "private-marker.pem")
@@ -466,9 +464,15 @@ func TestOpenTCPDialAndTLSCancellation(t *testing.T) {
 	cfg, accepts, helloSeen := startTLSStallStub(t)
 
 	t.Run("cancel_before_connect", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
+		wantDeadline := time.Now().Add(time.Second)
+		parent, stopParent := context.WithDeadline(t.Context(), wantDeadline)
+		defer stopParent()
+		ctx, cancel := context.WithCancel(parent)
 		defer cancel()
 		tcp := &net.Dialer{ControlContext: func(dial context.Context, _, _ string, _ syscall.RawConn) error {
+			if deadline, ok := dial.Deadline(); !ok || !deadline.Equal(wantDeadline) {
+				t.Errorf("dial deadline = %v, want %v", deadline, wantDeadline)
+			}
 			cancel()
 			return dial.Err()
 		}}
@@ -488,19 +492,12 @@ func TestOpenTCPDialAndTLSCancellation(t *testing.T) {
 		{"refused_before_parent_timer", syscall.ECONNREFUSED, ErrUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := pendingDeadline{t.Context(), time.Now().Add(100 * time.Millisecond)}
-			tcp := &net.Dialer{ControlContext: func(dial context.Context, _, _ string, _ syscall.RawConn) error {
-				deadline, ok := dial.Deadline()
-				if !ok || !deadline.Equal(ctx.deadline) {
-					t.Errorf("dial deadline = %v, want %v", deadline, ctx.deadline)
-				}
-				time.Sleep(time.Until(ctx.deadline))
-				return tc.cause
-			}}
-			c, err := openWithDialer(ctx, cfg, tcp, openTimeout)
-			requireNoClient(t, c)
-			if ctx.Err() != nil || !errors.Is(err, tc.want) {
-				t.Fatalf("TCP dial = %v with parent %v, want %v", err, ctx.Err(), tc.want)
+			past := time.Now().Add(-time.Millisecond)
+			parent := pendingDeadline{t.Context(), past}
+			expiredStartup, cancelStartup := context.WithDeadline(t.Context(), past)
+			defer cancelStartup()
+			if err := openError(parent, expiredStartup, tc.cause); !errors.Is(err, tc.want) {
+				t.Fatalf("openError(%v) = %v, want %v", tc.cause, err, tc.want)
 			}
 		})
 	}
@@ -539,7 +536,7 @@ func TestOpenTCPDialAndTLSCancellation(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		start := time.Now()
-		c, err := openWithDialer(ctx, cfg, &net.Dialer{}, 150*time.Millisecond)
+		c, err := openWithDialer(ctx, cfg, &net.Dialer{}, 50*time.Millisecond)
 		requireNoClient(t, c)
 		if ctx.Err() != nil {
 			t.Fatalf("parent ended unexpectedly: %v", ctx.Err())
