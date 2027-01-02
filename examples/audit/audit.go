@@ -12,6 +12,7 @@ import (
 	"example.com/backend/internal/platform/messaging/event"
 	"example.com/backend/internal/platform/messaging/inbox"
 	"example.com/backend/internal/platform/messaging/inbox/runner"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 )
 
@@ -30,9 +31,17 @@ func Handler(logical string) inbox.Handler {
 }
 
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
-	return inbox.CheckAccess(ctx, pool, `SELECT bool_and(has_column_privilege('app.audit_entry', col, 'INSERT'))
-		FROM unnest(ARRAY['logical_consumer','event_id','draft_id','product_id',
-			'quantity','amount_minor','currency','offer_revision']) AS col`)
+	err := postgres.TableAccess{
+		Table: "app.audit_entry",
+		InsertColumns: []string{
+			"logical_consumer", "event_id", "draft_id", "product_id",
+			"quantity", "amount_minor", "currency", "offer_revision",
+		},
+	}.CheckAccess(ctx, pool)
+	if postgres.IsAccessDenied(err) {
+		return inbox.ErrAccess
+	}
+	return err
 }
 
 func Record(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, payload *v1.OrderDrafted) error {

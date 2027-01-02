@@ -25,15 +25,29 @@ import (
 	"testing"
 	"time"
 
-	"example.com/backend/examples/invitations/invitationshttp"
 	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/service/tlsroots"
 	"example.com/backend/internal/platform/web"
+	"example.com/backend/internal/platform/web/bearerapi"
 	"example.com/backend/internal/platform/web/pgapi"
 )
+
+type invitationsDevConfig struct {
+	bearerapi.Config `yaml:",inline"`
+	TeamID           string `yaml:"TeamID"`
+}
+
+func (c invitationsDevConfig) Validate() error {
+	if !strict.ValidUUID(c.TeamID) {
+		return configerr.New("invitations").Field("TeamID", configerr.Invalid)
+	}
+	return nil
+}
 
 type testPKI struct {
 	caFile   string
@@ -682,7 +696,7 @@ func TestSetupRenderedInvitationsConfigValidatesAndVerifiesWithLocalOIDC(t *test
 
 	t.Chdir(workDir)
 
-	cfg, err := service.Load[invitationshttp.Config]("deploy/dev/.local/invitations.yaml")
+	cfg, err := service.Load[invitationsDevConfig]("deploy/dev/.local/invitations.yaml")
 	if err != nil {
 		t.Fatalf("service.Load invitations.yaml: %v", err)
 	}
@@ -785,7 +799,7 @@ func TestSetupRenderedInvitationsConfigValidatesAndVerifiesWithLocalOIDC(t *test
 	if err := os.WriteFile(overrideFile, overrideOut, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	overrideCfg, err := service.Load[invitationshttp.Config](overrideFile)
+	overrideCfg, err := service.Load[invitationsDevConfig](overrideFile)
 	if err != nil {
 		t.Fatalf("service.Load override.yaml: %v", err)
 	}

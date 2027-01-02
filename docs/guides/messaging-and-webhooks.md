@@ -8,14 +8,14 @@ Use this guide to publish durable domain facts through a transactional outbox, c
 
 Share one typed Protobuf contract (`internal/platform/messaging/event`) per versioned subject. Producer, relay, and subscriber reuse one pure domain validation function checking envelope entity, revision, and causal link. Keep broker streams and subjects with the producer and relay so consumers never import queue packages.
 
-Copy `dev/generate` without repository tests, install Buf and Go Protobuf plugins (`mise install` and `just tools`), keep `buf.gen.yaml` beside `api/`, and reserve `gen/` or `internal/gen/` for generated Go bindings. Running `go run ./dev/generate check` discovers every product `buf.gen.yaml` across the repository (excluding dotfiles, `vendor`, `node_modules`, `testdata`, and top-level `dev/`); pass a directory to target one contract:
+Copy `dev/generate` without repository tests, install Buf and Go Protobuf plugins (`mise install` and `just tools`), keep `buf.gen.yaml` beside `api/`, and reserve `gen/` or `internal/gen/` for generated Go bindings. Running `just generate` / `go run ./dev/generate check` (with `.tools/bin` on `PATH`) discovers every product `buf.gen.yaml` across the repository (excluding dotfiles, `vendor`, `node_modules`, `testdata`, and top-level `dev/`); pass a directory to target one contract:
 
 ```sh
-go run ./dev/generate generate proto loyalty/events/api
-go run ./dev/generate check proto loyalty/events/api
+just generate proto loyalty/events/api
+just check-proto loyalty/events/api
 ```
 
-Assemble durable publication in four steps using `internal/platform/messaging/outbox/{record,job,relay}`:
+Assemble durable publication in four steps using `internal/platform/messaging/outbox` (`outbox`, `outboxjob`, `relay`):
 
 1. **Attach the route at assembly.** Call `outboxjob.Attach(life, pool, route)` to validate the route and register River producer access checks on `*proc.Scope`. Atomically enqueue the typed payload, entity reference, and occurrence timestamp inside the winning write transaction. Let the writer allocate a fresh event ID—or, if the decision already persists an event ID, encode with that ID and enqueue the original bytes. Wrap enqueue errors in `command.Required(...)` so failure rolls back the transaction, and recover lost replies by receipt.
 2. **Choose notice vs authoritative verification.** For lightweight notices, verify route and contract with `relay.ContractOnly(route)`. For authoritative facts, persist `outbox.PublicationRef` (and any variable destination) alongside the business decision and use `relay.Bound(route, ...)` so the relay verifies event ID, job ID, and payload digest before publishing or redriving original bytes. Add custom outcome checks when needed.
@@ -39,10 +39,10 @@ Choose your [ordering and mixed-release contract](../architecture/messaging.md#o
 * **Independent increments.** Apply each distinct fact once with its inbox receipt (for example, crediting distinct shipment segments in any order) and reconcile periodically for completeness.
 * **Ordered transitions.** Check predecessors inside the transaction, arrange gap repair when retries cannot close a missing link, and resume cleanly after restart.
 
-Assemble one subscriber (`internal/platform/messaging/inbox/{consume,runner}`) per independent reaction, preserving subscriber identity across scaling and broker generations:
+Assemble one subscriber (`internal/platform/messaging/inbox` and `internal/platform/messaging/inbox/runner`) per independent reaction, preserving subscriber identity across scaling and broker generations:
 
 1. **Migrate the inbox.** Add `app.inbox` and `app.inbox_quarantine` to the service's [ordered migration history](../decisions/011-postgres.md) (`bash dev/migrations.sh add <dir> inbox`), verify with `migrate.Inbox()`, and grant product table rights separately to the worker role. Add River migrations only if the consumer enqueues follow-up jobs (or use `internal/platform/messaging/inbox/inboxmail` for subscriber-driven email).
-2. **Assign a stable consumer identity.** Give each logical effect one stable name and durable pull consumer; replicas share durable state and receipt history. Supply `runner.Fixed(handler)` or select a handler by configured consumer identity.
+2. **Assign a stable consumer identity.** Give each logical effect one stable name and durable pull consumer; replicas share durable state and receipt history. Embed `runner.Config` in product configs for custom YAML fields (`runner.Subscriber[Config]`), supply `Apply(ctx, pool, cfg, life)` to attach `*proc.Scope` dependencies on the open pool, or use `runner.Fixed[runner.Config](handler)` for stateless handlers.
 3. **Commit decision before ACK.** Decode the expected subject through `event.Contract`, preserve event identity, and validate payload fields. Commit the product state change and any mandatory jobs or outbox records inside the `pgx.Tx` passed to `inbox.Handle` (or `inbox.HandleVerified`). The subscriber elects the receipt winner, retries temporary failures, and sends JetStream `DoubleAck` only after commit succeeds.
 4. **Support transactional redrive.** Live duplicates short-circuit on `app.inbox`. For [transactional redrive from quarantine](../architecture/messaging.md#quarantine-lost-final-delivery-and-transactional-redrive), reuse the handler and register verification checks (`inbox.HandleVerified`) for decisions or follow-up work that the inbox receipt alone cannot prove, handling concurrent commits cleanly.
 
@@ -60,7 +60,7 @@ Before release, test on a fresh database with reversed facts, duplicates, and sa
 Fix the provider account, environment, and event subscription in trusted configuration across signing-key rotations. Expose only the signed webhook route, and separate signature verification and receipt privileges (`pgapi.Webhook` / `postgres.NewWebhookPool`) from payment-execution or mail-sending credentials.
 
 * For test-mode Stripe notifications, use the dedicated receiver (`internal/platform/payments/stripe/receiver`), verifier (`internal/platform/webhook/stripe`), and notice worker (`internal/platform/payments/stripe/stripenotice`); see the [Stripe test runbook](../operations/stripe-test.md).
-* For tracked local Resend delivery webhooks, use `internal/platform/webhook/resendhook` and `internal/platform/webhook/resendpost` (built on `internal/platform/webhook/svix`), mounted via `bearerapi.API.SignedPOST`; see the [Resend delivery runbook](../operations/resend-delivery.md).
+* For tracked local Resend delivery webhooks, use `internal/platform/webhook/resendhook` and `internal/platform/webhook/resendpost` (built on `internal/platform/webhook/svix`), mounted via `bearerapi.API.SignedPOSTs`; see the [Resend delivery runbook](../operations/resend-delivery.md).
 
 ### Shared transactional intake (`internal/platform/webhook/ingest`)
 
@@ -93,7 +93,7 @@ On both shared and custom paths, keep raw provider payloads out of River jobs an
 
 ## Accept and settle payments
 
-The payment packages (`internal/platform/payments/{job,state,schema,worker,relay}` and `internal/platform/payments/stripe/...`) model a dedicated payment database, one payment per reservation, and stable provider references. Repeat charges after decline, subscriptions, partial payments, and refunds require a separate obligation model.
+The payment packages (`internal/platform/payments/{payenqueue,paymentstate,paymentschema,payworker,paymentrelay}` and `internal/platform/payments/stripe/...`) model a dedicated payment database, one payment per reservation, and stable provider references. Repeat charges after decline, subscriptions, partial payments, and refunds require a separate obligation model.
 
 Choose one settlement mode per database before release and match migrator (`paymentschema.LocalMigrations` / `EventsMigrations`, or Stripe test-mode equivalents) and worker to that mode (`payworker.LocalSettlement()` or `payworker.EventsSettlement(pub)`):
 

@@ -101,6 +101,39 @@ DATA_ADDRESS=127.0.0.1:5432 \
 
 The first run prints `applied=2` after installing the business tables, receipt table, River queue schema, and verified runtime grants. Running the command a second time prints `applied=0` while re-verifying all postconditions.
 
+Seed a local dev member, launch the loopback TLS 1.3 OIDC issuer (`dev/localoidc`), and run `examples/invitations/cmd/api` against the generated local config (see [`deploy/dev/README.md`](../deploy/dev/README.md) for port overrides and details):
+
+```sh
+bash deploy/dev/setup.sh seed-invitations
+
+# Terminal 1: start the loopback TLS 1.3 dev OIDC issuer and mint a Bearer token
+go run ./dev/localoidc \
+  -listen 127.0.0.1:9443 \
+  -cert deploy/dev/.local/certs/server.crt \
+  -key deploy/dev/.local/certs/server.key \
+  -issuer https://127.0.0.1:9443/realms/local \
+  -audience invitations \
+  -client-id invitations-local \
+  -subject alice \
+  -scope "invitations.get invitations.create" \
+  -token-file deploy/dev/.local/secrets/invitations.token
+
+# Terminal 2: start the invitations HTTPS API
+go run ./examples/invitations/cmd/api -f deploy/dev/.local/invitations.yaml
+
+# Terminal 3: send the same Idempotency-Key twice
+KEY='"30000000-0000-4000-8000-000000000001"'
+TOKEN=$(< deploy/dev/.local/secrets/invitations.token)
+curl -i --cacert deploy/dev/.local/certs/ca.crt \
+  -X POST https://127.0.0.1:8443/v1/invitations \
+  -H "Authorization: Bearer ${TOKEN}" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: ${KEY}" \
+  -d '{"email":"alex@example.test"}'
+```
+
+The first `curl` returns `201 Created` with `Idempotency-Replayed: false`; repeating the exact same request returns `201 Created` with `Idempotency-Replayed: true` and the identical invitation ID without queuing a second email.
+
 The migrator binary (`examples/invitations/cmd/migrate/main.go`) combines the mail producer profile with receipt verification:
 
 ```go
@@ -263,10 +296,14 @@ Every PostgreSQL runner checks schema compatibility once at startup and effectiv
 
 ```go
 func Checks(pool *pgxpool.Pool) postgres.Checks {
-	insertColumns := []string{"id", "team_id", "created_by", "email"}
+	invitationsAccess := postgres.TableAccess{
+		Table:         "app.invitations",
+		SelectColumns: []string{"id", "team_id", "created_by", "access_revoked", "email"},
+		InsertColumns: []string{"id", "team_id", "created_by", "email"},
+	}
 	return command.WithReceipts(observer(pool), postgres.Checks{
 		Schema: func(ctx context.Context) error {
-			if err := postgres.CheckInsertColumns(ctx, pool, "app.invitations", insertColumns...); err != nil {
+			if err := postgres.CheckInsertColumns(ctx, pool, invitationsAccess.Table, invitationsAccess.InsertColumns...); err != nil {
 				return err
 			}
 			_, err := pool.Exec(ctx, `EXPLAIN INSERT INTO app.invitations(id,team_id,created_by,email) VALUES ($1,$2,$3,$4)`, nil, nil, nil, nil)
@@ -281,9 +318,7 @@ func Checks(pool *pgxpool.Pool) postgres.Checks {
 			if _, err := pool.Exec(ctx, lockSQL+" LIMIT 0", nil, nil); err != nil {
 				return err
 			}
-			return postgres.CheckWriteAccess(ctx, pool,
-				`(SELECT bool_and(has_column_privilege('app.invitations', col, 'INSERT')) FROM unnest($1::text[]) AS col)`,
-				insertColumns)
+			return invitationsAccess.CheckAccess(ctx, pool)
 		},
 	})
 }
@@ -311,15 +346,15 @@ After copying the platform into your product repository (see [ADR 003](decisions
    bash dev/migrations.sh check approvals/schema/migrations
    ```
 
-2. **Configure and generate Bearer HTTP bindings** from `approvals/api/openapi.yaml` using the supplied generator profile (`dev/generate/bearer.yaml` and `dev/generate/bearer.tmpl`):
+2. **Configure and generate Bearer HTTP bindings** from `approvals/api/openapi.yaml` using the supplied generator profile (`dev/generate/bearer.yaml` and `dev/generate/bearer.tmpl`). Run via `just` (which prepends `.tools/bin` installed by `just tools` to `PATH`):
 
    ```sh
    cp dev/generate/bearer.yaml approvals/api/oapi-codegen.yaml
-   go run ./dev/generate generate http approvals/api
-   go run ./dev/generate check http approvals/api
+   just generate http approvals/api
+   just check-http approvals/api
    ```
 
-   Adjust the relative `server-handler.tmpl` path in `oapi-codegen.yaml` when the API directory sits deeper than two levels below the product root.
+   Adjust the relative `server-handler.tmpl` path in `oapi-codegen.yaml` when the API directory sits deeper than two levels below the product root (for example `../../../dev/generate/bearer.tmpl` under `services/approvals/api`). If invoking `go run ./dev/generate` directly outside `just`, add `.tools/bin` to `PATH` first.
 
 3. **Run unit tests with the race detector:**
 

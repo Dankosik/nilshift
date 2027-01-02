@@ -42,11 +42,11 @@ Copy the platform once at the product root under your product module path ([ADR 
 
 ### Build the first HTTP operation
 
-Keep OpenAPI specs and `oapi-codegen` profiles in each service's `api` directory, handing off `dev/generate/main.go`, `dev/generate/bearer.yaml`, and `dev/generate/bearer.tmpl` together from the same revision. Generate and verify bindings with `go run ./dev/generate generate http <dir>` and `check http <dir>`. See [OpenAPI generation and HTTP operations](guides/http-and-auth.md#openapi-generation-and-http-operations).
+Keep OpenAPI specs and `oapi-codegen` profiles in each service's `api` directory, handing off `dev/generate/main.go`, `dev/generate/bearer.yaml`, and `dev/generate/bearer.tmpl` together from the same revision. Generate and verify bindings with `just generate http <dir>` and `just check-http <dir>` (or `go run ./dev/generate ...` with `.tools/bin` on `PATH`). See [OpenAPI generation and HTTP operations](guides/http-and-auth.md#openapi-generation-and-http-operations).
 
 ### Protect an API with Bearer tokens
 
-Use `web/bearerhttp` (stateless) or `web/bearerapi` (PostgreSQL `App` role) with an HTTPS OIDC/OAuth access-token profile, unique `operationId` scopes, and one reused `*web.ActorPolicy` per operation. Optional single literal `PublicGET` and `SignedPOST` routes bypass Bearer auth without weakening protected routing. See [Protect an API with Bearer tokens](guides/http-and-auth.md#protect-an-api-with-bearer-tokens).
+Use `web/bearerhttp` (stateless) or `web/bearerapi` (PostgreSQL `App` role) with an HTTPS OIDC/OAuth access-token profile, unique `operationId` scopes, and one reused `*web.ActorPolicy` per operation. Optional literal `PublicGETs` and `SignedPOSTs` routes bypass Bearer auth without weakening protected routing, and optional `Middleware` runs inside admission/probes and outside auth. See [Protect an API with Bearer tokens](guides/http-and-auth.md#protect-an-api-with-bearer-tokens).
 
 ### Choose what to limit
 

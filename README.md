@@ -16,14 +16,14 @@ Click [Create a repository](https://github.com/Dankosik/nilshift/generate), clon
 
 1. **Rename the Go module** and rewrite template imports:
    - Run `go mod edit -module=<your-module>` (for example, `github.com/acme/billing`).
-   - Replace `example.com/backend` across Go imports, generator configs, and scripts.
-2. **Remove nilshift's verification suite and unwanted template files:**
+   - Replace `example.com/backend` across all Go files, generator configs, scripts, and dotfiles (especially `.golangci.yml` and `internal/platform/messaging/event/buf.gen.yaml`).
+2. **Remove nilshift's verification suite and template-only files:**
    - Delete `tests/` — nilshift's cross-service, adoption, and fault-injection suites are isolated in their own `tests/go.mod`, so the root `go.mod` carries zero test-harness dependencies.
-   - Delete `examples/` once you no longer need the reference services, and remove or tailor `.github/workflows/`.
-   - Run `go mod tidy` (and delete any unused `internal/platform/<domain>` directories if you prefer a smaller dependency set).
+   - Delete `examples/` once you no longer need the reference services, trim `buf.yaml` down to `internal/platform/messaging/event/api` (plus your own proto modules), delete `.github/CODEOWNERS` and nilshift's `.github/workflows/` (which include repository-specific cron jobs), and replace `AGENTS.md` with your product's agent instructions.
+   - Run `go mod tidy` (and delete any unused `internal/platform/<domain>` directories if you prefer a smaller dependency set). `just test`, `just boundaries`, `just check-migrations`, and `just build-linux` work directly once `tests/` and `examples/` are removed.
 3. **Wire build and developer tooling to your services:**
-   - Update `ARG TARGET` in `build/Dockerfile` to your service binary path.
-   - Keep `dev/generate/` (OpenAPI and Protobuf contract generation with product auto-discovery), `dev/migrations.sh` (migration linting and checks), and `deploy/postgres.sql` (least-privilege PostgreSQL role provisioning).
+   - Update `ARG TARGET` in `build/Dockerfile` to your service binary path (`.dockerignore` includes product Go/SQL/template sources automatically regardless of top-level directory).
+   - Keep `dev/generate/` (OpenAPI and Protobuf contract generation with product auto-discovery via `just generate`), `dev/migrations.sh` (migration linting and checks), `dev/localoidc/` (optional loopback dev OIDC issuer), and `deploy/postgres.sql` (least-privilege PostgreSQL role provisioning).
 
 Next, follow the [Quickstart](docs/quickstart.md) or boot the local TLS PostgreSQL stack in [`deploy/dev/`](deploy/dev/README.md).
 
@@ -46,7 +46,7 @@ Want to see the platform in action first? Run the five reference [examples](exam
 | Cache, files & exports | `cache`, `files`, `exports` | Bounded shared read views & Valkey/Redis, S3 private attachment flow & cleanup, bounded async exports | [Files, exports & cache](docs/guides/files-exports-and-cache.md) |
 | RPC & delegation | `rpc` | Unary mTLS gRPC servers & bounded peer clients, workload auth, RFC 8693 user delegation | [RPC & delegation](docs/guides/rpc-and-delegation.md) |
 | Workers, jobs & mail | `worker`, `jobs`, `mail` | Managed worker lifecycles, River transactional enqueue/completion/pruning, Resend API & mandatory-TLS SMTP | [Jobs & mail](docs/guides/jobs-and-mail.md) |
-| Messaging, webhooks & payments | `messaging`, `webhook`, `payments` | Transactional outbox, JetStream relay & deduplicating inbox, Svix/Stripe/Resend webhook intake, Stripe settlement | [Messaging & webhooks](docs/guides/messaging-and-webhooks.md) |
+| Messaging, webhooks & payments | `messaging`, `webhook`, `payments` | Transactional outbox, JetStream relay & deduplicating inbox, Svix/Stripe/Resend webhook intake, single-charge settlement & test-mode Stripe reference profile | [Messaging & webhooks](docs/guides/messaging-and-webhooks.md) |
 
 Every platform package documents its caller contracts directly via `godoc`:
 
@@ -59,7 +59,7 @@ go doc ./internal/platform/idempotency/command
 ## Design posture
 
 - **Strict YAML and secret files (not environment variables).** Configuration is decoded strictly from mounted regular YAML files (exact-case keys; unknown, duplicate, and merge keys are rejected) and credentials are read from regular secret files replaced atomically. Ambient `PG*` and `OTEL_EXPORTER_OTLP_*` variables are rejected by default. On platforms that supply settings via environment variables, render the config and secret files in your container entrypoint before starting the service.
-- **Fail-closed local development.** Local development matches production transport and role posture instead of disabling TLS or auth. [`deploy/dev/`](deploy/dev/README.md) starts a loopback TLS 1.3 + SCRAM-SHA-256 PostgreSQL 18 instance (and optional mTLS NATS JetStream broker) with least-privilege roles matching [`deploy/postgres.sql`](deploy/postgres.sql) in two commands.
+- **Fail-closed local development.** Local development matches production transport and role posture instead of disabling TLS or auth. [`deploy/dev/`](deploy/dev/README.md) starts a loopback TLS 1.3 + SCRAM-SHA-256 PostgreSQL 18 instance (and optional mTLS NATS JetStream broker) with least-privilege roles matching [`deploy/postgres.sql`](deploy/postgres.sql), paired with `dev/localoidc` for local RFC 9068 Bearer tokens.
 - **Copy-and-own beta stability (`v0.1.0-beta.1`).** Products own their copy of the source ([ADR 003](docs/decisions/003-distribution.md)); nilshift is not imported as an external versioned module. While in `0.1.0-beta.*`, package ergonomics, helpers, and guides may still evolve before `1.0`. Review [`CHANGELOG.md`](CHANGELOG.md) to port fixes selectively.
 
 ## Verify the checkout
