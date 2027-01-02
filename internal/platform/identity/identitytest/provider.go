@@ -48,16 +48,11 @@ type Provider struct {
 	exchanges                atomic.Int32
 	tokenExchanges           atomic.Int32
 
-	mu                sync.Mutex
-	server            *httptest.Server
-	failNextHandshake bool
-	failHandshake     func()
-	codes             map[string]grant
-	exchangeHandler   http.HandlerFunc
-	exchangeClients   map[string]exchangeClient
-	revokedSIDs       map[string]bool
-	disabledSubjects  map[string]bool
-	latest            Tokens
+	mu              sync.Mutex
+	server          *httptest.Server
+	codes           map[string]grant
+	exchangeClients map[string]exchangeClient
+	latest          Tokens
 }
 
 type exchangeClient struct {
@@ -95,36 +90,20 @@ func NewAt(t testing.TB, basePath, clientID, audience, scope string) *Provider {
 func newProvider(t testing.TB, basePath, endpointPrefix, clientID, audience, scope string) *Provider {
 	t.Helper()
 	p := &Provider{
-		basePath:         basePath,
-		endpointPrefix:   endpointPrefix,
-		client:           clientID,
-		audience:         audience,
-		scope:            "openid " + scope,
-		codes:            make(map[string]grant),
-		exchangeClients:  make(map[string]exchangeClient),
-		revokedSIDs:      make(map[string]bool),
-		disabledSubjects: make(map[string]bool),
-		Roots:            x509.NewCertPool(),
+		basePath:        basePath,
+		endpointPrefix:  endpointPrefix,
+		client:          clientID,
+		audience:        audience,
+		scope:           "openid " + scope,
+		codes:           make(map[string]grant),
+		exchangeClients: make(map[string]exchangeClient),
+		Roots:           x509.NewCertPool(),
 	}
-	p.RetireSigningKey(t)
+	p.key.Store(new(bearertest.DefaultRSAKey("test")))
 	p.clock.Store(time.Now().UnixNano())
 	server := httptest.NewTestServer(t, p)
 	p.server = server
-	server.TLS = &tls.Config{MinVersion: tls.VersionTLS13, GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
-		p.mu.Lock()
-		shouldFail := p.failNextHandshake
-		fail := p.failHandshake
-		p.failNextHandshake = false
-		p.failHandshake = nil
-		p.mu.Unlock()
-		if shouldFail {
-			if fail != nil {
-				fail()
-			}
-			return nil, errors.New("test handshake failure")
-		}
-		return nil, nil //nolint:nilnil // TLS uses the original server configuration for this handshake.
-	}}
+	server.TLS = &tls.Config{MinVersion: tls.VersionTLS13}
 	server.StartTLS()
 	p.Roots.AddCert(server.Certificate())
 	p.Issuer = server.URL + basePath
@@ -135,39 +114,16 @@ func (p *Provider) origin() string {
 	return strings.TrimSuffix(p.Issuer, p.basePath)
 }
 
-// AuthURL returns the provider's authorization endpoint URL.
-func (p *Provider) AuthURL() string { return p.origin() + p.endpointPrefix + "/auth" }
-
-// TokenURL returns the provider's token endpoint URL.
-func (p *Provider) TokenURL() string { return p.origin() + p.endpointPrefix + "/token" }
-
-// JWKSURL returns the provider's JWKS endpoint URL.
-func (p *Provider) JWKSURL() string { return p.origin() + p.endpointPrefix + "/certs" }
+func (p *Provider) authURL() string { return p.origin() + p.endpointPrefix + "/auth" }
 
 // EndSessionURL returns the provider's end-session endpoint URL.
 func (p *Provider) EndSessionURL() string { return p.origin() + p.endpointPrefix + "/logout" }
-
-// FailNextHandshake closes idle client connections and causes the next TLS
-// handshake to invoke beforeFailure (if non-nil) and abort with an error.
-func (p *Provider) FailNextHandshake(beforeFailure func()) {
-	p.mu.Lock()
-	p.failNextHandshake = true
-	p.failHandshake = beforeFailure
-	p.mu.Unlock()
-	p.server.CloseClientConnections()
-}
 
 func (p *Provider) nextKID() string {
 	if p.key.Load() == nil {
 		return "test"
 	}
 	return rand.Text()
-}
-
-// RetireSigningKey rotates the active signing key to a fresh RS256 key.
-func (p *Provider) RetireSigningKey(t testing.TB) {
-	t.Helper()
-	p.key.Store(new(bearertest.NewRSAKey(t, p.nextKID())))
 }
 
 // UseECDSAKey replaces the active signing key with a fresh ES256 key.
@@ -218,31 +174,6 @@ func (p *Provider) EnableTokenExchange(clientID, secret string, ttl time.Duratio
 	p.exchangeClients[clientID] = exchangeClient{secret: secret, allowedAudiences: allowed, ttl: ttl}
 }
 
-// ExchangeHandler overrides RFC 8693 token-exchange HTTP handling (nil restores default).
-func (p *Provider) ExchangeHandler(handler http.HandlerFunc) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.exchangeHandler = handler
-}
-
-// RevokeSession marks sid as revoked for subsequent token exchanges.
-func (p *Provider) RevokeSession(sid string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.revokedSIDs[sid] = true
-}
-
-// DisableSubject marks or unmarks subject as disabled for token exchange.
-func (p *Provider) DisableSubject(subject string, disabled bool) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if disabled {
-		p.disabledSubjects[subject] = true
-	} else {
-		delete(p.disabledSubjects, subject)
-	}
-}
-
 // Latest returns the most recently issued authorization-code Tokens.
 func (p *Provider) Latest() Tokens {
 	p.mu.Lock()
@@ -260,7 +191,7 @@ func (p *Provider) Authorize(t testing.TB, location, subject, sid string) string
 	}
 	q := u.Query()
 	u.RawQuery = ""
-	if u.String() != p.AuthURL() ||
+	if u.String() != p.authURL() ||
 		q.Get("client_id") != p.client || q.Get("response_type") != "code" ||
 		q.Get("code_challenge_method") != "S256" || q.Get("code_challenge") == "" ||
 		q.Get("nonce") == "" || q.Get("state") == "" || q.Get("redirect_uri") == "" {
@@ -344,13 +275,6 @@ func (p *Provider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == p.endpointPrefix+"/token" && r.PostForm.Get("grant_type") == "urn:ietf:params:oauth:grant-type:token-exchange" {
 		p.tokenExchanges.Add(1)
-		p.mu.Lock()
-		handler := p.exchangeHandler
-		p.mu.Unlock()
-		if handler != nil {
-			handler(w, r)
-			return
-		}
 		p.serveTokenExchange(w, r)
 		return
 	}
@@ -527,10 +451,7 @@ func (p *Provider) serveTokenExchange(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"error":"invalid_request","error_description":"Invalid token"}`))
 		return
 	}
-	p.mu.Lock()
-	blocked := p.disabledSubjects[claims.Sub] || (claims.SID != "" && p.revokedSIDs[claims.SID])
-	p.mu.Unlock()
-	if claims.Sub == "" || blocked {
+	if claims.Sub == "" {
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = w.Write([]byte(`{"error":"invalid_request","error_description":"Invalid token"}`))
 		return

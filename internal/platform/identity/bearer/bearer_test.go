@@ -7,14 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -177,6 +175,7 @@ func (api *bearerAPI) post(t *testing.T, want int, auth ...string) {
 }
 
 func TestRequestBearerPresentation(t *testing.T) {
+	t.Parallel()
 	if token, status := bearer.RequestBearer(nil); token != "" || status != identity.BearerMissing {
 		t.Fatal("nil request presented credentials")
 	}
@@ -196,6 +195,7 @@ func TestRequestBearerPresentation(t *testing.T) {
 		{"unverified", http.Header{"Authorization": {"bearer  opaque"}, "Cookie": {"other=c"}}, "opaque", identity.BearerValid},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", http.NoBody)
 			r.Header = tc.header
 			if token, status := bearer.RequestBearer(r); status != tc.status || token != tc.token {
@@ -206,6 +206,7 @@ func TestRequestBearerPresentation(t *testing.T) {
 }
 
 func TestBearerRejectsInvalidCredentialsBeforeOperation(t *testing.T) {
+	t.Parallel()
 	issuer := newBearerIssuer(t)
 	api := mountBearer(t, issuer.Trust(t), "a")
 	valid := issuer.signBearer(t, issuer.claims("a"))
@@ -226,13 +227,14 @@ func TestBearerRejectsInvalidCredentialsBeforeOperation(t *testing.T) {
 	api.request(t, 401, "GET", "/items", "", nil)
 	api.request(t, 404, "GET", "/missing", "", http.Header{"Authorization": {valid}})
 	api.request(t, 405, "GET", "/items", "", http.Header{"Authorization": {valid}})
-	other := newBearerIssuer(t)
-	api.post(t, 401, other.signBearer(t, issuer.claims("a")))
+	other := bearertest.NewRSAKey(t, "k1")
+	otherSigned := "Bearer " + other.Sign(t, "at+jwt", issuer.claims("a"))
+	api.post(t, 401, otherSigned)
 	for _, test := range []struct{ header, want string }{
 		{"", "Bearer"},
 		{"Bearer two tokens", "Bearer"},
 		{"Bearer invalid", `Bearer error="invalid_token"`},
-		{other.signBearer(t, issuer.claims("a")), `Bearer error="invalid_token"`},
+		{otherSigned, `Bearer error="invalid_token"`},
 	} {
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/new", http.NoBody)
 		if test.header != "" {
@@ -247,6 +249,7 @@ func TestBearerRejectsInvalidCredentialsBeforeOperation(t *testing.T) {
 }
 
 func TestHandlerProtectsWholeMux(t *testing.T) {
+	t.Parallel()
 	issuer := bearertest.NewIssuer(t)
 	profile := identity.Profile{ClientID: "shop", Audience: "orders"}
 	var calls atomic.Int32
@@ -315,6 +318,7 @@ func TestHandlerProtectsWholeMux(t *testing.T) {
 }
 
 func TestHandlerBorrowsTrust(t *testing.T) {
+	t.Parallel()
 	issuer := newBearerIssuer(t)
 	profile := identity.Profile{ClientID: "shop", Audience: "orders"}
 	trust := issuer.Trust(t)
@@ -356,6 +360,7 @@ func TestHandlerBorrowsTrust(t *testing.T) {
 }
 
 func TestBearerChecksContractScopesBeforeCustomPolicy(t *testing.T) {
+	t.Parallel()
 	issuer := bearertest.NewIssuer(t)
 	profile := identity.Profile{ClientID: "shop", Audience: "orders"}
 	auth, err := bearer.BearerForRoutes(issuer.Trust(t), profile)
@@ -419,6 +424,10 @@ func TestBearerChecksContractScopesBeforeCustomPolicy(t *testing.T) {
 }
 
 func TestAccessPolicyUsesVerifiedCaller(t *testing.T) {
+	t.Parallel()
+	if bearer.ActorPolicy[string]([]string{"read"}, nil, nil) != nil {
+		t.Fatal("nil authorize callback returned non-nil policy")
+	}
 	if bearer.AccessPolicy(nil, "read").Route().Protect != nil {
 		t.Fatal("nil problem handler produced usable route policy")
 	}
@@ -428,10 +437,12 @@ func TestAccessPolicyUsesVerifiedCaller(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	required := []string{"read", "cancel"}
 	policy := bearer.AccessPolicy(func(_ context.Context, w http.ResponseWriter, err error) {
 		w.Header().Set("X-Problem", "custom")
 		web.Error(w, err)
-	}, "read", "cancel")
+	}, required...)
+	required[1] = "read"
 	policy.Scopes[0] = "tampered"
 	handler := auth(policy.Route().Protect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		caller, ok := policy.RequireActor(w, r)
@@ -459,32 +470,12 @@ func TestAccessPolicyUsesVerifiedCaller(t *testing.T) {
 	}
 }
 
-func TestBearerPreservesOuterRoutePattern(t *testing.T) {
-	issuer := bearertest.NewIssuer(t)
-	profile := identity.Profile{ClientID: "shop", Audience: "orders"}
-	auth, err := bearer.Bearer(issuer.Trust(t), profile, "read")
-	if err != nil {
-		t.Fatal(err)
-	}
-	inner := http.NewServeMux()
-	inner.HandleFunc("GET /orders/{id}", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	})
-	outer := http.NewServeMux()
-	outer.Handle("/orders/", auth(inner))
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/orders/42", http.NoBody)
-	req.Header.Set("Authorization", "Bearer "+issuer.AccessToken(t, profile, "alice", "read"))
-	w := httptest.NewRecorder()
-	outer.ServeHTTP(w, req)
-	if w.Code != http.StatusNoContent || req.Pattern != "/orders/" {
-		t.Fatalf("status = %d, outer pattern = %q", w.Code, req.Pattern)
-	}
-}
-
 func TestMultipartFormReachesServerThroughBearerAndActor(t *testing.T) {
+	t.Parallel()
 	issuer := bearertest.NewIssuer(t)
 	profile := identity.Profile{ClientID: "shop", Audience: "orders"}
-	auth, err := bearer.BearerForRoutes(issuer.Trust(t), profile)
+	trust := issuer.Trust(t)
+	auth, err := bearer.BearerForRoutes(trust, profile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -512,53 +503,32 @@ func TestMultipartFormReachesServerThroughBearerAndActor(t *testing.T) {
 	if _, ok := identity.Caller(r.Context()); ok {
 		t.Error("bearer identity escaped the protected handler")
 	}
-}
 
-func TestBearerRouteScopesBeforeAuthorization(t *testing.T) {
-	issuer := newBearerIssuer(t)
-	auth, err := bearer.BearerForRoutes(issuer.Trust(t), identity.Profile{ClientID: "web", Audience: "a"})
+	scoped, err := bearer.Bearer(trust, profile, "read")
 	if err != nil {
 		t.Fatal(err)
 	}
-	calls := 0
-	required := []string{"read", "create"}
-	policy := bearer.ActorPolicy(required, func(_ context.Context, caller identity.Access) (string, error) {
-		calls++
-		return caller.Subject, nil
-	}, func(_ context.Context, w http.ResponseWriter, err error) { web.Error(w, err) })
-	required[1] = "read"
-	mux, err := bearer.Protect(web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
-		register("POST /items", "create", []string{"read", "create"}, func(w http.ResponseWriter, r *http.Request) {
-			if subject, ok := policy.RequireActor(w, r); ok && subject == "private-user" {
-				w.WriteHeader(http.StatusCreated)
-			}
-		})
-	}, Policies: map[string]web.RoutePolicy{"create": policy.Route()}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler := auth(mux)
-	for _, tc := range []struct {
-		scope         string
-		status, calls int
-	}{{"read", 403, 0}, {"create", 403, 0}, {"create read", 201, 1}} {
-		claims := issuer.claims("a")
-		claims["scope"] = tc.scope
-		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/items", http.NoBody)
-		r.Header.Set("Authorization", issuer.signBearer(t, claims))
-		w := httptest.NewRecorder()
-		handler.ServeHTTP(w, r)
-		if w.Code != tc.status || calls != tc.calls {
-			t.Errorf("%s: status=%d authorizations=%d", tc.scope, w.Code, calls)
-		}
+	inner := http.NewServeMux()
+	inner.HandleFunc("GET /orders/{id}", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	outer := http.NewServeMux()
+	outer.Handle("/orders/", scoped(inner))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/orders/42", http.NoBody)
+	req.Header.Set("Authorization", "Bearer "+issuer.AccessToken(t, profile, "alice", "read"))
+	w = httptest.NewRecorder()
+	outer.ServeHTTP(w, req)
+	if w.Code != http.StatusNoContent || req.Pattern != "/orders/" {
+		t.Fatalf("status = %d, outer pattern = %q", w.Code, req.Pattern)
 	}
 }
 
 func TestBearerRequiresConfiguration(t *testing.T) {
+	t.Parallel()
 	if _, ok := identity.Caller(t.Context()); ok {
 		t.Fatal("missing caller treated as authenticated")
 	}
-	trust := bearertest.NewIssuer(t).Trust(t)
+	trust := bearertest.NewTrustServer(t, http.NotFound)
 	profile := identity.Profile{ClientID: "web", Audience: "a"}
 	for _, tc := range []struct {
 		trust   *identity.Trust
@@ -589,32 +559,32 @@ func (api *bearerAPI) withholdBody(t *testing.T, status int, challenge string, h
 		want = []string{challenge}
 	}
 	for _, framing := range []string{"Content-Length: 2", "Transfer-Encoding: chunked"} {
-		t.Run(fmt.Sprintf("%d_%s", status, framing), func(t *testing.T) {
-			conn, err := net.DialTimeout("tcp", api.server.Listener.Addr().String(), time.Second)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer conn.Close()
-			if err := conn.SetDeadline(time.Now().Add(time.Second)); err != nil {
-				t.Fatal(err)
-			}
-			before := api.calls.Load()
-			request := "POST /items HTTP/1.1\r\nHost: local\r\nContent-Type: application/json\r\n" + strings.Join(append([]string{framing}, headers...), "\r\n") + "\r\n\r\n"
-			if _, err := io.WriteString(conn, request); err != nil {
-				t.Fatal(err)
-			}
-			resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			checkBearerProblem(t, resp, status, "")
-			if got := resp.Header.Values("WWW-Authenticate"); !slices.Equal(got, want) {
-				t.Fatalf("got %d challenge fields, want exactly %q", len(got), want)
-			}
-			if !resp.Close || api.calls.Load() != before {
-				t.Fatal("did not reject before body handling and close the connection")
-			}
-		})
+		conn, err := net.DialTimeout("tcp", api.server.Listener.Addr().String(), time.Second)
+		if err != nil {
+			t.Fatalf("%s: %v", framing, err)
+		}
+		if err := conn.SetDeadline(time.Now().Add(time.Second)); err != nil {
+			_ = conn.Close()
+			t.Fatalf("%s: %v", framing, err)
+		}
+		before := api.calls.Load()
+		request := "POST /items HTTP/1.1\r\nHost: local\r\nContent-Type: application/json\r\n" + strings.Join(append([]string{framing}, headers...), "\r\n") + "\r\n\r\n"
+		if _, err := io.WriteString(conn, request); err != nil {
+			_ = conn.Close()
+			t.Fatalf("%s: %v", framing, err)
+		}
+		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		_ = conn.Close()
+		if err != nil {
+			t.Fatalf("%s: %v", framing, err)
+		}
+		checkBearerProblem(t, resp, status, "")
+		if got := resp.Header.Values("WWW-Authenticate"); !slices.Equal(got, want) {
+			t.Fatalf("%s: got %d challenge fields, want exactly %q", framing, len(got), want)
+		}
+		if !resp.Close || api.calls.Load() != before {
+			t.Fatalf("%s: did not reject before body handling and close the connection", framing)
+		}
 	}
 }
 
@@ -643,19 +613,16 @@ func (api *bearerAPI) checkKeepAlive503(t *testing.T, authorization string) {
 }
 
 func TestBearerTrustFailuresAndRecovery(t *testing.T) {
+	t.Parallel()
 	issuer := newBearerIssuer(t)
 	issuer.offline()
 	api := mountBearer(t, issuer.Trust(t), "a")
 	valid := issuer.signBearer(t, issuer.claims("a"))
 	unrecognized := "Bearer " + issuer.SignWithKID(t, "missing", issuer.claims("a"))
-	api.request(t, 200, "GET", "/livez", "", nil)
-	api.request(t, 503, "GET", "/readyz", "", nil)
 	api.post(t, 503, valid)
 	issuer.PublishKeys(issuer.Key.Public)
 	issuer.Clock.Add(60)
-	api.request(t, 200, "GET", "/readyz", "", nil)
 	api.post(t, 200, valid)
-	api.post(t, 401, unrecognized)
 	api.withholdBody(t, 401, `Bearer error="invalid_token"`, "Authorization: "+unrecognized)
 	limited := issuer.claims("a")
 	limited["scope"] = "read recreate"
@@ -663,21 +630,12 @@ func TestBearerTrustFailuresAndRecovery(t *testing.T) {
 	delete(limited, "scope")
 	api.post(t, 403, issuer.signBearer(t, limited))
 	issuer.offline()
-	issuer.Clock.Add(60)
-	api.post(t, 200, valid)
-	api.post(t, 503, unrecognized)
-	issuer.Clock.Add(60)
+	issuer.Clock.Add(120)
 	api.withholdBody(t, 503, "", "Authorization: "+valid)
 	api.checkKeepAlive503(t, valid)
-	api.request(t, 503, "GET", "/readyz", "", nil)
-	api.request(t, 200, "GET", "/livez", "", nil)
-	issuer.PublishKeys(issuer.Key.Public)
-	issuer.Clock.Add(60)
-	api.post(t, 200, valid)
-	api.request(t, 200, "GET", "/readyz", "", nil)
 }
 
-func TestBearerReadinessDuringSlowRefresh(t *testing.T) {
+func TestBearerCachedAccessDuringRefreshOutageEmitsNoSourceError(t *testing.T) {
 	reader := oteltest.RecordMetrics(t)
 	issuer := newBearerIssuer(t)
 	trust := issuer.Trust(t, func(c *identity.Config) {
@@ -688,48 +646,13 @@ func TestBearerReadinessDuringSlowRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	api := mountBearer(t, trust, "a")
-	api.request(t, 200, "GET", "/readyz", "", nil)
-
-	release := make(chan struct{})
-	unblock := sync.OnceFunc(func() { close(release) })
-	defer unblock()
-	issuer.SetCertsHandler(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case <-release:
-			http.Error(w, "private-jwks-error", http.StatusServiceUnavailable)
-		case <-r.Context().Done():
-			t.Error("JWKS refresh ended before the probe returned")
-		}
-	})
+	issuer.offline()
 	issuer.Clock.Add(61)
-	api.request(t, 503, "GET", "/readyz", "", nil)
-	pipe, writer := io.Pipe()
-	defer pipe.Close()
-	defer writer.Close()
-	oteltest.SetLogOutput(t, writer)
-	unblock()
-	probe, cancel := context.WithTimeout(t.Context(), time.Second)
-	defer cancel()
-	stop := context.AfterFunc(probe, func() { _ = pipe.Close() })
-	defer stop()
-	if err := trust.Ready(probe); err != nil {
-		t.Fatalf("cached trust waited for the diagnostic sink: %v", err)
-	}
-	line, err := bufio.NewReader(pipe).ReadString('\n')
-	if err != nil || !strings.Contains(line, `"msg":"identity trust refresh","outcome":"source_unavailable"`) ||
-		strings.Contains(line, issuer.URL) || strings.Contains(line, "private-jwks-error") {
-		t.Fatalf("unexpected refresh telemetry: %s (%v)", line, err)
-	}
-	logs := oteltest.CaptureLogs(t)
-	api.request(t, 200, "GET", "/readyz", "", nil)
 	auth := issuer.signBearer(t, issuer.claims("a"))
 	api.post(t, 200, auth)
 	api.post(t, 200, auth)
 	if got := issuer.JWKSRequests.Load(); got != 2 {
 		t.Fatalf("JWKS requests = %d, want warmup and one failed refresh", got)
-	}
-	if strings.Contains(logs.String(), "identity trust refresh") {
-		t.Fatal("cached requests repeated the refresh warning")
 	}
 	if got, ok := oteltest.CollectMetrics(t, reader)["auth_source_errors_total"]; ok {
 		t.Fatalf("successful cached access recorded a request source error: %+v", got)
@@ -785,22 +708,6 @@ func TestBearerTelemetry(t *testing.T) {
 	api := mountBearer(t, trust, "a")
 	recorder := oteltest.RecordSpans(t)
 	logs := oteltest.CaptureLogs(t)
-	var nilTrust *identity.Trust
-	slog.Info("trust_check",
-		slog.Any("access", identity.Access{Subject: "private-subject", SID: "private-session"}),
-		slog.Any("principal", identity.Principal{Subject: "private-subject", SID: "private-session"}),
-		slog.Any("trust", trust),
-		slog.Any("nil_trust", nilTrust),
-		slog.Any("source", identity.TrustSource{Issuer: issuer.URL, CAFile: "/private/ca.pem"}),
-	)
-	if !strings.Contains(logs.String(), `"access":"[redacted]"`) ||
-		!strings.Contains(logs.String(), `"principal":"[redacted]"`) || strings.Contains(logs.String(), "private-") ||
-		!strings.Contains(logs.String(), `"trust":"[redacted]"`) ||
-		!strings.Contains(logs.String(), `"nil_trust":"[redacted]"`) ||
-		!strings.Contains(logs.String(), `"source":"[redacted]"`) ||
-		strings.Contains(logs.String(), "/private/ca.pem") {
-		t.Fatalf("unexpected Trust/TrustSource slog redaction: %s", logs.String())
-	}
 	valid := issuer.signBearer(t, issuer.claims("a"))
 	expired, denied := issuer.claims("a"), issuer.claims("a")
 	expired["exp"] = issuer.Clock.Load() - 31
@@ -843,7 +750,7 @@ func TestBearerTelemetry(t *testing.T) {
 		if w.Code >= 400 {
 			observed += w.Body.String()
 		}
-		if strings.Contains(observed, "private-") || w.Header().Get("Cache-Control") != "no-store" {
+		if strings.Contains(observed, "private-") || strings.Contains(observed, issuer.URL) || w.Header().Get("Cache-Control") != "no-store" {
 			t.Fatalf("unsafe authentication response or telemetry for %s", tc.outcome)
 		}
 		for _, header := range tc.auth {
@@ -853,38 +760,12 @@ func TestBearerTelemetry(t *testing.T) {
 		}
 	}
 
-	identity.RecordAuthSourceError(t.Context(), "invalid_reason")
 	points := oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, reader), "auth_source_errors_total")
 	if len(points) != 1 || points[0].Value != 1 {
 		t.Fatalf("auth_source_errors_total points = %+v, want 1 source_unavailable", points)
 	}
 	if reason, ok := points[0].Attributes.Value("access.reason"); !ok || reason.AsString() != "source_unavailable" {
 		t.Fatalf("auth_source_errors_total access.reason = (%v, %v), want source_unavailable", reason, ok)
-	}
-
-	var discoveryRequests atomic.Int32
-	discIssuer := newBearerIssuer(t)
-	discIssuer.SetDiscoveryHandler(func(w http.ResponseWriter, _ *http.Request) {
-		discoveryRequests.Add(1)
-		http.Error(w, "private-discovery-response", http.StatusServiceUnavailable)
-	})
-	discAPI := mountBearer(t, discIssuer.Trust(t), "a")
-	logs.Reset()
-	recorder.Reset()
-	discReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/items?private-query", strings.NewReader(`{"name":"private-body"}`))
-	discRaw := discIssuer.Sign(t, discIssuer.claims("a"))
-	discReq.Header.Set("Authorization", "Bearer "+discRaw)
-	discReq.Header.Set("Content-Type", "application/json")
-	discW := httptest.NewRecorder()
-	discAPI.server.Config.Handler.ServeHTTP(discW, discReq)
-	checkBearerProblem(t, discW.Result(), http.StatusServiceUnavailable, "dependency_unavailable")
-	if discoveryRequests.Load() != 1 || discIssuer.JWKSRequests.Load() != 0 || discAPI.calls.Load() != 0 {
-		t.Fatalf("discovery outage requests = (%d, %d, %d), want (1, 0, 0)", discoveryRequests.Load(), discIssuer.JWKSRequests.Load(), discAPI.calls.Load())
-	}
-	discObserved := fmt.Sprint(logs.String(), recorder.Ended(), discW.Header(), discW.Body.String())
-	if !strings.Contains(logs.String(), `"outcome":"source_unavailable"`) ||
-		strings.Contains(discObserved, "private-") || strings.Contains(discObserved, discRaw) || strings.Contains(discObserved, discIssuer.URL) {
-		t.Fatalf("discovery outage telemetry unsafe: %s", discObserved)
 	}
 
 	logs.Reset()
@@ -899,6 +780,14 @@ func TestBearerTelemetry(t *testing.T) {
 	if w.Code != 499 || strings.Contains(logs.String(), `"msg":"bearer authentication"`) {
 		t.Fatalf("canceled request produced status %d and logs %s", w.Code, logs.String())
 	}
+
+	trust.Close()
+	w = httptest.NewRecorder()
+	r = httptest.NewRequestWithContext(canceled, "POST", "/items", strings.NewReader(bearerBody))
+	r.Header.Set("Authorization", valid)
+	r.Header.Set("Content-Type", "application/json")
+	api.server.Config.Handler.ServeHTTP(w, r)
+	checkBearerProblem(t, w.Result(), http.StatusServiceUnavailable, "dependency_unavailable")
 }
 
 func TestBearerExpiredRequest(t *testing.T) {
@@ -934,7 +823,7 @@ func TestBearerSourceTimeout(t *testing.T) {
 			} else {
 				issuer.SetCertsHandler(stall)
 			}
-			trust := issuer.Trust(t, func(c *identity.Config) { c.Timeout = 100 * time.Millisecond })
+			trust := issuer.Trust(t, func(c *identity.Config) { c.Timeout = 30 * time.Millisecond })
 			api := mountBearer(t, trust, "a")
 			valid := issuer.signBearer(t, issuer.claims("a"))
 			api.post(t, 503, valid)

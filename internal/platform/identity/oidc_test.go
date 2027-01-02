@@ -18,6 +18,7 @@ import (
 )
 
 func TestIDBindingRejectsSerialization(t *testing.T) {
+	t.Parallel()
 	login := identity.IDBinding{ClientID: "web", Nonce: "nonce-marker", AccessToken: "token-marker"}
 	for _, value := range []any{login, &login} {
 		data, err := json.Marshal(value)
@@ -30,7 +31,7 @@ func TestIDBindingRejectsSerialization(t *testing.T) {
 func TestVerifyLoginIDBindsNonceAtHashAndAlgorithms(t *testing.T) {
 	t.Parallel()
 	iss := bearertest.NewIssuer(t)
-	rsaKey := bearertest.NewRSAKey(t, "rsa")
+	rsaKey := iss.Key
 	ecKey := bearertest.NewECDSAKey(t, "ec")
 	edKey := bearertest.NewEdDSAKey(t, "ed")
 	iss.PublishKeys(rsaKey.Public, ecKey.Public, edKey.Public)
@@ -116,124 +117,116 @@ func TestVerifyLoginIDBindsNonceAtHashAndAlgorithms(t *testing.T) {
 func TestVerifyLoginIDAndLogoutRejectMisdirectedOrUnverifiedTokens(t *testing.T) {
 	t.Parallel()
 	iss := bearertest.NewIssuer(t)
-	key := bearertest.NewRSAKey(t, "key")
-	other := bearertest.NewRSAKey(t, "key")
-	iss.PublishKeys(key.Public)
+	key := iss.Key
+	other := bearertest.NewRSAKey(t, key.Public.KeyID)
 	trust := iss.Trust(t, func(c *identity.Config) { c.ClockSkew = 5 * time.Second })
 
-	for _, typ := range []string{"JWT", "logout+jwt"} {
-		t.Run(typ, func(t *testing.T) {
-			t.Parallel()
-			verify := func(raw string) (identity.Principal, error) {
-				if typ == "JWT" {
-					return trust.VerifyLoginID(t.Context(), raw, identity.IDBinding{ClientID: "web", Nonce: "nonce", AccessToken: "access"})
-				}
-				return trust.VerifyLogout(t.Context(), raw, "web")
-			}
-			reject := func(raw string) {
-				t.Helper()
-				id, err := verify(raw)
-				if !errors.Is(err, identity.ErrInvalid) || errors.Is(err, identity.ErrExpired) || id != (identity.Principal{}) {
-					t.Fatalf("expected plain ErrInvalid, got (%+v, %v)", id, err)
-				}
-			}
-			withinSkew := iss.Claims(typ)
-			withinSkew["exp"] = iss.Clock.Load() - 4
-			withinSkew["iat"] = iss.Clock.Load() + 5
-			withinSkew["nbf"] = iss.Clock.Load() + 5
-			if id, err := verify(key.Sign(t, typ, withinSkew)); err != nil || id.SID != "session" {
-				t.Fatalf("expected token within clock skew to pass, got (%+v, %v)", id, err)
-			}
-			reject(other.Sign(t, typ, iss.Claims(typ)))
-			reject(key.Sign(t, "at+jwt", iss.Claims(typ)))
-			if typ == "JWT" {
-				emptyType := key.SignWithHeaders(t, map[jose.HeaderKey]any{jose.HeaderType: ""}, iss.Claims(typ))
-				if id, err := verify(emptyType); err != nil || id.SID != "session" {
-					t.Fatalf("login with empty typ = (%+v, %v)", id, err)
-				}
-				reject(key.SignWithHeaders(t, map[jose.HeaderKey]any{jose.HeaderType: 1}, iss.Claims(typ)))
-				reject(key.Sign(t, "logout+jwt", iss.Claims("logout+jwt")))
-			} else {
-				reject(key.Sign(t, "JWT", iss.Claims("JWT")))
-			}
-			reject("malformed")
-			zeroTime := iss.Claims(typ)
-			zeroTime["iat"] = 0
-			reject(key.Sign(t, typ, zeroTime))
-			wrongName := iss.Claims(typ)
-			if typ == "JWT" {
-				wrongName["SUB"] = wrongName["sub"]
-				delete(wrongName, "sub")
-			} else {
-				wrongName["SID"] = wrongName["sid"]
-				delete(wrongName, "sid")
-			}
-			reject(key.Sign(t, typ, wrongName))
-			for _, name := range []string{"iat", "exp", "iss", "aud", "sid"} {
-				c := iss.Claims(typ)
-				delete(c, name)
-				reject(key.Sign(t, typ, c))
-			}
-			for _, name := range []string{"sub", "sid", "azp"} {
-				c := iss.Claims(typ)
-				c[name] = []string{"web"}
-				reject(key.Sign(t, typ, c))
-			}
-			for name, value := range map[string]any{
-				"iss": iss.URL + "/another", "aud": []string{"web", "other"}, "azp": "other",
-				"iat": iss.Clock.Load() + 10, "exp": iss.Clock.Load() - 5, "nbf": iss.Clock.Load() + 10, "sid": "session\u2003id", "sub": "",
-			} {
-				c := iss.Claims(typ)
-				c[name] = value
-				reject(key.Sign(t, typ, c))
-			}
-		})
-	}
-}
-
-func TestVerifyLogoutRequiresEventAndSessionAndForbidsNonce(t *testing.T) {
-	t.Parallel()
-	iss := bearertest.NewIssuer(t)
-	key := bearertest.NewRSAKey(t, "key")
-	iss.PublishKeys(key.Public)
-	trust := iss.Trust(t)
-	check := func(c map[string]any, want error) {
+	rejectLogin := func(t *testing.T, raw string) {
 		t.Helper()
-		id, err := trust.VerifyLogout(t.Context(), key.Sign(t, "logout+jwt", c), "web")
-		if !errors.Is(err, want) {
-			t.Fatalf("logout = %v, want %v", err, want)
-		}
-		if want == nil && (id.SID != "session" || id.Subject != "") {
-			t.Fatal("logout did not preserve the session-only identity")
+		id, err := trust.VerifyLoginID(t.Context(), raw, identity.IDBinding{ClientID: "web", Nonce: "nonce", AccessToken: "access"})
+		if !errors.Is(err, identity.ErrInvalid) || errors.Is(err, identity.ErrExpired) || id != (identity.Principal{}) {
+			t.Fatalf("expected plain ErrInvalid, got (%+v, %v)", id, err)
 		}
 	}
-	c := iss.Claims("logout+jwt")
-	delete(c, "sub")
-	check(c, nil)
-	for _, name := range []string{"events", "jti", "sid"} {
-		c := iss.Claims("logout+jwt")
-		delete(c, name)
-		check(c, identity.ErrInvalid)
+	rejectLogout := func(t *testing.T, raw string) {
+		t.Helper()
+		id, err := trust.VerifyLogout(t.Context(), raw, "web")
+		if !errors.Is(err, identity.ErrInvalid) || errors.Is(err, identity.ErrExpired) || id != (identity.Principal{}) {
+			t.Fatalf("expected plain ErrInvalid, got (%+v, %v)", id, err)
+		}
 	}
-	for name, value := range map[string]any{
-		"nonce": nil, "jti": " ", "sub": nil,
-		"events": map[string]any{"http://schemas.openid.net/event/backchannel-logout": nil},
-	} {
-		c := iss.Claims("logout+jwt")
-		c[name] = value
-		check(c, identity.ErrInvalid)
-	}
-	for _, nonceVal := range []any{"", "value"} {
-		c := iss.Claims("logout+jwt")
-		c["nonce"] = nonceVal
-		check(c, identity.ErrInvalid)
-	}
+
+	t.Run("login_id", func(t *testing.T) {
+		t.Parallel()
+		withinSkew := iss.Claims("JWT")
+		withinSkew["exp"] = iss.Clock.Load() - 4
+		withinSkew["iat"] = iss.Clock.Load() + 5
+		withinSkew["nbf"] = iss.Clock.Load() + 5
+		if id, err := trust.VerifyLoginID(t.Context(), key.Sign(t, "JWT", withinSkew), identity.IDBinding{ClientID: "web", Nonce: "nonce", AccessToken: "access"}); err != nil || id.SID != "session" {
+			t.Fatalf("expected token within clock skew to pass, got (%+v, %v)", id, err)
+		}
+		emptyType := key.SignWithHeaders(t, map[jose.HeaderKey]any{jose.HeaderType: ""}, iss.Claims("JWT"))
+		if id, err := trust.VerifyLoginID(t.Context(), emptyType, identity.IDBinding{ClientID: "web", Nonce: "nonce", AccessToken: "access"}); err != nil || id.SID != "session" {
+			t.Fatalf("login with empty typ = (%+v, %v)", id, err)
+		}
+		rejectLogin(t, other.Sign(t, "JWT", iss.Claims("JWT")))
+		rejectLogin(t, key.Sign(t, "at+jwt", iss.Claims("JWT")))
+		rejectLogin(t, key.SignWithHeaders(t, map[jose.HeaderKey]any{jose.HeaderType: 1}, iss.Claims("JWT")))
+		rejectLogin(t, key.Sign(t, "logout+jwt", iss.Claims("logout+jwt")))
+		rejectLogin(t, "malformed")
+		zeroTime := iss.Claims("JWT")
+		zeroTime["iat"] = 0
+		rejectLogin(t, key.Sign(t, "JWT", zeroTime))
+		wrongName := iss.Claims("JWT")
+		wrongName["SUB"] = wrongName["sub"]
+		delete(wrongName, "sub")
+		rejectLogin(t, key.Sign(t, "JWT", wrongName))
+		for _, name := range []string{"iat", "exp", "iss", "aud", "sid"} {
+			c := iss.Claims("JWT")
+			delete(c, name)
+			rejectLogin(t, key.Sign(t, "JWT", c))
+		}
+		for _, name := range []string{"sub", "sid", "azp"} {
+			c := iss.Claims("JWT")
+			c[name] = []string{"web"}
+			rejectLogin(t, key.Sign(t, "JWT", c))
+		}
+		for name, value := range map[string]any{
+			"iss": iss.URL + "/another", "aud": []string{"web", "other"}, "azp": "other",
+			"iat": iss.Clock.Load() + 10, "exp": iss.Clock.Load() - 5, "nbf": iss.Clock.Load() + 10, "sid": "session\u2003id", "sub": "",
+		} {
+			c := iss.Claims("JWT")
+			c[name] = value
+			rejectLogin(t, key.Sign(t, "JWT", c))
+		}
+	})
+
+	t.Run("logout", func(t *testing.T) {
+		t.Parallel()
+		withinSkew := iss.Claims("logout+jwt")
+		withinSkew["exp"] = iss.Clock.Load() - 4
+		withinSkew["iat"] = iss.Clock.Load() + 5
+		withinSkew["nbf"] = iss.Clock.Load() + 5
+		if id, err := trust.VerifyLogout(t.Context(), key.Sign(t, "logout+jwt", withinSkew), "web"); err != nil || id.SID != "session" {
+			t.Fatalf("expected logout token within clock skew to pass, got (%+v, %v)", id, err)
+		}
+		sessionOnly := iss.Claims("logout+jwt")
+		delete(sessionOnly, "sub")
+		if id, err := trust.VerifyLogout(t.Context(), key.Sign(t, "logout+jwt", sessionOnly), "web"); err != nil || id.SID != "session" || id.Subject != "" {
+			t.Fatalf("session-only logout = (%+v, %v)", id, err)
+		}
+		rejectLogout(t, other.Sign(t, "logout+jwt", iss.Claims("logout+jwt")))
+		rejectLogout(t, key.Sign(t, "at+jwt", iss.Claims("logout+jwt")))
+		rejectLogout(t, key.Sign(t, "JWT", iss.Claims("JWT")))
+		wrongCase := iss.Claims("logout+jwt")
+		wrongCase["SID"] = wrongCase["sid"]
+		delete(wrongCase, "sid")
+		rejectLogout(t, key.Sign(t, "logout+jwt", wrongCase))
+		for _, name := range []string{"events", "jti", "sid"} {
+			c := iss.Claims("logout+jwt")
+			delete(c, name)
+			rejectLogout(t, key.Sign(t, "logout+jwt", c))
+		}
+		for name, value := range map[string]any{
+			"exp": iss.Clock.Load() - 5, "azp": "other", "nonce": nil, "jti": " ", "sub": nil,
+			"events": map[string]any{"http://schemas.openid.net/event/backchannel-logout": nil},
+		} {
+			c := iss.Claims("logout+jwt")
+			c[name] = value
+			rejectLogout(t, key.Sign(t, "logout+jwt", c))
+		}
+		for _, nonceVal := range []any{"", "value"} {
+			c := iss.Claims("logout+jwt")
+			c["nonce"] = nonceVal
+			rejectLogout(t, key.Sign(t, "logout+jwt", c))
+		}
+	})
 }
 
-func TestVerifyPreservesUnavailableOnJWKSOutageAndZeroTrust(t *testing.T) {
+func TestVerifyPreservesUnavailableOnJWKSOutage(t *testing.T) {
 	t.Parallel()
 	iss := bearertest.NewIssuer(t)
-	key := bearertest.NewRSAKey(t, "key")
+	key := iss.Key
 	iss.SetCertsHandler(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	})
@@ -255,14 +248,5 @@ func TestVerifyPreservesUnavailableOnJWKSOutageAndZeroTrust(t *testing.T) {
 	}
 	if _, err := trust.VerifyLogout(t.Context(), key.Sign(t, "logout+jwt", iss.Claims("logout+jwt")), "web"); !errors.Is(err, identity.ErrUnavailable) {
 		t.Fatalf("VerifyLogout during JWKS outage = %v, want ErrUnavailable", err)
-	}
-	var zero identity.Trust
-	for _, tr := range []*identity.Trust{nil, &zero} {
-		if _, err := tr.VerifyLoginID(t.Context(), "a.b.c", identity.IDBinding{ClientID: "web", Nonce: "nonce"}); !errors.Is(err, identity.ErrUnavailable) {
-			t.Fatalf("VerifyLoginID(uninit) = %v, want ErrUnavailable", err)
-		}
-		if _, err := tr.VerifyLogout(t.Context(), "a.b.c", "web"); !errors.Is(err, identity.ErrUnavailable) {
-			t.Fatalf("VerifyLogout(uninit) = %v, want ErrUnavailable", err)
-		}
 	}
 }

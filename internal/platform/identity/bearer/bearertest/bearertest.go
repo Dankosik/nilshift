@@ -1,5 +1,5 @@
 // Package bearertest provides in-process TLS OIDC/JWKS test issuers, signing
-// keys, bearer request builders, and route-scope verification helpers.
+// keys, and bearer request helpers.
 package bearertest
 
 import (
@@ -49,7 +49,22 @@ func signingKey(priv crypto.Signer, kid string, alg jose.SignatureAlgorithm) Key
 	}
 }
 
-// NewRSAKey generates a 2048-bit RS256 signing Key with key ID kid.
+var sharedRSAPrivateKey = sync.OnceValue(func() *rsa.PrivateKey {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		panic(err)
+	}
+	return priv
+})
+
+// DefaultRSAKey returns an RS256 signing Key backed by a process-wide cached
+// 2048-bit RSA key with key ID kid. Use NewRSAKey when a test requires a
+// cryptographically distinct key pair.
+func DefaultRSAKey(kid string) Key {
+	return signingKey(sharedRSAPrivateKey(), kid, jose.RS256)
+}
+
+// NewRSAKey generates a fresh 2048-bit RS256 signing Key with key ID kid.
 func NewRSAKey(t testing.TB, kid string) Key {
 	t.Helper()
 	priv, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -165,7 +180,7 @@ func NewIssuer(t testing.TB) *Issuer {
 // NewIssuerAt starts a TLS test Issuer mounted at basePath and closes it on t.Cleanup.
 func NewIssuerAt(t testing.TB, basePath string) *Issuer {
 	t.Helper()
-	key := NewRSAKey(t, "k1")
+	key := DefaultRSAKey("k1")
 	jwksJSON, err := json.Marshal(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{key.Public}})
 	if err != nil {
 		t.Fatal(err)
@@ -343,11 +358,10 @@ func (i *Issuer) Claims(typ string) map[string]any {
 
 // SignToken signs claims as an at+jwt token using i.Key.
 func (i *Issuer) SignToken(claims map[string]any) (string, error) {
-	return i.SignTokenWithKID(i.Key.Public.KeyID, claims)
+	return i.signTokenWithKID(i.Key.Public.KeyID, claims)
 }
 
-// SignTokenWithKID signs claims as an at+jwt token with an explicit kid header.
-func (i *Issuer) SignTokenWithKID(kid string, claims map[string]any) (string, error) {
+func (i *Issuer) signTokenWithKID(kid string, claims map[string]any) (string, error) {
 	return i.Key.SignRaw(i.Key.Alg, kid, map[jose.HeaderKey]any{jose.HeaderType: "at+jwt"}, claims)
 }
 
@@ -357,10 +371,10 @@ func (i *Issuer) Sign(t testing.TB, claims map[string]any) string {
 	return i.SignWithKID(t, i.Key.Public.KeyID, claims)
 }
 
-// SignWithKID calls SignTokenWithKID and fails t on error.
+// SignWithKID signs claims as an at+jwt token with an explicit kid header and fails t on error.
 func (i *Issuer) SignWithKID(t testing.TB, kid string, claims map[string]any) string {
 	t.Helper()
-	raw, err := i.SignTokenWithKID(kid, claims)
+	raw, err := i.signTokenWithKID(kid, claims)
 	if err != nil {
 		t.Fatal(err)
 	}
