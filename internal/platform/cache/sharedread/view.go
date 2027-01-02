@@ -27,11 +27,13 @@ const (
 type Copies[V any] interface {
 	// Check validates cache settings (such as TTL and Get timeout) against the view's loadTimeout.
 	Check(loadTimeout time.Duration) error
-	// Get retrieves and validates a cached copy, returning Hit, Refill, or Bypass.
-	Get(context.Context, string, func(V) error) (V, Lookup)
-	// Set best-effort writes a validated value to the cache unless shutting down.
-	Set(context.Context, string, V)
+	// Get retrieves and validates a cached copy for key, returning Hit, Refill, or Bypass.
+	Get(ctx context.Context, key string, validate func(V) error) (V, Lookup)
+	// Set best-effort writes a validated value for key to the cache unless shutting down.
+	Set(ctx context.Context, key string, value V)
 }
+
+var errSharedReadFailed = errors.New("shared read failed")
 
 // View serves bounded, singleflight-coalesced reads for a Projection over an
 // authoritative Source and optional remote Copies. Safe for concurrent use.
@@ -46,7 +48,7 @@ type View[K comparable, V any] struct {
 // New validates source, p (including deep immutability of K and V), and
 // optional copies (may be nil to run without remote caching) and returns a View.
 func New[K comparable, V any](source *Source, p Projection[K, V], copies Copies[V]) (*View[K, V], error) {
-	if source == nil || source.slots == nil {
+	if !source.valid() {
 		return nil, errors.Join(ErrConfig, configuration.Field("Source", configerr.Invalid))
 	}
 	if err := p.check(); err != nil {
@@ -85,14 +87,14 @@ func (v *View[K, V]) Get(ctx context.Context, key K) (V, error) {
 		}
 	}()
 
-	count(ctx, v.projection.Name, "reader")
+	count(ctx, v.projection.Name, eventReader)
 	sharedKey := Key(v.projection.KeyParts(key)...)
 	if sharedKey == "" {
 		return zero, ErrConfig
 	}
 	done := v.group.DoChan(sharedKey, func() (any, error) {
 		value, err := v.lookup(sharedKey, key)
-		return loaded[K, V]{key, value}, err
+		return loaded[K, V]{key: key, value: value}, err
 	})
 	select {
 	case <-ctx.Done():
@@ -101,7 +103,7 @@ func (v *View[K, V]) Get(ctx context.Context, key K) (V, error) {
 			<-done
 			v.finish()
 		}()
-		count(ctx, v.projection.Name, "canceled")
+		count(ctx, v.projection.Name, eventCanceled)
 		return zero, ctx.Err()
 	case result := <-done:
 		return v.deliver(ctx, key, result)
@@ -109,22 +111,22 @@ func (v *View[K, V]) Get(ctx context.Context, key K) (V, error) {
 }
 
 func (v *View[K, V]) admit(ctx context.Context) bool {
-	if v == nil || v.source == nil || !v.source.begin() {
+	if v == nil || !v.source.begin() {
 		return false
 	}
 	select {
 	case v.participants <- struct{}{}:
 		return true
 	default:
-		v.source.users.Done()
-		count(ctx, v.projection.Name, "view_rejected")
+		v.source.end()
+		count(ctx, v.projection.Name, eventViewRejected)
 		return false
 	}
 }
 
 func (v *View[K, V]) finish() {
 	<-v.participants
-	v.source.users.Done()
+	v.source.end()
 }
 
 type loaded[K, V any] struct {
@@ -139,7 +141,7 @@ func (v *View[K, V]) deliver(ctx context.Context, key K, result singleflight.Res
 		accessErr = v.projection.AuthorizeDelivery(ctx, key)
 	}
 	if err := ctx.Err(); err != nil {
-		count(ctx, v.projection.Name, "canceled")
+		count(ctx, v.projection.Name, eventCanceled)
 		return zero, err
 	}
 	if accessErr != nil {
@@ -160,11 +162,12 @@ func (v *View[K, V]) deliver(ctx context.Context, key K, result singleflight.Res
 }
 
 func (v *View[K, V]) lookup(sharedKey string, key K) (result V, err error) {
+	var zero V
 	p := v.projection
 	defer func() {
 		if recover() != nil {
 			slog.Error("shared read", slog.String("view", p.Name), slog.String("outcome", "panic"))
-			err = errors.New("shared read failed")
+			result, err = zero, errSharedReadFailed
 		}
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), p.LoadTimeout)
@@ -172,24 +175,24 @@ func (v *View[K, V]) lookup(sharedKey string, key K) (result V, err error) {
 
 	refill := false
 	if v.copies != nil {
-		cached, lookup := v.copies.Get(ctx, sharedKey, func(value V) error {
+		cached, status := v.copies.Get(ctx, sharedKey, func(value V) error {
 			return p.Validate(key, value)
 		})
-		if lookup == Hit {
+		if status == Hit {
 			return cached, nil
 		}
 		if err := ctx.Err(); err != nil {
-			return result, err
+			return zero, err
 		}
-		refill = lookup == Refill
+		refill = status == Refill
 	}
 
 	value, err := v.readSource(ctx, key)
 	if err != nil {
-		return result, err
+		return zero, err
 	}
 	if err := p.Validate(key, value); err != nil {
-		return result, err
+		return zero, err
 	}
 	if refill && ctx.Err() == nil && v.source.allowsCacheWrites() {
 		v.copies.Set(ctx, sharedKey, value)
@@ -198,14 +201,12 @@ func (v *View[K, V]) lookup(sharedKey string, key K) (result V, err error) {
 }
 
 func (v *View[K, V]) readSource(ctx context.Context, key K) (V, error) {
-	select {
-	case v.source.slots <- struct{}{}:
-		defer func() { <-v.source.slots }()
-	default:
-		count(ctx, v.projection.Name, "source_rejected")
+	if !v.source.acquireSlot() {
+		count(ctx, v.projection.Name, eventSourceRejected)
 		var zero V
 		return zero, ErrUnavailable
 	}
-	count(ctx, v.projection.Name, "source")
+	defer v.source.releaseSlot()
+	count(ctx, v.projection.Name, eventSource)
 	return v.projection.Load(ctx, key)
 }

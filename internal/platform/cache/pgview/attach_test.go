@@ -59,6 +59,7 @@ func TestReserveLimitsConcurrentLoads(t *testing.T) {
 	}{
 		{0, 3},
 		{1, 2},
+		{3, 1},
 		{4, 1},
 	} {
 		synctest.Test(t, func(t *testing.T) {

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"math/big"
 	"net"
@@ -31,6 +32,7 @@ import (
 	"example.com/backend/internal/platform/service/regfile"
 	"example.com/backend/internal/platform/service/secretfile"
 	"example.com/backend/internal/platform/service/tlsroots"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 )
 
 const filePassword = " literal+%?&user=other@host "
@@ -225,6 +227,24 @@ func TestNewClientUsesOneBoundedAttempt(t *testing.T) {
 	cancel()
 	if err := large.Get(ctx, "canceled").Err(); !errors.Is(err, context.Canceled) || dial.calls.Load() != 1 {
 		t.Fatalf("canceled GET returned %v after %d total dial attempts", err, dial.calls.Load())
+	}
+}
+
+func TestConfigRedaction(t *testing.T) {
+	const canary = "redisConfigSecretCanary91"
+	cfg := redis.Config{
+		Address:      "127.0.0.1:16379",
+		User:         "role_" + canary,
+		PasswordFile: "/secret/" + canary + "/password",
+		CAFile:       "/secret/" + canary + "/ca.pem",
+		MaxConns:     4,
+	}
+	logs := oteltest.CaptureLogs(t)
+	slog.Info("cache", slog.Any("config", cfg), slog.Any("config_ptr", &cfg))
+	for _, out := range []string{cfg.String(), fmt.Sprintf("%+v", cfg), fmt.Sprintf("%#v", cfg), logs.String()} {
+		if strings.Contains(out, canary) || strings.Contains(out, cfg.Address) || !strings.Contains(out, "[redacted]") {
+			t.Fatalf("config formatting leaked sensitive fields: %q", out)
+		}
 	}
 }
 

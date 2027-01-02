@@ -46,7 +46,7 @@ type Projection[K comparable, V any] struct {
 
 func (p Projection[K, V]) check() error {
 	switch {
-	case p.Name == "":
+	case strings.TrimSpace(p.Name) == "":
 		return configuration.Field("Name", configerr.Required)
 	case p.Participants <= 0:
 		return configuration.Field("Participants", configerr.OutOfRange)
@@ -70,6 +70,13 @@ func (p Projection[K, V]) check() error {
 
 func immutable(t reflect.Type) bool {
 	switch t.Kind() {
+	case reflect.Bool,
+		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr,
+		reflect.Float32, reflect.Float64,
+		reflect.Complex64, reflect.Complex128,
+		reflect.String:
+		return true
 	case reflect.Array:
 		return immutable(t.Elem())
 	case reflect.Struct:
@@ -79,9 +86,7 @@ func immutable(t reflect.Type) bool {
 			}
 		}
 		return true
-	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice, reflect.UnsafePointer:
-		return false
 	default:
-		return true
+		return false
 	}
 }
