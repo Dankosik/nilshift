@@ -21,6 +21,16 @@ func TestAttemptRequiresLoad(t *testing.T) {
 	if !errors.Is(err, ingest.ErrAttempt) {
 		t.Fatalf("unloaded attempt = %v", err)
 	}
+	if ingest.Completed("", "ref") != (ingest.Decision{}) ||
+		ingest.Blocked("", "ref") != (ingest.Decision{}) ||
+		ingest.RetryAfterCommit(nil) != (ingest.Decision{}) {
+		t.Fatal("empty decision constructor produced non-zero Decision")
+	}
+	if ingest.Completed("applied", "") == (ingest.Decision{}) ||
+		ingest.Blocked("conflict", "") == (ingest.Decision{}) ||
+		ingest.RetryAfterCommit(ingest.ErrAttempt) == (ingest.Decision{}) {
+		t.Fatal("valid decision constructor produced zero Decision")
+	}
 }
 
 func TestLoadForAttemptRequiresRunningAttempt(t *testing.T) {

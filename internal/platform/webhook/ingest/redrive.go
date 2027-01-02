@@ -5,7 +5,6 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
@@ -34,12 +33,87 @@ const (
 	Close Action = "close"
 )
 
+type reviewDecision string
+
+const (
+	decisionRetried        reviewDecision = "retried"
+	decisionReplaced       reviewDecision = "replaced"
+	decisionOperatorClosed reviewDecision = "operator_closed"
+	decisionConflict       reviewDecision = "conflict"
+)
+
+const (
+	lockReceiptForOperatorSQL = `SELECT e.state, coalesce(e.river_job_id, 0)
+		FROM app.webhook_events e
+		JOIN app.webhook_operators o USING (source_id)
+		WHERE e.id = $1
+			AND e.source_id = $2
+			AND o.login = session_user
+			AND current_user = session_user
+		FOR UPDATE OF e`
+
+	selectRecordedActionSQL = `SELECT decision,
+			coalesce(river_job_id, 0),
+			receipt_id = $2
+				AND evidence_id = $3
+				AND action = $4
+				AND conflict_id IS NOT DISTINCT FROM nullif($5, '')::uuid
+				AND actor = session_user
+		FROM app.webhook_actions
+		WHERE operation_id = $1`
+
+	insertWebhookActionSQL = `INSERT INTO app.webhook_actions
+		(operation_id, receipt_id, conflict_id, evidence_id, action, decision, river_job_id)
+		VALUES ($1, $2, nullif($3, '')::uuid, $4, $5, $6, nullif($7::bigint, 0))
+		RETURNING decision, coalesce(river_job_id, 0)`
+
+	lockPriorJobSQL = `SELECT state, max_attempts - attempt, ` + jobIdentitySQL + `
+		FROM app.river_job
+		WHERE id = @job
+		FOR UPDATE`
+
+	existsActiveReceiptJobSQL = `SELECT EXISTS (
+			SELECT FROM app.river_job
+			WHERE kind = $1
+				AND args->>'receipt_id' = $2
+				AND state NOT IN (` + enqueue.TerminalStatesSQL + `)
+		)`
+
+	resolveWebhookConflictSQL = `UPDATE app.webhook_conflicts
+		SET resolved_by = session_user,
+			resolution = $3,
+			evidence = $4,
+			resolved_at = clock_timestamp()
+		WHERE receipt_id = $1 AND id = $2 AND resolved_at IS NULL`
+
+	existsOpenConflictSQL = `SELECT EXISTS (
+			SELECT FROM app.webhook_conflicts
+			WHERE receipt_id = $1 AND resolved_at IS NULL
+		)`
+
+	closeReceiptByOperatorSQL = `UPDATE app.webhook_events
+		SET state = 'completed',
+			blocked_reason = NULL,
+			outcome = 'operator_closed',
+			completed_at = clock_timestamp()
+		WHERE id = $1`
+
+	reopenReceiptForJobSQL = `UPDATE app.webhook_events
+		SET state = 'pending',
+			blocked_reason = NULL,
+			river_job_id = $2
+		WHERE id = $1`
+)
+
 // Review carries an operator's idempotent recovery request for one receipt and
 // optional conflict row. OperationID, ReceiptID, EvidenceID, and any non-empty
 // ConflictID must be valid UUIDs.
 type Review struct {
-	OperationID, ReceiptID, EvidenceID, ConflictID string
-	Action                                         Action
+	OperationID string
+	ReceiptID   string
+	EvidenceID  string
+	ConflictID  string
+	Action      Action
 }
 
 // ReviewResult reports the recorded audit decision and associated River job ID
@@ -47,6 +121,11 @@ type Review struct {
 type ReviewResult struct {
 	Decision   string
 	RiverJobID int64
+}
+
+type jobRecoveryPlan struct {
+	replace     bool
+	maxAttempts int
 }
 
 // Redrive executes an audited, idempotent operator recovery action against
@@ -84,13 +163,13 @@ func (r Review) valid() bool {
 	}
 }
 
-func (r Review) permitted(state string) bool {
+func (r Review) permittedForState(state receiptState) bool {
 	switch state {
-	case "pending":
+	case statePending:
 		return r.Action == Retry
-	case "blocked":
+	case stateBlocked:
 		return r.Action == Resume || r.Action == Close
-	case "completed":
+	case stateCompleted:
 		return r.Action == Close && r.ConflictID != ""
 	default:
 		return false
@@ -98,135 +177,131 @@ func (r Review) permitted(state string) bool {
 }
 
 func (r Review) redriveTx(ctx context.Context, tx pgx.Tx, sourceID string) (ReviewResult, error) {
-	var state string
-	var jobID int64
-	err := tx.QueryRow(ctx, `SELECT e.state,coalesce(e.river_job_id,0)
-        FROM app.webhook_events e JOIN app.webhook_operators o USING(source_id)
-        WHERE e.id=$1 AND e.source_id=$2 AND o.login=session_user AND current_user=session_user
-        FOR UPDATE OF e`, r.ReceiptID, sourceID).Scan(&state, &jobID)
-	if errors.Is(err, pgx.ErrNoRows) || postgres.IsInsufficientPrivilege(err) {
-		return ReviewResult{}, ErrReview
-	}
+	state, jobID, err := r.lockAuthorizedReceiptTx(ctx, tx, sourceID)
 	if err != nil {
 		return ReviewResult{}, err
 	}
-	result, err := r.replay(ctx, tx)
-	if err != nil || result.Decision != "" {
-		return result, err
+	if replayed, found, err := r.lookupReplayTx(ctx, tx); err != nil || found {
+		return replayed, err
 	}
-	if !r.permitted(state) {
+	if !r.permittedForState(state) {
 		return ReviewResult{}, ErrReview
 	}
-	decision, jobID, err := r.transition(ctx, tx, state, jobID)
+	decision, nextJobID, err := r.applyTransitionTx(ctx, tx, state, jobID)
 	if err != nil {
 		return ReviewResult{}, err
 	}
-	err = tx.QueryRow(ctx, `INSERT INTO app.webhook_actions
-        (operation_id,receipt_id,conflict_id,evidence_id,action,decision,river_job_id)
-        VALUES($1,$2,nullif($3,'')::uuid,$4,$5,$6,nullif($7::bigint,0))
-        RETURNING decision,coalesce(river_job_id,0)`, r.OperationID,
-		r.ReceiptID, r.ConflictID, r.EvidenceID, r.Action, decision, jobID).Scan(&result.Decision, &result.RiverJobID)
-	return result, err
+	return r.recordActionTx(ctx, tx, decision, nextJobID)
 }
 
-func (r Review) transition(ctx context.Context, tx pgx.Tx, state string, jobID int64) (string, int64, error) {
-	replacementAttempts, err := r.checkPriorJob(ctx, tx, jobID)
+func (r Review) lockAuthorizedReceiptTx(ctx context.Context, tx pgx.Tx, sourceID string) (receiptState, int64, error) {
+	var rawState string
+	var jobID int64
+	err := tx.QueryRow(ctx, lockReceiptForOperatorSQL, r.ReceiptID, sourceID).Scan(&rawState, &jobID)
+	if errors.Is(err, pgx.ErrNoRows) || postgres.IsInsufficientPrivilege(err) {
+		return "", 0, ErrReview
+	}
 	if err != nil {
 		return "", 0, err
 	}
-	conflictsRemain, err := r.resolve(ctx, tx)
+	return receiptState(rawState), jobID, nil
+}
+
+func (r Review) lookupReplayTx(ctx context.Context, tx pgx.Tx) (ReviewResult, bool, error) {
+	var result ReviewResult
+	var matches bool
+	err := tx.QueryRow(ctx, selectRecordedActionSQL,
+		r.OperationID, r.ReceiptID, r.EvidenceID, string(r.Action), r.ConflictID).
+		Scan(&result.Decision, &result.RiverJobID, &matches)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ReviewResult{}, false, nil
+	}
+	if err != nil {
+		return ReviewResult{}, false, err
+	}
+	if !matches {
+		return ReviewResult{}, false, ErrReview
+	}
+	return result, true, nil
+}
+
+func (r Review) applyTransitionTx(ctx context.Context, tx pgx.Tx, state receiptState, jobID int64) (reviewDecision, int64, error) {
+	plan, err := r.planJobRecoveryTx(ctx, tx, jobID)
+	if err != nil {
+		return "", 0, err
+	}
+	conflictsRemain, err := r.resolveConflictTx(ctx, tx)
 	if err != nil {
 		return "", 0, err
 	}
 
-	var decision string
-	var tag pgconn.CommandTag
 	switch {
 	case conflictsRemain:
-		return "conflict", jobID, nil
-	case state == "completed":
-		return "operator_closed", jobID, nil
+		return decisionConflict, jobID, nil
+	case state == stateCompleted:
+		return decisionOperatorClosed, jobID, nil
 	case r.Action == Close:
-		decision = "operator_closed"
-		tag, err = tx.Exec(ctx, `UPDATE app.webhook_events SET state='completed', blocked_reason=NULL,
-            outcome='operator_closed', completed_at=clock_timestamp() WHERE id=$1`, r.ReceiptID)
+		if err := r.closeReceiptTx(ctx, tx); err != nil {
+			return "", 0, err
+		}
+		return decisionOperatorClosed, jobID, nil
 	default:
-		decision, jobID, err = r.retryOrReplaceTx(ctx, tx, jobID, replacementAttempts)
+		decision, nextJobID, err := r.scheduleJobTx(ctx, tx, jobID, plan)
 		if err != nil {
 			return "", 0, err
 		}
-		tag, err = tx.Exec(ctx, `UPDATE app.webhook_events SET state='pending', blocked_reason=NULL,
-            river_job_id=$2 WHERE id=$1`, r.ReceiptID, jobID)
+		if err := r.reopenReceiptTx(ctx, tx, nextJobID); err != nil {
+			return "", 0, err
+		}
+		return decision, nextJobID, nil
 	}
-	if err != nil {
-		return "", 0, err
-	}
-	if tag.RowsAffected() != 1 {
-		return "", 0, ErrReview
-	}
-	return decision, jobID, nil
 }
 
-func (r Review) replay(ctx context.Context, db pgx.Tx) (ReviewResult, error) {
-	var result ReviewResult
-	var same bool
-	err := db.QueryRow(ctx, `SELECT decision,coalesce(river_job_id,0),receipt_id=$2 AND evidence_id=$3 AND action=$4
-        AND conflict_id IS NOT DISTINCT FROM nullif($5,'')::uuid AND actor=session_user
-        FROM app.webhook_actions WHERE operation_id=$1`, r.OperationID, r.ReceiptID, r.EvidenceID, r.Action, r.ConflictID).
-		Scan(&result.Decision, &result.RiverJobID, &same)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ReviewResult{}, nil
-	}
-	if err != nil {
-		return ReviewResult{}, err
-	}
-	if !same {
-		return ReviewResult{}, ErrReview
-	}
-	return result, nil
-}
-
-func (r Review) checkPriorJob(ctx context.Context, tx pgx.Tx, id int64) (replacementAttempts int, err error) {
+func (r Review) planJobRecoveryTx(ctx context.Context, tx pgx.Tx, jobID int64) (jobRecoveryPlan, error) {
 	var state rivertype.JobState
 	var remaining int
 	var matches bool
-	err = tx.QueryRow(ctx, `SELECT state, max_attempts-attempt, `+jobMatch+`
-        FROM app.river_job WHERE id=@job FOR UPDATE`, pgx.StrictNamedArgs{
-		"job": id, "kind": Kind, "queue": Queue, "receipt": r.ReceiptID,
+	err := tx.QueryRow(ctx, lockPriorJobSQL, pgx.StrictNamedArgs{
+		"job":     jobID,
+		"kind":    Kind,
+		"queue":   Queue,
+		"receipt": r.ReceiptID,
 	}).Scan(&state, &remaining, &matches)
 	if errors.Is(err, pgx.ErrNoRows) {
-		var other bool
-		err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM app.river_job WHERE kind=$1 AND args->>'receipt_id'=$2
-            AND state NOT IN (`+enqueue.TerminalStatesSQL+`))`, Kind, r.ReceiptID).Scan(&other)
-		if other {
-			return 0, ErrActive
+		var otherActive bool
+		err = tx.QueryRow(ctx, existsActiveReceiptJobSQL, Kind, r.ReceiptID).Scan(&otherActive)
+		if err != nil {
+			return jobRecoveryPlan{}, err
 		}
-		return enqueue.MaxAttempts, err
+		if otherActive {
+			return jobRecoveryPlan{}, ErrActive
+		}
+		return jobRecoveryPlan{replace: true, maxAttempts: enqueue.MaxAttempts}, nil
 	}
 	if err != nil {
-		return 0, err
+		return jobRecoveryPlan{}, err
 	}
 	if !matches {
-		return 0, ErrReview
+		return jobRecoveryPlan{}, ErrReview
 	}
+
 	switch state {
 	case rivertype.JobStateCancelled, rivertype.JobStateDiscarded:
-		return 0, nil
+		return jobRecoveryPlan{replace: false}, nil
 	case rivertype.JobStateCompleted:
 		if r.Action == Retry {
-			return 0, ErrReview
+			return jobRecoveryPlan{}, ErrReview
 		}
-		return max(1, remaining), nil
+		return jobRecoveryPlan{replace: true, maxAttempts: max(1, remaining)}, nil
 	default:
-		return 0, ErrActive
+		return jobRecoveryPlan{}, ErrActive
 	}
 }
 
-func (r Review) resolve(ctx context.Context, tx pgx.Tx) (bool, error) {
+func (r Review) resolveConflictTx(ctx context.Context, tx pgx.Tx) (bool, error) {
 	if r.ConflictID != "" {
-		tag, err := tx.Exec(ctx, `UPDATE app.webhook_conflicts SET resolved_by=session_user,
-            resolution=$3,evidence=$4,resolved_at=clock_timestamp()
-            WHERE receipt_id=$1 AND id=$2 AND resolved_at IS NULL`, r.ReceiptID, r.ConflictID, r.Action, r.EvidenceID)
+		tag, err := tx.Exec(ctx, resolveWebhookConflictSQL,
+			r.ReceiptID, r.ConflictID, string(r.Action), r.EvidenceID)
 		if err != nil {
 			return false, err
 		}
@@ -235,32 +310,64 @@ func (r Review) resolve(ctx context.Context, tx pgx.Tx) (bool, error) {
 		}
 	}
 	var open bool
-	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM app.webhook_conflicts
-        WHERE receipt_id=$1 AND resolved_at IS NULL)`, r.ReceiptID).Scan(&open)
+	err := tx.QueryRow(ctx, existsOpenConflictSQL, r.ReceiptID).Scan(&open)
+	if err != nil {
+		return false, err
+	}
 	if open && r.ConflictID == "" {
 		return false, ErrReview
 	}
-	return open, err
+	return open, nil
 }
 
-func (r Review) retryOrReplaceTx(ctx context.Context, tx pgx.Tx, priorID int64, replacementAttempts int) (decision string, jobID int64, err error) {
-	client, err := enqueue.NewInserter()
+func (r Review) closeReceiptTx(ctx context.Context, tx pgx.Tx) error {
+	tag, err := tx.Exec(ctx, closeReceiptByOperatorSQL, r.ReceiptID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrReview
+	}
+	return nil
+}
+
+func (r Review) reopenReceiptTx(ctx context.Context, tx pgx.Tx, jobID int64) error {
+	tag, err := tx.Exec(ctx, reopenReceiptForJobSQL, r.ReceiptID, jobID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrReview
+	}
+	return nil
+}
+
+func (r Review) scheduleJobTx(ctx context.Context, tx pgx.Tx, priorJobID int64, plan jobRecoveryPlan) (reviewDecision, int64, error) {
+	inserter, err := enqueue.NewInserter()
 	if err != nil {
 		return "", 0, err
 	}
-	if replacementAttempts > 0 {
-		result, err := client.InsertTx(ctx, tx, Args{ReceiptID: r.ReceiptID}, &river.InsertOpts{MaxAttempts: replacementAttempts})
+	if plan.replace {
+		inserted, err := inserter.InsertTx(ctx, tx, Args{ReceiptID: r.ReceiptID}, &river.InsertOpts{MaxAttempts: plan.maxAttempts})
 		if err != nil {
 			return "", 0, err
 		}
-		return "replaced", result.Job.ID, nil
+		return decisionReplaced, inserted.Job.ID, nil
 	}
-	row, err := client.JobRetryTx(ctx, tx, priorID)
+	row, err := inserter.JobRetryTx(ctx, tx, priorJobID)
 	if err != nil {
 		return "", 0, err
 	}
-	if row == nil || row.ID != priorID || row.State != rivertype.JobStateAvailable {
+	if row == nil || row.ID != priorJobID || row.State != rivertype.JobStateAvailable {
 		return "", 0, ErrReview
 	}
-	return "retried", priorID, nil
+	return decisionRetried, priorJobID, nil
+}
+
+func (r Review) recordActionTx(ctx context.Context, tx pgx.Tx, decision reviewDecision, jobID int64) (ReviewResult, error) {
+	var result ReviewResult
+	err := tx.QueryRow(ctx, insertWebhookActionSQL,
+		r.OperationID, r.ReceiptID, r.ConflictID, r.EvidenceID, string(r.Action), string(decision), jobID).
+		Scan(&result.Decision, &result.RiverJobID)
+	return result, err
 }

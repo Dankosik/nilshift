@@ -86,13 +86,18 @@ func exerciseStripeRelease(t *testing.T, cluster *pgtest.Cluster, events bool) {
 	} else {
 		v, err := receiver.Prepare(f.cfg.Stripe)
 		check(t, err)
-		h, err := ingest.New(ctx, f.app, f.cfg.MaxBytes, postgres.DefaultWriteBudget().CommitReserve, func(header http.Header, body []byte) ingest.Notice[stripe.Notice] {
-			n, err := v.Verify(header, body)
-			if err != nil {
-				return ingest.Notice[stripe.Notice]{}
-			}
-			return ingest.Notice[stripe.Notice]{SourceID: n.Source.ID(), EventID: n.EventID, Type: n.Type, OccurredAt: n.Created, Version: n.Version, Projection: n, Status: ingest.Supported}
-		}, stripe.Notice.Equivalent)
+		h, err := ingest.New(ctx, f.app, ingest.Config[stripe.Notice]{
+			MaxBytes:      f.cfg.MaxBytes,
+			CommitReserve: postgres.DefaultWriteBudget().CommitReserve,
+			Verify: func(header http.Header, body []byte) ingest.Notice[stripe.Notice] {
+				n, err := v.Verify(header, body)
+				if err != nil {
+					return ingest.Notice[stripe.Notice]{}
+				}
+				return ingest.Notice[stripe.Notice]{SourceID: n.Source.ID(), EventID: n.EventID, Type: n.Type, OccurredAt: n.Created, Version: n.Version, Projection: n, Status: ingest.Supported}
+			},
+			Equivalent: stripe.Notice.Equivalent,
+		})
 		check(t, err)
 		tls, err := web.PrepareTLS(f.cfg.TLS)
 		check(t, err)

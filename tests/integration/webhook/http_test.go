@@ -42,19 +42,26 @@ func handler(t *testing.T, pool *pgxpool.Pool, account string) (http.Handler, er
 	check(t, os.WriteFile(path, []byte(secret), 0o600))
 	v, err := stripe.New(stripe.Config{Source: stripe.Source{AccountID: account, Scope: "probe"}, SecretFiles: []string{path}})
 	check(t, err)
-	return ingest.New(t.Context(), pool, limit, 100*time.Millisecond, func(h http.Header, b []byte) ingest.Notice[stripe.Notice] {
-		event, err := v.Verify(h, b)
-		n := ingest.Notice[stripe.Notice]{SourceID: event.Source.ID(), EventID: event.EventID, Type: event.Type, OccurredAt: event.Created, Version: event.Version, Projection: event}
-		switch {
-		case err == nil:
-			n.Status = ingest.Supported
-		case errors.Is(err, stripe.ErrUnsubscribed):
-			n.Status = ingest.Unsubscribed
-		case errors.Is(err, stripe.ErrProjection):
-			n.Status = ingest.Incompatible
-		}
-		return n
-	}, stripe.Notice.Equivalent)
+	return ingest.New(t.Context(), pool, ingest.Config[stripe.Notice]{
+		MaxBytes:      limit,
+		CommitReserve: 100 * time.Millisecond,
+		Verify: func(h http.Header, b []byte) ingest.Notice[stripe.Notice] {
+			event, err := v.Verify(h, b)
+			n := ingest.Notice[stripe.Notice]{SourceID: event.Source.ID(), EventID: event.EventID, Type: event.Type, OccurredAt: event.Created, Version: event.Version, Projection: event}
+			switch {
+			case err == nil:
+				n.Status = ingest.Supported
+			case errors.Is(err, stripe.ErrUnsubscribed):
+				n.Status = ingest.Unsubscribed
+			case errors.Is(err, stripe.ErrProjection):
+				n.Status = ingest.Incompatible
+			default:
+				return ingest.Notice[stripe.Notice]{}
+			}
+			return n
+		},
+		Equivalent: stripe.Notice.Equivalent,
+	})
 }
 
 func mounted(t *testing.T, pool *pgxpool.Pool, account string) *httptest.Server {
@@ -126,20 +133,25 @@ func (db database) missingEventTime(t *testing.T) {
 	key := []byte("test signing key")
 	v, err := svix.New("shipments", "whsec_"+base64.StdEncoding.EncodeToString(key))
 	check(t, err)
-	h, err := ingest.New(t.Context(), db.app, limit, 100*time.Millisecond, func(headers http.Header, b []byte) ingest.Notice[string] {
-		id, err := v.Verify(headers, b)
-		var event struct {
-			Status string    `json:"status"`
-			Time   time.Time `json:"occurred_at"`
-		}
-		if err != nil || json.Unmarshal(b, &event) != nil {
-			return ingest.Notice[string]{}
-		}
-		return ingest.Notice[string]{
-			SourceID: id.SourceID, EventID: id.EventID, Type: "shipment", Status: ingest.Supported,
-			Version: 1, Projection: event.Status, OccurredAt: event.Time,
-		}
-	}, func(a, b string) bool { return a == b })
+	h, err := ingest.New(t.Context(), db.app, ingest.Config[string]{
+		MaxBytes:      limit,
+		CommitReserve: 100 * time.Millisecond,
+		Verify: func(headers http.Header, b []byte) ingest.Notice[string] {
+			id, err := v.Verify(headers, b)
+			var event struct {
+				Status string    `json:"status"`
+				Time   time.Time `json:"occurred_at"`
+			}
+			if err != nil || json.Unmarshal(b, &event) != nil {
+				return ingest.Notice[string]{}
+			}
+			return ingest.Notice[string]{
+				SourceID: id.SourceID, EventID: id.EventID, Type: "shipment", Status: ingest.Supported,
+				Version: 1, Projection: event.Status, OccurredAt: event.Time,
+			}
+		},
+		Equivalent: func(a, b string) bool { return a == b },
+	})
 	check(t, err)
 	s := httptest.NewServer(h)
 	defer s.Close()

@@ -3,6 +3,7 @@ package resendhook_test
 import (
 	"bytes"
 	"encoding/hex"
+	"errors"
 	"testing"
 
 	"example.com/backend/internal/platform/mail"
@@ -63,6 +64,21 @@ func TestRecipientRotation(t *testing.T) {
 	}
 	if _, err := resendhook.NewRecipients(source, nil); err == nil {
 		t.Fatal("missing keys accepted")
+	}
+	var nilRecipients *resendhook.Recipients
+	for _, r := range []*resendhook.Recipients{nilRecipients, {}} {
+		if r.SourceID() != "" {
+			t.Fatalf("uninitialized Recipients SourceID() = %q, want empty", r.SourceID())
+		}
+		if w, err := r.Witness(address); w != nil || !errors.Is(err, resendhook.ErrRecipients) {
+			t.Fatalf("uninitialized Recipients Witness() = (%v, %v), want ErrRecipients", w, err)
+		}
+		if w, err := r.RequestWitness(mail.Message{To: address}); w != nil || !errors.Is(err, resendhook.ErrRecipients) {
+			t.Fatalf("uninitialized Recipients RequestWitness() = (%v, %v), want ErrRecipients", w, err)
+		}
+		if r.Match(incoming, incoming) {
+			t.Fatal("uninitialized Recipients matched witnesses")
+		}
 	}
 }
 
