@@ -10,7 +10,6 @@ import (
 
 	"example.com/backend/internal/platform/payments/payenqueue"
 	"example.com/backend/internal/platform/payments/payworker"
-	stripehook "example.com/backend/internal/platform/webhook/stripe"
 )
 
 type reconciler struct {
@@ -24,13 +23,15 @@ func (w reconciler) work(ctx context.Context, job *river.Job[payenqueue.Reconcil
 }
 
 func (w reconciler) observe(ctx context.Context, expected payworker.Inquiry) (payworker.Observation[Binding], bool, error) {
-	source := stripehook.Source{AccountID: w.reader.AccountID()}
-	binding, err := ByPayment(ctx, w.pool, source, expected.PaymentID)
+	binding, err := ByPayment(ctx, w.pool, testSource(w.reader.AccountID()), expected.PaymentID)
 	if err != nil {
 		return payworker.Observation[Binding]{}, false, err
 	}
 	result, err := w.reader.Retrieve(ctx, binding)
-	return payworker.Observation[Binding]{Result: result, Proof: binding}, err == nil, err
+	if err != nil {
+		return payworker.Observation[Binding]{}, false, err
+	}
+	return payworker.Observation[Binding]{Result: result, Proof: binding}, true, nil
 }
 
 func checkBindingTx(ctx context.Context, tx pgx.Tx, binding Binding) error {

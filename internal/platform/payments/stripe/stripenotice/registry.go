@@ -25,9 +25,9 @@ func Command(plan payworker.SettlementPlan, transport http.RoundTripper) jobs.Co
 	check := func(ctx context.Context, pool *pgxpool.Pool) error {
 		return jobs.CheckAccessFor(ctx, pool, "stripe_notice", "SELECT "+schema.WorkerAccessSQL)
 	}
-	return stripepay.ReaderCommand(plan, transport, check, func(r *jobs.Registry, pool *pgxpool.Pool, reader *stripepay.Reader, settle *payworker.SettlementRecorder, count int) {
-		source := stripe.Source{AccountID: reader.AccountID(), Scope: paymentstate.StripeWebhookScope}
-		w := worker{pool: pool, source: source, reader: reader, settle: settle}
-		jobs.RegisterWorker(r, count, river.WorkFunc(w.work))
+	return stripepay.ReaderCommand(plan, transport, check, func(res stripepay.ReaderResources) {
+		source := stripe.Source{AccountID: res.Reader.AccountID(), Scope: paymentstate.StripeWebhookScope}
+		w := worker{pool: res.Pool, source: source, reader: res.Reader, settle: res.Recorder}
+		jobs.RegisterWorker(res.Registry, res.MaxWorkers, river.WorkFunc(w.work))
 	})
 }
