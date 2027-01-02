@@ -153,6 +153,10 @@ func testPaymentsSettlementMode(t *testing.T, cluster *pgtest.Cluster, events bo
 	drift("GRANT TRIGGER ON app.payment_disputes TO payments_worker", "REVOKE TRIGGER ON app.payment_disputes FROM payments_worker")
 	if events {
 		drift("GRANT MAINTAIN ON app.payment_publications TO payments_worker", "REVOKE MAINTAIN ON app.payment_publications FROM payments_worker")
+		drift(
+			"ALTER TABLE app.payment_publications DROP CONSTRAINT payment_publications_job_id_key",
+			"ALTER TABLE app.payment_publications ADD CONSTRAINT payment_publications_job_id_key UNIQUE (job_id)",
+		)
 	}
 	exec("REVOKE UPDATE (poll_until) ON app.payments FROM payments_worker")
 	refuse(workerCmd)

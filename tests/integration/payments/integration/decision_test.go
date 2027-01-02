@@ -69,6 +69,9 @@ func testPaymentDecisions(t *testing.T, cluster *pgtest.Cluster) {
 		if changed := decline("expired_card"); changed.Kind != payworker.DecisionConflict || changed.EventID != first.EventID {
 			t.Fatalf("changed decline = %+v, want conflict with event %s", changed, first.EventID)
 		}
+		if afterDispute := decline("insufficient_funds"); afterDispute.Kind != payworker.DecisionBlocked || afterDispute.EventID != "" {
+			t.Fatalf("inquiry after finalized dispute = %+v, want blocked", afterDispute)
+		}
 		var preserved bool
 		check(t, db.QueryRow(ctx, `SELECT p.decline_code='insufficient_funds' AND f.decline_code=p.decline_code
 			AND d.decline_code='expired_card' AND d.outcome_event_id=f.event_id

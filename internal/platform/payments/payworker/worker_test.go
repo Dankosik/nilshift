@@ -6,9 +6,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
@@ -216,12 +218,78 @@ func TestWorkerValidationAndGuards(t *testing.T) {
 		attempt payworker.ProviderAttempt
 	}{
 		{"missing_job", 0, payworker.DirectAttempt},
+		{"negative_job", -1, payworker.DirectAttempt},
 		{"missing_attempt", 1, ""},
 		{"operator_evidence", 1, payworker.EvidenceOperatorVerified},
 	} {
 		decision, err := payworker.ApplyProviderResultForJobTx(t.Context(), nil, "", payworker.ChargeResult{}, nil, tc.jobID, tc.attempt)
 		if decision != (payworker.Decision{}) || !errors.Is(err, payworker.ErrRejected) {
 			t.Errorf("%s ApplyProviderResultForJobTx = (%+v, %v), want ErrRejected", tc.name, decision, err)
+		}
+	}
+	if _, err := payworker.ApplyInquiryTx(t.Context(), nil, "", payworker.ChargeResult{}, local); !errors.Is(err, jobs.ErrRegistry) {
+		t.Fatalf("ApplyInquiryTx(nil tx) = %v, want jobs.ErrRegistry", err)
+	}
+	if err := payworker.RejectBeforeDispatchTx(t.Context(), nil, "", 0, "expired", local); !errors.Is(err, payworker.ErrRejected) {
+		t.Fatalf("RejectBeforeDispatchTx(jobID=0) = %v, want ErrRejected", err)
+	}
+	if err := payworker.RejectBeforeDispatchTx(t.Context(), nil, "", -1, "expired", local); !errors.Is(err, payworker.ErrRejected) {
+		t.Fatalf("RejectBeforeDispatchTx(jobID=-1) = %v, want ErrRejected", err)
+	}
+	if err := payworker.RejectBeforeDispatchTx(t.Context(), nil, "", 1, "", local); !errors.Is(err, payworker.ErrRejected) {
+		t.Fatalf("RejectBeforeDispatchTx(empty code) = %v, want ErrRejected", err)
+	}
+	if err := payworker.RejectBeforeDispatchTx(t.Context(), nil, "", 1, strings.Repeat("x", payworker.MaxDeclineCodeBytes+1), local); !errors.Is(err, payworker.ErrRejected) {
+		t.Fatalf("RejectBeforeDispatchTx(long code) = %v, want ErrRejected", err)
+	}
+	if err := payworker.RejectBeforeDispatchTx(t.Context(), nil, "", 1, "expired", local); !errors.Is(err, jobs.ErrRegistry) {
+		t.Fatalf("RejectBeforeDispatchTx(nil tx) = %v, want jobs.ErrRegistry", err)
+	}
+	if err := (&payworker.Worker{}).Work(t.Context(), &river.Job[payenqueue.Args]{}); !errors.Is(err, jobs.ErrRegistry) {
+		t.Fatalf("invalid worker Work() = %v, want jobs.ErrRegistry", err)
+	}
+
+	reconcileJob := &river.Job[payenqueue.ReconcileArgs]{Args: payenqueue.ReconcileArgs{PaymentID: "not-a-uuid"}}
+	noopStatus := func(context.Context, payworker.Inquiry) (payworker.Observation[struct{}], bool, error) {
+		return payworker.Observation[struct{}]{}, false, nil
+	}
+	noopVerify := func(context.Context, pgx.Tx, struct{}) error { return nil }
+	for _, tc := range []struct {
+		name   string
+		pool   *pgxpool.Pool
+		job    *river.Job[payenqueue.ReconcileArgs]
+		record *payworker.SettlementRecorder
+		status func(context.Context, payworker.Inquiry) (payworker.Observation[struct{}], bool, error)
+		verify func(context.Context, pgx.Tx, struct{}) error
+	}{
+		{"nil_pool", nil, reconcileJob, local, noopStatus, noopVerify},
+		{"nil_job", pool, nil, local, noopStatus, noopVerify},
+		{"nil_record", pool, reconcileJob, nil, noopStatus, noopVerify},
+		{"nil_status", pool, reconcileJob, local, nil, noopVerify},
+		{"nil_verify", pool, reconcileJob, local, noopStatus, nil},
+	} {
+		if err := payworker.Reconcile(t.Context(), tc.pool, tc.job, tc.record, tc.status, tc.verify); !errors.Is(err, jobs.ErrRegistry) {
+			t.Errorf("Reconcile(%s) = %v, want jobs.ErrRegistry", tc.name, err)
+		}
+	}
+	if err := payworker.Reconcile(t.Context(), pool, reconcileJob, local, noopStatus, noopVerify); !errors.Is(err, payworker.ErrRejected) {
+		t.Fatalf("Reconcile(bad id) = %v, want JobCancel(ErrRejected)", err)
+	} else if _, canceled := errors.AsType[*river.JobCancelError](err); !canceled {
+		t.Fatalf("Reconcile(bad id) = %v, want JobCancelError", err)
+	}
+	closedPool := postgrestest.ClosedPool(t)
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, tc := range []struct {
+		name string
+		id   string
+	}{
+		{"periodic_empty_id", ""},
+		{"valid_targeted_id", "019a0000-0000-7000-8000-000000000001"},
+	} {
+		job := &river.Job[payenqueue.ReconcileArgs]{Args: payenqueue.ReconcileArgs{PaymentID: tc.id}}
+		if err := payworker.Reconcile(canceled, closedPool, job, local, noopStatus, noopVerify); !errors.Is(err, context.Canceled) || errors.Is(err, payworker.ErrRejected) {
+			t.Errorf("Reconcile(%s) = %v, want context.Canceled", tc.name, err)
 		}
 	}
 }

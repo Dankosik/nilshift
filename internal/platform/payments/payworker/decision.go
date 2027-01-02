@@ -15,7 +15,6 @@ const defaultProcessingPollInterval = 30 * time.Second
 type DecisionKind string
 
 const (
-	decisionReady DecisionKind = "ready"
 	// DecisionApplied indicates the payment state advanced (to processing or a final outcome).
 	DecisionApplied DecisionKind = "applied"
 	// DecisionAlreadyApplied indicates an identical final outcome was already recorded.
@@ -49,38 +48,61 @@ type lockedPayment struct {
 	disputed    bool
 }
 
+func (p lockedPayment) isFinalized() bool {
+	return p.eventID != ""
+}
+
+func (p lockedPayment) sameCharge(res ChargeResult) bool {
+	return p.provider == res.ProviderName && p.chargeID == res.ProviderChargeID
+}
+
 func (p lockedPayment) decide(res ChargeResult, source string) DecisionKind {
 	if p.disputed {
 		return DecisionBlocked
 	}
-	hasOutcome := p.eventID != ""
 	if source == EvidencePreSendRejected {
-		if !p.beforeFirstDispatch() || p.underReview || hasOutcome {
-			return DecisionStale
-		}
-		return decisionReady
+		return p.decidePreSend()
 	}
 	if !res.hasProviderEvidence() {
-		if hasOutcome {
+		if p.isFinalized() {
 			return DecisionStale
 		}
 		return DecisionInsufficient
 	}
-	sameCharge := p.provider == res.ProviderName && p.chargeID == res.ProviderChargeID
-	switch {
-	case res.Status == StatusConflict:
-		return DecisionConflict
-	case !sameCharge && (hasOutcome || p.status == paymentstate.StatusProcessing):
-		return DecisionConflict
-	case !hasOutcome:
-		return decisionReady
-	case res.Status == StatusProcessing:
-		return DecisionStale
-	case p.status == paymentstate.Status(res.Status) && p.declineCode == res.DeclineCode:
-		return DecisionAlreadyApplied
-	default:
+	if res.Status == StatusConflict {
 		return DecisionConflict
 	}
+	if p.isFinalized() {
+		return p.decideFinalized(res)
+	}
+	return p.decideOpen(res)
+}
+
+func (p lockedPayment) decidePreSend() DecisionKind {
+	if !p.beforeFirstDispatch() || p.underReview || p.isFinalized() {
+		return DecisionStale
+	}
+	return DecisionApplied
+}
+
+func (p lockedPayment) decideOpen(res ChargeResult) DecisionKind {
+	if p.status == paymentstate.StatusProcessing && !p.sameCharge(res) {
+		return DecisionConflict
+	}
+	return DecisionApplied
+}
+
+func (p lockedPayment) decideFinalized(res ChargeResult) DecisionKind {
+	if !p.sameCharge(res) {
+		return DecisionConflict
+	}
+	if res.Status == StatusProcessing {
+		return DecisionStale
+	}
+	if p.status == paymentstate.Status(res.Status) && p.declineCode == res.DeclineCode {
+		return DecisionAlreadyApplied
+	}
+	return DecisionConflict
 }
 
 // JobResult translates decision into the River worker return value: cancels on
@@ -105,6 +127,13 @@ func (decision Decision) JobResult() error {
 	default:
 		return nil
 	}
+}
+
+func (decision Decision) reconcileJobResult() error {
+	if decision.Kind == DecisionInsufficient {
+		return river.JobCancel(decision.insufficientReason)
+	}
+	return decision.JobResult()
 }
 
 func insufficientReason(res ChargeResult) reasonError {

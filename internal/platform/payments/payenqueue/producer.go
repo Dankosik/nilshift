@@ -58,12 +58,12 @@ func (p *Producer) CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	if !p.Valid() {
 		return configerr.ErrAssembly
 	}
-	profile := "current_database()='" + paymentstate.Owner + "'"
+	profile := "current_database() = '" + paymentstate.Owner + "'"
 	if p.stripeAccount != "" {
 		if err := paymentstate.CheckStripe(ctx, pool, p.stripeAccount); err != nil {
 			return err
 		}
-		profile = "has_column_privilege('app.payments','stripe_account','INSERT')"
+		profile = "has_column_privilege('app.payments', 'stripe_account', 'INSERT')"
 	}
 	return postgres.CheckWriteAccess(ctx, pool, profile+" AND "+InsertAccessSQL)
 }

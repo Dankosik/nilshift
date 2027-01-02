@@ -42,9 +42,10 @@ func TestSettlementProfiles(t *testing.T) {
 				}
 			}
 			for check, want := range map[string]bool{
-				"app.stripe_intents.worker_privileges":  stripe,
-				"app.stripe_dispatch.worker_privileges": stripe,
-				"stripe":                                stripe,
+				"app.payment_publications.worker_privileges": tc.mode == "events",
+				"app.stripe_intents.worker_privileges":       stripe,
+				"app.stripe_dispatch.worker_privileges":      stripe,
+				"stripe":                                     stripe,
 			} {
 				if slices.Contains(plan.Checks, check) != want {
 					t.Errorf("want check %s present=%t in %v", check, want, plan.Checks)

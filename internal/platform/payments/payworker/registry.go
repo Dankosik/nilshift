@@ -66,7 +66,7 @@ func (plan SettlementPlan) Register(ctx context.Context, pool *pgxpool.Pool, max
 	})
 	ApplyStopBudget(r)
 	jobs.RegisterWorker(r, maxWorkers, worker)
-	jobs.RegisterWorker(r, maxWorkers, river.WorkFunc(worker.settlement().reconcile))
+	jobs.RegisterWorker(r, maxWorkers, river.WorkFunc(worker.reconcile))
 	plan.DeclareJobs(r)
 	return DeclareJobsAndScheduleReconciliation(r), nil
 }

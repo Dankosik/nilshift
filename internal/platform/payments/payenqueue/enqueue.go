@@ -23,11 +23,49 @@ const (
 	Kind = "payment_settle_v1"
 	// Queue is the River queue for standard payment settlement and reconciliation jobs.
 	Queue = "payments"
+	// StripeQueue is the River queue for test-mode Stripe settlement jobs.
+	StripeQueue = "stripe_payments"
+	// StripeTestToken is the sole payment token accepted by the test-mode Stripe adapter.
+	StripeTestToken = "tok_stripe_visa"
+
+	stripeKind               = "stripe_settle_v1"
+	reconcileKind            = "payment_reconcile_v1"
+	maxPaymentTokenBytes     = 256
+	maxStripeCardAmountMinor = 999_999_999_999
 
 	// InsertAccessSQL verifies River insert grants and app.payments producer column INSERT grants.
 	InsertAccessSQL = enqueue.InsertAccess + `
 	AND (SELECT bool_and(has_column_privilege('app.payments', col, 'INSERT'))
 		FROM unnest(ARRAY[` + paymentstate.PaymentInsertColumns + `]) AS col)`
+
+	// UnfinishedJobSQL matches River jobs (aliased j) that have not reached a terminal state.
+	UnfinishedJobSQL = `j.state NOT IN (` + enqueue.TerminalStatesSQL + `)`
+
+	// OverdueWithoutActiveJobSQL matches app.payments rows (aliased p) past
+	// poll_until/pay_by with no unfinished River job.
+	OverdueWithoutActiveJobSQL = `COALESCE(p.poll_until, p.pay_by) <= now()
+	AND NOT EXISTS (SELECT FROM app.river_job j WHERE j.id = p.river_job_id AND ` + UnfinishedJobSQL + `)`
+
+	insertPaymentSQL = `INSERT INTO app.payments (
+		payment_id, tenant_id, principal_id, reservation_id, order_id,
+		amount_minor, currency, payment_token, pay_by
+	)
+	SELECT
+		@payment_id, @tenant_id, @principal_id, @reservation_id, @order_id,
+		@amount_minor, @currency, @payment_token, @pay_by
+	WHERE current_database() = '` + paymentstate.Owner + `'`
+
+	insertStripePaymentSQL = `INSERT INTO app.payments (
+		payment_id, tenant_id, principal_id, reservation_id, order_id,
+		amount_minor, currency, payment_token, pay_by, stripe_account
+	)
+	SELECT
+		@payment_id, @tenant_id, @principal_id, @reservation_id, @order_id,
+		@amount_minor, @currency, @payment_token, @pay_by, account_id
+	FROM app.stripe_profile
+	WHERE current_database() = '` + paymentstate.StripeOwner + `'
+		AND account_id = @stripe_account
+		AND NOT live_mode`
 )
 
 var (
@@ -50,6 +88,17 @@ func (Args) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{Queue: Queue}
 }
 
+// StripeArgs is the River job payload for test-mode Stripe payment settlement.
+type StripeArgs Args
+
+// Kind identifies test-mode Stripe settlement jobs in River.
+func (StripeArgs) Kind() string { return stripeKind }
+
+// InsertOpts routes test-mode Stripe settlement jobs to StripeQueue.
+func (StripeArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{Queue: StripeQueue}
+}
+
 // ReconcileArgs is the River job payload for targeted or periodic overdue
 // payment status reconciliation.
 type ReconcileArgs struct {
@@ -57,16 +106,8 @@ type ReconcileArgs struct {
 	OverdueOnly bool   `json:"overdue_only,omitempty"`
 }
 
-// UnfinishedJobSQL matches River jobs (aliased j) that have not reached a terminal state.
-const UnfinishedJobSQL = `j.state NOT IN (` + enqueue.TerminalStatesSQL + `)`
-
-// OverdueWithoutActiveJobSQL matches app.payments rows (aliased p) past
-// poll_until/pay_by with no unfinished River job.
-const OverdueWithoutActiveJobSQL = `COALESCE(p.poll_until,p.pay_by) <= now()
-	AND NOT EXISTS (SELECT FROM app.river_job j WHERE j.id=p.river_job_id AND ` + UnfinishedJobSQL + `)`
-
 // Kind identifies payment reconciliation jobs in River.
-func (ReconcileArgs) Kind() string { return "payment_reconcile_v1" }
+func (ReconcileArgs) Kind() string { return reconcileKind }
 
 // InsertOpts routes reconciliation jobs to Queue.
 func (ReconcileArgs) InsertOpts() river.InsertOpts {
@@ -149,23 +190,6 @@ func StartTx(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], spec 
 	return startTx(ctx, tx, client, spec, "")
 }
 
-const (
-	// StripeQueue is the River queue for test-mode Stripe settlement jobs.
-	StripeQueue = "stripe_payments"
-	// StripeTestToken is the sole payment token accepted by the test-mode Stripe adapter.
-	StripeTestToken          = "tok_stripe_visa"
-	maxStripeCardAmountMinor = 999_999_999_999
-)
-
-// StripeArgs is the River job payload for test-mode Stripe payment settlement.
-type StripeArgs Args
-
-// Kind identifies test-mode Stripe settlement jobs in River.
-func (StripeArgs) Kind() string { return "stripe_settle_v1" }
-
-// InsertOpts routes test-mode Stripe settlement jobs to StripeQueue.
-func (StripeArgs) InsertOpts() river.InsertOpts { return river.InsertOpts{Queue: StripeQueue} }
-
 // StartStripeTx inserts an app.payments row bound to test-mode Stripe
 // accountID in the paystripe database and enqueues a StripeArgs River job
 // inside tx. It enforces test-mode scope: spec.PaymentToken must equal
@@ -189,21 +213,27 @@ func startTx(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], spec 
 	if paymentID == "" {
 		paymentID = uuid.NewV7().String()
 	}
-	const insert = `INSERT INTO app.payments
-		(payment_id, tenant_id, principal_id, reservation_id, order_id, amount_minor, currency, payment_token, pay_by`
-	args := []any{paymentID, spec.TenantID, spec.PrincipalID, spec.ReservationID, spec.OrderID, spec.AmountMinor, spec.Currency, spec.PaymentToken, spec.PayBy.UTC()}
+	args := pgx.StrictNamedArgs{
+		"payment_id":     paymentID,
+		"tenant_id":      spec.TenantID,
+		"principal_id":   spec.PrincipalID,
+		"reservation_id": spec.ReservationID,
+		"order_id":       spec.OrderID,
+		"amount_minor":   spec.AmountMinor,
+		"currency":       spec.Currency,
+		"payment_token":  spec.PaymentToken,
+		"pay_by":         spec.PayBy.UTC(),
+	}
+	query := insertPaymentSQL
 	var job river.JobArgs = Args{PaymentID: paymentID}
-	query := insert + `) SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9 WHERE current_database()='` + paymentstate.Owner + `'`
 	if accountID != "" {
-		query = insert + `,stripe_account) SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,account_id
-            FROM app.stripe_profile WHERE current_database()='` + paymentstate.StripeOwner + `' AND account_id=$10 AND NOT live_mode`
-		args = append(args, accountID)
+		query = insertStripePaymentSQL
+		args["stripe_account"] = accountID
 		job = StripeArgs{PaymentID: paymentID}
 	}
-	tag, err := tx.Exec(ctx, query, args...)
+	tag, err := tx.Exec(ctx, query, args)
 	if err != nil {
-		if pg, ok := errors.AsType[*pgconn.PgError](err); ok && pg.Code == pgerrcode.UniqueViolation &&
-			pg.ConstraintName == paymentstate.ReservationUniqueIndex {
+		if isReservationConflict(err) {
 			return "", ErrReservationPaymentExists
 		}
 		return "", err
@@ -217,6 +247,11 @@ func startTx(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], spec 
 	return paymentID, nil
 }
 
+func isReservationConflict(err error) bool {
+	pg, ok := errors.AsType[*pgconn.PgError](err)
+	return ok && pg.Code == pgerrcode.UniqueViolation && pg.ConstraintName == paymentstate.ReservationUniqueIndex
+}
+
 func validAmount(minor int64, currency string) bool {
 	return minor > 0 && ValidCurrency(currency)
 }
@@ -227,5 +262,5 @@ func ValidCurrency(s string) bool {
 }
 
 func validPaymentToken(s string) bool {
-	return strict.CleanBounded(s, 256)
+	return strict.CleanBounded(s, maxPaymentTokenBytes)
 }
