@@ -39,9 +39,9 @@ type Limits struct {
 	ReadBytes int64
 }
 
-// Validate checks that PutBytes and ReadBytes fit within server.MaxBytes and
-// that server.TimeoutMillis leaves room beyond write.FullReserve for storage
-// I/O plus the binding transaction.
+// Validate checks that PutBytes is positive and fits within server.MaxBytes,
+// ReadBytes is at least PutBytes, and server.TimeoutMillis leaves room beyond
+// write.FullReserve for storage I/O plus the binding transaction.
 func (l Limits) Validate(server service.Server, write budget.Write) error {
 	if l.PutBytes <= 0 || l.PutBytes > server.MaxBytes || l.ReadBytes < l.PutBytes {
 		return s3store.ErrConfig.Field("StorageLimits", configerr.Conflict)
@@ -56,6 +56,8 @@ func (l Limits) Validate(server service.Server, write budget.Write) error {
 }
 
 // Files coordinates bounded S3 uploads and double-checked authorized downloads.
+// Files is safe for concurrent use after Attach; a nil or zero Files fails
+// closed with configerr.ErrAssembly.
 type Files struct {
 	store       *s3store.Store
 	limits      Limits
@@ -126,9 +128,10 @@ func (f *Files) Download(
 		web.Problem(w, http.StatusInternalServerError)
 		return
 	}
-	data, err := f.ReadAuthorized(r.Context(), visible)
+	ctx := r.Context()
+	data, err := f.ReadAuthorized(ctx, visible)
 	if err != nil {
-		problem(r.Context(), w, err)
+		problem(ctx, w, err)
 		return
 	}
 	header := w.Header()

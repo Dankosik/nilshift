@@ -37,7 +37,7 @@ const (
 // ErrConfig categorizes invalid s3store configuration fields and files.
 var ErrConfig = configerr.New("s3store")
 
-var bucketName = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
+var bucketNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
 
 // Config holds path-style S3 endpoint, credential file, CA, and timeout
 // settings. Its formatted and logged representations are redacted.
@@ -46,7 +46,7 @@ type Config struct {
 	Endpoint string `json:"Endpoint" yaml:"Endpoint"`
 	// Region is the S3 signing region; must be a valid DNS host label without leading or trailing hyphens.
 	Region string `json:"Region" yaml:"Region"`
-	// Bucket is the target S3 bucket name; must be 3-63 lowercase ASCII letters, digits, dots, or hyphens.
+	// Bucket is the target S3 bucket name; must be 3-63 lowercase ASCII letters, digits, dots, or hyphens without adjacent dots.
 	Bucket string `json:"Bucket" yaml:"Bucket"`
 	// CAFile points to a PEM root CA bundle (or "system") for TLS 1.2+ verification.
 	CAFile string `json:"CAFile" yaml:"CAFile"`
@@ -67,8 +67,10 @@ func (Config) GoString() string { return "s3store.Config{[redacted]}" }
 func (Config) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 // Store wraps an S3 client pinned to one HTTPS path-style endpoint and bucket
-// with SDK retries and redirects disabled. Call CloseIdleConnections on
-// shutdown. Its formatted and logged representations are redacted.
+// with SDK retries and redirects disabled. Store is safe for concurrent use
+// after New; a nil or zero Store fails closed with ErrConfig. Call
+// CloseIdleConnections on shutdown. Its formatted and logged representations
+// are redacted.
 type Store struct {
 	sdk       *s3.Client
 	transport *http.Transport
@@ -132,16 +134,24 @@ func parseConfig(cfg Config) (*url.URL, time.Duration, error) {
 	if err != nil || (endpoint.Path != "" && endpoint.Path != "/") {
 		return nil, 0, ErrConfig.Field("Endpoint", configerr.Invalid)
 	}
-	if !smithyhttp.ValidHostLabel(cfg.Region) || strings.Trim(cfg.Region, "-") != cfg.Region {
+	if !validRegion(cfg.Region) {
 		return nil, 0, ErrConfig.Field("Region", configerr.Invalid)
 	}
-	if !bucketName.MatchString(cfg.Bucket) {
+	if !validBucketName(cfg.Bucket) {
 		return nil, 0, ErrConfig.Field("Bucket", configerr.Invalid)
 	}
 	if cfg.RequestTimeoutMillis <= 0 || cfg.RequestTimeoutMillis > maxRequestTimeoutMillis {
 		return nil, 0, ErrConfig.Field("RequestTimeoutMillis", configerr.OutOfRange)
 	}
 	return endpoint, time.Duration(cfg.RequestTimeoutMillis) * time.Millisecond, nil
+}
+
+func validRegion(region string) bool {
+	return smithyhttp.ValidHostLabel(region) && strings.Trim(region, "-") == region
+}
+
+func validBucketName(name string) bool {
+	return bucketNamePattern.MatchString(name) && !strings.Contains(name, "..")
 }
 
 func loadCredentials(cfg Config) (accessKey, secretKey string, err error) {
@@ -169,6 +179,7 @@ func readCredentialToken(path string) (string, error) {
 
 func newTransport(timeout time.Duration, roots *x509.CertPool) *http.Transport {
 	return &http.Transport{
+		Proxy:                 nil,
 		DialContext:           (&net.Dialer{Timeout: timeout}).DialContext,
 		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots},
 		IdleConnTimeout:       idleConnTimeout,
@@ -189,10 +200,16 @@ func (t boundedResponses) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	writeAck := req.Method == http.MethodPut || req.Method == http.MethodDelete
 	nonSuccess := resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices
-	if writeAck || nonSuccess {
+	if resp.Body != nil && (writeAck || nonSuccess) {
 		resp.Body = http.MaxBytesReader(nil, resp.Body, maxControlBodyBytes)
 	}
 	return resp, nil
+}
+
+func (t boundedResponses) CloseIdleConnections() {
+	if closer, ok := t.base.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
 }
 
 func (s *Store) ready() bool {

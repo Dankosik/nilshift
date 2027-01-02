@@ -5,6 +5,8 @@ package filecleanup
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -24,7 +26,8 @@ const (
 	expireBatchLimit     = 100
 )
 
-// Config configures the file cleanup worker and S3 client.
+// Config configures the file cleanup worker and S3 client. Its formatted and
+// logged representations are redacted.
 type Config struct {
 	jobs.Config `yaml:",inline"`
 	S3          s3store.Config `yaml:"S3"`
@@ -33,6 +36,15 @@ type Config struct {
 	// DeleteObjects enables S3 deletion and reservation expiry; when false, the worker runs read-only PreviewSQL only.
 	DeleteObjects bool `yaml:"DeleteObjects"`
 }
+
+// String redacts Config when formatted.
+func (Config) String() string { return "[redacted]" }
+
+// GoString redacts Config in %#v formatting.
+func (Config) GoString() string { return "filecleanup.Config{[redacted]}" }
+
+// LogValue redacts Config in structured logs.
+func (Config) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 // Policy supplies product-specific access checks, reservation expiry, and
 // dry-run preview queries for file cleanup.
@@ -46,11 +58,22 @@ type Policy struct {
 }
 
 // Worker coordinates reservation expiration and S3 object deletion against
-// app.file_cleanup.
+// app.file_cleanup. Worker is safe for concurrent use after Open; a nil or
+// zero Worker fails closed with jobs.ErrRegistry. Its formatted and logged
+// representations are redacted.
 type Worker struct {
 	store  *s3store.Store
 	policy Policy
 }
+
+// String redacts Worker when formatted.
+func (Worker) String() string { return "[redacted]" }
+
+// GoString redacts Worker in %#v formatting.
+func (Worker) GoString() string { return "filecleanup.Worker{[redacted]}" }
+
+// LogValue redacts Worker in structured logs.
+func (*Worker) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 // Batch runs one bounded cleanup pass deleting at most limit due objects under
 // jobs.DefaultJobTimeout.
@@ -112,14 +135,14 @@ func Open(scope *proc.Scope, c Config, policy Policy) (*Worker, error) {
 }
 
 func validPolicy(policy Policy, deleteObjects bool) bool {
-	if policy.CheckAccess == nil || policy.PreviewSQL == "" {
+	if policy.CheckAccess == nil || strings.TrimSpace(policy.PreviewSQL) == "" {
 		return false
 	}
 	return !deleteObjects || policy.ExpireTx != nil
 }
 
 func (w *Worker) configured() bool {
-	return w != nil && w.policy.CheckAccess != nil
+	return w != nil && validPolicy(w.policy, w.store != nil)
 }
 
 func (w *Worker) bind(pool *pgxpool.Pool) *boundWorker {
@@ -138,7 +161,7 @@ func Register[T river.JobArgs](registry *jobs.Registry, queue string, pool *pgxp
 		return jobs.ErrRegistry
 	}
 	bound := worker.bind(pool)
-	registry.Require(func(ctx context.Context) error { return worker.checkAccess(ctx, pool) })
+	registry.Require(bound.checkAccess)
 	jobs.Register(registry, queue, cleanupConcurrency, river.WorkFunc(bound.runJob[T]))
 	jobs.RegisterPeriodic[T](registry, queue, cleanupInterval)
 	return nil
@@ -150,18 +173,18 @@ func (w *Worker) Bind(ctx context.Context, pool *pgxpool.Pool) (Batch, error) {
 	if !w.configured() || pool == nil {
 		return nil, jobs.ErrRegistry
 	}
-	if err := w.checkAccess(ctx, pool); err != nil {
+	bound := w.bind(pool)
+	if err := bound.checkAccess(ctx); err != nil {
 		return nil, err
 	}
-	bound := w.bind(pool)
 	return bound.runBatch, nil
 }
 
-func (w *Worker) checkAccess(ctx context.Context, pool *pgxpool.Pool) error {
-	if err := w.policy.CheckAccess(ctx, pool); err != nil {
+func (w *boundWorker) checkAccess(ctx context.Context) error {
+	if err := w.policy.CheckAccess(ctx, w.pool); err != nil {
 		return err
 	}
-	return jobs.CheckAccess(ctx, pool, fileCleanupAccessSQL)
+	return jobs.CheckAccess(ctx, w.pool, fileCleanupAccessSQL)
 }
 
 const fileCleanupAccessSQL = `SELECT coalesce((

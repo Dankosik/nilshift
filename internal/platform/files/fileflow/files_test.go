@@ -253,6 +253,32 @@ func TestReadAuthorizedErrors(t *testing.T) {
 	}
 }
 
+func TestReadAuthorizedEnforcesReadBytes(t *testing.T) {
+	t.Parallel()
+	exact := "12345678"
+	var calls atomic.Int32
+	files := attach(t, budget.DefaultWrite(), func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		_, _ = w.Write([]byte(exact))
+	})
+	exactObj := s3store.Object{Key: "acts/exact", Size: int64(len(exact)), SHA256: sha256.Sum256([]byte(exact))}
+	got, err := files.ReadAuthorized(t.Context(), func(context.Context) (s3store.Object, error) {
+		return exactObj, nil
+	})
+	if err != nil || string(got) != exact || calls.Load() != 1 {
+		t.Fatalf("exact ReadBytes = (%q, %v) calls=%d", got, err, calls.Load())
+	}
+
+	oversized := exact + "9"
+	oversizedObj := s3store.Object{Key: "acts/oversized", Size: int64(len(oversized)), SHA256: sha256.Sum256([]byte(oversized))}
+	got, err = files.ReadAuthorized(t.Context(), func(context.Context) (s3store.Object, error) {
+		return oversizedObj, nil
+	})
+	if got != nil || !errors.Is(err, fileflow.ErrStorage) || !errors.Is(err, s3store.ErrInvalid) || calls.Load() != 1 {
+		t.Fatalf("oversized ReadBytes = (%v, %v) calls=%d", got, err, calls.Load())
+	}
+}
+
 func TestReadAfterAccessChange(t *testing.T) {
 	t.Parallel()
 	files := attach(t, budget.DefaultWrite(), func(w http.ResponseWriter, _ *http.Request) {
@@ -441,6 +467,67 @@ func TestUploadErrors(t *testing.T) {
 		upload(w, req, "owner", "a")
 		if !errors.Is(gotErr, fileflow.ErrStorage) || !errors.Is(gotErr, s3store.ErrUnavailable) || w.Code != http.StatusServiceUnavailable || storageCalls.Load() != 1 {
 			t.Fatalf("put error: err=%v code=%d calls=%d", gotErr, w.Code, storageCalls.Load())
+		}
+	})
+}
+
+func TestUploadEnforcesPayloadLimits(t *testing.T) {
+	t.Parallel()
+	var puts atomic.Int32
+	files := attach(t, budget.DefaultWrite(), func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/acts/acts/within", "/acts/acts/exact-put":
+			puts.Add(1)
+			w.WriteHeader(http.StatusOK)
+		default:
+			t.Errorf("unexpected storage call: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	})
+	for _, tc := range []struct {
+		name       string
+		key        string
+		targetSize int64
+		body       string
+		wantCode   int
+	}{
+		{"within target and put limit", "acts/within", 3, "abc", http.StatusNoContent},
+		{"exact put limit", "acts/exact-put", 4, "abcd", http.StatusNoContent},
+		{"exceeds target size below put limit", "acts/over-target", 3, "abcd", http.StatusRequestEntityTooLarge},
+		{"exceeds put limit below target size", "acts/over-put", 6, "abcde", http.StatusRequestEntityTooLarge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			obj := s3store.Object{
+				Key:    tc.key,
+				Size:   tc.targetSize,
+				SHA256: sha256.Sum256([]byte(tc.body)),
+			}
+			target := fileflow.Target{Object: obj}
+			var finalized bool
+			upload, err := fileflow.Upload(files, func(context.Context, string, string) (fileflow.Target, error) {
+				return target, nil
+			}, func(context.Context, string, string, fileflow.Observation) error {
+				finalized = true
+				return nil
+			}, func(_ context.Context, _ http.ResponseWriter, err error) {
+				t.Errorf("unexpected problem callback: %v", err)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodPut, "/", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/octet-stream")
+			w := httptest.NewRecorder()
+			upload(w, req, "owner", "a")
+			if w.Code != tc.wantCode || finalized != (tc.wantCode == http.StatusNoContent) {
+				t.Fatalf("status=%d finalized=%v", w.Code, finalized)
+			}
+		})
+	}
+	t.Cleanup(func() {
+		if puts.Load() != 2 {
+			t.Errorf("puts = %d, want 2", puts.Load())
 		}
 	})
 }

@@ -2,11 +2,15 @@ package filecleanup_test
 
 import (
 	"context"
+	"encoding/json/v2"
 	"encoding/pem"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +20,7 @@ import (
 	"example.com/backend/internal/platform/files/filecleanup"
 	"example.com/backend/internal/platform/files/s3store"
 	"example.com/backend/internal/platform/jobs"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/proc"
 )
@@ -74,6 +79,8 @@ func TestOpenValidation(t *testing.T) {
 	noCheck.CheckAccess = nil
 	noPreview := policy
 	noPreview.PreviewSQL = ""
+	blankPreview := policy
+	blankPreview.PreviewSQL = " \t\n "
 	noExpire := policy
 	noExpire.ExpireTx = nil
 	for _, tc := range []struct {
@@ -83,6 +90,7 @@ func TestOpenValidation(t *testing.T) {
 	}{
 		{"missing check", false, noCheck},
 		{"missing preview", false, noPreview},
+		{"blank preview", false, blankPreview},
 		{"missing expire in delete mode", true, noExpire},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -178,6 +186,7 @@ func TestRegisterAndBindValidation(t *testing.T) {
 	checked := errors.New("checked")
 	checkPolicy := validPolicy()
 	checkPolicy.CheckAccess = func(context.Context, *pgxpool.Pool) error { return checked }
+	checkPolicy.ExpireTx = nil
 	checkedWorker, err := filecleanup.Open(nil, filecleanup.Config{HistoryVerified: true}, checkPolicy)
 	if err != nil {
 		t.Fatal(err)
@@ -232,6 +241,85 @@ func TestDeletionFailureReason(t *testing.T) {
 		reason, ok := errors.AsType[jobs.ReasonError](tc.err)
 		if !ok || reason.JobReason() != tc.want || tc.err.Error() != tc.want {
 			t.Fatalf("invalid reason for %q: ok=%v err=%q", tc.want, ok, tc.err)
+		}
+	}
+}
+
+func TestConfigAndWorkerRedaction(t *testing.T) {
+	t.Parallel()
+	s3Cfg := validS3(t)
+	s3Cfg.Bucket = "bucket-canary"
+	jobCfg := jobs.Config{
+		Postgres: postgres.Config{
+			Address:      "pg-canary.internal:5432",
+			Database:     "db-canary",
+			User:         "user-canary",
+			PasswordFile: "/run/secrets/pg-password-canary",
+		},
+	}
+	cfg := filecleanup.Config{
+		Config:          jobCfg,
+		S3:              s3Cfg,
+		HistoryVerified: true,
+		DeleteObjects:   true,
+	}
+	raw, err := json.Marshal(cfg)
+	if err != nil || !strings.Contains(string(raw), "bucket-canary") {
+		t.Fatalf("json.Marshal(Config) failed: %v %s", err, raw)
+	}
+
+	var worker *filecleanup.Worker
+	resources, err := proc.Assemble(func(scope *proc.Scope) error {
+		var err error
+		worker, err = filecleanup.Open(scope, cfg, validPolicy())
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := resources.Close(context.WithoutCancel(t.Context())); err != nil {
+			t.Error(err)
+		}
+	})
+
+	if cfg.String() != "[redacted]" || cfg.GoString() != "filecleanup.Config{[redacted]}" {
+		t.Fatalf("unexpected Config redaction: %q %q", cfg.String(), cfg.GoString())
+	}
+	if worker.String() != "[redacted]" || worker.GoString() != "filecleanup.Worker{[redacted]}" {
+		t.Fatalf("unexpected Worker redaction: %q %q", worker.String(), worker.GoString())
+	}
+
+	var logs strings.Builder
+	slog.New(slog.NewJSONHandler(&logs, nil)).Info("cleanup",
+		"cfg", cfg,
+		"worker", worker,
+		"nil_worker", (*filecleanup.Worker)(nil),
+	)
+	out := logs.String()
+	for _, want := range []string{`"cfg":"[redacted]"`, `"worker":"[redacted]"`, `"nil_worker":"[redacted]"`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %s in structured log: %s", want, out)
+		}
+	}
+
+	var diag strings.Builder
+	diag.WriteString(out)
+	for _, v := range []any{cfg, worker, (*filecleanup.Worker)(nil)} {
+		_, _ = fmt.Fprintf(&diag, "%v %+v %#v", v, v, v)
+	}
+	for _, canary := range []string{
+		s3Cfg.Endpoint,
+		s3Cfg.Bucket,
+		s3Cfg.AccessKeyIDFile,
+		s3Cfg.SecretAccessKeyFile,
+		"pg-canary.internal",
+		"db-canary",
+		"user-canary",
+		"pg-password-canary",
+	} {
+		if strings.Contains(diag.String(), canary) {
+			t.Fatalf("sensitive marker %q leaked in diagnostics", canary)
 		}
 	}
 }

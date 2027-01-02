@@ -38,6 +38,11 @@ func (w *boundWorker) runJob[T river.JobArgs](ctx context.Context, job *river.Jo
 	if errors.Is(err, context.DeadlineExceeded) {
 		err = errTimeout
 	}
+	w.logAttempt(ctx, job.ID, job.Attempt, result, err)
+	return err
+}
+
+func (w *boundWorker) logAttempt(ctx context.Context, jobID int64, attempt int, result runResult, err error) {
 	outcome := "ok"
 	if err != nil {
 		outcome = err.Error()
@@ -47,8 +52,8 @@ func (w *boundWorker) runJob[T river.JobArgs](ctx context.Context, job *river.Jo
 		age = slog.Float64("oldest_due_seconds", result.report.OldestDueSeconds)
 	}
 	slog.InfoContext(ctx, "attachment cleanup",
-		"job_id", job.ID,
-		"attempt", job.Attempt,
+		"job_id", jobID,
+		"attempt", attempt,
 		"outcome", outcome,
 		"deleting", w.store != nil,
 		"expired", result.report.Expired,
@@ -56,7 +61,6 @@ func (w *boundWorker) runJob[T river.JobArgs](ctx context.Context, job *river.Jo
 		"deleted", result.report.Deleted,
 		age,
 	)
-	return err
 }
 
 func (w *boundWorker) runBatch(ctx context.Context, limit int) (Report, error) {
@@ -121,11 +125,11 @@ func (w *boundWorker) expire(ctx context.Context) (Report, error) {
 
 func (w *boundWorker) deleteDue(ctx context.Context, report Report, limit int) (Report, error) {
 	deadline, hasDeadline := ctx.Deadline()
-	var deleteErr error
+	var outcome deleteOutcome
 
 	for attempt := range limit {
 		if err := ctx.Err(); err != nil {
-			return report, prioritizeDeleteError(deleteErr, err)
+			return report, outcome.abort(err)
 		}
 		if attempt > 0 && hasDeadline && time.Until(deadline) < w.store.RequestTimeout() {
 			break
@@ -133,7 +137,7 @@ func (w *boundWorker) deleteDue(ctx context.Context, report Report, limit int) (
 
 		claim, found, err := w.claimDue(ctx)
 		if err != nil {
-			return report, prioritizeDeleteError(deleteErr, err)
+			return report, outcome.abort(err)
 		}
 		if !found {
 			break
@@ -141,16 +145,16 @@ func (w *boundWorker) deleteDue(ctx context.Context, report Report, limit int) (
 		report.Candidates++
 
 		if err := w.store.Delete(ctx, claim.key); err != nil {
-			deleteErr = recordDeleteError(deleteErr, err)
+			outcome.record(err)
 			continue
 		}
 		report.Deleted++
 
 		if err := w.postponeClaim(ctx, claim); err != nil {
-			return report, prioritizeDeleteError(deleteErr, err)
+			return report, outcome.abort(err)
 		}
 	}
-	return report, deleteErr
+	return report, outcome.err
 }
 
 func (w *boundWorker) claimDue(ctx context.Context) (dueClaim, bool, error) {
@@ -182,21 +186,25 @@ func databaseFailure(ctx context.Context, err error) error {
 	return errDatabase
 }
 
-func recordDeleteError(prior, err error) error {
-	if errors.Is(err, fs.ErrPermission) {
-		if prior == nil {
-			return ErrDeleteDenied
-		}
-		return prior
-	}
-	return ErrDeleteUnknown
+type deleteOutcome struct {
+	err error
 }
 
-func prioritizeDeleteError(prior, next error) error {
-	if errors.Is(prior, ErrDeleteUnknown) {
-		return prior
+func (o *deleteOutcome) record(err error) {
+	if errors.Is(err, fs.ErrPermission) {
+		if o.err == nil {
+			o.err = ErrDeleteDenied
+		}
+		return
 	}
-	return next
+	o.err = ErrDeleteUnknown
+}
+
+func (o *deleteOutcome) abort(err error) error {
+	if errors.Is(o.err, ErrDeleteUnknown) {
+		return o.err
+	}
+	return err
 }
 
 const claimDueSQL = `WITH due AS (
