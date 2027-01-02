@@ -630,6 +630,14 @@ func TestWriteTokenFileRefusesSymlinkAndTightensPermissions(t *testing.T) {
 	if string(data) != "fresh-token\n" {
 		t.Fatalf("overwritten token content = %q, want fresh-token\\n", string(data))
 	}
+
+	trailingDir := filepath.Join(dir, "newtokens")
+	if err := writeTokenFile(trailingDir+string(filepath.Separator), "secret-token"); err == nil {
+		t.Fatal("writeTokenFile succeeded on trailing-slash path, want error")
+	}
+	if _, err := os.Stat(trailingDir); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("trailing-slash token-file unexpectedly created path: %v", err)
+	}
 }
 
 func TestStartFailsBeforeWritingTokenFileOnInvalidTLS(t *testing.T) {

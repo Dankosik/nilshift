@@ -408,3 +408,134 @@ Tenant: acme
 		t.Fatalf("invalid embedded Server accepted or leaked partial config: cfg=%+v err=%v detail=%+v", cfg, err, d)
 	}
 }
+
+type unexportedPtrBase struct {
+	Valid bool
+}
+
+func (u unexportedPtrBase) Validate() error {
+	if !u.Valid {
+		return configerr.New("uptr").Field("Valid", configerr.Invalid)
+	}
+	return nil
+}
+
+type outerNilUnexportedPtr struct {
+	*unexportedPtrBase
+}
+
+type outerNilUnexportedIface struct {
+	configValidator
+}
+
+type unexportedServerWrapper struct {
+	Server `yaml:",inline"`
+}
+
+type outerShadowedUnexportedWrapper struct {
+	unexportedServerWrapper `yaml:",inline"`
+	Tenant                  string
+}
+
+func (c outerShadowedUnexportedWrapper) Validate() error {
+	if c.Tenant == "" {
+		return configerr.New("api").Field("Tenant", configerr.Required)
+	}
+	return nil
+}
+
+type outerShadowedUnexportedBase struct {
+	unexportedPtrBase
+	Tenant string
+}
+
+func (c outerShadowedUnexportedBase) Validate() error {
+	if c.Tenant == "" {
+		return configerr.New("api").Field("Tenant", configerr.Required)
+	}
+	return nil
+}
+
+type outerAmbiguousMixed struct {
+	ExportedBaseA
+	unexportedPtrBase
+}
+
+type unexportedMid struct {
+	unexportedPtrBase
+}
+
+type outerDepthMasked struct {
+	ExportedBaseA
+	unexportedMid
+}
+
+type cyclicEmbeddedConfig struct {
+	*cyclicEmbeddedConfig
+	Valid bool
+}
+
+func (c *cyclicEmbeddedConfig) Validate() error {
+	if !c.Valid {
+		return configerr.New("cycle").Field("Valid", configerr.Invalid)
+	}
+	return nil
+}
+
+func TestValidateConfigEdgeCases(t *testing.T) {
+	t.Run("nil_unexported_embedded_pointer_does_not_panic", func(t *testing.T) {
+		var cfg outerNilUnexportedPtr
+		if err := ValidateConfig(&cfg); err != nil {
+			t.Fatalf("nil unexported embedded pointer = %v, want nil", err)
+		}
+	})
+
+	t.Run("nil_unexported_embedded_interface_does_not_panic", func(t *testing.T) {
+		var cfg outerNilUnexportedIface
+		if err := ValidateConfig(&cfg); err != nil {
+			t.Fatalf("nil unexported embedded interface = %v, want nil", err)
+		}
+	})
+
+	t.Run("unexported_embedded_wrapping_exported_server_fails_closed", func(t *testing.T) {
+		cfg := outerShadowedUnexportedWrapper{Tenant: "acme"}
+		if err := ValidateConfig(&cfg); !errors.Is(err, configerr.ErrAssembly) {
+			t.Fatalf("shadowed unexported wrapper = %v, want ErrAssembly", err)
+		}
+	})
+
+	t.Run("shadowed_unexported_validator_fails_closed", func(t *testing.T) {
+		cfg := outerShadowedUnexportedBase{Tenant: "acme"}
+		if err := ValidateConfig(&cfg); !errors.Is(err, configerr.ErrAssembly) {
+			t.Fatalf("shadowed unexported base = %v, want ErrAssembly", err)
+		}
+	})
+
+	t.Run("ambiguous_exported_and_unexported_validators_fail_closed", func(t *testing.T) {
+		var cfg outerAmbiguousMixed
+		cfg.ValidA = true
+		if err := ValidateConfig(&cfg); !errors.Is(err, configerr.ErrAssembly) {
+			t.Fatalf("ambiguous exported+unexported = %v, want ErrAssembly", err)
+		}
+	})
+
+	t.Run("depth_masked_unexported_validator_fails_closed", func(t *testing.T) {
+		var cfg outerDepthMasked
+		cfg.ValidA = true
+		if err := ValidateConfig(&cfg); !errors.Is(err, configerr.ErrAssembly) {
+			t.Fatalf("depth-masked unexported = %v, want ErrAssembly", err)
+		}
+	})
+
+	t.Run("cyclic_embedded_pointer_terminates", func(t *testing.T) {
+		cfg := &cyclicEmbeddedConfig{Valid: true}
+		cfg.cyclicEmbeddedConfig = cfg
+		if err := ValidateConfig(cfg); err != nil {
+			t.Fatalf("valid cyclic config = %v, want nil", err)
+		}
+		cfg.Valid = false
+		if err := ValidateConfig(cfg); !errors.Is(err, configerr.ErrInvalid) {
+			t.Fatalf("invalid cyclic config = %v, want ErrInvalid", err)
+		}
+	})
+}

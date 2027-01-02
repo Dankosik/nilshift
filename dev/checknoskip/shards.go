@@ -220,24 +220,28 @@ func requiredPackagesForArgs(args []string, dir, module string, base map[string]
 		cleanDir = "."
 	}
 	if cleanDir == "tests" {
-		return requiredTestsModulePackages(args)
+		return requiredTestsModulePackages(args, module, base, layout)
 	}
 	return requiredRootModulePackages(args, module, base, layout)
 }
 
-func requiredTestsModulePackages(args []string) []string {
+func requiredTestsModulePackages(args []string, module string, base map[string]listedPkg, layout repoLayout) []string {
 	req := map[string]struct{}{}
 	if slices.Contains(args, "./...") {
-		req["contract"] = struct{}{}
-		req["integration/invitations/internal/svc"] = struct{}{}
-		if hasBuildTag(args, "integration") {
-			req["adoption"] = struct{}{}
-			req["authentication"] = struct{}{}
-			req["e2e"] = struct{}{}
-			req["integration/jetstream"] = struct{}{}
+		if layout.hasTests {
+			req["contract"] = struct{}{}
+			req["integration/invitations/internal/svc"] = struct{}{}
+			if hasBuildTag(args, "integration") {
+				req["adoption"] = struct{}{}
+				req["authentication"] = struct{}{}
+				req["e2e"] = struct{}{}
+				req["integration/jetstream"] = struct{}{}
+			}
+		} else {
+			addListedRequiredPackages(req, module, base)
 		}
 	}
-	if hasBuildTag(args, "keycloak") {
+	if layout.hasTests && hasBuildTag(args, "keycloak") {
 		req["authentication/keycloak"] = struct{}{}
 	}
 	return slices.Sorted(maps.Keys(req))

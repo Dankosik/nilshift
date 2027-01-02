@@ -28,7 +28,7 @@ generate-typescript spec output:
     bash dev/typescript/run.sh "$1" "$2"
 
 check-typescript:
-    if [[ -d tests ]]; then bash dev/typescript/run.sh; fi
+    if [[ -d tests/integration/invitations/api ]]; then bash dev/typescript/run.sh; fi
 
 fmt:
     golangci-lint fmt ./...
@@ -75,7 +75,8 @@ boundaries:
 
 check-migrations:
     shopt -s nullglob; roots=(internal); for dir in */; do dir="${dir%/}"; case "$dir" in build|deploy|dev|docs|internal) ;; *) roots+=("$dir") ;; esac; done; bash dev/migrations.sh lint "${roots[@]}"
-    if [[ -d examples ]]; then bash dev/migrations.sh check examples/invitations/schema/migrations && bash dev/migrations.sh check examples/worker/schema/migrations; fi
+    if [[ -d examples/invitations/schema/migrations ]]; then bash dev/migrations.sh check examples/invitations/schema/migrations; fi
+    if [[ -d examples/worker/schema/migrations ]]; then bash dev/migrations.sh check examples/worker/schema/migrations; fi
 
 check-gen: boundaries check-migrations
     go run ./dev/generate check

@@ -314,7 +314,7 @@ func TestRequiredPackagesForArgs(t *testing.T) {
 		t.Fatalf("unit split root required = %v, want %v", unitSplitRoot, wantUnitSplitRoot)
 	}
 
-	unitSplitTests := requiredPackagesForArgs([]string{"-race", "-count=1", "./..."}, "tests", mod+"/tests", nil, repoLayout{})
+	unitSplitTests := requiredPackagesForArgs([]string{"-race", "-count=1", "./..."}, "tests", mod+"/tests", nil, repoLayout{hasTests: true})
 	wantUnitSplitTests := []string{
 		"contract",
 		"integration/invitations/internal/svc",
@@ -323,11 +323,18 @@ func TestRequiredPackagesForArgs(t *testing.T) {
 		t.Fatalf("unit split tests required = %v, want %v", unitSplitTests, wantUnitSplitTests)
 	}
 
-	integTests := requiredPackagesForArgs([]string{"-tags=integration", "./..."}, "tests", mod+"/tests", nil, repoLayout{})
+	integTests := requiredPackagesForArgs([]string{"-tags=integration", "./..."}, "tests", mod+"/tests", nil, repoLayout{hasTests: true})
 	for _, extra := range []string{"adoption", "authentication", "e2e", "integration/jetstream"} {
 		if !slices.Contains(integTests, extra) {
 			t.Fatalf("integration tests required %v missing %q", integTests, extra)
 		}
+	}
+
+	productSplitTests := requiredPackagesForArgs([]string{"-race", "-count=1", "./..."}, "tests", "example.org/acme/tests", map[string]listedPkg{
+		"example.org/acme/tests/smoke": {ImportPath: "example.org/acme/tests/smoke", TestGoFiles: []string{"smoke_test.go"}},
+	}, repoLayout{})
+	if !slices.Equal(productSplitTests, []string{"smoke"}) {
+		t.Fatalf("product split tests required = %v, want [smoke]", productSplitTests)
 	}
 
 	integRoot := requiredPackagesForArgs([]string{"-tags=integration", "./..."}, "", mod, base, splitNilshift)
@@ -359,7 +366,7 @@ func TestRequiredPackagesForArgs(t *testing.T) {
 	if !slices.Equal(kc, []string{"tests/authentication/keycloak"}) {
 		t.Fatalf("keycloak root required = %v", kc)
 	}
-	kcTests := requiredPackagesForArgs([]string{"-tags", "keycloak", "./authentication/keycloak"}, "tests", mod+"/tests", nil, repoLayout{})
+	kcTests := requiredPackagesForArgs([]string{"-tags", "keycloak", "./authentication/keycloak"}, "tests", mod+"/tests", nil, repoLayout{hasTests: true})
 	if !slices.Equal(kcTests, []string{"authentication/keycloak"}) {
 		t.Fatalf("keycloak tests required = %v", kcTests)
 	}
@@ -433,6 +440,24 @@ func TestRunProductCheckoutWithoutExamplesOrTests(t *testing.T) {
 		t.Fatalf("unexpected summary: %q", stdout.String())
 	}
 
+	write("tests/smoke_test.go", "package smoke_test\n\nimport \"testing\"\n\nfunc TestSmoke(t *testing.T) {}\n")
+	write("examples/demo/demo_test.go", "package demo_test\n\nimport \"testing\"\n\nfunc TestDemo(t *testing.T) {}\n")
+	stdout.Reset()
+	stderr.Reset()
+	if err := run(t.Context(), []string{"--", "go", "test", "-count=1", "./..."}, &stdout, &stderr); err != nil {
+		t.Fatalf("product checkout with product tests/ and examples/ failed: %v\nstdout=%s\nstderr=%s", err, stdout.String(), stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "4 tests and subtests passed, 0 skipped, 1 packages without test files") {
+		t.Fatalf("unexpected summary with product tests/examples: %q", stdout.String())
+	}
+	write("tests/smoke_test.go", "package smoke_test\n\nimport \"testing\"\n\nfunc TestSmoke(t *testing.T) { t.Skip(\"disabled\") }\n")
+	stdout.Reset()
+	stderr.Reset()
+	if err := run(t.Context(), []string{"--", "go", "test", "-count=1", "./..."}, &stdout, &stderr); err == nil || !strings.Contains(err.Error(), "skipped tests") {
+		t.Fatalf("skipped product tests/ error = %v, want skipped tests", err)
+	}
+	write("tests/smoke_test.go", "package smoke_test\n\nimport \"testing\"\n\nfunc TestSmoke(t *testing.T) {}\n")
+
 	write("approvals/approvals_test.go", "package approvals\n\nimport \"testing\"\n\nfunc TestApprove(t *testing.T) { t.Skip(\"disabled\") }\n")
 	stdout.Reset()
 	stderr.Reset()
@@ -474,11 +499,24 @@ func TestDetectRepoLayout(t *testing.T) {
 	if err := os.Remove(filepath.Join(root, "examples")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(root, "examples"), 0o750); err != nil {
+	if err := os.MkdirAll(filepath.Join(root, "examples", "demo"), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(root, "tests"), 0o750); err != nil {
+	if err := os.MkdirAll(filepath.Join(root, "tests", "smoke"), 0o750); err != nil {
 		t.Fatal(err)
+	}
+	if got := detectRepoLayout(""); got != (repoLayout{}) {
+		t.Fatalf("product examples/tests layout = %+v, want zero", got)
+	}
+	for _, rel := range []string{
+		"examples/http",
+		"examples/invitations",
+		"tests/contract",
+		"tests/integration/invitations",
+	} {
+		if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(rel)), 0o750); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if got := detectRepoLayout(""); got != (repoLayout{hasExamples: true, hasTests: true}) {
 		t.Fatalf("single-module layout = %+v", got)
@@ -488,5 +526,8 @@ func TestDetectRepoLayout(t *testing.T) {
 	}
 	if got := detectRepoLayout(""); got != (repoLayout{hasExamples: true, hasTests: true, testsSplit: true}) {
 		t.Fatalf("split-module layout = %+v", got)
+	}
+	if got := detectRepoLayout("tests"); got != (repoLayout{hasTests: true}) {
+		t.Fatalf("tests subdir layout = %+v", got)
 	}
 }

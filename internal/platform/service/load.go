@@ -51,76 +51,132 @@ type configValidator interface {
 	Validate() error
 }
 
+type visitKey struct {
+	typ reflect.Type
+	ptr uintptr
+}
+
 // ValidateConfig recursively validates all anonymous embedded struct fields of
 // cfg (depth-first, inner-to-outer) that implement interface{ Validate() error }
 // and then invokes cfg's own Validate method when declared, wrapping any
 // failure with configerr.Validation. Returns configerr.ErrAssembly if cfg is
-// nil or T is not a struct.
+// nil, T is not a struct, or an unexported embedded validator is shadowed or
+// ambiguous.
 func ValidateConfig[T any](cfg *T) error {
 	if cfg == nil || reflect.TypeFor[T]().Kind() != reflect.Struct {
 		return configerr.ErrAssembly
 	}
-	return validateStruct(reflect.ValueOf(cfg).Elem())
+	rv := reflect.ValueOf(cfg)
+	visited := map[visitKey]struct{}{
+		{typ: rv.Type(), ptr: rv.Pointer()}: {},
+	}
+	return validateStruct(rv.Elem(), visited)
 }
 
-func validateStruct(v reflect.Value) error {
+func validateStruct(v reflect.Value, visited map[visitKey]struct{}) error {
 	t := v.Type()
-	skippedUnexported := false
+	unexportedValidators := 0
+	exportedValidators := 0
 	for i := range v.NumField() {
 		sf := t.Field(i)
 		if !sf.Anonymous {
 			continue
 		}
-		skipped, err := validateEmbeddedField(sf, v.Field(i))
+		expCount, unexpCount, err := validateEmbeddedField(sf, v.Field(i), visited)
 		if err != nil {
 			return err
 		}
-		skippedUnexported = skippedUnexported || skipped
+		exportedValidators += expCount
+		unexportedValidators += unexpCount
 	}
-	if !v.CanAddr() || !v.CanInterface() {
+	declared := declaresValidate(t)
+	if unexportedValidators > 0 {
+		if unexportedValidators != 1 || exportedValidators != 0 || declared || !v.CanAddr() || !v.CanInterface() {
+			return fmt.Errorf("unexported embedded config validator must be exported: %w", configerr.ErrAssembly)
+		}
+		val, ok := reflect.TypeAssert[configValidator](v.Addr())
+		if !ok {
+			return fmt.Errorf("unexported embedded config validator must be exported: %w", configerr.ErrAssembly)
+		}
+		return configerr.Validation(val.Validate())
+	}
+	if !declared || !v.CanAddr() || !v.CanInterface() {
 		return nil
 	}
 	val, ok := reflect.TypeAssert[configValidator](v.Addr())
 	if !ok {
 		return nil
 	}
-	if !declaresValidate(t) && !skippedUnexported {
-		return nil
-	}
 	return configerr.Validation(val.Validate())
 }
 
-func validateEmbeddedField(sf reflect.StructField, fv reflect.Value) (skippedUnexported bool, err error) {
-	validatorType := reflect.TypeFor[configValidator]()
+func validateEmbeddedField(sf reflect.StructField, fv reflect.Value, visited map[visitKey]struct{}) (exportedValidators, unexportedValidators int, err error) {
 	switch sf.Type.Kind() {
 	case reflect.Struct:
+		count := countEmbeddedValidators(sf.Type, map[reflect.Type]bool{})
 		if !fv.CanInterface() {
-			return reflect.PointerTo(sf.Type).Implements(validatorType), nil
+			return 0, count, nil
 		}
-		return false, validateStruct(fv)
+		return count, 0, validateStruct(fv, visited)
 	case reflect.Pointer:
-		if sf.Type.Elem().Kind() != reflect.Struct {
-			return false, nil
+		if sf.Type.Elem().Kind() != reflect.Struct || fv.IsNil() {
+			return 0, 0, nil
 		}
+		key := visitKey{typ: sf.Type, ptr: fv.Pointer()}
+		if _, seen := visited[key]; seen {
+			return 0, 0, nil
+		}
+		visited[key] = struct{}{}
+		count := countEmbeddedValidators(sf.Type, map[reflect.Type]bool{})
 		if !fv.CanInterface() {
-			return sf.Type.Implements(validatorType), nil
+			return 0, count, nil
 		}
-		if fv.IsNil() {
-			return false, nil
-		}
-		return false, validateStruct(fv.Elem())
+		return count, 0, validateStruct(fv.Elem(), visited)
 	case reflect.Interface:
+		if fv.IsNil() {
+			return 0, 0, nil
+		}
+		count := countEmbeddedValidators(sf.Type, map[reflect.Type]bool{})
 		if !fv.CanInterface() {
-			return sf.Type.Implements(validatorType), nil
+			return 0, count, nil
 		}
-		if !fv.IsNil() {
-			if inner, ok := reflect.TypeAssert[configValidator](fv); ok {
-				return false, configerr.Validation(inner.Validate())
-			}
+		if inner, ok := reflect.TypeAssert[configValidator](fv); ok {
+			return 1, 0, configerr.Validation(inner.Validate())
 		}
-		return false, nil
+		return 0, 0, nil
 	default:
-		return false, nil
+		return 0, 0, nil
+	}
+}
+
+func countEmbeddedValidators(t reflect.Type, seen map[reflect.Type]bool) int {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if seen[t] {
+		return 0
+	}
+	seen[t] = true
+	switch t.Kind() {
+	case reflect.Interface:
+		if t.Implements(reflect.TypeFor[configValidator]()) {
+			return 1
+		}
+		return 0
+	case reflect.Struct:
+		count := 0
+		if declaresValidate(t) {
+			count++
+		}
+		for sf := range t.Fields() {
+			if !sf.Anonymous {
+				continue
+			}
+			count += countEmbeddedValidators(sf.Type, seen)
+		}
+		return count
+	default:
+		return 0
 	}
 }
 

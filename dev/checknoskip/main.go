@@ -123,10 +123,18 @@ func detectRepoLayout(dir string) repoLayout {
 	if baseDir == "" {
 		baseDir = "."
 	}
+	cleanDir := filepath.Clean(baseDir)
+	hasTestsDir := hasDir(filepath.Join(baseDir, "tests", "integration", "invitations")) &&
+		hasDir(filepath.Join(baseDir, "tests", "contract"))
+	if cleanDir == "tests" {
+		hasTestsDir = hasDir(filepath.Join(baseDir, "integration", "invitations")) &&
+			hasDir(filepath.Join(baseDir, "contract"))
+	}
 	return repoLayout{
-		hasExamples: hasDir(filepath.Join(baseDir, "examples")),
-		hasTests:    hasDir(filepath.Join(baseDir, "tests")),
-		testsSplit:  dir == "" && hasSubmodule("tests"),
+		hasExamples: hasDir(filepath.Join(baseDir, "examples", "invitations")) &&
+			hasDir(filepath.Join(baseDir, "examples", "http")),
+		hasTests:   hasTestsDir,
+		testsSplit: dir == "" && hasSubmodule("tests"),
 	}
 }
 

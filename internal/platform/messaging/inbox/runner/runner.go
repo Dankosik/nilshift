@@ -99,7 +99,7 @@ func (s Subscriber[C]) Main(defaultConfig string) {
 		return s.execute(ctx, execEnv[C]{
 			defaultConfig: defaultConfig,
 			args:          args,
-			run:           s.Run,
+			run:           func(ctx context.Context, cfg C) error { return s.runValidated(ctx, cfg, defaultStartupTimeout) },
 			stderr:        stderr,
 		})
 	})
@@ -119,6 +119,13 @@ func (s Subscriber[C]) run(ctx context.Context, cfg C, startupTimeout time.Durat
 		return err
 	}
 	if err := service.ValidateConfig(&cfg); err != nil {
+		return err
+	}
+	return s.runValidated(ctx, cfg, startupTimeout)
+}
+
+func (s Subscriber[C]) runValidated(ctx context.Context, cfg C, startupTimeout time.Duration) error {
+	if err := s.validate(); err != nil {
 		return err
 	}
 	base := cfg.base()

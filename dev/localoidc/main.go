@@ -432,6 +432,9 @@ func printStartup(stdout, stderr io.Writer, iss *issuerServer) {
 }
 
 func writeTokenFile(target, token string) error {
+	if target == "" || os.IsPathSeparator(target[len(target)-1]) {
+		return fmt.Errorf("invalid token-file path %q", target)
+	}
 	dir := filepath.Dir(target)
 	base := filepath.Base(target)
 	if base == "" || base == "." || base == ".." || base == string(filepath.Separator) {
