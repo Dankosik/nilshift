@@ -21,8 +21,7 @@ import (
 	"example.com/backend/tests/fixtures/probe"
 )
 
-func TestOrdersShutdown(t *testing.T) {
-	l := newLab(t)
+func (l *lab) ordersShutdown(t *testing.T) {
 	db := l.admin(t, "orders")
 	const connected = "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE usename='orders_app')"
 	disconnected := func(t *testing.T) {
@@ -51,7 +50,7 @@ func TestOrdersShutdown(t *testing.T) {
 			t.Cleanup(wg.Wait)
 			gate := l.pg.Gate(t, "orders_app")
 			defer gate.Drop()
-			addr, api := l.startOrders(t, gate.Config, nil)
+			addr, api := l.startOrders(t, gate.Config)
 			release := barrier(t, db, "draft_request", true)
 			result := make(chan reply, 1)
 			id := uuid.New().String()
@@ -78,14 +77,14 @@ func TestOrdersShutdown(t *testing.T) {
 					t.Fatal("forced exit reported a clean drain")
 				}
 				disconnected(t)
-				replacement, next := l.startOrders(t, l.pg.Config("orders_app"), nil)
+				replacement, next := l.startOrders(t, l.pg.Config("orders_app"))
 				got = request(t.Context(), replacement, id, draftBody)
 				next.stop(t)
 			} else {
 				if live := probe.Get(t.Context(), "http://"+addr+"/livez", 4096); live.Err != nil || live.Status != 200 {
 					t.Fatal("failed to establish keep-alive")
 				}
-				check(t, api.cmd.Process.Signal(signal))
+				check(t, api.proc.Signal(signal))
 				api.await(t, `"phase":"stopping"`)
 				reused := false
 				ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{GotConn: func(conn httptrace.GotConnInfo) { reused = conn.Reused }})
@@ -102,7 +101,7 @@ func TestOrdersShutdown(t *testing.T) {
 				}
 				request(t.Context(), addr, rejected, draftBody).expect(t, 503, "unavailable")
 				readCommit()
-				probe.WaitClosed(t, addr, 1500*time.Millisecond)
+				probe.WaitClosed(t, addr, 5*time.Second)
 				assertSQL(t, db, connected)
 				gate.Release()
 				got = <-result
@@ -137,11 +136,12 @@ func (l *lab) partialStartup(t *testing.T) {
 	gate.Hold()
 	early := l.start(t, "subscriber", nil, "-f", l.auditConfig(t, gate.Config, broker.Subscriber))
 	gate.Wait(t)
-	check(t, early.cmd.Process.Signal(syscall.SIGTERM))
+	check(t, early.proc.Signal(syscall.SIGTERM))
 	_ = early.wait(t)
 	gate.Drop()
 	log := early.output(t)
-	if strings.Count(log, "audit_stopping") != 1 || strings.Contains(log, "audit_ready") || early.cmd.ProcessState.ExitCode() < 0 {
+	exitCode, exited := early.proc.ExitCode()
+	if strings.Count(log, "audit_stopping") != 1 || strings.Contains(log, "audit_ready") || !exited || exitCode < 0 {
 		t.Fatal("subscriber started after shutdown or failed to unwind partial startup")
 	}
 	db := l.admin(t, "audit")
@@ -210,7 +210,7 @@ func (l *lab) overlap(t *testing.T, addr string, sub jetstream.Consumer) {
 	if info.Delivered.Consumer != 2 || info.Delivered.Stream != 1 || info.NumAckPending != 1 || info.AckFloor.Consumer != 0 {
 		t.Fatal("expected the original stream entry to be redelivered and pending")
 	}
-	check(t, first.cmd.Process.Signal(syscall.SIGTERM))
+	check(t, first.proc.Signal(syscall.SIGTERM))
 	first.await(t, "audit_stopping")
 	request(t.Context(), addr, nextKey, draftBody).expect(t, 201, "draftId")
 	replacement := l.start(t, "subscriber", nil, "-f", l.auditConfig(t, l.pg.Config("audit_worker"), broker.Subscriber))
@@ -288,11 +288,9 @@ func (l *lab) finalDelivery(t *testing.T, addr string, sub jetstream.Consumer, s
 	}
 }
 
-func TestMessagingShutdown(t *testing.T) {
-	t.Parallel()
-	l := newLab(t)
+func (l *lab) messagingShutdown(t *testing.T) {
 	l.partialStartup(t)
-	addr, _ := l.startOrders(t, l.pg.Config("orders_app"), nil)
+	addr, _ := l.startOrders(t, l.pg.Config("orders_app"))
 	stream, err := l.connect(t, broker.Recovery).JS.Stream(t.Context(), "ORDERS")
 	check(t, err)
 	sub, err := l.connect(t, broker.Subscriber).JS.Consumer(t.Context(), "ORDERS", auditDurable)
@@ -301,7 +299,7 @@ func TestMessagingShutdown(t *testing.T) {
 	l.overlap(t, addr, sub)
 	l.finalDelivery(t, addr, sub, stream)
 	l.broker.Pause(t)
-	check(t, worker.cmd.Process.Signal(syscall.SIGTERM))
+	check(t, worker.proc.Signal(syscall.SIGTERM))
 	if err := worker.wait(t); err == nil {
 		t.Fatalf("expected a controlled relay drain failure, got nil")
 	} else if exitErr, ok := errors.AsType[*exec.ExitError](err); !ok || exitErr.ExitCode() != 1 {

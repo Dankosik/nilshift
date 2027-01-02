@@ -6,12 +6,10 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/json/v2"
 	"encoding/pem"
 	"errors"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -37,7 +35,8 @@ import (
 	"example.com/backend/internal/platform/rpc/peer"
 	"example.com/backend/internal/platform/rpc/peer/rpcclient"
 	"example.com/backend/internal/platform/service"
-	"example.com/backend/internal/platform/telemetry/correlation"
+	"example.com/backend/internal/platform/service/tlsroots"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/internal/platform/web/bearerhttp"
 	"example.com/backend/tests/fixtures/mtls"
@@ -55,23 +54,6 @@ func kcFreeAddr(t *testing.T) string {
 	addr := l.Addr().String()
 	_ = l.Close()
 	return addr
-}
-
-func loadKCTrust(t *testing.T, issuerURL, caFile string) *identity.Trust {
-	t.Helper()
-	caPEM, err := os.ReadFile(caFile)
-	check(t, err)
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(caPEM) {
-		t.Fatal("invalid Keycloak CA")
-	}
-	trust, err := identity.NewTrust(identity.Config{
-		Issuer: issuerURL, Roots: roots,
-		RefreshInterval: 500 * time.Millisecond, MaxAge: time.Minute,
-		Timeout: 3 * time.Second, MaxBytes: 1 << 18,
-	})
-	check(t, err)
-	return trust
 }
 
 type delegationRealm struct {
@@ -311,18 +293,6 @@ func (e *delegationEnv) getReservation(t *testing.T, tok, path string) (int, htt
 	return resp.StatusCode, resp.Header, raw
 }
 
-func checkDelegationProblem(t *testing.T, st int, h http.Header, body []byte, wantStatus int, wantCode string) {
-	t.Helper()
-	var p struct {
-		Status int    `json:"status"`
-		Code   string `json:"code"`
-	}
-	if st != wantStatus || json.Unmarshal(body, &p) != nil || p.Status != wantStatus || p.Code != wantCode ||
-		h.Get("Cache-Control") != "no-store" || h.Get("Content-Type") != "application/problem+json" || h.Get("Location") != "" {
-		t.Fatalf("got HTTP %d %s (loc=%q), want %d %s", st, string(body), h.Get("Location"), wantStatus, wantCode)
-	}
-}
-
 func (e *delegationEnv) testCreateAndRead(t *testing.T, fullTok, readTok, key1 string) (string, string) {
 	t.Helper()
 	st, h, body := e.postReservation(t, fullTok, key1, "R1")
@@ -391,12 +361,12 @@ func (e *delegationEnv) testUserLogoutAndDisableRevocation(t *testing.T, fullTok
 	t.Helper()
 	e.k.api(t, "POST", "/p16/users/"+e.dr.userID+"/logout", object{}, nil)
 	st, h, body := e.postReservation(t, fullTok, key1, "R1")
-	checkDelegationProblem(t, st, h, body, http.StatusUnauthorized, "unauthorized")
+	probe.CheckDelegationProblem(t, st, h, body, http.StatusUnauthorized, "unauthorized", fullTok, e.dr.portalSecret)
 	if h.Get("WWW-Authenticate") != "Bearer" {
 		t.Fatalf("missing Bearer challenge after Keycloak logout: %q", h.Get("WWW-Authenticate"))
 	}
 	st, h, body = e.getReservation(t, fullTok, location)
-	checkDelegationProblem(t, st, h, body, http.StatusUnauthorized, "unauthorized")
+	probe.CheckDelegationProblem(t, st, h, body, http.StatusUnauthorized, "unauthorized", fullTok, e.dr.portalSecret)
 	if h.Get("WWW-Authenticate") != "Bearer" {
 		t.Fatalf("missing Bearer challenge on GET after Keycloak logout: %q", h.Get("WWW-Authenticate"))
 	}
@@ -404,7 +374,7 @@ func (e *delegationEnv) testUserLogoutAndDisableRevocation(t *testing.T, fullTok
 	freshTok := e.userLogin(t, "booking.read booking.write")
 	e.k.api(t, "PUT", "/p16/users/"+e.dr.userID, object{"enabled": false}, nil)
 	st, h, body = e.postReservation(t, freshTok, key1, "R1")
-	checkDelegationProblem(t, st, h, body, http.StatusUnauthorized, "unauthorized")
+	probe.CheckDelegationProblem(t, st, h, body, http.StatusUnauthorized, "unauthorized", freshTok, e.dr.portalSecret)
 	if h.Get("WWW-Authenticate") != "Bearer" {
 		t.Fatalf("missing Bearer challenge after user disable: %q", h.Get("WWW-Authenticate"))
 	}
@@ -430,10 +400,7 @@ func runDelegation(t *testing.T, k *realm, dsn string) {
 		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: k.TLS.Certificates[0].Certificate[0]}), 0o600))
 	check(t, os.WriteFile(filepath.Join(dir, "exchange.secret"), []byte(dr.portalSecret), 0o600))
 
-	var logs probe.SyncBuffer
-	prevLog := slog.Default()
-	slog.SetDefault(correlation.NewLogger(&logs))
-	t.Cleanup(func() { slog.SetDefault(prevLog) })
+	logs := oteltest.CaptureLogs(t)
 
 	rpcPoolCfg := pool.Config().Copy()
 	rpcPoolCfg.ConnConfig.RuntimeParams["default_transaction_isolation"] = "repeatable read"
@@ -447,7 +414,12 @@ func runDelegation(t *testing.T, k *realm, dsn string) {
 			rpcPool.Close()
 		}
 	})
-	rpcTrust = loadKCTrust(t, dr.issuer, oidcCA)
+	rpcTrust, err = identity.NewTrust(identity.Config{
+		Issuer: dr.issuer, Roots: k.roots,
+		RefreshInterval: 500 * time.Millisecond, MaxAge: time.Minute,
+		Timeout: 3 * time.Second, MaxBytes: 1 << 18,
+	})
+	check(t, err)
 
 	rpcAddr := kcFreeAddr(t)
 	runRPC, err := bookingrpc.NewIntegrationServer(ctx, bookingrpc.ServerConfig{
@@ -536,12 +508,8 @@ func runDelegation(t *testing.T, k *realm, dsn string) {
 	}
 	t.Cleanup(func() { _ = waitPortal() })
 
-	caPEM, err := os.ReadFile(filepath.Join(dir, "ca.pem"))
+	roots, err := tlsroots.LoadFile(filepath.Join(dir, "ca.pem"))
 	check(t, err)
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(caPEM) {
-		t.Fatal("invalid mTLS CA")
-	}
 	httpsClient := &http.Client{
 		Timeout:   6 * time.Second,
 		Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: "server.test", MinVersion: tls.VersionTLS13}},

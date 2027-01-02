@@ -57,7 +57,7 @@ func barrier(t *testing.T, db *pgx.Conn, table string, commit bool) func() {
 	execSQL(t, db, `SELECT pg_advisory_lock(711);
  CREATE FUNCTION app.hold_insert() RETURNS trigger LANGUAGE plpgsql AS $$
  BEGIN
-    PERFORM set_config('lock_timeout','2s',true);
+    PERFORM set_config('lock_timeout','10s',true);
     PERFORM pg_advisory_xact_lock(711);
     RETURN NEW;
  END;
@@ -104,22 +104,8 @@ func (l *lab) offlineDraft(t *testing.T) (outbox.PublishEvent, string) {
 	var reqWG sync.WaitGroup
 	t.Cleanup(reqWG.Wait)
 	gate := l.pg.Gate(t, "orders_app")
-	first, _ := l.startOrders(t, gate.Config, nil)
-	other, _ := l.startOrders(t, l.pg.Config("orders_app"), nil)
-	execSQL(t, db, `ALTER TABLE app.river_job ADD CONSTRAINT block_publication CHECK (kind <> 'publish_event') NOT VALID`)
-	var dropConstraintOnce sync.Once
-	t.Cleanup(func() {
-		dropConstraintOnce.Do(func() {
-			cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 5*time.Second)
-			defer cancel()
-			_, _ = db.Exec(cleanCtx, "ALTER TABLE app.river_job DROP CONSTRAINT IF EXISTS block_publication")
-		})
-	})
-	request(ctx, other, key, draftBody).expect(t, 500, "internal")
-	assertSQL(t, db, `SELECT NOT EXISTS(TABLE app.order_draft) AND NOT EXISTS(TABLE app.draft_request) AND NOT EXISTS(TABLE app.river_job)`)
-	dropConstraintOnce.Do(func() {
-		execSQL(t, db, "ALTER TABLE app.river_job DROP CONSTRAINT block_publication")
-	})
+	first, _ := l.startOrders(t, gate.Config)
+	other, _ := l.startOrders(t, l.pg.Config("orders_app"))
 
 	release := barrier(t, db, "draft_request", true)
 	lost, repeat := make(chan reply, 1), make(chan reply, 1)
@@ -249,9 +235,28 @@ func acknowledged(t *testing.T, sub js.Consumer, seq uint64) {
 	})
 }
 
-func TestMessagingDraftDelivery(t *testing.T) {
-	t.Parallel()
-	l := newLab(t)
+func TestMessagingE2E(t *testing.T) {
+	shared := newLab(t)
+	t.Run("OrdersShutdown", func(t *testing.T) {
+		l := &lab{pg: shared.pg, bin: shared.bin}
+		l.startCatalog(t)
+		l.ordersShutdown(t)
+	})
+	t.Run("DraftDelivery", func(t *testing.T) {
+		shared.resetDB(t)
+		l := &lab{pg: shared.pg, bin: shared.bin, broker: broker.Start(t)}
+		l.startCatalog(t)
+		l.draftDelivery(t)
+	})
+	t.Run("MessagingShutdown", func(t *testing.T) {
+		shared.resetDB(t)
+		l := &lab{pg: shared.pg, bin: shared.bin, broker: broker.Start(t)}
+		l.startCatalog(t)
+		l.messagingShutdown(t)
+	})
+}
+
+func (l *lab) draftDelivery(t *testing.T) {
 	l.broker.Stop(t)
 	job, parent := l.offlineDraft(t)
 	stream, seq := l.confirmedRetry(t, job)

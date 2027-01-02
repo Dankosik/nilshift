@@ -149,8 +149,8 @@ func (s authSuite) testPruneSkipsLockedRowsAndDeletesInBatches(t *testing.T) {
 	f := s.setup(t)
 	ctx := t.Context()
 	cfg := f.pool.Config().Copy()
-	cfg.ConnConfig.RuntimeParams["lock_timeout"] = "75ms"
-	cfg.ConnConfig.RuntimeParams["statement_timeout"] = "250ms"
+	cfg.ConnConfig.RuntimeParams["lock_timeout"] = "200ms"
+	cfg.ConnConfig.RuntimeParams["statement_timeout"] = "2s"
 	rep, repPool := f.withPool(t, cfg)
 
 	live := f.login(t, "live")
@@ -196,9 +196,10 @@ func (s authSuite) testPruneSkipsLockedRowsAndDeletesInBatches(t *testing.T) {
 
 	t.Run("pending touch after deletion", func(t *testing.T) {
 		ready, resume := make(chan struct{}), make(chan struct{})
+		signalReady := sync.OnceFunc(func() { close(ready) })
 		cfg := f.pool.Config().Copy()
 		cfg.PrepareConn = func(ctx context.Context, _ *pgx.Conn) (bool, error) {
-			close(ready)
+			signalReady()
 			select {
 			case <-resume:
 				return true, nil

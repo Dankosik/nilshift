@@ -141,11 +141,25 @@ func newLab(t *testing.T) *lab {
 	l.pg = pgtest.Start(t)
 	l.pg.Provision(t, shopRoot+"/orders")
 	l.pg.Provision(t, "../../examples/audit")
-	l.broker = broker.Start(t)
+	return l
+}
+
+func (l *lab) startCatalog(t *testing.T) {
+	t.Helper()
 	l.catalog = freeAddr(t)
 	l.peer = l.start(t, "catalog", map[string]string{"CATALOG_ADDR": l.catalog})
 	l.peer.listening(t, l.catalog)
-	return l
+}
+
+func (l *lab) resetDB(t *testing.T) {
+	t.Helper()
+	ordersDB := l.admin(t, "orders")
+	execSQL(t, ordersDB, `TRUNCATE app.order_draft, app.draft_request, app.river_job, app.river_leader`)
+	auditDB := l.admin(t, "audit")
+	execSQL(t, auditDB, `DROP TRIGGER IF EXISTS observe_insert ON app.audit_entry;
+		DROP FUNCTION IF EXISTS app.observe_insert();
+		DROP SEQUENCE IF EXISTS app.mutations;
+		TRUNCATE app.audit_entry, app.inbox, app.inbox_quarantine`)
 }
 
 func freeAddr(t *testing.T) string {
@@ -157,37 +171,32 @@ func freeAddr(t *testing.T) string {
 }
 
 type process struct {
-	cmd  *exec.Cmd
-	log  string
-	done chan struct{}
-	err  error
+	name string
+	proc *probe.Process
 }
 
 func (l *lab) start(t *testing.T, name string, env map[string]string, args ...string) *process {
 	t.Helper()
-	cmd := exec.Command(filepath.Join(l.bin, name), args...)
-	cmd.Dir = t.TempDir()
-	cmd.Env = []string{"HOME=" + t.TempDir()}
+	procEnv := []string{"HOME=" + t.TempDir()}
 	for k, v := range env {
-		cmd.Env = append(cmd.Env, k+"="+v)
+		procEnv = append(procEnv, k+"="+v)
 	}
-	f, err := os.CreateTemp(t.TempDir(), "log")
-	check(t, err)
-	defer f.Close()
-	cmd.Stdout, cmd.Stderr = f, f
-	check(t, cmd.Start())
-	p := &process{cmd: cmd, log: f.Name(), done: make(chan struct{})}
-	go func() { p.err = cmd.Wait(); close(p.done) }()
+	raw := probe.StartProcess(t, probe.ProcessConfig{
+		Dir:       t.TempDir(),
+		Env:       procEnv,
+		WaitDelay: 15 * time.Second,
+	}, filepath.Join(l.bin, name), args...)
+	p := &process{name: name, proc: raw}
 	t.Cleanup(func() {
 		select {
-		case <-p.done:
+		case <-p.proc.Done():
 		default:
-			_ = cmd.Process.Kill()
-			<-p.done
+			_ = p.proc.Kill()
+			_ = p.proc.Wait()
 		}
-		out, err := os.ReadFile(p.log)
-		if err != nil || bytes.Contains(out, []byte(probe.Marker)) || bytes.Contains(out, []byte(buyer)) {
-			t.Errorf("%s output unavailable or disclosed sensitive data", name)
+		out := p.proc.Output()
+		if strings.Contains(out, probe.Marker) || strings.Contains(out, buyer) {
+			t.Errorf("%s output disclosed sensitive data", name)
 		}
 	})
 	return p
@@ -195,19 +204,18 @@ func (l *lab) start(t *testing.T, name string, env map[string]string, args ...st
 
 func (p *process) output(t *testing.T) string {
 	t.Helper()
-	data, err := os.ReadFile(p.log)
-	check(t, err)
-	if bytes.Contains(data, []byte(probe.Marker)) || bytes.Contains(data, []byte(buyer)) {
+	out := p.proc.Output()
+	if strings.Contains(out, probe.Marker) || strings.Contains(out, buyer) {
 		t.Fatal("sensitive process output")
 	}
-	return string(data)
+	return out
 }
 
 func (p *process) running(t *testing.T) {
 	t.Helper()
 	select {
-	case <-p.done:
-		t.Fatalf("%s exited unexpectedly: %v\n%s", filepath.Base(p.cmd.Path), p.err, p.output(t))
+	case <-p.proc.Done():
+		t.Fatalf("%s exited unexpectedly: %v\n%s", p.name, p.proc.Wait(), p.output(t))
 	default:
 	}
 }
@@ -254,18 +262,18 @@ func (p *process) await(t *testing.T, marker string) {
 
 func (p *process) wait(t *testing.T) error {
 	t.Helper()
-	select {
-	case <-p.done:
-		return p.err
-	case <-time.After(6 * time.Second):
-		t.Fatalf("%s did not exit within budget", filepath.Base(p.cmd.Path))
-		return nil
+	waitCtx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 15*time.Second)
+	defer cancel()
+	err := p.proc.WaitContext(waitCtx)
+	if waitCtx.Err() != nil {
+		t.Fatalf("%s did not exit within budget", p.name)
 	}
+	return err
 }
 
 func (p *process) kill(t *testing.T) {
 	t.Helper()
-	check(t, p.cmd.Process.Kill())
+	check(t, p.proc.Kill())
 	err := p.wait(t)
 	exitErr, ok := errors.AsType[*exec.ExitError](err)
 	if !ok {
@@ -278,7 +286,7 @@ func (p *process) kill(t *testing.T) {
 
 func (p *process) stop(t *testing.T) {
 	t.Helper()
-	check(t, p.cmd.Process.Signal(syscall.SIGTERM))
+	check(t, p.proc.Signal(syscall.SIGTERM))
 	check(t, p.wait(t))
 }
 
@@ -291,10 +299,10 @@ func config(t *testing.T, fields map[string]any) string {
 	return path
 }
 
-func (l *lab) startOrders(t *testing.T, cfg postgres.Config, env map[string]string) (string, *process) {
+func (l *lab) startOrders(t *testing.T, cfg postgres.Config) (string, *process) {
 	t.Helper()
 	addr := freeAddr(t)
-	p := l.start(t, "orders", env, "-f", l.ordersConfig(t, cfg, addr))
+	p := l.start(t, "orders", nil, "-f", l.ordersConfig(t, cfg, addr))
 	p.listening(t, addr)
 	return addr, p
 }

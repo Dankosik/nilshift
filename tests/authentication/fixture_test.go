@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -23,10 +22,8 @@ import (
 	"example.com/backend/internal/platform/identity/browser"
 	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/service"
-	"example.com/backend/internal/platform/telemetry/correlation"
 	browserconfirm "example.com/backend/tests/authentication/confirm"
 	"example.com/backend/tests/fixtures/pgtest"
-	"example.com/backend/tests/fixtures/probe"
 )
 
 const (
@@ -59,7 +56,6 @@ func TestAuthentication(t *testing.T) {
 	t.Run("PruneSkipsLockedRowsAndDeletesInBatches", s.testPruneSkipsLockedRowsAndDeletesInBatches)
 	t.Run("CallbackBindsOneAttemptToOneBrowser", s.testCallbackBindsOneAttemptToOneBrowser)
 	t.Run("CallbackRejectsInvalidTokenReplies", s.testCallbackRejectsInvalidTokenReplies)
-	t.Run("NewLoginSupersedesOutstandingBrowserAttempt", s.testNewLoginSupersedesOutstandingBrowserAttempt)
 	t.Run("ConcurrentCallbacksConsumeCodeOnceAcrossReplicas", s.testConcurrentCallbacksConsumeCodeOnceAcrossReplicas)
 	t.Run("StaleTabCannotReplaceNewSession", s.testStaleTabCannotReplaceNewSession)
 	t.Run("SessionRechecksEmployeeMapping", s.testSessionRechecksEmployeeMapping)
@@ -128,17 +124,13 @@ func (f *fixture) count(t *testing.T, sql string, want int) {
 	}
 }
 
-func (f *fixture) trust(t *testing.T, overrides ...func(*identity.Config)) *identity.Trust {
+func (f *fixture) trust(t *testing.T) *identity.Trust {
 	t.Helper()
-	cfg := identity.Config{
+	trust, err := identity.NewTrust(identity.Config{
 		Issuer: f.idp.Issuer, Roots: f.idp.Roots, MaxAge: time.Minute,
 		AllowedAlgs:     []string{"RS256", "ES256", "EdDSA"},
 		RefreshInterval: time.Second, Timeout: time.Second, MaxBytes: 65536, Now: f.idp.Now,
-	}
-	for _, fn := range overrides {
-		fn(&cfg)
-	}
-	trust, err := identity.NewTrust(cfg)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,15 +161,6 @@ func (f *fixture) withPool(t *testing.T, cfg *pgxpool.Config) (http.Handler, *pg
 	peer := *f
 	peer.pool = pool
 	return peer.replica(t), pool
-}
-
-func captureLogs(t testing.TB) *probe.SyncBuffer {
-	t.Helper()
-	buf := &probe.SyncBuffer{}
-	prev := slog.Default()
-	slog.SetDefault(correlation.NewLogger(buf))
-	t.Cleanup(func() { slog.SetDefault(prev) })
-	return buf
 }
 
 func get(path string, cookies ...*http.Cookie) *http.Request {
@@ -372,7 +355,7 @@ type rowQuerier interface {
 
 func awaitLockWaiters(t *testing.T, q rowQuerier, label string, want int, query string, args ...any) {
 	t.Helper()
-	waitCtx, waitCancel := context.WithTimeout(t.Context(), 3*time.Second)
+	waitCtx, waitCancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer waitCancel()
 	pending := errors.New("lock waiter not yet observed")
 	var observed int

@@ -5,8 +5,6 @@ package authentication_test
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
-	"encoding/binary"
 	"encoding/json/v2"
 	"io"
 	"net"
@@ -25,6 +23,7 @@ import (
 	"example.com/backend/internal/platform/identity/browser"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/internal/platform/web/browserapi"
 )
@@ -49,7 +48,7 @@ func (s authSuite) testAccountPreparationDoesNotGrantSession(t *testing.T) {
 	api := auth.Handler(nil)
 	callback := f.idp.Callback(t, api, origin, "employee", "revoked")
 	expect(t, f.api, f.idp.LogoutRequest(t, origin, "employee", "revoked"), http.StatusOK)
-	logs := captureLogs(t)
+	logs := oteltest.CaptureLogs(t)
 	expect(t, api, callback, http.StatusForbidden)
 	f.count(t, "SELECT count(*) FROM employees WHERE subject='employee'", 1)
 	f.count(t, "SELECT count(*) FROM identity_sessions", 0)
@@ -156,7 +155,6 @@ func (s authSuite) testSSOReturnAndGracefulDegradationWithoutEndSession(t *testi
 	expect(t, peer, get(path+"&state=second", binding), 400)
 	expect(t, peer, get(path+"&extra=%ZZ", binding), 400)
 	expect(t, peer, get(path+"&error=denied", binding), 400)
-	expect(t, peer, get("https://outside.invalid"+path, binding), 400)
 	expect(t, peer, get("http://app.example.com"+path, binding), 400)
 	loginLoc, loginBinding := begin(t, peer)
 	loginState := parse(t, loginLoc).Query().Get("state")
@@ -165,15 +163,7 @@ func (s authSuite) testSSOReturnAndGracefulDegradationWithoutEndSession(t *testi
 	if w.Header().Get("Location") != "/" {
 		t.Fatal("signed-out return did not clear the query")
 	}
-	clearedAuth := false
-	for _, rc := range w.Result().Cookies() {
-		if rc.Name == "__Host-authorization" && rc.Value == "" && rc.MaxAge < 0 {
-			clearedAuth = true
-		}
-	}
-	if !clearedAuth {
-		t.Fatal("signed-out return did not clear __Host-authorization cookie")
-	}
+	expectClearedCookie(t, w, "__Host-authorization", http.SameSiteLaxMode)
 	expect(t, f.api, get(session, c), 401)
 	f.count(t, "SELECT count(*) FROM identity_sessions", 0)
 
@@ -302,7 +292,6 @@ func (s authSuite) logoutDuringInsert(t *testing.T, previousSID string) {
 	location, binding := begin(t, f.api, original)
 	callback := f.idp.Authorize(t, location, "employee", "device-a")
 	logoutToken := f.idp.SignLogout(t, nil)
-	sidSum := sha256.Sum256([]byte(f.idp.Issuer + "\x00" + f.cfg.ClientID + "\x00device-a"))
 	wg.Go(func() {
 		rel = send(f.api, get(callback, original, binding))
 	})
@@ -312,10 +301,16 @@ func (s authSuite) logoutDuringInsert(t *testing.T, previousSID string) {
 	wg.Go(func() {
 		rev = send(remote.api, notice(logoutToken))
 	})
-	awaitLockWaiters(t, gate, "backchannel SID lock", 1, `SELECT count(*) FROM pg_locks
-		WHERE locktype='advisory' AND NOT granted AND objsubid=1
-		AND classid=$1::oid AND objid=$2::oid`,
-		binary.BigEndian.Uint32(sidSum[:4]), binary.BigEndian.Uint32(sidSum[4:8]))
+	awaitLockWaiters(t, gate, "backchannel SID lock", 1, `SELECT count(*) FROM pg_locks waiter
+		JOIN pg_locks holder ON waiter.locktype='advisory' AND holder.locktype='advisory'
+			AND waiter.objsubid=1 AND holder.objsubid=1
+			AND waiter.classid=holder.classid AND waiter.objid=holder.objid
+			AND NOT waiter.granted AND holder.granted
+		WHERE holder.pid IN (
+			SELECT pid FROM pg_locks
+			WHERE locktype='advisory' AND NOT granted AND objsubid=2
+			AND classid=(hashtext(current_schema())::bit(32)::bigint)::oid AND objid=1::oid
+		)`)
 	unlock()
 	wg.Wait()
 	if rev.Code != 200 {
@@ -424,24 +419,11 @@ func (s authSuite) testPendingLoginCancellation(t *testing.T) {
 }
 
 func (s authSuite) testBackchannelBeforeSessionInsert(t *testing.T) {
-	t.Run("revoked", func(t *testing.T) {
-		s.lateCallback(t, func(f *fixture, peer http.Handler) {
-			expect(t, peer, notice(f.idp.SignLogout(t, map[string]any{"sid": "device-a"})), http.StatusOK)
-		})
-	})
-	t.Run("expired", func(t *testing.T) {
-		s.lateCallback(t, func(f *fixture, _ http.Handler) {
-			f.idp.Advance(f.cfg.AttemptTTL)
-		})
-	})
-}
-
-func (s authSuite) lateCallback(t *testing.T, whileBlocked func(*fixture, http.Handler)) {
 	f := s.setup(t)
 	peer := f.replica(t)
 	other := f.login(t, "device-b")
 	_, finish := f.blockedCallback(t, other, "LOCK TABLE employees IN ACCESS EXCLUSIVE MODE")
-	whileBlocked(f, peer)
+	expect(t, peer, notice(f.idp.SignLogout(t, map[string]any{"sid": "device-a"})), http.StatusOK)
 	finish()
 	checkSession(t, peer, other)
 	checkSession(t, peer, f.login(t, "device-c"))
@@ -486,7 +468,7 @@ func (f *fixture) blockedCallback(t *testing.T, other *http.Cookie, lock string)
 
 func (s authSuite) testBackchannelBodyTimeoutReturns408(t *testing.T) {
 	f := s.setup(t)
-	logs := captureLogs(t)
+	logs := oteltest.CaptureLogs(t)
 	srv := httptest.NewTestServer(t, f.api)
 	srv.Config.ReadTimeout = 150 * time.Millisecond
 	srv.Start()

@@ -62,7 +62,6 @@ type pair struct {
 	Access  string `json:"access_token"`
 	Refresh string `json:"refresh_token"`
 	ID      string `json:"id_token"`
-	Error   string `json:"error"`
 }
 
 type realm struct {
