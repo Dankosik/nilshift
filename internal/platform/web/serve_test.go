@@ -390,6 +390,17 @@ func TestServePreCanceledDoesNotOpenPort(t *testing.T) {
 	if err := srv.Serve(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Serve(canceled) = %v, want context.Canceled", err)
 	}
+	life, stop := context.WithCancelCause(t.Context())
+	stop(context.Canceled)
+	if ln, done, err := srv.Start(life, t.Context(), stop); ln != nil || done != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("Start(canceled lifetime) = (%v, %v, %v), want context.Canceled", ln, done, err)
+	}
+	if ln, done, err := (&Server{}).Start(life, t.Context(), stop); ln != nil || done != nil || err == nil || errors.Is(err, context.Canceled) {
+		t.Fatalf("uninitialized Start(canceled lifetime) = (%v, %v, %v), want init error", ln, done, err)
+	}
+	if ln, done, err := srv.Start(life, nil, stop); ln != nil || done != nil || err == nil || errors.Is(err, context.Canceled) {
+		t.Fatalf("Start(canceled lifetime, nil startup) = (%v, %v, %v), want context error", ln, done, err)
+	}
 }
 
 type stopAfterSnapshot struct {

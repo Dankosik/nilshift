@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
+
+	"example.com/backend/internal/platform/service/strict"
 )
 
 // JSON marshals value with encoding/json/v2 and writes status with
@@ -68,6 +70,11 @@ func jsonMediaType(header http.Header) bool {
 	if err != nil || mediaType != "application/json" {
 		return false
 	}
-	extendedOrDuplicate := strings.Contains(value, "*") || strings.Count(value, ";") != len(params)
-	return !extendedOrDuplicate && (len(params) == 0 || len(params) == 1 && strings.EqualFold(params["charset"], "utf-8"))
+	if strings.Contains(value, "*") || strings.Count(value, ";") != len(params) {
+		return false
+	}
+	if len(params) == 0 {
+		return true
+	}
+	return len(params) == 1 && strict.EqualFoldASCII(params["charset"], "utf-8")
 }

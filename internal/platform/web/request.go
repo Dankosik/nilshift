@@ -21,7 +21,7 @@ import (
 // multipart temp files, and logs response failures. Returns configerr.ErrAssembly
 // when next is nil.
 func APIHandler(next http.Handler) (http.Handler, error) {
-	if missingHandler(next) {
+	if MissingHandler(next) {
 		return nil, configerr.ErrAssembly
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -62,6 +62,14 @@ type requestState struct {
 	abort            bool
 }
 
+type probeKind uint8
+
+const (
+	probeNone probeKind = iota
+	probeLive
+	probeReady
+)
+
 // ServeHTTP handles a single HTTP request through otelhttp instrumentation,
 // /livez and /readyz probe routing, concurrency admission, drain rejection,
 // per-request deadline clamping, MaxBytesReader enforcement, and panic recovery.
@@ -72,6 +80,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Del("Tracestate")
+	state := &requestState{original: r}
+	ctx := context.WithValue(r.Context(), requestKey{}, state)
+	s.otel.ServeHTTP(w, observationRequest(ctx, r))
+	if state.abort {
+		panic(http.ErrAbortHandler)
+	}
+}
+
+func observationRequest(ctx context.Context, r *http.Request) *http.Request {
 	obsReq := &http.Request{
 		Method:     standardHTTPMethod(r.Method),
 		Proto:      r.Proto,
@@ -84,21 +101,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if tp := r.Header.Get("Traceparent"); tp != "" {
 		obsReq.Header = http.Header{"Traceparent": {tp}}
 	}
-	state := &requestState{original: r}
-	ctx := context.WithValue(r.Context(), requestKey{}, state)
-	s.otel.ServeHTTP(w, obsReq.WithContext(ctx))
-	if state.abort {
-		panic(http.ErrAbortHandler)
-	}
+	return obsReq.WithContext(ctx)
 }
 
 func (s *Server) handle(w http.ResponseWriter, obsReq *http.Request) {
 	start := time.Now()
 	ctx := obsReq.Context()
 	state, _ := ctx.Value(requestKey{}).(*requestState)
-	live := s.isProbe(state.original, "/livez")
-	ready := s.isProbe(state.original, "/readyz")
-	if !live && !ready {
+	probe := s.classifyProbe(state.original)
+	if probe == probeNone {
 		timeout := timeouts(s.config).request
 		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > timeout {
 			var cancel context.CancelFunc
@@ -122,12 +133,12 @@ func (s *Server) handle(w http.ResponseWriter, obsReq *http.Request) {
 		}
 	}()
 
-	if live {
+	if probe == probeLive {
 		r.Pattern = "/livez"
 		rw.WriteHeader(http.StatusOK)
 		return
 	}
-	if ready {
+	if probe == probeReady {
 		r.Pattern = "/readyz"
 	}
 	select {
@@ -141,7 +152,7 @@ func (s *Server) handle(w http.ResponseWriter, obsReq *http.Request) {
 		Problem(rw, http.StatusServiceUnavailable)
 		return
 	}
-	if ready {
+	if probe == probeReady {
 		s.serveReady(ctx, rw)
 		return
 	}
@@ -167,7 +178,7 @@ func discardMultipart(form, original *multipart.Form) {
 }
 
 func (s *Server) serveReady(parent context.Context, w http.ResponseWriter) {
-	ctx, cancel := context.WithTimeout(parent, 250*time.Millisecond)
+	ctx, cancel := context.WithTimeout(parent, readinessTimeout)
 	defer cancel()
 	for _, check := range s.ready {
 		if !check(ctx) || ctx.Err() != nil {
@@ -182,8 +193,23 @@ func (s *Server) serveReady(parent context.Context, w http.ResponseWriter) {
 	w.WriteHeader(http.StatusOK)
 }
 
-func (s *Server) isProbe(r *http.Request, target string) bool {
-	return !s.withoutProbes && r.Method == http.MethodGet && r.URL.Path == target && r.URL.EscapedPath() == target
+func (s *Server) classifyProbe(r *http.Request) probeKind {
+	if s.withoutProbes || r.Method != http.MethodGet {
+		return probeNone
+	}
+	var probe probeKind
+	switch r.URL.Path {
+	case "/livez":
+		probe = probeLive
+	case "/readyz":
+		probe = probeReady
+	default:
+		return probeNone
+	}
+	if r.URL.EscapedPath() != r.URL.Path {
+		return probeNone
+	}
+	return probe
 }
 
 func hasHTTP1Body(r *http.Request) bool {

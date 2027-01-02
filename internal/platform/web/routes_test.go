@@ -204,6 +204,12 @@ func TestProtectDocuments(t *testing.T) {
 			t.Fatalf("invalid pattern: mux present=%t, diagnostic=%v", mux != nil, d)
 		}
 	}
+	if mux, err := web.ProtectWithReservedPaths(nil, []string{"/shop/hours"}, card, document("GET /private-marker a", "spacePath")); mux != nil ||
+		!errors.Is(err, configerr.ErrInvalid) || strings.Contains(err.Error(), "private-marker") {
+		t.Fatalf("whitespace pattern with reserved paths: mux present=%t, err=%v", mux != nil, err)
+	} else if d, ok := configerr.Details(err); !ok || d.Component != "routes" || d.Reason != "invalid_pattern" {
+		t.Fatalf("whitespace pattern diagnostic = %v, want invalid_pattern", d)
+	}
 	for _, pattern := range []string{
 		"GET /shop/hours", "POST /shop/hours", "GET /shop/{id}", "HEAD shop.test/shop/{id}",
 		"/shop/{rest...}", "GET /shop/", "GET /shop/hours/", "GET /shop/%68ours",
