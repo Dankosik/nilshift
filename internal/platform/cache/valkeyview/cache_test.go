@@ -31,7 +31,7 @@ type cacheHook struct {
 	values     map[string]string
 	cmds       []string
 	beforeGet  func(context.Context) error
-	beforeSet  func(context.Context)
+	beforeSet  func(context.Context) error
 	expiration []any
 }
 
@@ -57,7 +57,7 @@ func (h *cacheHook) ProcessHook(next goredis.ProcessHook) goredis.ProcessHook {
 			}
 		case "set":
 			if h.beforeSet != nil {
-				h.beforeSet(ctx)
+				err = h.beforeSet(ctx)
 			}
 		default:
 			return errors.New("unexpected command")
@@ -188,11 +188,11 @@ func TestCacheAside(t *testing.T) {
 	}
 	v := f.view(t, p)
 	want := card{42, "draft"}
-	require := func(ctx context.Context, want card, target error, commands ...string) {
+	require := func(ctx context.Context, expected card, target error, commands ...string) {
 		t.Helper()
 		got, err := v.Get(ctx, 42)
-		if got != want || !errors.Is(err, target) {
-			t.Fatalf("got %+v (%v), want %+v (%v)", got, err, want, target)
+		if got != expected || !errors.Is(err, target) {
+			t.Fatalf("got %+v (%v), want %+v (%v)", got, err, expected, target)
 		}
 		h.requireCommands(t, commands...)
 	}
@@ -415,11 +415,12 @@ func TestCommandDeadlines(t *testing.T) {
 			t.Fatalf("expired fill changed a successful read: %+v, %v", got, err)
 		}
 		f.hook.requireCommands(t, "get")
-		f.hook.beforeSet = func(ctx context.Context) {
+		f.hook.beforeSet = func(ctx context.Context) error {
 			deadline, ok := ctx.Deadline()
 			if !ok || time.Until(deadline) != 90*time.Millisecond {
 				t.Error("cache write did not respect its budget")
 			}
+			return nil
 		}
 		v = f.view(t, projection())
 		if got, err := v.Get(t.Context(), 3); err != nil || got != (card{3, "local"}) {
@@ -450,12 +451,13 @@ func TestCloseDetached(t *testing.T) {
 					}
 					return card{id, "source"}, nil
 				}
-				f.hook.beforeSet = func(ctx context.Context) {
+				f.hook.beforeSet = func(ctx context.Context) error {
 					deadline, ok := ctx.Deadline()
 					if !ok || time.Until(deadline) != 50*time.Millisecond || ctx.Value(requestKey{}) != nil {
 						t.Error("SET did not share the clean load budget")
 					}
 					<-release
+					return nil
 				}
 				v := f.view(t, p)
 				ctx, cancel := context.WithCancel(context.WithValue(t.Context(), requestKey{}, 1))
@@ -520,7 +522,17 @@ func TestLookupOutageWarnings(t *testing.T) {
 	v := f.view(t, projection())
 	trust := &tls.CertificateVerificationError{Err: errors.New("private-certificate")}
 	reply := serverError{errors.New("WRONGTYPE private-key")}
-	for i, failure := range []error{os.ErrDeadlineExceeded, errors.New("private-marker"), trust, os.ErrDeadlineExceeded, reply, os.ErrDeadlineExceeded, nil, os.ErrDeadlineExceeded} {
+	failures := []error{
+		os.ErrDeadlineExceeded,
+		errors.New("private-marker"),
+		trust,
+		os.ErrDeadlineExceeded,
+		reply,
+		os.ErrDeadlineExceeded,
+		nil,
+		os.ErrDeadlineExceeded,
+	}
+	for i, failure := range failures {
 		f.hook.beforeGet = func(context.Context) error { return failure }
 		if got, err := v.Get(t.Context(), i); err != nil || got != (card{i, "local"}) {
 			t.Fatalf("read %d: %+v, %v", i, got, err)
@@ -552,18 +564,20 @@ func TestLookupOutageWarnings(t *testing.T) {
 func TestCacheWarningCauses(t *testing.T) {
 	logs := oteltest.CaptureLogs(t)
 	for _, tc := range []struct {
+		name    string
 		err     error
 		outcome string
 		cause   string
 	}{
-		{context.DeadlineExceeded, "timeout", "deadline"},
-		{goredis.ErrPoolTimeout, "timeout", "pool_timeout"},
-		{os.ErrDeadlineExceeded, "timeout", "net_timeout"},
-		{serverError{errors.New("NOPERM private-marker")}, "denied", "permission"},
-		{serverError{errors.New("WRONGPASS private-marker")}, "denied", "authentication"},
-		{errors.New("private-marker"), "error", ""},
+		{"timeout/deadline", context.DeadlineExceeded, "timeout", "deadline"},
+		{"timeout/pool_timeout", goredis.ErrPoolTimeout, "timeout", "pool_timeout"},
+		{"timeout/net_timeout", os.ErrDeadlineExceeded, "timeout", "net_timeout"},
+		{"denied/permission", serverError{errors.New("NOPERM private-marker")}, "denied", "permission"},
+		{"denied/authentication", serverError{errors.New("WRONGPASS private-marker")}, "denied", "authentication"},
+		{"error/net_non_timeout", &net.OpError{Op: "dial", Err: errors.New("private-marker")}, "error", ""},
+		{"error", errors.New("private-marker"), "error", ""},
 	} {
-		t.Run(strings.TrimSuffix(tc.outcome+"/"+tc.cause, "/"), func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			logs.Reset()
 			f := setup(t)
 			f.hook.beforeGet = func(context.Context) error { return tc.err }
@@ -614,4 +628,76 @@ func TestCacheWarningCauses(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSetFailures(t *testing.T) {
+	t.Run("permission_denied", func(t *testing.T) {
+		reader := oteltest.RecordMetrics(t)
+		logs := oteltest.CaptureLogs(t)
+		f := setup(t)
+		f.hook.beforeSet = func(context.Context) error {
+			return serverError{errors.New("NOPERM private-key")}
+		}
+		v := f.view(t, projection())
+		got, err := v.Get(t.Context(), 1)
+		if err != nil || got != (card{1, "local"}) {
+			t.Fatalf("Get with denied SET = (%+v, %v), want ({1 local}, nil)", got, err)
+		}
+		f.hook.requireCommands(t, "get", "set")
+
+		var event map[string]any
+		if err := json.Unmarshal(logs.Bytes(), &event); err != nil {
+			t.Fatalf("expected one warning: %v", err)
+		}
+		if event["level"] != "WARN" || event["msg"] != "valkey" || event["command"] != "set" ||
+			event["outcome"] != "denied" || event["cause"] != "permission" || strings.Contains(logs.String(), "private-") {
+			t.Fatalf("unexpected set warning: %s", logs.String())
+		}
+
+		gotMetrics := map[string]uint64{}
+		for _, point := range oteltest.HistogramPoints(t, oteltest.CollectMetrics(t, reader), "valkey_command_duration_seconds") {
+			cmd, _ := point.Attributes.Value("cache.command")
+			outcome, _ := point.Attributes.Value("cache.outcome")
+			gotMetrics[cmd.AsString()+"/"+outcome.AsString()] = point.Count
+		}
+		wantMetrics := map[string]uint64{"get/miss": 1, "set/denied": 1}
+		if !maps.Equal(gotMetrics, wantMetrics) {
+			t.Fatalf("valkey command metrics = %v, want %v", gotMetrics, wantMetrics)
+		}
+	})
+
+	t.Run("outage_does_not_suppress_lookup_warning", func(t *testing.T) {
+		logs := oteltest.CaptureLogs(t)
+		f := setup(t)
+		f.hook.beforeSet = func(context.Context) error {
+			return os.ErrDeadlineExceeded
+		}
+		v := f.view(t, projection())
+		if got, err := v.Get(t.Context(), 1); err != nil || got != (card{1, "local"}) {
+			t.Fatalf("miss + failed set = (%+v, %v)", got, err)
+		}
+		f.hook.beforeGet = func(context.Context) error {
+			return os.ErrDeadlineExceeded
+		}
+		if got, err := v.Get(t.Context(), 2); err != nil || got != (card{2, "local"}) {
+			t.Fatalf("failed get after failed set = (%+v, %v)", got, err)
+		}
+
+		var cmds []string
+		for line := range strings.Lines(logs.String()) {
+			var event struct {
+				Command string `json:"command"`
+				Outcome string `json:"outcome"`
+				Cause   string `json:"cause"`
+			}
+			if err := json.Unmarshal([]byte(line), &event); err != nil {
+				t.Fatal(err)
+			}
+			cmds = append(cmds, event.Command+"/"+event.Outcome+"/"+event.Cause)
+		}
+		want := []string{"set/timeout/net_timeout", "get/timeout/net_timeout"}
+		if !slices.Equal(cmds, want) {
+			t.Fatalf("warnings = %v, want %v", cmds, want)
+		}
+	})
 }

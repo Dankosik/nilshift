@@ -32,62 +32,92 @@ func config(t *testing.T) *redis.Config {
 
 func TestAttach(t *testing.T) {
 	c := config(t)
-	var client *valkeyview.Client
-	r, err := proc.Assemble(func(life *proc.Scope) error {
-		if disabled, err := valkeyview.Attach(life, nil); disabled != nil || err != nil {
-			t.Fatalf("disabled cache: %v, %v", disabled, err)
+
+	t.Run("disabled_when_config_nil", func(t *testing.T) {
+		if disabled, err := valkeyview.Attach(nil, nil); disabled != nil || err != nil {
+			t.Fatalf("nil scope disabled cache = (%v, %v), want (nil, nil)", disabled, err)
 		}
-		timeouts := valkeyview.Timeouts{Get: time.Second, Write: time.Second}
-		if _, err := valkeyview.Attach(life, &redis.Config{}); !errors.Is(err, redis.ErrConfig) {
-			t.Fatalf("invalid client %v", err)
+		r, err := proc.Assemble(func(life *proc.Scope) error {
+			if disabled, err := valkeyview.Attach(life, nil); disabled != nil || err != nil {
+				t.Fatalf("disabled cache = (%v, %v), want (nil, nil)", disabled, err)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
-		for _, tc := range []struct {
-			timeouts valkeyview.Timeouts
-			field    string
-		}{
-			{valkeyview.Timeouts{}, "Get"},
-			{valkeyview.Timeouts{Get: -1, Write: time.Second}, "Get"},
-			{valkeyview.Timeouts{Get: time.Second, Write: 0}, "Write"},
-			{valkeyview.Timeouts{Get: time.Second, Write: -1}, "Write"},
-		} {
-			_, err := valkeyview.AttachWithTimeouts(life, c, tc.timeouts)
-			want := configerr.Detail{Component: "valkeyview", Field: tc.field, Reason: "out_of_range"}
+		if err := r.Close(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("invalid_scope", func(t *testing.T) {
+		if client, err := valkeyview.Attach(nil, &redis.Config{}); client != nil || !errors.Is(err, proc.ErrRegistration) {
+			t.Fatalf("nil scope with invalid config = (%v, %v), want proc.ErrRegistration", client, err)
+		}
+		if client, err := valkeyview.Attach(nil, c); client != nil || !errors.Is(err, proc.ErrRegistration) {
+			t.Fatalf("nil scope = (%v, %v), want proc.ErrRegistration", client, err)
+		}
+		if client, err := valkeyview.Attach(new(proc.Scope), c); client != nil || !errors.Is(err, proc.ErrRegistration) {
+			t.Fatalf("unowned scope = (%v, %v), want proc.ErrRegistration", client, err)
+		}
+	})
+
+	t.Run("validation_and_lifecycle", func(t *testing.T) {
+		var client *valkeyview.Client
+		r, err := proc.Assemble(func(life *proc.Scope) error {
+			timeouts := valkeyview.Timeouts{Get: time.Second, Write: time.Second}
+			if _, err := valkeyview.Attach(life, &redis.Config{}); !errors.Is(err, redis.ErrConfig) {
+				t.Fatalf("invalid client %v", err)
+			}
+			for _, tc := range []struct {
+				timeouts valkeyview.Timeouts
+				field    string
+			}{
+				{valkeyview.Timeouts{}, "Get"},
+				{valkeyview.Timeouts{Get: -1, Write: time.Second}, "Get"},
+				{valkeyview.Timeouts{Get: time.Second, Write: 0}, "Write"},
+				{valkeyview.Timeouts{Get: time.Second, Write: -1}, "Write"},
+			} {
+				_, err := valkeyview.AttachWithTimeouts(life, c, tc.timeouts)
+				want := configerr.Detail{Component: "valkeyview", Field: tc.field, Reason: string(configerr.OutOfRange)}
+				if detail, ok := configerr.Details(err); !ok || detail != want || !errors.Is(err, sharedread.ErrConfig) {
+					t.Errorf("invalid %s timeout: %v", tc.field, err)
+				}
+			}
+			var err error
+			client, err = valkeyview.AttachWithTimeouts(life, c, timeouts)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		missing := valkeyview.JSON[int](new(valkeyview.Client), 0).Check(time.Second)
+		if _, diagnosed := configerr.Details(missing); diagnosed || !errors.Is(missing, sharedread.ErrConfig) {
+			t.Errorf("missing client: %v", missing)
+		}
+		want := configerr.Detail{Component: "valkeyview", Field: "TTL", Reason: string(configerr.Invalid)}
+		for _, ttl := range []time.Duration{0, time.Millisecond + time.Nanosecond} {
+			err := valkeyview.JSON[int](client, ttl).Check(2 * time.Second)
 			if detail, ok := configerr.Details(err); !ok || detail != want || !errors.Is(err, sharedread.ErrConfig) {
-				t.Errorf("invalid %s timeout: %v", tc.field, err)
+				t.Errorf("invalid TTL %s: %v", ttl, err)
 			}
 		}
-		var err error
-		client, err = valkeyview.AttachWithTimeouts(life, c, timeouts)
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	missing := valkeyview.JSON[int](new(valkeyview.Client), 0).Check(time.Second)
-	if _, diagnosed := configerr.Details(missing); diagnosed || !errors.Is(missing, sharedread.ErrConfig) {
-		t.Errorf("missing client: %v", missing)
-	}
-	want := configerr.Detail{Component: "valkeyview", Field: "TTL", Reason: "invalid"}
-	for _, ttl := range []time.Duration{0, time.Millisecond + time.Nanosecond} {
-		err := valkeyview.JSON[int](client, ttl).Check(2 * time.Second)
-		if detail, ok := configerr.Details(err); !ok || detail != want || !errors.Is(err, sharedread.ErrConfig) {
-			t.Errorf("invalid TTL %s: %v", ttl, err)
+		if err := valkeyview.JSON[int](client, time.Millisecond).Check(2 * time.Second); err != nil {
+			t.Errorf("minimum TTL: %v", err)
 		}
-	}
-	if err := valkeyview.JSON[int](client, time.Millisecond).Check(2 * time.Second); err != nil {
-		t.Errorf("minimum TTL: %v", err)
-	}
-	if err := r.CheckAccess(t.Context()); err != nil {
-		t.Fatalf("offline cache affected readiness: %v", err)
-	}
-	if err := r.Close(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-	defer cancel()
-	if err := client.Raw().Ping(ctx).Err(); !errors.Is(err, goredis.ErrClosed) {
-		t.Fatalf("after close: %v", err)
-	}
+		if err := r.CheckAccess(t.Context()); err != nil {
+			t.Fatalf("offline cache affected readiness: %v", err)
+		}
+		if err := r.Close(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if err := client.Raw().Ping(ctx).Err(); !errors.Is(err, goredis.ErrClosed) {
+			t.Fatalf("after close: %v", err)
+		}
+	})
 }
 
 func TestZeroClientAndRedaction(t *testing.T) {

@@ -79,23 +79,29 @@ func commandOutcome(err error) cacheSignal {
 		return cacheSignal{outcome: outcomeTimeout, cause: causeDeadline}
 	case errors.Is(err, goredis.ErrPoolTimeout):
 		return cacheSignal{outcome: outcomeTimeout, cause: causePoolTimeout}
-	}
-	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
+	case hasErrorType[*tls.CertificateVerificationError](err):
 		return cacheSignal{outcome: outcomeError, cause: causeTrust}
-	}
-	if goredis.IsPermissionError(err) {
+	case goredis.IsPermissionError(err):
 		return cacheSignal{outcome: outcomeDenied, cause: causePermission}
-	}
-	if goredis.IsAuthError(err) {
+	case goredis.IsAuthError(err):
 		return cacheSignal{outcome: outcomeDenied, cause: causeAuthentication}
-	}
-	if _, ok := errors.AsType[goredis.Error](err); ok {
+	case hasErrorType[goredis.Error](err):
 		return cacheSignal{outcome: outcomeError, cause: causeServer}
-	}
-	if netErr, ok := errors.AsType[net.Error](err); ok && netErr.Timeout() {
+	case isNetTimeout(err):
 		return cacheSignal{outcome: outcomeTimeout, cause: causeNetTimeout}
+	default:
+		return cacheSignal{outcome: outcomeError}
 	}
-	return cacheSignal{outcome: outcomeError}
+}
+
+func hasErrorType[T error](err error) bool {
+	_, ok := errors.AsType[T](err)
+	return ok
+}
+
+func isNetTimeout(err error) bool {
+	netErr, ok := errors.AsType[net.Error](err)
+	return ok && netErr.Timeout()
 }
 
 func (c *Client) recordCommand(ctx context.Context, command cacheCommand, elapsed time.Duration, signal cacheSignal) {
@@ -107,7 +113,8 @@ func (c *Client) recordCommand(ctx context.Context, command cacheCommand, elapse
 	}
 	if command == cmdGet {
 		outage := signal.isOutage()
-		if c.lookupOutage.Swap(outage) && outage {
+		wasOutage := c.lookupOutage.Swap(outage)
+		if wasOutage && outage {
 			return
 		}
 	}
@@ -118,10 +125,11 @@ func warn(ctx context.Context, command cacheCommand, signal cacheSignal) {
 	if !signal.shouldWarn() {
 		return
 	}
-	attrs := []slog.Attr{
+	attrs := make([]slog.Attr, 0, 3)
+	attrs = append(attrs,
 		slog.String("command", string(command)),
 		slog.String("outcome", string(signal.outcome)),
-	}
+	)
 	if signal.cause != "" {
 		attrs = append(attrs, slog.String("cause", string(signal.cause)))
 	}
