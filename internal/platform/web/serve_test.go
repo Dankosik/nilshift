@@ -727,12 +727,9 @@ func TestServeLogsProcessRuntimeOnlyAfterBind(t *testing.T) {
 		t.Fatalf("failed bind emitted process_runtime log: %s", logs.String())
 	}
 
-	logged := make(chan struct{})
-	signalLogged := sync.OnceFunc(func() { close(logged) })
-	var signaled oteltest.LogBuffer
-	oteltest.SetLogOutput(t, signalLogWriter{buf: &signaled, target: `"process_runtime"`, onMatch: signalLogged})
+	addr := freeLocalAddr(t)
 	srv, err := New(service.Server{
-		ListenOn:           freeLocalAddr(t),
+		ListenOn:           addr,
 		TimeoutMillis:      1000,
 		ShutdownWaitMillis: 4000,
 		MaxBytes:           1024,
@@ -747,31 +744,13 @@ func TestServeLogsProcessRuntimeOnlyAfterBind(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(ctx) }()
 
-	select {
-	case <-logged:
-	case <-time.After(2 * time.Second):
-		t.Fatalf("timed out waiting for process_runtime log: %s", signaled.String())
-	}
+	waitHTTPReady(t, &http.Client{Timeout: 2 * time.Second}, addr)
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatalf("Serve() = %v", err)
 	}
-	out := signaled.String()
+	out := logs.String()
 	if !strings.Contains(out, `"msg":"process_runtime"`) || !strings.Contains(out, `"role":"http"`) {
 		t.Fatalf("missing process_runtime http log: %s", out)
 	}
-}
-
-type signalLogWriter struct {
-	buf     *oteltest.LogBuffer
-	target  string
-	onMatch func()
-}
-
-func (w signalLogWriter) Write(p []byte) (int, error) {
-	n, err := w.buf.Write(p)
-	if strings.Contains(w.buf.String(), w.target) {
-		w.onMatch()
-	}
-	return n, err
 }
