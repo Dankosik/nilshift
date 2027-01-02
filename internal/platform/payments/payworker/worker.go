@@ -4,6 +4,7 @@
 package payworker
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"time"
@@ -21,35 +22,39 @@ import (
 )
 
 const (
-	// EvidenceProviderDirect marks an outcome returned directly from an outbound charge call.
-	EvidenceProviderDirect = "provider_direct"
-	// EvidenceProviderInquiry marks an outcome confirmed via a provider status inquiry.
-	EvidenceProviderInquiry = "provider_inquiry"
-	// EvidenceOperatorVerified marks an outcome verified by an operator with provider charge proof.
-	EvidenceOperatorVerified = "operator_verified"
-	// EvidenceOperatorAsserted marks an operator-asserted decline without provider charge proof.
-	EvidenceOperatorAsserted = "operator_asserted"
-	// EvidencePreSendRejected marks a decline decided before any provider dispatch (e.g., expired or missing token).
-	EvidencePreSendRejected = "pre_send_rejected"
-
 	defaultCallTimeout = 5 * time.Second
 	maxCallTimeout     = 7 * time.Second
-)
 
-type reasonError string
+	declinePaymentTokenMissing   = "payment_token_missing"
+	declineExpiredBeforeDispatch = "expired_before_dispatch"
 
-func (e reasonError) Error() string     { return string(e) }
-func (e reasonError) JobReason() string { return string(e) }
+	loadPaymentRowSQL = `SELECT
+		reservation_id::text,
+		amount_minor,
+		currency,
+		COALESCE(payment_token, ''),
+		status,
+		dispatch_count,
+		last_error_code IS NOT DISTINCT FROM $2,
+		COALESCE(poll_until, pay_by) <= clock_timestamp()
+	FROM app.payments
+	WHERE payment_id = $1`
 
-const (
-	// ErrRejected cancels or rejects malformed, missing, or invalid payment requests.
-	ErrRejected reasonError = "payment_rejected"
-	// ErrProviderAccess reports provider authentication or authorization failure.
-	ErrProviderAccess reasonError = "payment_provider_access"
-	// ErrUnconfirmed reports a missing or inconclusive provider status requiring retry or reconciliation.
-	ErrUnconfirmed reasonError = "payment_unconfirmed"
-	// ErrInvalidReply reports a conflicting or structurally invalid provider response.
-	ErrInvalidReply reasonError = "payment_invalid_reply"
+	lockPendingDispatchSQL = `SELECT FROM app.payments p
+	WHERE payment_id = $1
+		AND status = 'pending'
+		AND dispatch_count = 0
+		AND last_error_code IS DISTINCT FROM $2
+		AND COALESCE(payment_token, '') = $3
+		AND ` + paymentstate.NoDisputeSQL + `
+	FOR UPDATE`
+
+	markDispatchStartedSQL = `UPDATE app.payments
+	SET status = 'uncertain',
+		dispatch_count = 1,
+		uncertain_since = clock_timestamp(),
+		river_job_id = $2
+	WHERE payment_id = $1 AND pay_by > clock_timestamp()`
 )
 
 // Worker executes payment_settle_v1 River jobs against a Gateway and persists
@@ -72,6 +77,10 @@ func (w *Worker) ValidateWorker() error {
 	return nil
 }
 
+func (w *Worker) callTimeout() time.Duration {
+	return cmp.Or(w.CallTimeout, defaultCallTimeout)
+}
+
 type dispatchSnapshot struct {
 	status        paymentstate.Status
 	dispatchCount int64
@@ -86,6 +95,19 @@ type paymentRow struct {
 	dispatchSnapshot
 	charge       ChargeRequest
 	pollingEnded bool
+}
+
+type claimAction uint8
+
+const (
+	claimSkip claimAction = iota
+	claimReject
+	claimProceed
+)
+
+type dispatchClaim struct {
+	action      claimAction
+	declineCode string
 }
 
 // Work settles one payment job: claims first-time dispatch by transitioning
@@ -113,62 +135,77 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[payenqueue.Args]) erro
 		return w.dispatch(ctx, row.charge, job.ID)
 	case row.status == paymentstate.StatusProcessing && row.pollingEnded:
 		return nil
-	case row.status == paymentstate.StatusUncertain || row.status == paymentstate.StatusProcessing:
-		expected := Inquiry{
-			PaymentID:   row.charge.PaymentID,
-			AmountMinor: row.charge.AmountMinor,
-			Currency:    row.charge.Currency,
-		}
-		return w.settlement().poll(ctx, expected, job.ID)
+	case row.status.IsReconcilable():
+		return w.poll(ctx, row.charge.inquiry(), job.ID)
 	default:
 		return ErrUnconfirmed
 	}
 }
 
-func (s settlement) poll(ctx context.Context, expected Inquiry, jobID int64) error {
-	result, found, err := inquire(ctx, s.callTimeout, expected, s.status)
+func (w *Worker) poll(ctx context.Context, expected Inquiry, jobID int64) error {
+	result, found, err := inquire(ctx, w.callTimeout(), expected, w.Gateway.Status)
 	if ctxerr.Canceled(ctx, err) {
 		return context.Canceled
 	}
 	if err != nil || !found {
 		result = ChargeResult{Status: StatusInsufficient}
 	}
-	return s.persist(ctx, providerWrite(expected.PaymentID, result, InquiryAttempt, &jobID))
+	return w.persistForJob(ctx, providerWrite(expected.PaymentID, result, InquiryAttempt, &jobID))
 }
 
 func (w *Worker) dispatch(ctx context.Context, req ChargeRequest, jobID int64) error {
-	decline, err := w.claimDispatch(ctx, req, jobID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
+	claim, err := w.claimDispatch(ctx, req, jobID)
 	if err != nil {
 		return err
 	}
-	s := w.settlement()
-	if decline != "" {
-		return s.persist(ctx, preSendRejection(req.PaymentID, jobID, decline))
+	switch claim.action {
+	case claimSkip:
+		return nil
+	case claimReject:
+		return w.persistForJob(ctx, preSendRejection(req.PaymentID, jobID, claim.declineCode))
+	case claimProceed:
+		callCtx, cancel := context.WithTimeout(ctx, w.callTimeout())
+		result, err := w.Gateway.Charge(callCtx, req)
+		cancel()
+		if ctxerr.Canceled(ctx, err) {
+			return context.Canceled
+		}
+		if err != nil {
+			result = ChargeResult{Status: StatusInsufficient}
+		}
+		return w.persistForJob(ctx, providerWrite(req.PaymentID, result, DirectAttempt, &jobID))
+	default:
+		return ErrUnconfirmed
 	}
-	callCtx, cancel := context.WithTimeout(ctx, s.callTimeout)
-	result, err := w.Gateway.Charge(callCtx, req)
-	cancel()
-	if ctxerr.Canceled(ctx, err) {
-		return context.Canceled
-	}
+}
+
+func (w *Worker) persistForJob(ctx context.Context, write settlementWrite) error {
+	decision, err := persistSettlement(ctx, w.Pool, w.Recorder, write)
 	if err != nil {
-		result = ChargeResult{Status: StatusInsufficient}
+		return err
 	}
-	return s.persist(ctx, providerWrite(req.PaymentID, result, DirectAttempt, &jobID))
+	return decision.JobResult()
+}
+
+func (w *Worker) reconcile(ctx context.Context, job *river.Job[payenqueue.ReconcileArgs]) error {
+	status := func(ctx context.Context, expected Inquiry) (Observation[struct{}], bool, error) {
+		res, found, err := w.Gateway.Status(ctx, expected)
+		return Observation[struct{}]{Result: res}, found, err
+	}
+	return reconcilePayment(ctx, w.Pool, w.Recorder, w.callTimeout(), job, status, nil)
 }
 
 func (w *Worker) loadRow(ctx context.Context, id string) (paymentRow, error) {
 	r := paymentRow{charge: ChargeRequest{PaymentID: id}}
-	err := w.Pool.QueryRow(ctx, `SELECT reservation_id::text,
-		amount_minor, currency, COALESCE(payment_token, ''), status,
-		dispatch_count, last_error_code IS NOT DISTINCT FROM $2,
-		COALESCE(poll_until, pay_by) <= clock_timestamp()
-		FROM app.payments WHERE payment_id = $1`, id, paymentstate.ReviewCode).Scan(
-		&r.charge.ReservationID, &r.charge.AmountMinor, &r.charge.Currency, &r.charge.PaymentToken,
-		&r.status, &r.dispatchCount, &r.underReview, &r.pollingEnded,
+	err := w.Pool.QueryRow(ctx, loadPaymentRowSQL, id, paymentstate.ReviewCode).Scan(
+		&r.charge.ReservationID,
+		&r.charge.AmountMinor,
+		&r.charge.Currency,
+		&r.charge.PaymentToken,
+		&r.status,
+		&r.dispatchCount,
+		&r.underReview,
+		&r.pollingEnded,
 	)
 	if err != nil {
 		return paymentRow{}, err
@@ -176,30 +213,35 @@ func (w *Worker) loadRow(ctx context.Context, id string) (paymentRow, error) {
 	return r, nil
 }
 
-func (w *Worker) claimDispatch(ctx context.Context, req ChargeRequest, jobID int64) (string, error) {
-	var decline string
+func (w *Worker) claimDispatch(ctx context.Context, req ChargeRequest, jobID int64) (dispatchClaim, error) {
+	var claim dispatchClaim
 	err := postgres.Transact(ctx, w.Pool, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `SELECT FROM app.payments p WHERE payment_id=$1 AND status='pending'
-			AND dispatch_count=0 AND last_error_code IS DISTINCT FROM $2
-			AND COALESCE(payment_token, '')=$3 AND `+paymentstate.NoDisputeSQL+`
-			FOR UPDATE`, req.PaymentID, paymentstate.ReviewCode, req.PaymentToken).Scan()
+		err := tx.QueryRow(ctx, lockPendingDispatchSQL,
+			req.PaymentID, paymentstate.ReviewCode, req.PaymentToken).Scan()
+		if errors.Is(err, pgx.ErrNoRows) {
+			claim = dispatchClaim{action: claimSkip}
+			return nil
+		}
 		if err != nil {
 			return err
 		}
 		if req.PaymentToken == "" {
-			decline = "payment_token_missing"
+			claim = dispatchClaim{action: claimReject, declineCode: declinePaymentTokenMissing}
 			return nil
 		}
-		tag, err := tx.Exec(ctx, `UPDATE app.payments SET status='uncertain', dispatch_count=1,
-			uncertain_since=clock_timestamp(), river_job_id=$2
-			WHERE payment_id=$1 AND pay_by>clock_timestamp()`, req.PaymentID, jobID)
+		tag, err := tx.Exec(ctx, markDispatchStartedSQL, req.PaymentID, jobID)
 		if err != nil {
 			return err
 		}
 		if tag.RowsAffected() == 0 {
-			decline = "expired_before_dispatch"
+			claim = dispatchClaim{action: claimReject, declineCode: declineExpiredBeforeDispatch}
+			return nil
 		}
+		claim = dispatchClaim{action: claimProceed}
 		return nil
 	})
-	return decline, err
+	if err != nil {
+		return dispatchClaim{}, err
+	}
+	return claim, nil
 }

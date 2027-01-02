@@ -25,6 +25,12 @@ func (s Status) IsFinal() bool {
 	return s == StatusSucceeded || s == StatusDeclined
 }
 
+// IsReconcilable reports whether s is an open post-dispatch status
+// (StatusUncertain or StatusProcessing) eligible for provider status inquiry.
+func (s Status) IsReconcilable() bool {
+	return s == StatusUncertain || s == StatusProcessing
+}
+
 const (
 	// Owner is the default database owner name for non-Stripe payment services.
 	Owner = "payments"
@@ -57,27 +63,32 @@ const reservationUniquenessSQL = `EXISTS (
 	SELECT FROM pg_catalog.pg_index i
 	WHERE i.indrelid = 'app.payments'::regclass
 		AND i.indexrelid = to_regclass('app.` + ReservationUniqueIndex + `')
-		AND i.indisunique AND i.indisvalid AND i.indimmediate AND i.indpred IS NULL
+		AND i.indisunique
+		AND i.indisvalid
+		AND i.indimmediate
+		AND i.indpred IS NULL
 		AND i.indnkeyatts = 2
 		AND pg_get_indexdef(i.indexrelid, 1, false) = 'tenant_id'
 		AND pg_get_indexdef(i.indexrelid, 2, false) = 'reservation_id'
 )`
 
-const initialPaymentDefaultsSQL = `(SELECT count(*)=4
-	FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
-	WHERE a.attrelid='app.payments'::regclass AND NOT a.attisdropped
-	AND pg_get_expr(d.adbin,d.adrelid) = CASE a.attname
-		WHEN 'status' THEN $$'pending'::text$$
-		WHEN 'dispatch_count' THEN '0'
-		WHEN 'inquiry_count' THEN '0'
-		WHEN 'created_at' THEN 'clock_timestamp()'
-	END)`
+const initialPaymentDefaultsSQL = `(SELECT count(*) = 4
+	FROM pg_catalog.pg_attribute a
+	JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+	WHERE a.attrelid = 'app.payments'::regclass
+		AND NOT a.attisdropped
+		AND pg_get_expr(d.adbin, d.adrelid) = CASE a.attname
+			WHEN 'status' THEN $$'pending'::text$$
+			WHEN 'dispatch_count' THEN '0'
+			WHEN 'inquiry_count' THEN '0'
+			WHEN 'created_at' THEN 'clock_timestamp()'
+		END)`
 
 const (
 	// ReconcilableStatusSQL matches app.payments rows (aliased p) eligible for status inquiry.
 	ReconcilableStatusSQL = "p.status IN ('" + string(StatusUncertain) + "', '" + string(StatusProcessing) + "')"
 	// LockForReconciliationSQL locks a reconcilable app.payments row FOR UPDATE by payment_id ($1).
-	LockForReconciliationSQL = "SELECT FROM app.payments p WHERE payment_id=$1 AND " + ReconcilableStatusSQL + " FOR UPDATE"
+	LockForReconciliationSQL = "SELECT FROM app.payments p WHERE payment_id = $1 AND " + ReconcilableStatusSQL + " FOR UPDATE"
 	// HasDisputeSQL checks whether an app.payment_disputes row exists for payment p.
 	HasDisputeSQL = `EXISTS (SELECT FROM app.payment_disputes d WHERE d.payment_id = p.payment_id)`
 	// NoDisputeSQL checks that no app.payment_disputes row exists for payment p.

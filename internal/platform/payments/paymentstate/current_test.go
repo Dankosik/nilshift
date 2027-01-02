@@ -10,10 +10,38 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"example.com/backend/internal/platform/payments/paymentstate"
+	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/postgres/postgrestest"
 )
 
-func TestCurrentRequiresCompleteReferenceBeforeQuery(t *testing.T) {
+func TestStatusLifecyclePredicates(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		status       paymentstate.Status
+		final        bool
+		reconcilable bool
+	}{
+		{paymentstate.StatusPending, false, false},
+		{paymentstate.StatusUncertain, false, true},
+		{paymentstate.StatusProcessing, false, true},
+		{paymentstate.StatusSucceeded, true, false},
+		{paymentstate.StatusDeclined, true, false},
+		{"", false, false},
+		{"unknown", false, false},
+	} {
+		if got := tc.status.IsFinal(); got != tc.final {
+			t.Errorf("Status(%q).IsFinal() = %t, want %t", tc.status, got, tc.final)
+		}
+		if got := tc.status.IsReconcilable(); got != tc.reconcilable {
+			t.Errorf("Status(%q).IsReconcilable() = %t, want %t", tc.status, got, tc.reconcilable)
+		}
+	}
+}
+
+func TestCurrentRequiresCompleteReferenceAndPool(t *testing.T) {
+	t.Parallel()
 	payment, tenant, principal := uuid.NewV7().String(), uuid.NewV7().String(), uuid.NewV7().String()
+	validRef := paymentstate.Reference{PaymentID: payment, TenantID: tenant, PrincipalID: principal}
 	for _, ref := range []paymentstate.Reference{
 		{},
 		{TenantID: tenant, PrincipalID: principal},
@@ -25,6 +53,24 @@ func TestCurrentRequiresCompleteReferenceBeforeQuery(t *testing.T) {
 		if !errors.Is(err, pgx.ErrNoRows) || p != (paymentstate.Payment{}) {
 			t.Errorf("incomplete reference %+v returned (%+v, %v)", ref, p, err)
 		}
+	}
+	if p, err := paymentstate.Current(t.Context(), nil, validRef); !errors.Is(err, postgres.ErrTarget) || p != (paymentstate.Payment{}) {
+		t.Fatalf("Current(nil db, valid ref) = (%+v, %v), want postgres.ErrTarget", p, err)
+	}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := paymentstate.CheckCurrentAccess(t.Context(), nil); !errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("CheckCurrentAccess(nil) = %v, want postgres.ErrTarget", err)
+	}
+	if err := paymentstate.CheckCurrentAccess(canceled, nil); !errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("CheckCurrentAccess(canceled, nil) = %v, want postgres.ErrTarget", err)
+	}
+	closedPool := postgrestest.ClosedPool(t)
+	if err := paymentstate.CheckCurrentAccess(canceled, closedPool); !errors.Is(err, context.Canceled) {
+		t.Fatalf("CheckCurrentAccess(canceled) = %v, want context.Canceled", err)
+	}
+	if err := paymentstate.CheckCurrentAccess(t.Context(), closedPool); err == nil {
+		t.Fatal("CheckCurrentAccess(closed pool) = nil, want error")
 	}
 }
 
