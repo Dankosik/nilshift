@@ -35,6 +35,44 @@ func (i IdentityConfig) Validate() error {
 	return i.SessionSettings.Validate()
 }
 
+func (i IdentityConfig) loadBrowserConfig() (browser.Config, error) {
+	secret, err := secretfile.Read(i.ClientSecretFile)
+	if err != nil {
+		return browser.Config{}, identity.ErrConfig.File("ClientSecretFile", err, secretfile.ErrInvalid)
+	}
+	key, err := readCookieKey(i.CookieKeyFile)
+	if err != nil {
+		return browser.Config{}, identity.ErrConfig.File("CookieKeyFile", err, configerr.ErrInvalid)
+	}
+	cfg := browser.Config{
+		SessionSettings: i.SessionSettings,
+		ClientSecret:    secret,
+		CookieKey:       key,
+	}
+	if len(i.PreviousCookieKeyFiles) != 0 {
+		cfg.PreviousCookieKeys = make([][]byte, 0, len(i.PreviousCookieKeyFiles))
+		for _, path := range i.PreviousCookieKeyFiles {
+			previous, err := readCookieKey(path)
+			if err != nil {
+				return browser.Config{}, identity.ErrConfig.File("PreviousCookieKeyFiles", err, configerr.ErrInvalid)
+			}
+			cfg.PreviousCookieKeys = append(cfg.PreviousCookieKeys, previous)
+		}
+	}
+	if err := cfg.Validate(); err != nil {
+		return browser.Config{}, err
+	}
+	return cfg, nil
+}
+
+func readCookieKey(path string) ([]byte, error) {
+	key, err := regfile.Read(path, browser.CookieKeyBytes)
+	if err == nil && len(key) != browser.CookieKeyBytes {
+		return nil, configerr.ErrInvalid
+	}
+	return key, err
+}
+
 // Config is the base YAML configuration for a browser-session HTTPS
 // application. Embed Config in product configuration structs to satisfy
 // Settings.
@@ -61,40 +99,4 @@ func (c Config) Validate() error {
 		return err
 	}
 	return c.Identity.Validate()
-}
-
-func (c Config) loadSessionConfig() (browser.Config, error) {
-	src := c.Identity
-	secret, err := secretfile.Read(src.ClientSecretFile)
-	if err != nil {
-		return browser.Config{}, identity.ErrConfig.File("ClientSecretFile", err, secretfile.ErrInvalid)
-	}
-	key, err := cookieKey(src.CookieKeyFile)
-	if err != nil {
-		return browser.Config{}, identity.ErrConfig.File("CookieKeyFile", err, configerr.ErrInvalid)
-	}
-	cfg := browser.Config{
-		SessionSettings: src.SessionSettings,
-		ClientSecret:    secret,
-		CookieKey:       key,
-	}
-	for _, path := range src.PreviousCookieKeyFiles {
-		previous, err := cookieKey(path)
-		if err != nil {
-			return browser.Config{}, identity.ErrConfig.File("PreviousCookieKeyFiles", err, configerr.ErrInvalid)
-		}
-		cfg.PreviousCookieKeys = append(cfg.PreviousCookieKeys, previous)
-	}
-	if err := cfg.Validate(); err != nil {
-		return browser.Config{}, err
-	}
-	return cfg, nil
-}
-
-func cookieKey(path string) ([]byte, error) {
-	key, err := regfile.Read(path, browser.CookieKeyBytes)
-	if err == nil && len(key) != browser.CookieKeyBytes {
-		return nil, configerr.ErrInvalid
-	}
-	return key, err
 }

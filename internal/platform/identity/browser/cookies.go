@@ -13,6 +13,32 @@ import (
 
 const authCookie = "__Host-authorization"
 
+type cookieKind struct {
+	name     string
+	sameSite http.SameSite
+}
+
+var (
+	sessionCookieKind = cookieKind{name: identity.SessionCookie, sameSite: http.SameSiteStrictMode}
+	authCookieKind    = cookieKind{name: authCookie, sameSite: http.SameSiteLaxMode}
+)
+
+func (c cookieKind) set(w http.ResponseWriter, value string, maxAge int) {
+	http.SetCookie(w, &http.Cookie{ //nolint:gosec // G124: sets Secure, HttpOnly, and SameSite Strict (or Lax for OIDC redirect binding)
+		Name:     c.name,
+		Value:    value,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   true,
+		SameSite: c.sameSite,
+		MaxAge:   maxAge,
+	})
+}
+
+func (c cookieKind) clear(w http.ResponseWriter) {
+	c.set(w, "", -1)
+}
+
 type authFlow bool
 
 const (
@@ -30,45 +56,36 @@ type authState struct {
 	PreviousSessionCookieHash []byte   `json:"prev,omitempty"`
 }
 
-func (st authState) expired(now time.Time) bool {
-	return !now.Before(time.Unix(0, st.ExpiresAtUnixNano))
+func (st authState) expiresAt() time.Time {
+	return time.Unix(0, st.ExpiresAtUnixNano)
 }
 
-func (s *Server) sealState(w http.ResponseWriter, st authState) error {
+func (st authState) expired(now time.Time) bool {
+	return !now.Before(st.expiresAt())
+}
+
+func (st authState) remaining(now time.Time) time.Duration {
+	return max(0, st.expiresAt().Sub(now))
+}
+
+func (s *Server) sealState(st authState) (string, error) {
 	st.ExpiresAtUnixNano = s.trust.Now().Add(s.settings.AttemptTTL).UnixNano()
 	raw, err := json.Marshal(st)
 	if err != nil {
-		return err
+		return "", err
 	}
 	ct := s.aeads[0].Seal(nil, nil, raw, s.aad) //nolint:gosec // G407: NewGCMWithRandomNonce requires nil nonce and generates a random nonce per Seal
-	maxAge := max(1, int(math.Ceil(s.settings.AttemptTTL.Seconds())))
-	http.SetCookie(w, hostCookie(authCookie, base64.RawURLEncoding.EncodeToString(ct), maxAge))
-	return nil
+	return base64.RawURLEncoding.EncodeToString(ct), nil
 }
 
-func stateCookie(r *http.Request) (string, error) {
-	lines := r.Header.Values("Cookie")
-	if len(lines) == 0 {
-		return "", nil
-	}
-	cookies, err := http.ParseCookie(strings.Join(lines, "; "))
+func (s *Server) writeAuthCookie(w http.ResponseWriter, st authState) error {
+	sealed, err := s.sealState(st)
 	if err != nil {
-		return "", identity.ErrInvalid
+		return err
 	}
-	var state *http.Cookie
-	for _, cookie := range cookies {
-		if cookie.Name != authCookie {
-			continue
-		}
-		if state != nil {
-			return "", identity.ErrInvalid
-		}
-		state = cookie
-	}
-	if state == nil {
-		return "", nil
-	}
-	return state.Value, nil
+	maxAge := max(1, int(math.Ceil(s.settings.AttemptTTL.Seconds())))
+	authCookieKind.set(w, sealed, maxAge)
+	return nil
 }
 
 func (s *Server) unsealState(value string, flow authFlow) *authState {
@@ -96,36 +113,39 @@ func (s *Server) unsealState(value string, flow authFlow) *authState {
 	return nil
 }
 
-func clearCookie(w http.ResponseWriter, name string) {
-	http.SetCookie(w, hostCookie(name, "", -1))
+func findCookie(r *http.Request, name string) (value string, present bool, err error) {
+	lines := r.Header.Values("Cookie")
+	if len(lines) == 0 {
+		return "", false, nil
+	}
+	cookies, err := http.ParseCookie(strings.Join(lines, "; "))
+	if err != nil {
+		return "", false, identity.ErrInvalid
+	}
+	for _, cookie := range cookies {
+		if cookie.Name != name {
+			continue
+		}
+		if present {
+			return "", false, identity.ErrInvalid
+		}
+		value, present = cookie.Value, true
+	}
+	return value, present, nil
 }
 
-func hostCookie(name, value string, maxAge int) *http.Cookie {
-	sameSite := http.SameSiteStrictMode
-	if name == authCookie {
-		sameSite = http.SameSiteLaxMode
-	}
-	return &http.Cookie{ //nolint:gosec // G124: sets Secure, HttpOnly, and SameSite Strict (or Lax for OIDC redirect binding)
-		Name:     name,
-		Value:    value,
-		Path:     "/",
-		HttpOnly: true,
-		Secure:   true,
-		SameSite: sameSite,
-		MaxAge:   maxAge,
-	}
+func stateCookie(r *http.Request) (string, error) {
+	value, _, err := findCookie(r, authCookie)
+	return value, err
 }
 
 func sessionCookie(r *http.Request) (string, error) {
-	cookies := r.CookiesNamed(identity.SessionCookie)
-	if len(cookies) > 1 || len(r.Header.Values("Authorization")) != 0 {
+	if len(r.Header.Values("Authorization")) != 0 {
 		return "", identity.ErrInvalid
 	}
-	if len(cookies) == 0 {
-		return "", nil
-	}
-	if cookies[0].Value == "" {
+	value, present, err := findCookie(r, identity.SessionCookie)
+	if err != nil || (present && value == "") {
 		return "", identity.ErrInvalid
 	}
-	return cookies[0].Value, nil
+	return value, nil
 }
