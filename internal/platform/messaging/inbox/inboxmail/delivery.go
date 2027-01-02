@@ -16,6 +16,7 @@ import (
 	"example.com/backend/internal/platform/messaging/event"
 	"example.com/backend/internal/platform/messaging/inbox"
 	"example.com/backend/internal/platform/messaging/inbox/runner"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service/configerr"
 )
 
@@ -99,11 +100,11 @@ func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
 
 // Subscriber returns a runner.Subscriber wired with CheckAccess and the
 // Delivery handler constructed by open.
-func Subscriber(owner, service, stream, subject string, open func() (Delivery, error)) runner.Subscriber {
-	return runner.Subscriber{
+func Subscriber(owner, service, stream, subject string, open func() (Delivery, error)) runner.Subscriber[runner.Config] {
+	return runner.Subscriber[runner.Config]{
 		Owner: owner, ServiceName: service, Stream: stream, Subject: subject,
 		CheckAccess: CheckAccess,
-		Apply: func(string) (inbox.Handler, error) {
+		Apply: func(context.Context, *pgxpool.Pool, runner.Config, *proc.Scope) (inbox.Handler, error) {
 			if open == nil {
 				return inbox.Handler{}, configerr.ErrAssembly
 			}

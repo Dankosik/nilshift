@@ -243,7 +243,7 @@ func TestInvitationRelayRunnerLifecycle(t *testing.T) {
 			t.Fatalf("after delivering invitation got %d messages, want %d", info.State.Msgs, beforeInfo.State.Msgs+1)
 		}
 
-		auditSub := runner.Subscriber{
+		auditSub := runner.Subscriber[runner.Config]{
 			Owner:       "audit",
 			ServiceName: "audit",
 			Stream:      contract.Stream,
@@ -252,7 +252,7 @@ func TestInvitationRelayRunnerLifecycle(t *testing.T) {
 				_, err := pool.Exec(checkCtx, "SELECT event_id, invitation_id FROM app.invitation_created LIMIT 0")
 				return err
 			},
-			Apply: runner.Fixed(audit.Handler()),
+			Apply: runner.Fixed[runner.Config](audit.Handler()),
 		}
 		subDone, subErrFn, stopSub := startBackground(t, ctx, func(subCtx context.Context) error {
 			return auditSub.Run(subCtx, runner.Config{

@@ -12,14 +12,15 @@ import (
 	"example.com/backend/internal/platform/messaging/event"
 	"example.com/backend/internal/platform/messaging/inbox"
 	"example.com/backend/internal/platform/messaging/inbox/runner"
+	"example.com/backend/internal/platform/proc"
 )
 
-func Subscriber() runner.Subscriber {
-	return runner.Subscriber{
+func Subscriber() runner.Subscriber[runner.Config] {
+	return runner.Subscriber[runner.Config]{
 		Owner: "audit", ServiceName: "audit", Stream: drafted.Destination, Subject: drafted.Subject,
 		CheckAccess: CheckAccess,
-		Apply: func(logical string) (inbox.Handler, error) {
-			return Handler(logical), nil
+		Apply: func(_ context.Context, _ *pgxpool.Pool, cfg runner.Config, _ *proc.Scope) (inbox.Handler, error) {
+			return Handler(cfg.LogicalConsumer), nil
 		},
 	}
 }

@@ -230,13 +230,35 @@ func TestHoursAlongsideSignedPOST(t *testing.T) {
 		}, Policies: map[string]web.RoutePolicy{"orders": {Scopes: []string{"orders"}, Protect: func(h http.Handler) http.Handler { return h }}}}
 		return bearerapi.API{
 			Routes: []web.Routes{private}, Schema: accepted, Access: accepted,
-			PublicGET: web.PublicGET{Path: "/hours", Handler: func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(http.StatusOK)
-			}},
-			SignedPOST: func(context.Context) (string, http.Handler, error) {
-				return "POST /notice", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-					w.WriteHeader(http.StatusAccepted)
-				}), nil
+			PublicGETs: []web.PublicGET{
+				{Path: "/hours", Handler: func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				}},
+				{Path: "/status", Handler: func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				}},
+			},
+			SignedPOSTs: []bearerapi.SignedPOST{
+				func(context.Context) (string, http.Handler, error) {
+					return "POST /notice", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+						w.WriteHeader(http.StatusAccepted)
+					}), nil
+				},
+				func(context.Context) (string, http.Handler, error) {
+					return "POST /hooks/second", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+						w.WriteHeader(http.StatusCreated)
+					}), nil
+				},
+			},
+			Middleware: func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("X-Custom-Edge", "bearerapi")
+					if r.Method == http.MethodOptions {
+						w.WriteHeader(http.StatusNoContent)
+						return
+					}
+					next.ServeHTTP(w, r)
+				})
 			},
 		}, nil
 	}
@@ -247,19 +269,24 @@ func TestHoursAlongsideSignedPOST(t *testing.T) {
 	for _, tc := range []struct {
 		method, target, token string
 		want                  int
+		wantEdge              bool
 	}{
-		{"GET", "/hours", "", 200},
-		{"HEAD", "/hours", "", 401},
-		{"GET", "/%68ours", "", 401},
-		{"GET", "/hours/team", "", 401},
-		{"GET", "/livez", "", 200},
-		{"GET", "/readyz", "", 200},
-		{"POST", "/notice", "", 202},
-		{"GET", "/notice", "", 405},
-		{"POST", "/%6eotice", "", 401},
-		{"GET", "/orders/9", "", 401},
-		{"GET", "/orders/9", issuer.AccessToken(t, cfg.Identity.Profile, "alice", "orders"), 403},
-		{"GET", "/orders/9", issuer.AccessToken(t, cfg.Identity.Profile, "alice", "read", "orders"), 204},
+		{"GET", "/hours", "", 200, true},
+		{"GET", "/status", "", 200, true},
+		{"OPTIONS", "/orders/9", "", 204, true},
+		{"HEAD", "/hours", "", 401, true},
+		{"GET", "/%68ours", "", 401, true},
+		{"GET", "/hours/team", "", 401, true},
+		{"GET", "/livez", "", 200, false},
+		{"GET", "/readyz", "", 200, false},
+		{"POST", "/notice", "", 202, true},
+		{"POST", "/hooks/second", "", 201, true},
+		{"GET", "/notice", "", 405, true},
+		{"GET", "/hooks/second", "", 405, true},
+		{"POST", "/%6eotice", "", 401, true},
+		{"GET", "/orders/9", "", 401, true},
+		{"GET", "/orders/9", issuer.AccessToken(t, cfg.Identity.Profile, "alice", "orders"), 403, true},
+		{"GET", "/orders/9", issuer.AccessToken(t, cfg.Identity.Profile, "alice", "read", "orders"), 204, true},
 	} {
 		req, err := http.NewRequestWithContext(t.Context(), tc.method, baseURL+tc.target, http.NoBody)
 		if err != nil {
@@ -275,8 +302,54 @@ func TestHoursAlongsideSignedPOST(t *testing.T) {
 		res.Body.Close()
 		if res.StatusCode != tc.want || res.Header.Get("Location") != "" ||
 			tc.want == 405 && res.Header.Get("Allow") != "POST" ||
-			(res.Header.Get("WWW-Authenticate") == "Bearer") != (tc.want == 401) {
-			t.Fatalf("%s %s: HTTP %d %v, want %d", tc.method, tc.target, res.StatusCode, res.Header, tc.want)
+			(res.Header.Get("WWW-Authenticate") == "Bearer") != (tc.want == 401) ||
+			(res.Header.Get("X-Custom-Edge") == "bearerapi") != tc.wantEdge {
+			t.Fatalf("%s %s: HTTP %d %v, want %d edge=%t", tc.method, tc.target, res.StatusCode, res.Header, tc.want, tc.wantEdge)
 		}
+	}
+}
+
+func TestSignedPOSTCollisionWithProtectedRouteAndNilMiddlewareRejected(t *testing.T) {
+	oteltest.IsolateGlobals(t)
+	fix := postgrestest.WriteFixture(t, "app-pass-canary\n")
+	dir := peertest.WriteStandardPKI(t, time.Now())
+	issuer := bearertest.NewIssuer(t)
+	opts := bearerapi.Options{Owner: "shop", ServiceName: "shop", StartupTimeout: time.Second}
+	cfg := bearerapi.Config{
+		Postgres: fix.Config("shop", "shop_app"), ListenOn: bearertest.LoopbackAddress(t),
+		TimeoutMillis: 2000, MaxConcurrent: 8, MaxBytes: 4096, ShutdownWaitMillis: 5000,
+		TLS: web.TLS{CertFile: dir + "/server.pem", KeyFile: dir + "/server.key"},
+	}
+	cfg.Identity.TrustSource = issuer.TrustSource(t)
+	cfg.Identity.ClientID, cfg.Identity.Audience = "web", "shop"
+	accepted := func(context.Context) error { return nil }
+	private := web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+		register("GET /orders/{id}", "orders", []string{"orders"}, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		})
+	}, Policies: map[string]web.RoutePolicy{"orders": {Scopes: []string{"orders"}, Protect: func(h http.Handler) http.Handler { return h }}}}
+
+	err := bearerapi.Run(t.Context(), opts, cfg, func(*pgxpool.Pool, bearerapi.Config, *proc.Scope) (bearerapi.API, error) {
+		return bearerapi.API{
+			Routes: []web.Routes{private}, Schema: accepted, Access: accepted,
+			SignedPOSTs: []bearerapi.SignedPOST{
+				func(context.Context) (string, http.Handler, error) {
+					return "POST /orders/9", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil
+				},
+			},
+		}, nil
+	})
+	if d, ok := configerr.Details(err); !ok || d.Component != "routes" || d.Reason != "reserved_path" {
+		t.Fatalf("signed POST colliding with protected route: err=%v detail=%+v", err, d)
+	}
+
+	err = bearerapi.Run(t.Context(), opts, cfg, func(*pgxpool.Pool, bearerapi.Config, *proc.Scope) (bearerapi.API, error) {
+		return bearerapi.API{
+			Routes: []web.Routes{private}, Schema: accepted, Access: accepted,
+			Middleware: func(http.Handler) http.Handler { return nil },
+		}, nil
+	})
+	if !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("nil-returning middleware = %v, want ErrAssembly", err)
 	}
 }

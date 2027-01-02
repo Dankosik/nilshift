@@ -35,7 +35,7 @@ func Prepare(c Config, scope *proc.Scope) (bearerapi.BuildAPI, error) {
 		if err := scope.Require(func(ctx context.Context) error { return schema.CheckAccess(ctx, pool) }); err != nil {
 			return bearerapi.API{}, err
 		}
-		checks.SignedPOST = subscription.SignedPOST(pool, api.ReceiveResendEventPattern, c.MaxBytes, budget.DefaultWrite().CommitReserve)
+		checks.SignedPOSTs = append(checks.SignedPOSTs, subscription.SignedPOST(pool, api.ReceiveResendEventPattern, c.MaxBytes, budget.DefaultWrite().CommitReserve))
 		return checks, nil
 	}, nil
 }

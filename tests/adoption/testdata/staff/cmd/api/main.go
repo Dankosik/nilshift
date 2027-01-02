@@ -8,7 +8,7 @@ import (
 
 	"example.org/acme/internal/platform/identity/browser"
 	"example.org/acme/internal/platform/postgres"
-	"example.org/acme/internal/platform/service"
+	"example.org/acme/internal/platform/proc"
 	"example.org/acme/internal/platform/web"
 	"example.org/acme/internal/platform/web/browserapi"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -17,7 +17,7 @@ import (
 func main() {
 	browserapi.Main(
 		browserapi.Options{Owner: "staff", ServiceName: "staff-site", StartupTimeout: 5 * time.Second},
-		browserapi.Site{
+		browserapi.Site[browserapi.Config]{
 			Home:        http.HandlerFunc(home),
 			Accounts:    browser.Accounts{Lookup: lookupStaff},
 			CheckAccess: checkAccess,
@@ -42,7 +42,7 @@ func checkAccess(ctx context.Context, pool *pgxpool.Pool) error {
 		AND NOT has_any_column_privilege('staff', 'INSERT,UPDATE')`)
 }
 
-func mount(mux *http.ServeMux, _ *pgxpool.Pool, _ service.Server) error {
+func mount(mux *http.ServeMux, _ *pgxpool.Pool, _ browserapi.Config, _ *proc.Scope) error {
 	mux.HandleFunc("GET /badge", func(w http.ResponseWriter, r *http.Request) {
 		id, ok := browser.AccountID(r.Context())
 		if !ok {

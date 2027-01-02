@@ -6,7 +6,6 @@ import (
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/service/regfile"
 	"example.com/backend/internal/platform/service/secretfile"
-	"example.com/backend/internal/platform/web"
 	"example.com/backend/internal/platform/web/pgapi"
 )
 
@@ -36,7 +35,9 @@ func (i IdentityConfig) Validate() error {
 	return i.SessionSettings.Validate()
 }
 
-// Config is the YAML configuration for a browser-session HTTPS application.
+// Config is the base YAML configuration for a browser-session HTTPS
+// application. Embed Config in product configuration structs to satisfy
+// Settings.
 type Config struct {
 	// Config supplies HTTP server, TLS, PostgreSQL, and optional telemetry settings.
 	pgapi.Config `yaml:",inline"`
@@ -44,9 +45,19 @@ type Config struct {
 	Identity IdentityConfig `yaml:"Identity"`
 }
 
-// Validate checks HTTPS server shutdown bounds and Identity settings.
+// Settings constrains configuration types accepted by Main and Run.
+// Embed Config in a product configuration struct to satisfy Settings.
+type Settings interface {
+	base() Config
+}
+
+func (c Config) base() Config { return c }
+
+// Validate checks HTTPS server shutdown bounds, optional Telemetry settings
+// syntax, and Identity settings without reading secret, key, TLS, or CA files
+// from disk.
 func (c Config) Validate() error {
-	if err := web.ValidateHTTPS(c.Server); err != nil {
+	if err := c.Config.Validate(); err != nil {
 		return err
 	}
 	return c.Identity.Validate()

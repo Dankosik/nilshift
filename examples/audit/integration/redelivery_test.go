@@ -307,7 +307,7 @@ func TestRedelivery(t *testing.T) {
 		t.Fatal("unexpected first delivery")
 	}
 	d := inbox.Delivery{Message: event.Message{Subject: first.Subject(), Data: first.Data()}, Stream: md.Stream, Sequence: md.Sequence.Stream, Generation: cfg.Generation, LogicalConsumer: cfg.LogicalConsumer}
-	handler, err := audit.Subscriber().Apply(cfg.LogicalConsumer)
+	handler, err := audit.Subscriber().Apply(ctx, pool, cfg, nil)
 	check(err)
 	check(inbox.Process(ctx, pool, d, handler))
 	it.Stop()

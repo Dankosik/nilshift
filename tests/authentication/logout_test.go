@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/identity/browser"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/internal/platform/web/browserapi"
@@ -68,7 +69,7 @@ func (s authSuite) testAccountPreparationDoesNotGrantSession(t *testing.T) {
 func (s authSuite) testSiteBodyLimits(t *testing.T) {
 	f := s.setup(t)
 	loginAllowed := true
-	site := browserapi.Site{
+	site := browserapi.Site[browserapi.Config]{
 		Accounts: browser.Accounts{
 			OnLogin: func(_ context.Context, pool *pgxpool.Pool, user browser.Identity) error {
 				if pool != f.pool {
@@ -87,7 +88,7 @@ func (s authSuite) testSiteBodyLimits(t *testing.T) {
 			},
 		},
 		CheckAccess: func(context.Context, *pgxpool.Pool) error { return nil },
-		Mount: func(mux *http.ServeMux, _ *pgxpool.Pool, _ service.Server) error {
+		Mount: func(mux *http.ServeMux, _ *pgxpool.Pool, _ browserapi.Config, _ *proc.Scope) error {
 			mux.HandleFunc("POST /upload", func(w http.ResponseWriter, r *http.Request) {
 				if err := r.ParseMultipartForm(1024); err != nil {
 					t.Fatal(err)

@@ -20,6 +20,6 @@ func New() (inboxmail.Delivery, error) {
 	})
 }
 
-func Runner() runner.Subscriber {
+func Runner() runner.Subscriber[runner.Config] {
 	return inboxmail.Subscriber("mail", "mail-subscriber", contract.Stream, string(contract.Created), New)
 }

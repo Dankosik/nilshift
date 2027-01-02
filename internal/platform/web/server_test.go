@@ -2433,3 +2433,171 @@ func TestCloseUnread(t *testing.T) {
 		})
 	}
 }
+
+func TestWithMiddlewareOrderingAndFailureGuards(t *testing.T) {
+	discardLogs(t)
+	type ctxKey struct{}
+	base := web.LocalServer(config())
+	for _, bad := range []func(http.Handler) http.Handler{
+		func(http.Handler) http.Handler { return nil },
+		func(http.Handler) http.Handler { return http.HandlerFunc(nil) },
+	} {
+		if srv, err := web.New(base, http.NewServeMux(), web.WithMiddleware(bad)); srv != nil || !errors.Is(err, configerr.ErrAssembly) {
+			t.Fatalf("New nil-returning middleware = (%v, %v), want ErrAssembly", srv, err)
+		}
+		auth := func(next http.Handler) http.Handler { return next }
+		ready := func(context.Context) bool { return true }
+		if srv, err := web.NewWithAuth(t.Context(), base, http.NewServeMux(), auth, ready, web.WithMiddleware(bad)); srv != nil || !errors.Is(err, configerr.ErrAssembly) {
+			t.Fatalf("NewWithAuth nil-returning middleware = (%v, %v), want ErrAssembly", srv, err)
+		}
+	}
+
+	recorder := oteltest.RecordSpans(t)
+	var mwCalls atomic.Int32
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var closeOnce sync.Once
+	unblock := func() { closeOnce.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /items/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if r.Context().Value(ctxKey{}) != "wrapped" {
+			t.Error("middleware context value missing")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("GET /block", func(w http.ResponseWriter, _ *http.Request) {
+		close(started)
+		<-release
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	outerMW := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mwCalls.Add(1)
+			w.Header().Add("X-Order", "outer")
+			if r.Method == http.MethodOptions {
+				w.Header().Set("Access-Control-Allow-Origin", "https://app.example")
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, "wrapped")))
+		})
+	}
+	innerMW := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Add("X-Order", "inner")
+			next.ServeHTTP(w, r)
+		})
+	}
+	authMW := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Add("X-Order", "auth")
+			if r.Header.Get("Authorization") == "" {
+				web.Problem(w, http.StatusUnauthorized)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+
+	srv, err := web.NewWithAuth(
+		t.Context(), base, mux, authMW, func(context.Context) bool { return true },
+		web.WithMiddleware(nil, outerMW, innerMW),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, probePath := range []string{"/livez", "/readyz"} {
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, probePath, http.NoBody))
+		if w.Code != http.StatusOK || w.Header().Get("X-Order") != "" || mwCalls.Load() != 0 {
+			t.Fatalf("probe %s entered middleware: status=%d headers=%v calls=%d", probePath, w.Code, w.Header(), mwCalls.Load())
+		}
+	}
+
+	preflight := httptest.NewRecorder()
+	srv.ServeHTTP(preflight, httptest.NewRequestWithContext(t.Context(), http.MethodOptions, "/items/1", http.NoBody))
+	if preflight.Code != http.StatusNoContent || preflight.Header().Get("Access-Control-Allow-Origin") != "https://app.example" ||
+		!slices.Equal(preflight.Header().Values("X-Order"), []string{"outer"}) {
+		t.Fatalf("preflight = %d headers=%v", preflight.Code, preflight.Header())
+	}
+
+	unauth := httptest.NewRecorder()
+	srv.ServeHTTP(unauth, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/items/1", http.NoBody))
+	if unauth.Code != http.StatusUnauthorized || !slices.Equal(unauth.Header().Values("X-Order"), []string{"outer", "inner", "auth"}) {
+		t.Fatalf("unauthorized order = %d headers=%v", unauth.Code, unauth.Header())
+	}
+
+	recorder.Reset()
+	authedReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/items/42", http.NoBody)
+	authedReq.Header.Set("Authorization", "Bearer ok")
+	authed := httptest.NewRecorder()
+	srv.ServeHTTP(authed, authedReq)
+	if authed.Code != http.StatusNoContent || !slices.Equal(authed.Header().Values("X-Order"), []string{"outer", "inner", "auth"}) {
+		t.Fatalf("authorized = %d headers=%v", authed.Code, authed.Header())
+	}
+	var gotRoute string
+	for _, span := range recorder.Ended() {
+		for _, a := range span.Attributes() {
+			if a.Key == attribute.Key("http.route") {
+				gotRoute = a.Value.AsString()
+			}
+		}
+	}
+	if gotRoute != "/items/{id}" {
+		t.Fatalf("route pattern lost across WithContext middleware: got %q, want /items/{id}", gotRoute)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/block", http.NoBody)
+		req.Header.Set("Authorization", "Bearer ok")
+		srv.ServeHTTP(httptest.NewRecorder(), req)
+	}()
+	<-started
+	beforeOverload := mwCalls.Load()
+	overloaded := httptest.NewRecorder()
+	srv.ServeHTTP(overloaded, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/items/1", http.NoBody))
+	if overloaded.Code != http.StatusServiceUnavailable || overloaded.Header().Get("X-Order") != "" || mwCalls.Load() != beforeOverload {
+		t.Fatalf("admission 503 entered middleware: status=%d headers=%v before=%d after=%d", overloaded.Code, overloaded.Header(), beforeOverload, mwCalls.Load())
+	}
+	unblock()
+	<-done
+
+	plainMux := http.NewServeMux()
+	plainMux.HandleFunc("GET /items/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if r.Context().Value(ctxKey{}) != "plain" {
+			t.Error("plain middleware context value missing")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	plainSrv, err := web.New(base, plainMux, web.WithMiddleware(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, "plain")))
+		})
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder.Reset()
+	plainRec := httptest.NewRecorder()
+	plainSrv.ServeHTTP(plainRec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/items/7", http.NoBody))
+	if plainRec.Code != http.StatusNoContent {
+		t.Fatalf("plain New with middleware = %d, want 204", plainRec.Code)
+	}
+	var plainRoute string
+	for _, span := range recorder.Ended() {
+		for _, a := range span.Attributes() {
+			if a.Key == attribute.Key("http.route") {
+				plainRoute = a.Value.AsString()
+			}
+		}
+	}
+	if plainRoute != "/items/{id}" {
+		t.Fatalf("web.New route pattern lost across WithContext middleware: got %q, want /items/{id}", plainRoute)
+	}
+}

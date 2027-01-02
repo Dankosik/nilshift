@@ -26,6 +26,7 @@ import (
 	"example.com/backend/internal/platform/messaging/inbox"
 	"example.com/backend/internal/platform/messaging/inbox/runner"
 	"example.com/backend/internal/platform/messaging/jetstream"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/tests/fixtures/broker"
@@ -48,7 +49,7 @@ type runnerEnv struct {
 	brokerHost string
 	natsProxy  *probe.CountingProxy
 	baseCfg    runner.Config
-	baseSpec   runner.Subscriber
+	baseSpec   runner.Subscriber[runner.Config]
 }
 
 func newRunnerEnv(t *testing.T) *runnerEnv {
@@ -81,13 +82,15 @@ func newRunnerEnv(t *testing.T) *runnerEnv {
 		Durable:         "AUDIT_ORDER_DRAFTED",
 		Generation:      "g1",
 	}
-	baseSpec := runner.Subscriber{
+	baseSpec := runner.Subscriber[runner.Config]{
 		Owner:       "audit",
 		ServiceName: "audit",
 		Stream:      drafted.Destination,
 		Subject:     drafted.Subject,
 		CheckAccess: consumer.CheckAccess,
-		Apply:       func(string) (inbox.Handler, error) { return consumer.Handler(logical), nil },
+		Apply: func(context.Context, *pgxpool.Pool, runner.Config, *proc.Scope) (inbox.Handler, error) {
+			return consumer.Handler(logical), nil
+		},
 	}
 	return &runnerEnv{
 		broker:     b,
@@ -695,7 +698,7 @@ func (e *runnerEnv) testStopDuringActiveHandler(t *testing.T) {
 	releaseHandler := make(chan struct{})
 	release := sync.OnceFunc(func() { close(releaseHandler) })
 	spec := e.baseSpec
-	spec.Apply = func(string) (inbox.Handler, error) {
+	spec.Apply = func(context.Context, *pgxpool.Pool, runner.Config, *proc.Scope) (inbox.Handler, error) {
 		return inbox.Handle(logical, drafted.Contract.Decode, func(work context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, fact *v1.OrderDrafted) error {
 			close(inHandler)
 			<-releaseHandler
@@ -814,7 +817,7 @@ func (e *runnerEnv) testHandlerPanic(t *testing.T) {
 	p := e.publish(t)
 	const marker = "sensitive-handler-marker"
 	spec := e.baseSpec
-	spec.Apply = func(string) (inbox.Handler, error) {
+	spec.Apply = func(context.Context, *pgxpool.Pool, runner.Config, *proc.Scope) (inbox.Handler, error) {
 		return inbox.Handle(logical, drafted.Contract.Decode, func(work context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, fact *v1.OrderDrafted) error {
 			if err := consumer.Record(work, tx, d, id, fact); err != nil {
 				return err

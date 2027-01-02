@@ -295,6 +295,22 @@ func TestLocalProfileRequiresAccessBeforeServing(t *testing.T) {
 	if err := badTelemetry.LocalConfig.Validate(); !errors.Is(err, telemetry.ErrConfig) || !errors.Is(err, configerr.ErrInvalid) {
 		t.Fatalf("invalid local telemetry: %v", err)
 	}
+	httpsCfg := pgapi.Config{
+		ListenOn: "127.0.0.1:8443", TimeoutMillis: 1000, ShutdownWaitMillis: 5000, MaxBytes: 4096, MaxConcurrent: 2,
+	}
+	if err := httpsCfg.Validate(); err != nil {
+		t.Fatalf("valid pgapi.Config rejected: %v", err)
+	}
+	badHTTPS := httpsCfg
+	badHTTPS.ShutdownWaitMillis = 4500
+	if d, ok := configerr.Details(badHTTPS.Validate()); !ok || d.Field != "ShutdownWaitMillis" {
+		t.Fatalf("invalid pgapi.Config shutdown: %+v", d)
+	}
+	badHTTPSTel := httpsCfg
+	badHTTPSTel.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "bad"}
+	if err := badHTTPSTel.Validate(); !errors.Is(err, telemetry.ErrConfig) {
+		t.Fatalf("invalid pgapi.Config telemetry = %v, want telemetry.ErrConfig", err)
+	}
 	if err := pgapi.RunLocal(t.Context(), profile, badTelemetry, func(*http.ServeMux, *pgxpool.Pool, localSettings, *proc.Scope) (postgres.Checks, error) {
 		t.Fatal("mounted with invalid telemetry")
 		return postgres.Checks{}, nil

@@ -278,7 +278,10 @@ func (f *webhookFlow) testWriteBudget(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			_, h, err = api.SignedPOST(t.Context())
+			if len(api.SignedPOSTs) != 1 {
+				return fmt.Errorf("expected one signed POST handler, got %d", len(api.SignedPOSTs))
+			}
+			_, h, err = api.SignedPOSTs[0](t.Context())
 			return err
 		})
 		cleanupResources(t, resources.Close)

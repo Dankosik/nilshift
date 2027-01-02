@@ -12,6 +12,7 @@ import (
 	"example.com/backend/internal/platform/messaging/event"
 	"example.com/backend/internal/platform/messaging/inbox"
 	"example.com/backend/internal/platform/messaging/inbox/inboxmail"
+	"example.com/backend/internal/platform/messaging/inbox/runner"
 	"example.com/backend/internal/platform/service/configerr"
 )
 
@@ -61,7 +62,7 @@ func TestSubscriptionRequiresDecoderAndIntent(t *testing.T) {
 	sub := inboxmail.Subscriber("mail", "mail-subscriber", "PARCELS", "parcels.issued.v1", func() (inboxmail.Delivery, error) {
 		return inboxmail.New("receipts", decode, spec)
 	})
-	if h, err := sub.Apply("receipts"); err != nil || !h.Valid() {
+	if h, err := sub.Apply(t.Context(), nil, runner.Config{LogicalConsumer: "receipts"}, nil); err != nil || !h.Valid() {
 		t.Fatalf("valid handler rejected: %v", err)
 	}
 	if err := sub.CheckAccess(t.Context(), nil); !errors.Is(err, inbox.ErrAccess) {
