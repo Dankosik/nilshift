@@ -34,6 +34,9 @@ const (
 	providerName        = "smtp"
 	defaultSTARTTLSPort = 587
 	defaultImplicitPort = 465
+	maxPort             = 65535
+	smtpAuthRequired    = 530
+	smtpAuthFailed      = 535
 	// ErrAuthentication indicates SMTP rejected authentication or required auth (535/530).
 	ErrAuthentication = reason.ErrSMTPAuth
 )
@@ -80,6 +83,21 @@ type Client struct {
 
 type bindSocketKey struct{}
 
+func bindSocketCancellation(ctx context.Context) (context.Context, func()) {
+	var stop func() bool
+	dialCtx := context.WithValue(ctx, bindSocketKey{}, func(conn net.Conn) {
+		if stop != nil {
+			stop()
+		}
+		stop = context.AfterFunc(ctx, func() { _ = conn.Close() })
+	})
+	return dialCtx, func() {
+		if stop != nil {
+			stop()
+		}
+	}
+}
+
 func dialSMTP(config *tls.Config, implicit bool) gomail.DialContextFunc {
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
 		bind, ok := ctx.Value(bindSocketKey{}).(func(net.Conn))
@@ -113,7 +131,7 @@ func New(cfg Config) (*Client, error) {
 	if !endpoint.ValidTargetHost(cfg.Host) {
 		return nil, ErrConfig.Field("Host", configerr.Invalid)
 	}
-	if cfg.Port < 0 || cfg.Port > 65535 {
+	if cfg.Port < 0 || cfg.Port > maxPort {
 		return nil, ErrConfig.Field("Port", configerr.OutOfRange)
 	}
 	if cfg.Username == "" && cfg.PasswordFile != "" {
@@ -208,29 +226,24 @@ func (c *Client) Send(ctx context.Context, msg mail.Message) (mail.Receipt, erro
 	}
 	sendCtx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	var stop func() bool
-	dialCtx := context.WithValue(sendCtx, bindSocketKey{}, func(conn net.Conn) {
-		stop = context.AfterFunc(sendCtx, func() { _ = conn.Close() })
-	})
+	dialCtx, unbind := bindSocketCancellation(sendCtx)
+	defer unbind()
 	session, err := c.client.DialToSMTPClientWithContext(dialCtx)
-	if stop != nil {
-		defer stop()
-	}
 	if err != nil {
-		if _, replied := errors.AsType[*textproto.Error](err); !replied && ctx.Err() != nil {
-			return mail.Receipt{}, ctx.Err()
-		}
-		return mail.Receipt{}, classifyError(ctx, err)
+		return mail.Receipt{}, classifyDialError(ctx, err)
 	}
 	defer func() { _ = c.client.CloseWithSMTPClient(session) }()
-	if err := sendCtx.Err(); err != nil {
-		return mail.Receipt{}, classifyError(ctx, err)
+	if sendCtx.Err() != nil {
+		if err := ctx.Err(); err != nil {
+			return mail.Receipt{}, err
+		}
+		return mail.Receipt{}, mail.ErrRetryable
 	}
 	if supported, _ := session.Extension("SMTPUTF8"); !supported && requiresSMTPUTF8(m) {
 		return mail.Receipt{}, mail.ErrPermanent
 	}
 	if err := c.client.SendWithSMTPClient(session, m); err != nil {
-		return mail.Receipt{}, classifyError(ctx, err)
+		return mail.Receipt{}, classifySendError(ctx, err)
 	}
 	return receipt, nil
 }
@@ -311,21 +324,31 @@ func (c *Client) buildMIME(msg mail.Message) (*gomail.Msg, mail.Receipt) {
 	return m, receipt
 }
 
-func classifyError(ctx context.Context, err error) error {
-	if reply, ok := errors.AsType[*textproto.Error](err); ok && reply.Code == 535 {
-		return ErrAuthentication
-	}
-	if sendErr, ok := errors.AsType[*gomail.SendError](err); ok {
-		if sendErr.ErrorCode() == 530 {
+func classifyDialError(ctx context.Context, err error) error {
+	if reply, _ := errors.AsType[*textproto.Error](err); reply != nil {
+		if reply.Code == smtpAuthFailed {
 			return ErrAuthentication
 		}
-		if !sendErr.IsTemp() && sendErr.ErrorCode() >= 500 && sendErr.ErrorCode() < 600 {
+		return mail.ErrRetryable
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return mail.ErrRetryable
+}
+
+func classifySendError(ctx context.Context, err error) error {
+	if sendErr, _ := errors.AsType[*gomail.SendError](err); sendErr != nil {
+		code := sendErr.ErrorCode()
+		switch {
+		case code == smtpAuthRequired:
+			return ErrAuthentication
+		case !sendErr.IsTemp() && code >= 500 && code < 600:
 			return mail.ErrPermanent
-		}
-		if sendErr.Reason == gomail.ErrSMTPDataClose && ctx.Err() == context.Canceled {
-			return errors.Join(mail.ErrRetryable, context.Canceled)
-		}
-		if ctx.Err() == context.Canceled && sendErr.ErrorCode() == 0 {
+		case ctx.Err() == context.Canceled && code == 0:
+			if sendErr.Reason == gomail.ErrSMTPDataClose {
+				return errors.Join(mail.ErrRetryable, context.Canceled)
+			}
 			return context.Canceled
 		}
 	}

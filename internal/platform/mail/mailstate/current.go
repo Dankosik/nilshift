@@ -4,10 +4,13 @@ package mailstate
 
 import (
 	"context"
+	"reflect"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"example.com/backend/internal/platform/postgres"
 )
 
 // Status is the lifecycle state of an app.mail_deliveries record.
@@ -34,21 +37,32 @@ type Result struct {
 	UnderReview bool
 }
 
+// RowQuerier is the minimal single-row query interface satisfied by pgx.Tx and
+// *pgxpool.Pool.
+type RowQuerier interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
 const currentSQL = `SELECT status, accepted, delivered, delivered_at, under_review
 	FROM app.mail_status WHERE delivery_key=$1`
 
-// CheckAccess verifies SELECT privilege on app.mail_status.
+// CheckAccess verifies SELECT privilege on app.mail_status, returning
+// postgres.ErrTarget when pool is nil or required schema/privilege checks fail.
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
+	if pool == nil {
+		return postgres.ErrTarget
+	}
 	_, err := pool.Exec(ctx, currentSQL+" LIMIT 0", nil)
-	return err
+	return postgres.RequiredAccessError(ctx, err)
 }
 
 // Current loads the projected delivery status for deliveryKey from
-// app.mail_status, returning pgx.ErrNoRows if unknown.
-func Current(ctx context.Context, db interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-}, deliveryKey string,
-) (Result, error) {
+// app.mail_status, returning pgx.ErrNoRows if unknown or postgres.ErrTarget if
+// db is nil.
+func Current(ctx context.Context, db RowQuerier, deliveryKey string) (Result, error) {
+	if isNilQuerier(db) {
+		return Result{}, postgres.ErrTarget
+	}
 	var r Result
 	err := db.QueryRow(ctx, currentSQL, deliveryKey).Scan(
 		&r.Status, &r.Accepted, &r.Delivered, &r.DeliveredAt, &r.UnderReview)
@@ -56,4 +70,17 @@ func Current(ctx context.Context, db interface {
 		return Result{}, err
 	}
 	return r, nil
+}
+
+func isNilQuerier(db RowQuerier) bool {
+	if db == nil {
+		return true
+	}
+	v := reflect.ValueOf(db)
+	switch v.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+		return v.IsNil()
+	default:
+		return false
+	}
 }

@@ -8,8 +8,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/mail/mailstate"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 )
 
@@ -25,6 +27,14 @@ type stubDB struct {
 
 func (db *stubDB) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
 	db.query, db.args = sql, args
+	return db.row
+}
+
+type valueDB struct {
+	row stubRow
+}
+
+func (db valueDB) QueryRow(context.Context, string, ...any) pgx.Row {
 	return db.row
 }
 
@@ -95,13 +105,41 @@ func TestCurrentDecodesResultAndClearsPartialScanOnError(t *testing.T) {
 			}
 		}
 	})
+	t.Run("nil_querier_fails_closed", func(t *testing.T) {
+		t.Parallel()
+		var typedNilPool *pgxpool.Pool
+		for name, db := range map[string]mailstate.RowQuerier{
+			"untyped_nil":    nil,
+			"typed_nil_pool": typedNilPool,
+		} {
+			got, err := mailstate.Current(t.Context(), db, "ready/rental-1")
+			if !errors.Is(err, postgres.ErrTarget) || got != (mailstate.Result{}) {
+				t.Fatalf("Current(%s) = (%+v, %v), want zero result and postgres.ErrTarget", name, got, err)
+			}
+		}
+	})
+	t.Run("value_receiver_querier", func(t *testing.T) {
+		t.Parallel()
+		want := mailstate.Result{Status: mailstate.Pending}
+		db := valueDB{row: func(dest ...any) error {
+			assignResult(t, dest, want)
+			return nil
+		}}
+		got, err := mailstate.Current(t.Context(), db, "ready/rental-4")
+		if err != nil || got != want {
+			t.Fatalf("Current(valueDB) = (%+v, %v), want (%+v, nil)", got, err, want)
+		}
+	})
 }
 
 func TestCheckAccessFailsClosed(t *testing.T) {
 	t.Parallel()
+	if err := mailstate.CheckAccess(t.Context(), nil); !errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("CheckAccess(nil) = %v, want postgres.ErrTarget", err)
+	}
 	pool := postgrestest.ClosedPool(t)
-	if err := mailstate.CheckAccess(t.Context(), pool); err == nil {
-		t.Fatal("CheckAccess succeeded on closed pool")
+	if err := mailstate.CheckAccess(t.Context(), pool); err == nil || errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("CheckAccess on closed pool = %v, want non-target error", err)
 	}
 	expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer cancel()

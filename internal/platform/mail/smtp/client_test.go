@@ -94,6 +94,13 @@ func TestConfigValidationAndRedaction(t *testing.T) {
 		{"missing_ca", "CAFile", func(c *smtp.Config) { c.CAFile = filepath.Join(t.TempDir(), "missing.crt") }},
 		{"invalid_username", "Username", func(c *smtp.Config) { c.Username = "bad\nname" }},
 		{"missing_password", "PasswordFile", func(c *smtp.Config) { c.PasswordFile = filepath.Join(t.TempDir(), "missing") }},
+		{"control_char_password", "PasswordFile", func(c *smtp.Config) {
+			p := filepath.Join(t.TempDir(), "bad.pass")
+			if err := os.WriteFile(p, []byte("bad\x00pass\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			c.PasswordFile = p
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -451,6 +458,7 @@ func TestRecipientReplyClassification(t *testing.T) {
 		code string
 		want error
 	}{
+		{"500 5.5.1 syntax error", mail.ErrPermanent},
 		{"550 5.1.1 user unknown", mail.ErrPermanent},
 		{"451 4.7.1 try again later", mail.ErrRetryable},
 	} {
@@ -490,6 +498,43 @@ func TestInvalidUTF8BodiesRejectedBeforeTransport(t *testing.T) {
 	receipt, err := client.Send(t.Context(), valid)
 	if err != nil || !receipt.Valid() || len(srv.Messages()) != 1 {
 		t.Fatalf("Send(valid UTF-8) = (%+v, %v), delivered=%d, want 1 delivered", receipt, err, len(srv.Messages()))
+	}
+}
+
+func TestNilAndZeroClientFailClosed(t *testing.T) {
+	var nilClient *smtp.Client
+	if nilClient.Timeout() != 0 {
+		t.Fatalf("nil Client.Timeout() = %v, want 0", nilClient.Timeout())
+	}
+	if _, err := nilClient.Send(t.Context(), sampleMessage()); !errors.Is(err, mail.ErrPermanent) {
+		t.Fatalf("nil Client.Send() = %v, want ErrPermanent", err)
+	}
+	zeroClient := &smtp.Client{}
+	if zeroClient.Timeout() != 0 {
+		t.Fatalf("zero Client.Timeout() = %v, want 0", zeroClient.Timeout())
+	}
+	if _, err := zeroClient.Send(t.Context(), sampleMessage()); !errors.Is(err, mail.ErrPermanent) {
+		t.Fatalf("zero Client.Send() = %v, want ErrPermanent", err)
+	}
+}
+
+func TestInvalidAddressOverridesRejectedBeforeTransport(t *testing.T) {
+	srv := smtptest.Start(t, smtptest.ImplicitTLS, "")
+	client := relayClient(t, srv, smtp.Config{ImplicitTLS: true, From: "sender@example.test"})
+	for _, tc := range []struct {
+		name   string
+		mutate func(*mail.Message)
+	}{
+		{name: "invalid_from_override", mutate: func(m *mail.Message) { m.From = "not-an-address" }},
+		{name: "invalid_reply_to_override", mutate: func(m *mail.Message) { m.ReplyTo = "bad\r\naddress" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			msg := sampleMessage()
+			tc.mutate(&msg)
+			if receipt, err := client.Send(t.Context(), msg); !errors.Is(err, mail.ErrPermanent) || receipt != (mail.Receipt{}) || len(srv.Messages()) != 0 {
+				t.Fatalf("Send(%s) = (%+v, %v), delivered=%d, want ErrPermanent and 0 delivered", tc.name, receipt, err, len(srv.Messages()))
+			}
+		})
 	}
 }
 

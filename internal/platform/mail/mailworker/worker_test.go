@@ -24,6 +24,12 @@ func (stubSender) Send(context.Context, mail.Message) (mail.Receipt, error) {
 	return mail.Receipt{Provider: "stub", MessageID: "msg-1"}, nil
 }
 
+type pointerSender struct{}
+
+func (*pointerSender) Send(context.Context, mail.Message) (mail.Receipt, error) {
+	return mail.Receipt{Provider: "stub", MessageID: "msg-1"}, nil
+}
+
 func TestRegisterReservesTimeToRecordAcceptedMail(t *testing.T) {
 	w := &mailworker.Worker{
 		Pool: postgrestest.ClosedPool(t), Sender: stubSender{},
@@ -99,6 +105,9 @@ func TestWorkerValidation(t *testing.T) {
 	if err := (&mailworker.Worker{}).ValidateWorker(); !errors.Is(err, jobs.ErrRegistry) {
 		t.Fatalf("empty worker returned %v, want ErrRegistry", err)
 	}
+	if _, err := mailworker.Assemble(t.Context(), nil, -1, nil, nil); !errors.Is(err, jobs.ErrRegistry) {
+		t.Fatalf("Assemble(nil, -1) returned %v, want ErrRegistry", err)
+	}
 	dummyPool := &pgxpool.Pool{}
 	remote := mailworker.RemoteSource(func(context.Context, mailworker.Delivery) (mailworker.Prepared, error) {
 		return mailworker.Cancel("noop"), nil
@@ -115,6 +124,16 @@ func TestWorkerValidation(t *testing.T) {
 			name: "missing_sender_rejected",
 			w:    &mailworker.Worker{Pool: dummyPool, Source: local},
 			ok:   false,
+		},
+		{
+			name: "typed_nil_sender_rejected",
+			w:    &mailworker.Worker{Pool: dummyPool, Sender: (*pointerSender)(nil), Source: local},
+			ok:   false,
+		},
+		{
+			name: "pointer_sender_valid",
+			w:    &mailworker.Worker{Pool: dummyPool, Sender: &pointerSender{}, Source: local},
+			ok:   true,
 		},
 		{
 			name: "no_source_rejected",
@@ -221,6 +240,12 @@ func TestInvalidDeliveryIDCancelsJob(t *testing.T) {
 			return mailworker.Cancel("noop"), nil
 		}),
 	}
+	if err := w.Work(t.Context(), nil); !errors.Is(err, jobs.ErrRegistry) {
+		t.Fatalf("Work(nil) = %v, want jobs.ErrRegistry", err)
+	}
+	if next := w.NextRetry(nil); !next.IsZero() {
+		t.Fatalf("NextRetry(nil) = %v, want zero", next)
+	}
 	err := w.Work(t.Context(), &river.Job[mailenqueue.Args]{Args: mailenqueue.Args{DeliveryID: "not-a-uuid"}})
 	cancelErr, ok := errors.AsType[*river.JobCancelError](err)
 	if !ok || !errors.Is(cancelErr, mail.ErrPermanent) {
@@ -301,5 +326,14 @@ func TestDeliveryRender(t *testing.T) {
 	}
 	if _, err := d.Render(set, "buyer@example.test", map[string]string{}); !errors.Is(err, mailtemplate.ErrInvalid) {
 		t.Fatalf("missing template field returned %v, want ErrInvalid", err)
+	}
+	for name, nonReady := range map[string]mailworker.Prepared{
+		"zero":   {},
+		"cancel": mailworker.Cancel("revoked"),
+		"retry":  mailworker.Retry(mail.ErrRetryable),
+	} {
+		if _, err := nonReady.Message(d); !errors.Is(err, mailworker.ErrRenderFailed) {
+			t.Fatalf("%s Prepared.Message() = %v, want ErrRenderFailed", name, err)
+		}
 	}
 }

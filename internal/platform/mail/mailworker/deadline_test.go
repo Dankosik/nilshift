@@ -1,6 +1,7 @@
 package mailworker
 
 import (
+	"errors"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -8,7 +9,9 @@ import (
 	"github.com/riverqueue/river"
 
 	"example.com/backend/internal/platform/mail"
+	"example.com/backend/internal/platform/mail/internal/reason"
 	"example.com/backend/internal/platform/mail/mailenqueue"
+	"example.com/backend/internal/platform/mail/mailstate"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 )
 
@@ -41,11 +44,11 @@ func TestQuotaDelayUsesRemainingDatabaseWindow(t *testing.T) {
 			dbNow := now.Add(offset)
 			row := readyDelivery{dbSendBy: dbNow.Add(time.Minute)}
 			attempt := sendAttempt{count: 1, dbNow: dbNow, sendBy: dbNow.Add(30 * time.Second)}
-			if delay := row.retryDelay(attempt, 0, limit); delay < 15*time.Second || delay >= 30*time.Second {
+			if delay := row.retryDelay(attempt, sendFailure{quotaReset: limit}); delay < 15*time.Second || delay >= 30*time.Second {
 				t.Fatalf("database offset %v: retry after %v outside eligible window", offset, delay)
 			}
 			attempt.sendBy = dbNow.Add(10 * time.Second)
-			if delay := row.retryDelay(attempt, 0, limit); delay != 10*time.Second {
+			if delay := row.retryDelay(attempt, sendFailure{quotaReset: limit}); delay != 10*time.Second {
 				t.Fatalf("database offset %v: expiry after %v", offset, delay)
 			}
 		}
@@ -84,7 +87,7 @@ func TestQuotaWakeHonorsProviderAndDeliveryWindow(t *testing.T) {
 
 func TestDeliveryAttemptExpiry(t *testing.T) {
 	deadline := time.Unix(1_000, 0)
-	attempt := deliveryRow{status: "pending", localSendBy: deadline}
+	attempt := deliveryRow{status: mailstate.Pending, localSendBy: deadline}
 	if !attempt.canPrepare(deadline.Add(-time.Nanosecond)) {
 		t.Fatal("delivery expired before its deadline")
 	}
@@ -94,7 +97,7 @@ func TestDeliveryAttemptExpiry(t *testing.T) {
 	if attempt.canPrepare(deadline.Add(time.Nanosecond)) {
 		t.Fatal("delivery remained eligible after its deadline")
 	}
-	attempt.status = "sent"
+	attempt.status = mailstate.Sent
 	if attempt.canPrepare(deadline.Add(-time.Nanosecond)) {
 		t.Fatal("sent delivery remained eligible before its deadline")
 	}
@@ -148,4 +151,138 @@ func TestReadyDeliverySendDeadline(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestClassifySendFailure(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	deadline := now.Add(10 * time.Minute)
+
+	for _, tc := range []struct {
+		name        string
+		err         error
+		wantCode    reason.Error
+		wantLastErr string
+		wantPerm    bool
+		wantSnooze  bool
+		wantDelay   time.Duration
+		wantRetryAt time.Time
+	}{
+		{
+			name:        "permanent",
+			err:         mail.ErrPermanent,
+			wantCode:    mail.ErrPermanent,
+			wantLastErr: "mail_permanent",
+			wantPerm:    true,
+		},
+		{
+			name:        "in_progress",
+			err:         mail.ErrInProgress,
+			wantCode:    mail.ErrRetryable,
+			wantLastErr: "mail_in_progress",
+			wantSnooze:  true,
+			wantDelay:   inProgressDelay,
+		},
+		{
+			name:        "request_rate_retry_after",
+			err:         &mail.RateLimitError{Kind: mail.RequestRate, RetryAfter: 5 * time.Second},
+			wantCode:    mail.ErrRateLimited,
+			wantLastErr: "mail_rate_limited",
+			wantSnooze:  true,
+			wantDelay:   5 * time.Second,
+			wantRetryAt: now.Add(5 * time.Second),
+		},
+		{
+			name:        "request_rate_clamped_to_deadline",
+			err:         &mail.RateLimitError{Kind: mail.RequestRate, RetryAfter: time.Hour},
+			wantCode:    mail.ErrRateLimited,
+			wantLastErr: "mail_rate_limited",
+			wantSnooze:  true,
+			wantDelay:   time.Hour,
+			wantRetryAt: deadline,
+		},
+		{
+			name:        "daily_quota_retry_after_only",
+			err:         &mail.RateLimitError{Kind: mail.DailyQuota, RetryAfter: 2 * time.Minute},
+			wantCode:    mail.ErrDailyQuota,
+			wantLastErr: "mail_daily_quota_exceeded",
+			wantRetryAt: now.Add(2 * time.Minute),
+		},
+		{
+			name:        "rate_limit_without_retry_after",
+			err:         &mail.RateLimitError{Kind: mail.RequestRate},
+			wantCode:    mail.ErrRateLimited,
+			wantLastErr: "mail_rate_limited",
+		},
+		{
+			name:        "typed_nil_rate_limit",
+			err:         (*mail.RateLimitError)(nil),
+			wantCode:    mail.ErrRateLimited,
+			wantLastErr: "mail_rate_limited",
+		},
+		{
+			name:        "smtp_auth",
+			err:         reason.ErrSMTPAuth,
+			wantCode:    reason.ErrSMTPAuth,
+			wantLastErr: "mail_smtp_auth",
+		},
+		{
+			name:        "unknown_error_falls_back_to_retryable",
+			err:         errors.New("temporary transport failure"),
+			wantCode:    mail.ErrRetryable,
+			wantLastErr: "mail_retryable",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := classifySendFailure(tc.err, now, deadline)
+			if got.code != tc.wantCode || got.lastErrorCode != tc.wantLastErr ||
+				got.permanent != tc.wantPerm || got.shouldSnooze() != tc.wantSnooze ||
+				got.snoozeDelay != tc.wantDelay || !got.fallbackRetry.Equal(tc.wantRetryAt) {
+				t.Fatalf("classifySendFailure(%v) = %+v", tc.err, got)
+			}
+		})
+	}
+	quotaLimit := &mail.RateLimitError{Kind: mail.MonthlyQuota, QuotaResetAt: now.Add(2 * time.Minute)}
+	quotaFailure := classifySendFailure(quotaLimit, now, deadline)
+	if quotaFailure.code != mail.ErrMonthlyQuota || quotaFailure.lastErrorCode != "mail_monthly_quota_exceeded" ||
+		quotaFailure.quotaReset != quotaLimit || !quotaFailure.shouldSnooze() ||
+		!quotaFailure.fallbackRetry.After(quotaLimit.QuotaResetAt) || !quotaFailure.fallbackRetry.Before(deadline) {
+		t.Fatalf("classifySendFailure(quota reset) = %+v", quotaFailure)
+	}
+}
+
+func TestRetryDelayBackoffAndZeroCountSafety(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Now()
+		row := readyDelivery{dbSendBy: now.Add(time.Hour)}
+		failure := sendFailure{snoozeDelay: time.Second}
+		for _, tc := range []struct {
+			count int64
+			want  time.Duration
+		}{
+			{0, time.Second},
+			{1, time.Second},
+			{2, 2 * time.Second},
+			{3, 4 * time.Second},
+			{4, 8 * time.Second},
+			{5, 16 * time.Second},
+			{10, 16 * time.Second},
+		} {
+			attempt := sendAttempt{count: tc.count, dbNow: now, sendBy: now.Add(time.Hour)}
+			if got := row.retryDelay(attempt, failure); got != tc.want {
+				t.Errorf("retryDelay(count=%d) = %v, want %v", tc.count, got, tc.want)
+			}
+		}
+		attempt := sendAttempt{count: 1, dbNow: now, sendBy: now.Add(time.Hour)}
+		if got := row.retryDelay(attempt, sendFailure{snoozeDelay: inProgressDelay}); got != inProgressDelay {
+			t.Fatalf("retryDelay(snooze floor) = %v, want %v", got, inProgressDelay)
+		}
+		tightAttempt := sendAttempt{count: 5, dbNow: now, sendBy: now.Add(5 * time.Second)}
+		if got := row.retryDelay(tightAttempt, sendFailure{snoozeDelay: inProgressDelay}); got != 5*time.Second {
+			t.Fatalf("retryDelay(clamped to deadline) = %v, want 5s", got)
+		}
+		expiredAttempt := sendAttempt{count: 1, dbNow: now, sendBy: now.Add(-5 * time.Second)}
+		if got := row.retryDelay(expiredAttempt, sendFailure{snoozeDelay: inProgressDelay}); got != 0 {
+			t.Fatalf("retryDelay(past deadline) = %v, want 0", got)
+		}
+	})
 }

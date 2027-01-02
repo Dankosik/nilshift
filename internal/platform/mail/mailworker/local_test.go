@@ -70,6 +70,7 @@ func TestLocalSourceValidationAndRegistration(t *testing.T) {
 		wantErr error
 	}{
 		{"nil_sender", mailworker.LocalWorker{}, jobs.ErrRegistry},
+		{"typed_nil_sender", mailworker.LocalWorker{Sender: (*pointerSender)(nil)}, jobs.ErrRegistry},
 		{"negative_delivery_age", mailworker.LocalWorker{Sender: stubSender{}, MaxDeliveryAge: -time.Second}, jobs.ErrRegistry},
 		{"negative_send_timeout", mailworker.LocalWorker{Sender: stubSender{}, SendTimeout: -time.Millisecond}, jobs.ErrRegistry},
 		{"excessive_send_timeout", mailworker.LocalWorker{Sender: stubSender{}, SendTimeout: 8 * time.Second}, jobs.ErrRegistry},

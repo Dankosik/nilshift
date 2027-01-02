@@ -58,7 +58,7 @@ func PrepareLocalRegistration(source LocalSource, open func() (LocalWorker, erro
 // the local transactional mail worker and any extra LocalWorker.Register hook
 // into a jobs.Registry.
 func (s LocalSource) Registration(spec LocalWorker) (jobs.Registration, error) {
-	if !s.Valid() || spec.Sender == nil || spec.MaxDeliveryAge < 0 {
+	if !s.Valid() || isNilSender(spec.Sender) || spec.MaxDeliveryAge < 0 {
 		return nil, jobs.ErrRegistry
 	}
 	if err := ValidateTimeouts(0, spec.SendTimeout); err != nil {

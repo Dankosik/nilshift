@@ -41,6 +41,19 @@ const (
 	ImplicitTLSAuth
 )
 
+const sessionDeadline = 5 * time.Second
+
+func (m Mode) usesImplicitTLS() bool {
+	switch m {
+	case ImplicitTLS, CloseAfterAcceptance, ImplicitTLSUTF8, ImplicitTLSAuth:
+		return true
+	case STARTTLS, PlaintextOnly:
+		return false
+	default:
+		return false
+	}
+}
+
 // Server is a loopback SMTP test server with an ephemeral self-signed CA.
 type Server struct {
 	Port        int
@@ -70,7 +83,7 @@ func Start(t *testing.T, mode Mode, rcptCode string) *Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mode == ImplicitTLS || mode == CloseAfterAcceptance || mode == ImplicitTLSUTF8 || mode == ImplicitTLSAuth {
+	if mode.usesImplicitTLS() {
 		ln = tls.NewListener(ln, tlsCfg)
 	}
 	var workers sync.WaitGroup
@@ -105,7 +118,7 @@ func Start(t *testing.T, mode Mode, rcptCode string) *Server {
 func (s *Server) HoldCommand(command string) <-chan struct{} {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.holdCommand = command
+	s.holdCommand = strings.ToUpper(command)
 	s.requested = make(chan struct{})
 	return s.requested
 }
@@ -134,9 +147,35 @@ func (s *Server) Messages() []string {
 	return slices.Clone(s.received)
 }
 
+func (s *Server) shouldHoldCommand(command string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.requested == nil || command != s.holdCommand {
+		return false
+	}
+	close(s.requested)
+	s.requested = nil
+	return true
+}
+
+func ehloReply(mode Mode) string {
+	switch mode {
+	case STARTTLS:
+		return "250-localhost\r\n250 STARTTLS"
+	case ImplicitTLSUTF8:
+		return "250-localhost\r\n250 SMTPUTF8"
+	case ImplicitTLSAuth:
+		return "250-localhost\r\n250 AUTH PLAIN"
+	case ImplicitTLS, CloseAfterAcceptance, PlaintextOnly:
+		return "250-localhost\r\n250 SIZE 1048576"
+	default:
+		return "250-localhost\r\n250 SIZE 1048576"
+	}
+}
+
 func (s *Server) serve(conn net.Conn, mode Mode, tlsCfg *tls.Config) {
 	defer func() { _ = conn.Close() }()
-	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	_ = conn.SetDeadline(time.Now().Add(sessionDeadline))
 	wire := textproto.NewConn(conn)
 	if wire.PrintfLine("220 localhost ESMTP ready") != nil {
 		return
@@ -149,27 +188,13 @@ func (s *Server) serve(conn net.Conn, mode Mode, tlsCfg *tls.Config) {
 		command, _, _ := strings.Cut(line, " ")
 		reply := "250 OK"
 		command = strings.ToUpper(command)
-		s.mu.Lock()
-		if s.requested != nil && command == s.holdCommand {
-			close(s.requested)
-			s.requested = nil
-			s.mu.Unlock()
+		if s.shouldHoldCommand(command) {
 			_, _ = wire.ReadLine()
 			return
 		}
-		s.mu.Unlock()
 		switch command {
 		case "EHLO":
-			switch mode {
-			case STARTTLS:
-				reply = "250-localhost\r\n250 STARTTLS"
-			case ImplicitTLSUTF8:
-				reply = "250-localhost\r\n250 SMTPUTF8"
-			case ImplicitTLSAuth:
-				reply = "250-localhost\r\n250 AUTH PLAIN"
-			case ImplicitTLS, CloseAfterAcceptance, PlaintextOnly:
-				reply = "250-localhost\r\n250 SIZE 1048576"
-			}
+			reply = ehloReply(mode)
 		case "AUTH":
 			reply = "535 5.7.8 invalid credentials canary"
 		case "MAIL":

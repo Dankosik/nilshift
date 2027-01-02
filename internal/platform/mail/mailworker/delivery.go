@@ -15,12 +15,17 @@ import (
 	"example.com/backend/internal/platform/mail/internal/privileges"
 	"example.com/backend/internal/platform/mail/internal/reason"
 	"example.com/backend/internal/platform/mail/mailenqueue"
+	"example.com/backend/internal/platform/mail/mailstate"
 	"example.com/backend/internal/platform/service/strict"
 )
 
-const readDelivery = `SELECT delivery_key, source_kind, source_id, template_name, template_version,
+const (
+	readDelivery = `SELECT delivery_key, source_kind, source_id, template_name, template_version,
 	created_at, send_by, status, statement_timestamp()
 	FROM app.mail_deliveries WHERE delivery_id = $1`
+
+	maxCancelReasonBytes = 64
+)
 
 // CheckAccess verifies worker SELECT and UPDATE privileges on app.mail_deliveries.
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
@@ -31,30 +36,26 @@ func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
 }
 
 type deliveryRow struct {
-	status      string
+	status      mailstate.Status
 	delivery    Delivery
 	dbSendBy    time.Time
 	localSendBy time.Time
 }
 
 func (row deliveryRow) canPrepare(now time.Time) bool {
-	return row.status == "pending" && now.Before(row.localSendBy)
+	return row.status == mailstate.Pending && now.Before(row.localSendBy)
 }
 
 func (row deliveryRow) finishTx(ctx context.Context, tx pgx.Tx, job *river.Job[mailenqueue.Args]) error {
-	if row.status == "pending" {
+	if row.status == mailstate.Pending {
 		return cancelTx(ctx, tx, job, expiredReason)
 	}
 	return enqueue.CompleteTx(ctx, tx, job)
 }
 
-type rowQuerier interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-}
-
-func (w *Worker) loadDelivery(ctx context.Context, db rowQuerier, query, id string) (deliveryRow, error) {
+func (w *Worker) loadDelivery(ctx context.Context, db mailstate.RowQuerier, query, id string) (deliveryRow, error) {
 	delivery := Delivery{ID: id}
-	var status string
+	var status mailstate.Status
 	var created, dbSendBy, dbStatementStart time.Time
 	queryStart := time.Now()
 	err := db.QueryRow(ctx, query, id).Scan(
@@ -66,7 +67,9 @@ func (w *Worker) loadDelivery(ctx context.Context, db rowQuerier, query, id stri
 	}
 	dbSendBy = w.sendBy(created, dbSendBy)
 	return deliveryRow{
-		delivery: delivery, status: status, dbSendBy: dbSendBy,
+		delivery:    delivery,
+		status:      status,
+		dbSendBy:    dbSendBy,
 		localSendBy: queryStart.Add(dbSendBy.Sub(dbStatementStart)),
 	}, nil
 }
@@ -92,7 +95,7 @@ func recordSentTx(ctx context.Context, tx pgx.Tx, deliveryID string, jobID int64
 }
 
 func cancelTx(ctx context.Context, tx pgx.Tx, job *river.Job[mailenqueue.Args], reason string) error {
-	if !strict.CleanBounded(reason, 64) {
+	if !strict.CleanBounded(reason, maxCancelReasonBytes) {
 		reason = ""
 	}
 	if _, err := tx.Exec(ctx, `UPDATE app.mail_deliveries
