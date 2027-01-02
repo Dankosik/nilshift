@@ -6,9 +6,7 @@ package peer
 import (
 	"context"
 	"fmt"
-	"maps"
 	"math"
-	"slices"
 	"sync/atomic"
 	"time"
 
@@ -29,6 +27,7 @@ import (
 const (
 	maxHeaderBytes        = 8 << 10
 	maxConnectionIdle     = 5 * time.Minute
+	maxConnectionTimeout  = 2 * time.Second
 	refusalStreamHeadroom = 1
 )
 
@@ -50,8 +49,11 @@ type ServerOption func(*serverOptions) error
 // Passing nil or specifying this option more than once fails construction.
 func WithDrainSignal(signal func(shutdownDeadline time.Time)) ServerOption {
 	return func(o *serverOptions) error {
-		if signal == nil || o.onDrain != nil {
-			return configerr.ErrAssembly
+		if signal == nil {
+			return fmt.Errorf("RPC drain signal must not be nil: %w", configerr.ErrAssembly)
+		}
+		if o.onDrain != nil {
+			return fmt.Errorf("RPC drain signal already configured: %w", configerr.ErrAssembly)
 		}
 		o.onDrain = signal
 		return nil
@@ -146,6 +148,24 @@ type TLS = rpctls.TLS
 // each client certificate against exact DNS SAN matches in allowedPeers and
 // attaches the matched identity to the request context (read via [Identity]).
 func NewTLSServer(c service.Server, files TLS, allowedPeers []string, register func(*grpc.Server), opts ...ServerOption) (*Server, error) {
+	return newTLSServer(c, files, allowedPeers, register, serverOptions{}, opts)
+}
+
+// NewServiceServer constructs a mutual TLS 1.3 unary gRPC server enforcing the
+// per-peer method allowlists and metadata restrictions defined in access. Every
+// granted method is verified to be registered as a unary RPC on startup.
+func NewServiceServer(c service.Server, files TLS, access ServiceAccess, register func(*grpc.Server), opts ...ServerOption) (*Server, error) {
+	policy, err := access.freeze()
+	if err != nil {
+		return nil, err
+	}
+	return newTLSServer(c, files, policy.peerNames(), register, serverOptions{
+		unary:                []grpc.UnaryServerInterceptor{policy.authorize},
+		requiredUnaryMethods: policy.requiredMethods(),
+	}, opts)
+}
+
+func newTLSServer(c service.Server, files TLS, allowedPeers []string, register func(*grpc.Server), base serverOptions, opts []ServerOption) (*Server, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
@@ -157,31 +177,9 @@ func NewTLSServer(c service.Server, files TLS, allowedPeers []string, register f
 	if err != nil {
 		return nil, err
 	}
-	return newServer(c, register, serverOptions{
-		creds: creds,
-		unary: []grpc.UnaryServerInterceptor{authenticatePeer(peers)},
-	}, opts)
-}
-
-// NewServiceServer constructs a mutual TLS 1.3 unary gRPC server enforcing the
-// per-peer method allowlists and metadata restrictions defined in access. Every
-// granted method is verified to be registered as a unary RPC on startup.
-func NewServiceServer(c service.Server, files TLS, access ServiceAccess, register func(*grpc.Server), opts ...ServerOption) (*Server, error) {
-	grants, err := access.freeze()
-	if err != nil {
-		return nil, err
-	}
-	names := slices.Collect(maps.Keys(grants))
-	opts = append([]ServerOption{grants.configure}, opts...)
-	return NewTLSServer(c, files, names, register, opts...)
-}
-
-func (a ServiceAccess) configure(o *serverOptions) error {
-	o.unary = append(o.unary, a.authorize)
-	for _, methods := range a {
-		o.requiredUnaryMethods = append(o.requiredUnaryMethods, methods...)
-	}
-	return nil
+	base.creds = creds
+	base.unary = append([]grpc.UnaryServerInterceptor{authenticatePeer(peers)}, base.unary...)
+	return newServer(c, register, base, opts)
 }
 
 func newServer(c service.Server, register func(*grpc.Server), base serverOptions, opts []ServerOption) (*Server, error) {
@@ -206,46 +204,65 @@ func newServer(c service.Server, register func(*grpc.Server), base serverOptions
 	}, nil
 }
 
-func (s *Server) registerServices(g *grpc.Server, unaryMethods map[string]bool) (err error) {
+func (s *Server) requestTimeout() time.Duration {
+	return time.Duration(s.cfg.TimeoutMillis) * time.Millisecond
+}
+
+func (s *Server) shutdownWait() time.Duration {
+	return time.Duration(s.cfg.ShutdownWaitMillis) * time.Millisecond
+}
+
+type unaryMethodSet map[string]bool
+
+func (m unaryMethodSet) record(g *grpc.Server) {
+	for serviceName, info := range g.GetServiceInfo() {
+		for _, method := range info.Methods {
+			if !method.IsClientStream && !method.IsServerStream {
+				m["/"+serviceName+"/"+method.Name] = true
+			}
+		}
+	}
+}
+
+func (m unaryMethodSet) contains(method string) bool {
+	return m[method]
+}
+
+func (s *Server) registerServices(g *grpc.Server, unaryMethods unaryMethodSet) (err error) {
 	defer func() {
 		if recover() != nil {
 			err = configerr.ErrAssembly
 		}
 	}()
 	s.register(g)
-	for service, info := range g.GetServiceInfo() {
-		for _, method := range info.Methods {
-			if !method.IsClientStream && !method.IsServerStream {
-				unaryMethods["/"+service+"/"+method.Name] = true
-			}
-		}
-	}
+	unaryMethods.record(g)
 	for _, method := range s.options.requiredUnaryMethods {
-		if !unaryMethods[method] {
+		if !unaryMethods.contains(method) {
 			return rpctls.ErrConfig.Field("AllowedMethods", configerr.Conflict)
 		}
 	}
 	return nil
 }
 
-func (s *Server) newGRPCServer(ctx context.Context) (*grpc.Server, error) {
-	c := s.cfg
-	timeout := time.Duration(c.TimeoutMillis) * time.Millisecond
-	draining := func() bool { return ctx.Err() != nil }
-	handler := rpcotel.Server(s.options.meterProvider, s.options.tracerProvider)
-	unaryMethods := make(map[string]bool)
+func (s *Server) newGRPCServer(drainCtx context.Context) (*grpc.Server, error) {
+	timeout := s.requestTimeout()
+	draining := func() bool { return drainCtx.Err() != nil }
+	otelHandler := rpcotel.Server(s.options.meterProvider, s.options.tracerProvider)
+	unaryMethods := make(unaryMethodSet)
+	interceptors := make([]grpc.UnaryServerInterceptor, 0, 1+len(s.options.unary))
+	interceptors = append(interceptors, unaryServer(s.slots, draining))
+	interceptors = append(interceptors, s.options.unary...)
 	opts := []grpc.ServerOption{
 		grpc.KeepaliveParams(keepalive.ServerParameters{MaxConnectionIdle: maxConnectionIdle}),
 		grpc.InTapHandle(withTapTimeout(timeout)),
-		grpc.ConnectionTimeout(min(timeout, 2*time.Second)),
+		grpc.ConnectionTimeout(min(timeout, maxConnectionTimeout)),
 		grpc.MaxHeaderListSize(maxHeaderBytes),
-		grpc.MaxRecvMsgSize(int(c.MaxBytes)),
-		grpc.MaxSendMsgSize(int(c.MaxBytes)),
+		grpc.MaxRecvMsgSize(int(s.cfg.MaxBytes)),
+		grpc.MaxSendMsgSize(int(s.cfg.MaxBytes)),
 		grpc.MaxConcurrentStreams(uint32(min(cap(s.slots), math.MaxInt32)) + refusalStreamHeadroom),
-		grpc.StatsHandler(tapStatsHandler{handler, unaryMethods}),
+		grpc.StatsHandler(serverStatsHandler{Handler: otelHandler, unary: unaryMethods}),
 		grpc.UnknownServiceHandler(rejectUnsupported),
-		grpc.UnaryInterceptor(unaryServer(s.slots, draining)),
-		grpc.ChainUnaryInterceptor(s.options.unary...),
+		grpc.ChainUnaryInterceptor(interceptors...),
 		grpc.ChainStreamInterceptor(disableStream),
 	}
 	if s.options.creds != nil {

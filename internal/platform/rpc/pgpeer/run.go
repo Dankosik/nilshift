@@ -27,13 +27,19 @@ import (
 // during startup preflight.
 var ErrTrust = service.ErrTrust
 
-const poolCloseTimeout = time.Second
+const (
+	startupTimeout   = 5 * time.Second
+	poolCloseTimeout = time.Second
+)
 
 // Config configures a PostgreSQL-backed mutual TLS peer gRPC service.
 type Config struct {
+	// Telemetry optionally configures OTLP/HTTPS trace and metric export.
 	Telemetry *telemetry.Config `yaml:"Telemetry"`
-	Postgres  postgres.Config   `yaml:"Postgres"`
-	RPC       peerapi.Config    `yaml:"RPC"`
+	// Postgres configures the PostgreSQL connection pool.
+	Postgres postgres.Config `yaml:"Postgres"`
+	// RPC configures the mutual TLS unary gRPC server and allowed peers.
+	RPC peerapi.Config `yaml:"RPC"`
 }
 
 type (
@@ -51,13 +57,17 @@ type (
 // Options configures a standard mutual TLS PostgreSQL peer service for [Run]
 // and [Main].
 type Options struct {
+	// Name identifies the service in logs, telemetry, and pool diagnostics.
 	Name string
 	// ConfigFile optionally sets the default YAML config path for [Main]
 	// (overridable via -f). When empty, -f is required.
 	ConfigFile string
-	Database   Database
-	Methods    peerapi.Methods
-	Preflight  Check
+	// Database selects the PostgreSQL role and write budget or reader view.
+	Database Database
+	// Methods resolves allowed unary gRPC full method names per peer DNS identity.
+	Methods peerapi.Methods
+	// Preflight optionally verifies schema invariants once during startup.
+	Preflight Check
 }
 
 // Database selects the PostgreSQL role opened by [Run] or [RunServer].
@@ -78,26 +88,60 @@ func Application(writes postgres.WriteBudget) Database {
 	return Database{writes: &writes}
 }
 
+func (d Database) validate() error {
+	if d.writes != nil {
+		return d.writes.Validate()
+	}
+	if strings.TrimSpace(d.view) == "" {
+		return configerr.ErrAssembly
+	}
+	return nil
+}
+
+func (d Database) validateTimeout(timeoutMillis int64) error {
+	if d.writes == nil {
+		return nil
+	}
+	return d.writes.ValidateTimeout(timeoutMillis)
+}
+
+func (d Database) openPool(ctx context.Context, name string, cfg postgres.Config) (*pgxpool.Pool, string, error) {
+	if d.writes == nil {
+		pool, err := postgres.NewReaderPool(ctx, name, cfg)
+		return pool, "reader", err
+	}
+	pool, err := postgres.NewPool(ctx, name, cfg)
+	return pool, "app", err
+}
+
+func (d Database) checkAccess(ctx context.Context, pool *pgxpool.Pool) error {
+	if d.view == "" {
+		return nil
+	}
+	return postgres.CheckReaderAccess(ctx, pool, d.view)
+}
+
 // ServerOptions configures [RunServer] when supplying a custom [BuildServer]
 // such as a delegated authentication server.
 type ServerOptions struct {
+	// Telemetry optionally configures OTLP/HTTPS trace and metric export.
 	Telemetry *telemetry.Config
-	Postgres  postgres.Config
-	Name      string
-	Database  Database
+	// Postgres configures the PostgreSQL connection pool.
+	Postgres postgres.Config
+	// Name identifies the service in logs, telemetry, and pool diagnostics.
+	Name string
+	// Database selects the PostgreSQL role and write budget or reader view.
+	Database Database
+	// Preflight optionally verifies schema invariants once during startup.
 	Preflight Check
-}
-
-func (o ServerOptions) checkReader(ctx context.Context, pool *pgxpool.Pool) error {
-	if o.Database.view == "" {
-		return nil
-	}
-	return postgres.CheckReaderAccess(ctx, pool, o.Database.view)
 }
 
 // Run validates application write budgets against c.RPC.Server.TimeoutMillis
 // and runs a mutual TLS peer server built via [peerapi.Service].
 func Run(ctx context.Context, c Config, opts Options, readinessCheck Check, mount Mount) error {
+	if err := opts.Database.validateTimeout(c.RPC.Server.TimeoutMillis); err != nil {
+		return err
+	}
 	common := ServerOptions{
 		Name:      opts.Name,
 		Postgres:  c.Postgres,
@@ -105,17 +149,18 @@ func Run(ctx context.Context, c Config, opts Options, readinessCheck Check, moun
 		Telemetry: c.Telemetry,
 		Preflight: opts.Preflight,
 	}
-	if writes := opts.Database.writes; writes != nil {
-		if err := writes.ValidateTimeout(c.RPC.Server.TimeoutMillis); err != nil {
-			return err
-		}
-	}
-	return RunServer(ctx, common, readinessCheck, mount, func(_ *proc.Scope, register func(*grpc.Server), serverOpts ...peer.ServerOption) (*peer.Server, error) {
+	build := func(_ *proc.Scope, register func(*grpc.Server), serverOpts ...peer.ServerOption) (*peer.Server, error) {
 		return peerapi.Service(c.RPC, opts.Methods, register, serverOpts...)
-	})
+	}
+	return RunServer(ctx, common, readinessCheck, mount, build)
 }
 
 type process struct {
+	opts           ServerOptions
+	readinessCheck Check
+	mount          Mount
+	build          BuildServer
+
 	resources        *proc.Resources
 	db               pgrun.Resources
 	shutdownDeadline time.Time
@@ -130,76 +175,55 @@ func RunServer(ctx context.Context, opts ServerOptions, readinessCheck Check, mo
 	if readinessCheck == nil || mount == nil || build == nil {
 		return configerr.ErrAssembly
 	}
-	if writes := opts.Database.writes; writes != nil {
-		if err := writes.Validate(); err != nil {
-			return err
-		}
-	} else if strings.TrimSpace(opts.Database.view) == "" {
-		return configerr.ErrAssembly
+	if err := opts.Database.validate(); err != nil {
+		return err
 	}
-	var p process
-	server, err := p.assemble(ctx, opts, readinessCheck, mount, build)
+	p := process{
+		opts:           opts,
+		readinessCheck: readinessCheck,
+		mount:          mount,
+		build:          build,
+	}
+	server, err := p.assemble(ctx)
 	if err == nil {
 		err = server.Serve(ctx)
 	}
 	if !proc.CanReleaseDependencies(err, peer.ErrDrainTimeout) {
 		p.resources.Stop()
-		if errors.Is(err, peer.ErrDrainTimeout) {
-			p.reportPool(ctx, "drain_timeout")
-		} else {
-			p.reportPool(ctx, proc.ShutdownCause(err, peer.ErrDrainTimeout).Error())
-		}
+		p.reportPool(ctx, unreleasablePhase(err))
 		return err
 	}
 	return proc.ServerResult(err, p.cleanup(ctx), peer.ErrServe)
 }
 
-func (p *process) assemble(ctx context.Context, opts ServerOptions, readinessCheck Check, mount Mount, build BuildServer) (*peer.Server, error) {
-	startup, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
+func unreleasablePhase(err error) string {
+	if errors.Is(err, peer.ErrDrainTimeout) {
+		return "drain_timeout"
+	}
+	return proc.ShutdownCause(err, peer.ErrDrainTimeout).Error()
+}
 
-	ready := peer.WithReadiness(func(ctx context.Context) bool {
-		return p.resources.CheckAccess(ctx) == nil &&
-			opts.checkReader(ctx, p.db.Pool) == nil &&
-			readinessCheck(ctx, p.db.Pool) == nil
-	})
-	drain := peer.WithDrainSignal(func(end time.Time) {
-		p.shutdownDeadline = end
-		p.resources.Stop()
-	})
+func (p *process) readiness(ctx context.Context) bool {
+	return p.resources.CheckAccess(ctx) == nil &&
+		p.opts.Database.checkAccess(ctx, p.db.Pool) == nil &&
+		p.readinessCheck(ctx, p.db.Pool) == nil
+}
+
+func (p *process) beginDrain(end time.Time) {
+	p.shutdownDeadline = end
+	p.resources.Stop()
+}
+
+func (p *process) assemble(ctx context.Context) (*peer.Server, error) {
+	startup, cancel := context.WithTimeout(ctx, startupTimeout)
+	defer cancel()
 
 	var server *peer.Server
 	var err error
 	p.resources, err = proc.Assemble(func(life *proc.Scope) error {
-		if err := startup.Err(); err != nil {
-			return err
-		}
-		var register func(*grpc.Server)
 		var buildErr error
-		server, buildErr = build(life, func(g *grpc.Server) { register(g) }, ready, drain)
-		if buildErr != nil {
-			return buildErr
-		}
-		if server == nil {
-			return configerr.ErrAssembly
-		}
-		if err := p.open(startup, opts); err != nil {
-			return err
-		}
-		if err := startup.Err(); err != nil {
-			return err
-		}
-		register, buildErr = mount(p.db.Pool, life)
-		if buildErr != nil {
-			return buildErr
-		}
-		if register == nil {
-			return configerr.ErrAssembly
-		}
-		if err := startup.Err(); err != nil {
-			return err
-		}
-		return readinessCheck(startup, p.db.Pool)
+		server, buildErr = p.assembleScope(startup, life)
+		return buildErr
 	})
 	if err == nil {
 		err = p.resources.CheckStartupAccess(startup)
@@ -207,34 +231,69 @@ func (p *process) assemble(ctx context.Context, opts ServerOptions, readinessChe
 	return server, proc.CheckStartup(startup, err)
 }
 
-func (p *process) open(ctx context.Context, opts ServerOptions) error {
+func (p *process) assembleScope(startup context.Context, life *proc.Scope) (*peer.Server, error) {
+	if err := startup.Err(); err != nil {
+		return nil, err
+	}
+	var register func(*grpc.Server)
+	server, err := p.build(
+		life,
+		func(g *grpc.Server) { register(g) },
+		peer.WithReadiness(p.readiness),
+		peer.WithDrainSignal(p.beginDrain),
+	)
+	if err != nil {
+		return nil, err
+	}
+	if server == nil {
+		return nil, configerr.ErrAssembly
+	}
+	if err := p.open(startup); err != nil {
+		return nil, err
+	}
+	if err := startup.Err(); err != nil {
+		return nil, err
+	}
+	register, err = p.mount(p.db.Pool, life)
+	if err != nil {
+		return nil, err
+	}
+	if register == nil {
+		return nil, configerr.ErrAssembly
+	}
+	if err := startup.Err(); err != nil {
+		return nil, err
+	}
+	if err := p.readinessCheck(startup, p.db.Pool); err != nil {
+		return nil, err
+	}
+	return server, nil
+}
+
+func (p *process) open(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	var startTelemetry func(context.Context) (*telemetry.Handle, error)
-	var err error
-	if opts.Telemetry != nil && opts.Telemetry.Enabled {
-		startTelemetry, err = telemetry.Prepare(opts.Name, *opts.Telemetry)
+	if cfg := p.opts.Telemetry; cfg != nil && cfg.Enabled {
+		var err error
+		startTelemetry, err = telemetry.Prepare(p.opts.Name, *cfg)
 		if err != nil {
 			return err
 		}
 	}
-	open, role := postgres.NewPool, "app"
-	if opts.Database.writes == nil {
-		open, role = postgres.NewReaderPool, "reader"
-	}
-	pool, err := open(ctx, opts.Name, opts.Postgres)
+	pool, role, err := p.opts.Database.openPool(ctx, p.opts.Name, p.opts.Postgres)
 	if err != nil {
 		return err
 	}
 	if err := p.db.Start(ctx, pool, role, startTelemetry); err != nil {
 		return err
 	}
-	if err := opts.checkReader(ctx, p.db.Pool); err != nil {
+	if err := p.opts.Database.checkAccess(ctx, p.db.Pool); err != nil {
 		return err
 	}
-	if opts.Preflight != nil {
-		return opts.Preflight(ctx, p.db.Pool)
+	if p.opts.Preflight != nil {
+		return p.opts.Preflight(ctx, p.db.Pool)
 	}
 	return nil
 }

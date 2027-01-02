@@ -60,48 +60,68 @@ type ServiceAccess map[string][]string
 // authenticates the mTLS peer certificate, authorizes the target unary method,
 // and rejects unexpected incoming metadata (including "authorization").
 func (a ServiceAccess) UnaryServerInterceptor() (grpc.UnaryServerInterceptor, error) {
-	grants, err := a.freeze()
+	policy, err := a.freeze()
 	if err != nil {
 		return nil, err
 	}
-	peers, err := rpctls.NewPeerSet(slices.Collect(maps.Keys(grants)))
+	peers, err := rpctls.NewPeerSet(policy.peerNames())
 	if err != nil {
 		return nil, err
 	}
-	authenticate := authenticatePeer(peers)
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (any, error) {
-		return authenticate(ctx, req, info, func(ctx context.Context, req any) (any, error) {
-			return grants.authorize(ctx, req, info, handle)
-		})
+		authed, err := authenticateContext(ctx, peers)
+		if err != nil {
+			return nil, err
+		}
+		return policy.authorize(authed, req, info, handle)
 	}, nil
 }
 
-func (a ServiceAccess) freeze() (ServiceAccess, error) {
-	grants := make(ServiceAccess, len(a))
-	for _, name := range slices.Sorted(maps.Keys(a)) {
-		frozen := slices.Clone(a[name])
-		slices.Sort(frozen)
-		for i, method := range frozen {
-			if !ValidFullMethod(method) || strings.HasPrefix(method, "/"+health.Health_ServiceDesc.ServiceName+"/") {
-				return nil, rpctls.ErrConfig.Field("AllowedMethods", configerr.Invalid)
-			}
-			if i > 0 && method == frozen[i-1] {
-				return nil, rpctls.ErrConfig.Field("AllowedMethods", configerr.Conflict)
-			}
+type accessPolicy struct {
+	peers   []string
+	methods map[string][]string
+}
+
+func (a ServiceAccess) freeze() (accessPolicy, error) {
+	names := slices.Sorted(maps.Keys(a))
+	grants := make(map[string][]string, len(a))
+	for _, name := range names {
+		frozen, err := freezeMethods(a[name])
+		if err != nil {
+			return accessPolicy{}, err
 		}
 		grants[name] = frozen
 	}
-	return grants, nil
+	return accessPolicy{peers: names, methods: grants}, nil
 }
 
-func (a ServiceAccess) allows(name, method string) bool {
-	methods, known := a[name]
+func freezeMethods(methods []string) ([]string, error) {
+	frozen := slices.Clone(methods)
+	slices.Sort(frozen)
+	healthPrefix := "/" + health.Health_ServiceDesc.ServiceName + "/"
+	for i, method := range frozen {
+		if !ValidFullMethod(method) || strings.HasPrefix(method, healthPrefix) {
+			return nil, rpctls.ErrConfig.Field("AllowedMethods", configerr.Invalid)
+		}
+		if i > 0 && method == frozen[i-1] {
+			return nil, rpctls.ErrConfig.Field("AllowedMethods", configerr.Conflict)
+		}
+	}
+	return frozen, nil
+}
+
+func (p accessPolicy) peerNames() []string {
+	return p.peers
+}
+
+func (p accessPolicy) allows(name, method string) bool {
+	methods, known := p.methods[name]
 	return known && (method == health.Health_Check_FullMethodName || slices.Contains(methods, method))
 }
 
-func (a ServiceAccess) authorize(ctx context.Context, req any, info *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (any, error) {
+func (p accessPolicy) authorize(ctx context.Context, req any, info *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (any, error) {
 	name, ok := Identity(ctx)
-	if !ok || !a.allows(name, info.FullMethod) {
+	if !ok || !p.allows(name, info.FullMethod) {
 		return nil, status.Error(codes.PermissionDenied, "forbidden")
 	}
 	md, _ := metadata.FromIncomingContext(ctx)
@@ -111,12 +131,29 @@ func (a ServiceAccess) authorize(ctx context.Context, req any, info *grpc.UnaryS
 	return handle(ctx, req)
 }
 
+func (p accessPolicy) requiredMethods() []string {
+	var all []string
+	for _, name := range p.peers {
+		all = append(all, p.methods[name]...)
+	}
+	slices.Sort(all)
+	return slices.Compact(all)
+}
+
+func authenticateContext(ctx context.Context, allowedPeers *rpctls.PeerSet) (context.Context, error) {
+	id, ok := allowedPeers.MatchRPC(ctx)
+	if !ok {
+		return nil, status.Error(codes.PermissionDenied, "forbidden")
+	}
+	return context.WithValue(ctx, identityKey{}, id), nil
+}
+
 func authenticatePeer(allowedPeers *rpctls.PeerSet) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (any, error) {
-		id, ok := allowedPeers.MatchRPC(ctx)
-		if !ok {
-			return nil, status.Error(codes.PermissionDenied, "forbidden")
+		authed, err := authenticateContext(ctx, allowedPeers)
+		if err != nil {
+			return nil, err
 		}
-		return handle(context.WithValue(ctx, identityKey{}, id), req)
+		return handle(authed, req)
 	}
 }

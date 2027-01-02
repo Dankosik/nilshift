@@ -25,8 +25,8 @@ func (h *readinessHealthServer) Check(ctx context.Context, req *healthpb.HealthC
 			break
 		}
 	}
-	if ctx.Err() != nil {
-		return nil, status.FromContextError(ctx.Err()).Err()
+	if cause := ctx.Err(); cause != nil {
+		return nil, status.FromContextError(cause).Err()
 	}
 	if h.draining() {
 		state = healthpb.HealthCheckResponse_NOT_SERVING

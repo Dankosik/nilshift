@@ -2,6 +2,7 @@ package peer
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -26,37 +27,61 @@ func withTapTimeout(timeout time.Duration) tap.ServerInHandle {
 	}
 }
 
-type tapStatsHandler struct {
-	stats.Handler
-	unaryMethods map[string]bool
+type handlerOutcomeKey struct{}
+
+type handlerOutcome struct {
+	code codes.Code
 }
 
-type handlerStatusKey struct{}
+func recordHandlerCode(ctx context.Context, code codes.Code) {
+	if outcome, ok := ctx.Value(handlerOutcomeKey{}).(*handlerOutcome); ok {
+		outcome.code = code
+	}
+}
 
-func (h tapStatsHandler) TagRPC(ctx context.Context, info *stats.RPCTagInfo) context.Context {
-	if !h.unaryMethods[info.FullMethodName] {
+func handlerCodeDiffers(ctx context.Context, endCode codes.Code) bool {
+	outcome, ok := ctx.Value(handlerOutcomeKey{}).(*handlerOutcome)
+	return ok && outcome.code != endCode
+}
+
+type serverStatsHandler struct {
+	stats.Handler
+	unary unaryMethodSet
+}
+
+func (h serverStatsHandler) TagRPC(ctx context.Context, info *stats.RPCTagInfo) context.Context {
+	if !h.unary.contains(info.FullMethodName) {
 		info = &stats.RPCTagInfo{FullMethodName: "/_OTHER"}
 	} else {
-		ctx = context.WithValue(ctx, handlerStatusKey{}, new(codes.Code))
+		ctx = context.WithValue(ctx, handlerOutcomeKey{}, &handlerOutcome{})
 	}
 	return h.Handler.TagRPC(ctx, info)
 }
 
-func (h tapStatsHandler) HandleRPC(ctx context.Context, st stats.RPCStats) {
+func (h serverStatsHandler) HandleRPC(ctx context.Context, st stats.RPCStats) {
 	if end, ok := st.(*stats.End); ok {
 		if cancel, ok := ctx.Value(tapCancelKey{}).(context.CancelFunc); ok {
 			defer cancel()
 		}
-		if recorded, ok := ctx.Value(handlerStatusKey{}).(*codes.Code); ok && end.Error != nil && *recorded != status.Code(end.Error) {
-			method, _ := grpc.Method(ctx)
-			slog.LogAttrs(ctx, slog.LevelInfo, "rpc transport failure",
-				slog.String("method", method),
-				slog.String("grpc_code", status.Code(end.Error).String()),
-				slog.Duration("duration", end.EndTime.Sub(end.BeginTime)),
-			)
-		}
+		logTransportFailure(ctx, end)
 	}
 	h.Handler.HandleRPC(ctx, st)
+}
+
+func logTransportFailure(ctx context.Context, end *stats.End) {
+	if end.Error == nil {
+		return
+	}
+	endCode := status.Code(end.Error)
+	if !handlerCodeDiffers(ctx, endCode) {
+		return
+	}
+	method, _ := grpc.Method(ctx)
+	slog.LogAttrs(ctx, slog.LevelInfo, "rpc transport failure",
+		slog.String("method", method),
+		slog.String("grpc_code", endCode.String()),
+		slog.Duration("duration", end.EndTime.Sub(end.BeginTime)),
+	)
 }
 
 func disableStream(srv any, stream grpc.ServerStream, _ *grpc.StreamServerInfo, _ grpc.StreamHandler) error {
@@ -64,8 +89,20 @@ func disableStream(srv any, stream grpc.ServerStream, _ *grpc.StreamServerInfo, 
 }
 
 func rejectUnsupported(_ any, stream grpc.ServerStream) error {
-	slog.InfoContext(stream.Context(), "rpc", "method", "_OTHER", "handler_code", codes.Unimplemented.String())
+	slog.LogAttrs(stream.Context(), slog.LevelInfo, "rpc",
+		slog.String("method", "_OTHER"),
+		slog.String("handler_code", codes.Unimplemented.String()),
+	)
 	return status.Error(codes.Unimplemented, "unsupported RPC")
+}
+
+func logUnaryCompletion(ctx context.Context, method string, code codes.Code, start time.Time) {
+	recordHandlerCode(ctx, code)
+	slog.LogAttrs(ctx, slog.LevelInfo, "rpc",
+		slog.String("method", method),
+		slog.String("handler_code", code.String()),
+		slog.Duration("duration", time.Since(start)),
+	)
 }
 
 func unaryServer(slots chan struct{}, isDraining func() bool) grpc.UnaryServerInterceptor {
@@ -82,15 +119,7 @@ func unaryServer(slots chan struct{}, isDraining func() bool) grpc.UnaryServerIn
 			if recover() != nil {
 				reply, err = nil, status.Error(codes.Internal, "internal error")
 			}
-			code := status.Code(err)
-			if recorded, ok := ctx.Value(handlerStatusKey{}).(*codes.Code); ok {
-				*recorded = code
-			}
-			slog.LogAttrs(ctx, slog.LevelInfo, "rpc",
-				slog.String("method", info.FullMethod),
-				slog.String("handler_code", code.String()),
-				slog.Duration("duration", time.Since(start)),
-			)
+			logUnaryCompletion(ctx, info.FullMethod, status.Code(err), start)
 		}()
 
 		if isDraining != nil && isDraining() {
@@ -101,13 +130,13 @@ func unaryServer(slots chan struct{}, isDraining func() bool) grpc.UnaryServerIn
 			MarkUncommitted(ctx)
 			return nil, status.Error(codes.ResourceExhausted, "busy")
 		}
-
 		if cause := ctx.Err(); cause != nil {
-			if cause == context.DeadlineExceeded {
+			if errors.Is(cause, context.DeadlineExceeded) {
 				MarkUncommitted(ctx)
 			}
 			return nil, status.FromContextError(cause).Err()
 		}
+
 		reply, err = handle(ctx, req)
 		if err != nil {
 			return nil, rpcstatus.Public(err)

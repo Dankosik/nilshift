@@ -59,8 +59,8 @@ func (e Errors) ReadError(ctx context.Context, err error) error {
 	if err == nil {
 		return nil
 	}
-	if ctx.Err() != nil {
-		return status.FromContextError(ctx.Err()).Err()
+	if cause := ctx.Err(); cause != nil {
+		return status.FromContextError(cause).Err()
 	}
 	return e.classify(ctx, err)
 }
