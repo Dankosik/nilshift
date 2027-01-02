@@ -20,11 +20,6 @@ import (
 	"example.com/backend/internal/platform/telemetry/oteltest"
 )
 
-func discardWriteLogs(t testing.TB) {
-	t.Helper()
-	oteltest.SetLogOutput(t, io.Discard)
-}
-
 type stubTx struct {
 	pgx.Tx
 	commit   func(context.Context) error
@@ -238,7 +233,7 @@ func TestInvalidDecisionReportsWriteFailure(t *testing.T) {
 func TestWriteIsolatesPhaseLatencyFromRollbackAndRelease(t *testing.T) {
 	reader := oteltest.RecordMetrics(t)
 	pool := writeTestPool(t)
-	discardWriteLogs(t)
+	oteltest.SetLogOutput(t, io.Discard)
 
 	obs := Observer{Pool: pool, Message: "ledger postgres"}
 	synctest.Test(t, func(t *testing.T) {
