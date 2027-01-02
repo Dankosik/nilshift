@@ -82,3 +82,16 @@ func TestPrepareRestrictedKeysBeforeDatabase(t *testing.T) {
 		}
 	}
 }
+
+func TestReaderCommandRequiresRegistration(t *testing.T) {
+	t.Parallel()
+	key := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(key, []byte("rk_test_valid"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := stripepay.ReaderCommand(payworker.LocalSettlement(), &http.Transport{}, nil, nil)
+	assemble, err := cmd.Prepare(t.Context(), stripepay.ReconcileConfig{AccountID: "acct_shop", ReadKeyFile: key}, nil)
+	if assemble != nil || !errors.Is(err, jobs.ErrRegistry) {
+		t.Fatalf("nil register callback: assemble=%v err=%v, want jobs.ErrRegistry", assemble != nil, err)
+	}
+}

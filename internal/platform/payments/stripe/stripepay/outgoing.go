@@ -17,6 +17,8 @@ import (
 	stripehook "example.com/backend/internal/platform/webhook/stripe"
 )
 
+const insertDispatchSQL = `INSERT INTO app.stripe_dispatch (payment_id) VALUES ($1) ON CONFLICT DO NOTHING`
+
 type executor struct {
 	pool   *pgxpool.Pool
 	source stripehook.Source
@@ -25,7 +27,7 @@ type executor struct {
 }
 
 type providerObservation struct {
-	binding        Binding
+	binding        *Binding
 	attempt        payworker.ProviderAttempt
 	result         payworker.ChargeResult
 	requiresAction bool
@@ -35,66 +37,71 @@ func (e executor) work(ctx context.Context, job *river.Job[payenqueue.StripeArgs
 	if !strict.ValidUUID(job.Args.PaymentID) {
 		return river.JobCancel(payworker.ErrRejected)
 	}
-	d, err := e.claim(ctx, job, nil)
+	d, err := e.claimInitial(ctx, job)
 	if err != nil {
 		return err
 	}
-	if d.action == create {
-		err = e.createAndBindIntent(ctx, d)
-		if errors.Is(err, ErrBindingConflict) {
-			return e.persist(ctx, job, providerObservation{attempt: payworker.DirectAttempt, result: bindingConflict()})
-		}
-		if err != nil {
+	if d.action == actionCreate {
+		if err := e.createAndBindIntent(ctx, d); err != nil {
+			if errors.Is(err, ErrBindingConflict) {
+				return e.persist(ctx, job, providerObservation{
+					attempt: payworker.DirectAttempt,
+					result:  conflictResult(),
+				})
+			}
 			return err
 		}
-		createdTerms := d.terms
-		d, err = e.claim(ctx, job, &createdTerms)
+		d, err = e.claimAfterCreate(ctx, job, d.terms)
 		if err != nil {
 			return err
 		}
 	}
+	if d.action != actionConfirm && d.action != actionInquire {
+		return nil
+	}
+	obs, err := e.callStripe(ctx, d)
+	if err != nil {
+		return err
+	}
+	return e.persist(ctx, job, obs)
+}
 
-	var intent *stripe.PaymentIntent
-	var attempt payworker.ProviderAttempt
+func (e executor) callStripe(ctx context.Context, d dispatch) (providerObservation, error) {
+	var (
+		intent  *stripe.PaymentIntent
+		attempt payworker.ProviderAttempt
+		err     error
+	)
 	switch d.action {
-	case confirm:
+	case actionConfirm:
 		intent, err = e.client.Confirm(ctx, d.paymentID, d.intentID)
 		attempt = payworker.DirectAttempt
-	case inquire:
+	case actionInquire:
 		intent, err = e.client.Retrieve(ctx, d.intentID)
 		attempt = payworker.InquiryAttempt
 	default:
-		return nil
+		return providerObservation{}, payworker.ErrUnconfirmed
 	}
-	if err != nil && !errors.Is(err, stripeclient.ErrUnavailable) {
-		return providerError(err)
-	}
-	binding := Binding{
-		PaymentID: d.paymentID, AccountID: e.source.AccountID, IntentID: d.intentID,
-		AmountMinor: d.terms.amountMinor, Currency: d.terms.currency,
-	}
-	result, requiresAction := observe(binding, intent)
-	return e.persist(ctx, job, providerObservation{
-		binding: binding, attempt: attempt, result: result, requiresAction: requiresAction,
-	})
-}
-
-func providerError(err error) error {
 	switch {
-	case errors.Is(err, context.Canceled):
-		return context.Canceled
-	case errors.Is(err, stripeclient.ErrAccess):
-		return payworker.ErrProviderAccess
-	case errors.Is(err, stripeclient.ErrInvalidRequest):
-		return payworker.ErrRejected
+	case err == nil:
+	case errors.Is(err, stripeclient.ErrUnavailable):
+		intent = nil
 	default:
-		return payworker.ErrUnconfirmed
+		return providerObservation{}, providerError(err)
 	}
+	binding := d.binding(e.source.AccountID)
+	observed := observe(binding, intent)
+	return providerObservation{
+		binding:        &binding,
+		attempt:        attempt,
+		result:         observed.result,
+		requiresAction: observed.requiresAction,
+	}, nil
 }
 
 func (e executor) createAndBindIntent(ctx context.Context, d dispatch) error {
-	call, cancel := context.WithDeadline(ctx, d.createBy)
-	intentID, err := e.client.Create(call, d.paymentID, d.terms.amountMinor, d.terms.currency)
+	callCtx, cancel := context.WithDeadline(ctx, d.createBy)
+	intentID, err := e.client.Create(callCtx, d.paymentID, d.terms.amountMinor, d.terms.currency)
 	cancel()
 	switch {
 	case errors.Is(err, stripeclient.ErrInvalidRequest):
@@ -108,28 +115,28 @@ func (e executor) createAndBindIntent(ctx context.Context, d dispatch) error {
 		if err := BindTx(ctx, tx, e.source, d.paymentID, intentID); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, "INSERT INTO app.stripe_dispatch(payment_id) VALUES($1) ON CONFLICT DO NOTHING", d.paymentID)
+		_, err := tx.Exec(ctx, insertDispatchSQL, d.paymentID)
 		return err
 	})
 }
 
-func (e executor) persist(parent context.Context, job *river.Job[payenqueue.StripeArgs], observation providerObservation) error {
+func (e executor) persist(parent context.Context, job *river.Job[payenqueue.StripeArgs], obs providerObservation) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), payworker.PersistTimeout)
 	defer cancel()
 	var decision payworker.Decision
 	var stopForAction bool
 	err := postgres.Transact(ctx, e.pool, func(tx pgx.Tx) error {
-		result, err := observation.checkedResultTx(ctx, tx)
+		result, err := obs.checkedResultTx(ctx, tx)
 		if err != nil {
 			return err
 		}
-		decision, err = payworker.ApplyProviderResultForJobTx(ctx, tx, job.Args.PaymentID, result, e.record, job.ID, observation.attempt)
+		decision, err = payworker.ApplyProviderResultForJobTx(ctx, tx, job.Args.PaymentID, result, e.record, job.ID, obs.attempt)
 		if err != nil {
 			return err
 		}
-		stopForAction = observation.requiresAction && decision.Kind == payworker.DecisionInsufficient
+		stopForAction = obs.requiresAction && decision.Kind == payworker.DecisionInsufficient
 		if stopForAction {
-			return stopTx(ctx, tx, job.Args.PaymentID, "requires_action")
+			return stopTx(ctx, tx, job.Args.PaymentID, stopReasonRequiresAction)
 		}
 		return nil
 	})
@@ -143,12 +150,25 @@ func (e executor) persist(parent context.Context, job *river.Job[payenqueue.Stri
 }
 
 func (o providerObservation) checkedResultTx(ctx context.Context, tx pgx.Tx) (payworker.ChargeResult, error) {
-	if o.binding.IntentID == "" {
+	if o.binding == nil {
 		return o.result, nil
 	}
 	err := o.binding.LockAndCheckTx(ctx, tx)
 	if errors.Is(err, ErrBindingConflict) {
-		return bindingConflict(), nil
+		return conflictResult(), nil
 	}
 	return o.result, err
+}
+
+func providerError(err error) error {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	case errors.Is(err, stripeclient.ErrAccess):
+		return payworker.ErrProviderAccess
+	case errors.Is(err, stripeclient.ErrInvalidRequest):
+		return payworker.ErrRejected
+	default:
+		return payworker.ErrUnconfirmed
+	}
 }

@@ -12,8 +12,18 @@ import (
 	"example.com/backend/internal/platform/payments/payworker"
 	"example.com/backend/internal/platform/payments/stripe/stripeclient"
 	"example.com/backend/internal/platform/proc"
-	stripehook "example.com/backend/internal/platform/webhook/stripe"
 )
+
+// ReaderResources holds the verified River registry, database pool, read-only
+// Stripe Reader, settlement recorder, and worker concurrency assembled for a
+// read-only Stripe worker command.
+type ReaderResources struct {
+	Registry   *jobs.Registry
+	Pool       *pgxpool.Pool
+	Reader     *Reader
+	Recorder   *payworker.SettlementRecorder
+	MaxWorkers int
+}
 
 // WorkerCommand builds a managed test-mode Stripe settlement worker command
 // that loads an rk_test_ write key, creates and binds PaymentIntents within a
@@ -25,16 +35,14 @@ func WorkerCommand(plan payworker.SettlementPlan, transport http.RoundTripper) j
 		Owner:          paymentstate.StripeOwner,
 		StartupTimeout: StartupTimeout,
 		Prepare: func(_ context.Context, c WorkerConfig, _ *proc.Scope) (jobs.Assemble, error) {
-			source := stripehook.Source{AccountID: c.AccountID}
+			source := testSource(c.AccountID)
 			key, err := stripeclient.LoadWriteKey(source, c.WriteKeyFile)
 			if err != nil {
 				return nil, err
 			}
-			return setup.prepare(key, c.AccountID, c.MaxWorkers, func(r *jobs.Registry, pool *pgxpool.Pool,
-				client *stripeclient.Client, settle *payworker.SettlementRecorder, count int,
-			) {
-				e := executor{pool: pool, source: source, client: client, record: settle}
-				jobs.RegisterWorker(r, count, river.WorkFunc(e.work))
+			return setup.prepare(key, c.AccountID, c.MaxWorkers, func(res workerResources) {
+				e := executor{pool: res.pool, source: source, client: res.client, record: res.recorder}
+				jobs.RegisterWorker(res.registry, res.maxWorkers, river.WorkFunc(e.work))
 			})
 		},
 	}
@@ -43,38 +51,52 @@ func WorkerCommand(plan payworker.SettlementPlan, transport http.RoundTripper) j
 // ReconcileCommand builds a managed test-mode Stripe reconciliation worker
 // command using a read-only rk_test_ key to poll overdue or targeted payments.
 func ReconcileCommand(plan payworker.SettlementPlan, transport http.RoundTripper) jobs.Command[ReconcileConfig] {
-	return ReaderCommand(plan, transport, nil, func(r *jobs.Registry, pool *pgxpool.Pool,
-		reader *Reader, settle *payworker.SettlementRecorder, count int,
-	) {
-		w := reconciler{pool: pool, reader: reader, settle: settle}
-		jobs.RegisterWorker(r, count, river.WorkFunc(w.work))
+	return ReaderCommand(plan, transport, nil, func(res ReaderResources) {
+		w := reconciler{pool: res.Pool, reader: res.Reader, settle: res.Recorder}
+		jobs.RegisterWorker(res.Registry, res.MaxWorkers, river.WorkFunc(w.work))
 	})
 }
 
 // ReaderCommand builds a managed jobs.Command opening a read-only test-mode
 // Stripe Reader and SettlementRecorder, delegating worker registration to
 // register.
-func ReaderCommand(plan payworker.SettlementPlan, transport http.RoundTripper,
+func ReaderCommand(
+	plan payworker.SettlementPlan,
+	transport http.RoundTripper,
 	check func(context.Context, *pgxpool.Pool) error,
-	register func(*jobs.Registry, *pgxpool.Pool, *Reader, *payworker.SettlementRecorder, int),
+	register func(ReaderResources),
 ) jobs.Command[ReconcileConfig] {
 	setup := workerSetup{plan: plan, transport: transport, check: check}
 	return jobs.Command[ReconcileConfig]{
 		Owner:          paymentstate.StripeOwner,
 		StartupTimeout: StartupTimeout,
 		Prepare: func(_ context.Context, c ReconcileConfig, _ *proc.Scope) (jobs.Assemble, error) {
-			key, err := stripeclient.LoadReadKey(stripehook.Source{AccountID: c.AccountID}, c.ReadKeyFile)
+			if register == nil {
+				return nil, jobs.ErrRegistry
+			}
+			key, err := stripeclient.LoadReadKey(testSource(c.AccountID), c.ReadKeyFile)
 			if err != nil {
 				return nil, err
 			}
-			return setup.prepare(key, c.AccountID, c.MaxWorkers, func(r *jobs.Registry, pool *pgxpool.Pool,
-				client *stripeclient.Client, settle *payworker.SettlementRecorder, count int,
-			) {
-				reader := &Reader{client: client, accountID: c.AccountID}
-				register(r, pool, reader, settle, count)
+			return setup.prepare(key, c.AccountID, c.MaxWorkers, func(res workerResources) {
+				register(ReaderResources{
+					Registry:   res.registry,
+					Pool:       res.pool,
+					Reader:     &Reader{client: res.client, accountID: c.AccountID},
+					Recorder:   res.recorder,
+					MaxWorkers: res.maxWorkers,
+				})
 			})
 		},
 	}
+}
+
+type workerResources struct {
+	registry   *jobs.Registry
+	pool       *pgxpool.Pool
+	client     *stripeclient.Client
+	recorder   *payworker.SettlementRecorder
+	maxWorkers int
 }
 
 type workerSetup struct {
@@ -83,8 +105,11 @@ type workerSetup struct {
 	check     func(context.Context, *pgxpool.Pool) error
 }
 
-func (s workerSetup) prepare(key stripeclient.Key, accountID string, maxWorkers int,
-	register func(*jobs.Registry, *pgxpool.Pool, *stripeclient.Client, *payworker.SettlementRecorder, int),
+func (s workerSetup) prepare(
+	key stripeclient.Key,
+	accountID string,
+	maxWorkers int,
+	register func(workerResources),
 ) (jobs.Assemble, error) {
 	count, err := payworker.ResolveMaxWorkers(maxWorkers)
 	if err != nil {
@@ -106,7 +131,13 @@ func (s workerSetup) prepare(key stripeclient.Key, accountID string, maxWorkers 
 		if err := life.OwnClose(client.CloseIdleConnections); err != nil {
 			return nil, err
 		}
-		register(r, pool, client, settle, count)
+		register(workerResources{
+			registry:   r,
+			pool:       pool,
+			client:     client,
+			recorder:   settle,
+			maxWorkers: count,
+		})
 		return r, nil
 	}, nil
 }

@@ -13,6 +13,9 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"example.com/backend/internal/platform/payments/payworker"
 	"example.com/backend/internal/platform/payments/stripe/stripeclient"
 	"example.com/backend/internal/platform/payments/stripe/stripepay"
@@ -109,7 +112,11 @@ func TestStripeInquiry(t *testing.T) {
 		{"processing", reply{200, replace(`"amount_received":1200,"status":"succeeded"`, `"amount_received":0,"status":"processing"`)}, processing, nil},
 		{"missing_charge", reply{200, replace(`"ch_authorized"`, "null")}, insufficient, nil},
 		{"intent_as_charge", reply{200, replace("ch_authorized", "pi_order")}, insufficient, nil},
+		{"missing_object", reply{200, replace(`"object":"payment_intent",`, "")}, insufficient, nil},
+		{"missing_id", reply{200, replace(`"id":"pi_order",`, "")}, insufficient, nil},
 		{"missing_mode", reply{200, replace(`"livemode":false,`, "")}, insufficient, nil},
+		{"missing_amount", reply{200, replace(`"amount":1200,`, "")}, insufficient, nil},
+		{"missing_currency", reply{200, replace(`"currency":"usd",`, "")}, insufficient, nil},
 		{"missing_amount_received", reply{200, replace(`"amount_received":1200,`, "")}, insufficient, nil},
 		{"missing_intent", reply{200, "{}"}, insufficient, nil},
 		{"null", reply{200, "null"}, insufficient, nil},
@@ -159,7 +166,13 @@ func TestStripeInquiry(t *testing.T) {
 	live.LiveMode = true
 	path := binding
 	path.IntentID = "pi_order/confirm"
-	for _, invalid := range []stripepay.Binding{{}, foreign, live, path} {
+	zeroAmount := binding
+	zeroAmount.AmountMinor = 0
+	badPayment := binding
+	badPayment.PaymentID = "not-a-uuid"
+	emptyCurrency := binding
+	emptyCurrency.Currency = ""
+	for _, invalid := range []stripepay.Binding{{}, foreign, live, path, zeroAmount, badPayment, emptyCurrency} {
 		if got, err := reader.Retrieve(ctx, invalid); !errors.Is(err, stripepay.ErrBindingConflict) || got != (payworker.ChargeResult{}) {
 			t.Fatalf("unsafe binding returned %+v, %v", got, err)
 		}
@@ -175,5 +188,99 @@ func TestStripeInquiry(t *testing.T) {
 		if _, err := stripepay.NewReader(ctx, source, keyFile, transport); !errors.Is(err, stripehook.ErrConfig) {
 			t.Fatalf("unsafe Stripe key returned %v", err)
 		}
+	}
+}
+
+func TestZeroReaderFailsClosed(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	binding := stripepay.Binding{
+		PaymentID:   uuid.NewV7().String(),
+		AccountID:   "acct_shop",
+		IntentID:    "pi_order",
+		AmountMinor: 1200,
+		Currency:    "USD",
+	}
+	for _, tc := range []struct {
+		name   string
+		reader *stripepay.Reader
+	}{
+		{"nil_reader", nil},
+		{"zero_reader", &stripepay.Reader{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.reader.AccountID(); got != "" {
+				t.Errorf("AccountID() = %q, want empty", got)
+			}
+			tc.reader.CloseIdleConnections()
+			if got, err := tc.reader.Retrieve(ctx, binding); !errors.Is(err, stripepay.ErrBindingConflict) || got != (payworker.ChargeResult{}) {
+				t.Errorf("Retrieve() = %+v, %v, want ErrBindingConflict", got, err)
+			}
+		})
+	}
+}
+
+type forbidQueryTx struct {
+	pgx.Tx
+	t *testing.T
+}
+
+func (f forbidQueryTx) QueryRow(context.Context, string, ...any) pgx.Row {
+	f.t.Fatal("unexpected database query for invalid binding")
+	return nil
+}
+
+func (f forbidQueryTx) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	f.t.Fatal("unexpected database exec for invalid binding")
+	return pgconn.CommandTag{}, nil
+}
+
+func TestBindingFailsClosedWithoutDatabase(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	source := stripehook.Source{AccountID: "acct_shop", Scope: "payments"}
+	valid := stripepay.Binding{
+		PaymentID:   uuid.NewV7().String(),
+		AccountID:   source.AccountID,
+		IntentID:    "pi_order",
+		AmountMinor: 1200,
+		Currency:    "USD",
+	}
+
+	if err := valid.LockAndCheckTx(ctx, nil); !errors.Is(err, stripepay.ErrBindingConflict) {
+		t.Errorf("LockAndCheckTx(nil tx) = %v, want ErrBindingConflict", err)
+	}
+	for _, tc := range []struct {
+		name    string
+		binding stripepay.Binding
+	}{
+		{"zero", stripepay.Binding{}},
+		{"live_mode", stripepay.Binding{PaymentID: valid.PaymentID, AccountID: source.AccountID, LiveMode: true, IntentID: "pi_order", AmountMinor: 1200, Currency: "USD"}},
+		{"invalid_account", stripepay.Binding{PaymentID: valid.PaymentID, AccountID: "shop", IntentID: "pi_order", AmountMinor: 1200, Currency: "USD"}},
+		{"invalid_payment_id", stripepay.Binding{PaymentID: "bad", AccountID: source.AccountID, IntentID: "pi_order", AmountMinor: 1200, Currency: "USD"}},
+		{"invalid_intent_id", stripepay.Binding{PaymentID: valid.PaymentID, AccountID: source.AccountID, IntentID: "ch_order", AmountMinor: 1200, Currency: "USD"}},
+		{"zero_amount", stripepay.Binding{PaymentID: valid.PaymentID, AccountID: source.AccountID, IntentID: "pi_order", AmountMinor: 0, Currency: "USD"}},
+		{"empty_currency", stripepay.Binding{PaymentID: valid.PaymentID, AccountID: source.AccountID, IntentID: "pi_order", AmountMinor: 1200, Currency: ""}},
+	} {
+		t.Run("lock_and_check/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			if err := tc.binding.LockAndCheckTx(ctx, forbidQueryTx{t: t}); !errors.Is(err, stripepay.ErrBindingConflict) {
+				t.Errorf("LockAndCheckTx() = %v, want ErrBindingConflict", err)
+			}
+		})
+	}
+
+	if err := stripepay.BindTx(ctx, nil, source, valid.PaymentID, valid.IntentID); !errors.Is(err, stripepay.ErrBindingConflict) {
+		t.Errorf("BindTx(nil tx) = %v, want ErrBindingConflict", err)
+	}
+	if err := stripepay.BindTx(ctx, forbidQueryTx{t: t}, source, "not-a-uuid", valid.IntentID); !errors.Is(err, stripepay.ErrBindingConflict) {
+		t.Errorf("BindTx(invalid paymentID) = %v, want ErrBindingConflict", err)
+	}
+	if _, err := stripepay.Lookup(ctx, nil, source, valid.IntentID); !errors.Is(err, stripepay.ErrBindingConflict) {
+		t.Errorf("Lookup(nil db) = %v, want ErrBindingConflict", err)
+	}
+	if _, err := stripepay.ByPayment(ctx, nil, source, valid.PaymentID); !errors.Is(err, stripepay.ErrBindingConflict) {
+		t.Errorf("ByPayment(nil db) = %v, want ErrBindingConflict", err)
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"uuid"
 
 	"example.com/backend/internal/platform/payments/stripe/stripeclient"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/webhook/stripe"
 )
 
@@ -54,7 +55,6 @@ func writerKey(t *testing.T) stripeclient.Key {
 const created = `{"object":"payment_intent","id":"pi_order","amount":100,"currency":"usd","capture_method":"automatic","confirmation_method":"manual","livemode":false,"amount_received":0,"status":"requires_payment_method"}`
 
 func TestStripeCreateEvidence(t *testing.T) {
-	t.Parallel()
 	type createCase struct {
 		name, from, to, wantID string
 		wantErr                error
@@ -91,16 +91,17 @@ func TestStripeCreateEvidence(t *testing.T) {
 	}
 	t.Cleanup(client.CloseIdleConnections)
 	for _, tc := range cases {
-		replies <- strings.Replace(created, tc.from, tc.to, 1)
-		got, err := client.Create(t.Context(), uuid.NewV7().String(), 100, "USD")
-		if got != tc.wantID || !errors.Is(err, tc.wantErr) {
-			t.Fatalf("%s: Create returned %q, %v, want %q, %v", tc.name, got, err, tc.wantID, tc.wantErr)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			replies <- strings.Replace(created, tc.from, tc.to, 1)
+			got, err := client.Create(t.Context(), uuid.NewV7().String(), 100, "USD")
+			if got != tc.wantID || !errors.Is(err, tc.wantErr) {
+				t.Fatalf("Create returned %q, %v, want %q, %v", got, err, tc.wantID, tc.wantErr)
+			}
+		})
 	}
 }
 
 func TestStripeWriteResponses(t *testing.T) {
-	t.Parallel()
 	type writeCase struct {
 		name   string
 		status int
@@ -142,15 +143,17 @@ func TestStripeWriteResponses(t *testing.T) {
 	}
 	t.Cleanup(client.CloseIdleConnections)
 	for _, tc := range cases {
-		id := uuid.NewV7().String()
-		replies <- tc
-		if intentID, err := client.Create(t.Context(), id, 100, "USD"); intentID != "" || !errors.Is(err, tc.want) || strings.Contains(err.Error(), "private_provider_details") {
-			t.Errorf("unexpected create result for %s: %q, %v", tc.name, intentID, err)
-		}
-		replies <- tc
-		if intent, err := client.Confirm(t.Context(), id, "pi_order"); intent != nil || !errors.Is(err, tc.want) || strings.Contains(err.Error(), "private_provider_details") {
-			t.Errorf("unexpected confirm result for %s: %v, %v", tc.name, intent, err)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			id := uuid.NewV7().String()
+			replies <- tc
+			if intentID, err := client.Create(t.Context(), id, 100, "USD"); intentID != "" || !errors.Is(err, tc.want) || strings.Contains(err.Error(), "private_provider_details") {
+				t.Errorf("unexpected create result: %q, %v", intentID, err)
+			}
+			replies <- tc
+			if intent, err := client.Confirm(t.Context(), id, "pi_order"); intent != nil || !errors.Is(err, tc.want) || strings.Contains(err.Error(), "private_provider_details") {
+				t.Errorf("unexpected confirm result: %v, %v", intent, err)
+			}
+		})
 	}
 }
 
@@ -230,6 +233,9 @@ func TestScopedTestKeys(t *testing.T) {
 		if _, err := client.Retrieve(ctx, "pi_order"); err != nil {
 			t.Fatal(err)
 		}
+		if intentID, err := client.Create(ctx, id, 0, "USD"); intentID != "" || !errors.Is(err, stripeclient.ErrAccount) {
+			t.Fatalf("zero amount create: %q, %v", intentID, err)
+		}
 		if intentID, err := client.Create(ctx, id, 1200, "USD"); intentID != "" || !errors.Is(err, want) {
 			t.Fatalf("create: %v", err)
 		}
@@ -243,6 +249,7 @@ func TestScopedTestKeys(t *testing.T) {
 }
 
 func TestClientRedaction(t *testing.T) {
+	t.Parallel()
 	const secret = "rk_test_canary_7319_secret_value"
 	file := filepath.Join(t.TempDir(), "write.key")
 	if err := os.WriteFile(file, []byte(secret+"\n"), 0o600); err != nil {
@@ -293,5 +300,94 @@ func TestClientRedaction(t *testing.T) {
 	combined := fmt.Sprintf("%v %+v %#v %v %#v %s", client, client, client, *client, *client, logs)
 	if strings.Contains(combined, secret) {
 		t.Fatalf("secret canary leaked in diagnostics: %s", combined)
+	}
+}
+
+func TestZeroValuesFailClosed(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	id := uuid.NewV7().String()
+
+	var zeroKey stripeclient.Key
+	if _, err := zeroKey.Prepare("", nil); !errors.Is(err, stripeclient.ErrAccount) {
+		t.Errorf("zero Key.Prepare returned %v, want ErrAccount", err)
+	}
+	if _, err := zeroKey.Open(ctx, "acct_shop", nil); !errors.Is(err, stripeclient.ErrAccount) {
+		t.Errorf("zero Key.Open returned %v, want ErrAccount", err)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		client *stripeclient.Client
+	}{
+		{"nil_client", nil},
+		{"zero_client", &stripeclient.Client{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.client.CloseIdleConnections()
+			if intentID, err := tc.client.Create(ctx, id, 100, "USD"); intentID != "" || !errors.Is(err, stripeclient.ErrAccount) {
+				t.Errorf("Create returned %q, %v, want ErrAccount", intentID, err)
+			}
+			if intent, err := tc.client.Confirm(ctx, id, "pi_order"); intent != nil || !errors.Is(err, stripeclient.ErrAccount) {
+				t.Errorf("Confirm returned %v, %v, want ErrAccount", intent, err)
+			}
+			if intent, err := tc.client.Retrieve(ctx, "pi_order"); intent != nil || !errors.Is(err, stripeclient.ErrAccount) {
+				t.Errorf("Retrieve returned %v, %v, want ErrAccount", intent, err)
+			}
+		})
+	}
+}
+
+func TestLoadKeyValidationAndAccountVerification(t *testing.T) {
+	t.Parallel()
+	source := stripe.Source{AccountID: "acct_shop"}
+	missing := filepath.Join(t.TempDir(), "missing")
+	if _, err := stripeclient.LoadReadKey(source, missing); !errors.Is(err, stripe.ErrConfig) {
+		t.Fatalf("missing key file err = %v, want stripe.ErrConfig", err)
+	} else if diag, ok := configerr.Diagnostic(err); !ok || diag != "configuration_invalid component=stripe field=ReadKeyFile reason=unreadable" {
+		t.Fatalf("missing key file diagnostic = %q (ok=%t)", diag, ok)
+	}
+	file := filepath.Join(t.TempDir(), "key")
+	if _, err := stripeclient.LoadReadKey(stripe.Source{AccountID: "not_an_account"}, file); !errors.Is(err, stripeclient.ErrAccount) {
+		t.Fatalf("invalid account ID err = %v, want ErrAccount", err)
+	}
+	for _, badKey := range []string{"sk_test_secret", "rk_live_secret", "rk_test_"} {
+		if err := os.WriteFile(file, []byte(badKey), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := stripeclient.LoadWriteKey(source, file); !errors.Is(err, stripe.ErrConfig) {
+			t.Fatalf("bad key %q err = %v, want stripe.ErrConfig", badKey, err)
+		} else if diag, ok := configerr.Diagnostic(err); !ok || diag != "configuration_invalid component=stripe field=WriteKeyFile reason=invalid" {
+			t.Fatalf("bad key %q diagnostic = %q (ok=%t)", badKey, diag, ok)
+		}
+	}
+
+	key := writerKey(t)
+	if _, err := key.Prepare("acct_other", &http.Transport{}); !errors.Is(err, stripeclient.ErrAccount) {
+		t.Fatalf("Prepare(mismatched account) err = %v, want ErrAccount", err)
+	}
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   error
+	}{
+		{"wrong_status", http.StatusAccepted, `{"object":"account","id":"acct_shop"}`, stripeclient.ErrUnavailable},
+		{"wrong_object", http.StatusOK, `{"object":"customer","id":"acct_shop"}`, stripeclient.ErrAccount},
+		{"wrong_account_id", http.StatusOK, `{"object":"account","id":"acct_other"}`, stripeclient.ErrAccount},
+		{"duplicate_account_id", http.StatusOK, `{"object":"account","id":"acct_other","id":"acct_shop"}`, stripeclient.ErrAccount},
+		{"malformed_json", http.StatusOK, `{`, stripeclient.ErrUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			transport := testTransport(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = fmt.Fprint(w, tc.body)
+			})
+			if _, err := key.Open(t.Context(), "acct_shop", transport); !errors.Is(err, tc.want) {
+				t.Fatalf("Open() err = %v, want %v", err, tc.want)
+			}
+		})
 	}
 }

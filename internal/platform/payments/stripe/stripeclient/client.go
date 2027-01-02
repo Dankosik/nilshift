@@ -26,6 +26,21 @@ import (
 	stripehook "example.com/backend/internal/platform/webhook/stripe"
 )
 
+const (
+	apiHost              = "api.stripe.com"
+	requestTimeout       = 5 * time.Second
+	maxResponseBytes     = 1 << 20
+	testKeyPrefix        = "rk_test_"
+	accountObject        = "account"
+	paymentIntentObject  = "payment_intent"
+	confirmationMethod   = "manual"
+	captureMethod        = "automatic"
+	allowedPaymentMethod = "card"
+	testPaymentMethod    = "pm_card_visa"
+	createKeyPrefix      = "create:"
+	confirmKeyPrefix     = "confirm:"
+)
+
 var (
 	// ErrAccount indicates a live-mode source, mismatched Stripe account ID, missing write capability, or invalid payment/intent argument.
 	ErrAccount = errors.New("unexpected Stripe account")
@@ -88,8 +103,76 @@ func loadKey(source stripehook.Source, file string, write bool) (Key, error) {
 }
 
 func validTestKey(value string) bool {
-	token, ok := strings.CutPrefix(value, "rk_test_")
+	token, ok := strings.CutPrefix(value, testKeyPrefix)
 	return ok && strict.CleanToken(token)
+}
+
+// Open prepares a Stripe client for accountID (using transport if non-nil) and
+// verifies via V1Accounts.Retrieve that the key belongs to accountID.
+func (k Key) Open(ctx context.Context, accountID string, transport http.RoundTripper) (*Client, error) {
+	open, err := k.Prepare(accountID, transport)
+	if err != nil {
+		return nil, err
+	}
+	return open(ctx)
+}
+
+// Prepare validates accountID against k and builds a pinned HTTPS Stripe client
+// opener that verifies account identity on invocation.
+func (k Key) Prepare(accountID string, transport http.RoundTripper) (func(context.Context) (*Client, error), error) {
+	if k.value == "" || k.accountID != accountID {
+		return nil, ErrAccount
+	}
+	httpClient, err := transportClient(transport)
+	if err != nil {
+		return nil, err
+	}
+	backends := stripe.NewBackendsWithConfig(&stripe.BackendConfig{
+		HTTPClient:        httpClient,
+		LeveledLogger:     &stripe.LeveledLogger{Level: stripe.LevelNull},
+		MaxNetworkRetries: new(int64),
+	})
+	sdk := stripe.NewClient(k.value, stripe.WithBackends(backends))
+	return func(ctx context.Context) (*Client, error) {
+		if err := verifyAccount(ctx, sdk, accountID); err != nil {
+			httpClient.CloseIdleConnections()
+			return nil, err
+		}
+		return &Client{sdk: sdk, http: httpClient, write: k.write}, nil
+	}, nil
+}
+
+func transportClient(transport http.RoundTripper) (*http.Client, error) {
+	origin := url.URL{Scheme: "https", Host: apiHost}
+	limits := httpclient.Limits{Timeout: requestTimeout, MaxResponseBytes: maxResponseBytes}
+	if transport != nil {
+		return httpclient.Restrict(origin, transport, limits)
+	}
+	roots, err := tlsroots.Load(tlsroots.System)
+	if err != nil {
+		return nil, err
+	}
+	return httpclient.New(origin, roots, limits)
+}
+
+func verifyAccount(ctx context.Context, client *stripe.Client, accountID string) error {
+	account, err := client.V1Accounts.Retrieve(ctx, nil)
+	if err != nil {
+		return requestError(ctx, err)
+	}
+	if account == nil || account.LastResponse == nil || account.LastResponse.StatusCode != http.StatusOK {
+		return ErrUnavailable
+	}
+	var identity struct {
+		Object string `json:"object"`
+		ID     string `json:"id"`
+	}
+	if json.Unmarshal(account.LastResponse.RawJSON, &identity) != nil ||
+		identity.Object != accountObject ||
+		identity.ID != accountID {
+		return ErrAccount
+	}
+	return nil
 }
 
 // Client is an authenticated, test-mode-only Stripe SDK client pinned to
@@ -111,95 +194,22 @@ func (Client) GoString() string { return "stripeclient.Client{[redacted]}" }
 // LogValue redacts Client in structured logs.
 func (*Client) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
-func transportClient(transport http.RoundTripper) (*http.Client, error) {
-	origin := url.URL{Scheme: "https", Host: "api.stripe.com"}
-	limits := httpclient.Limits{Timeout: 5 * time.Second, MaxResponseBytes: 1 << 20}
-	if transport != nil {
-		return httpclient.Restrict(origin, transport, limits)
-	}
-	roots, err := tlsroots.Load(tlsroots.System)
-	if err != nil {
-		return nil, err
-	}
-	return httpclient.New(origin, roots, limits)
-}
-
-// Open prepares a Stripe client for accountID (using transport if non-nil) and
-// verifies via V1Accounts.Retrieve that the key belongs to accountID.
-func (k Key) Open(ctx context.Context, accountID string, transport http.RoundTripper) (*Client, error) {
-	open, err := k.Prepare(accountID, transport)
-	if err != nil {
-		return nil, err
-	}
-	return open(ctx)
-}
-
-// Prepare validates accountID against k and builds a pinned HTTPS Stripe client
-// opener that verifies account identity on invocation.
-func (k Key) Prepare(accountID string, transport http.RoundTripper) (func(context.Context) (*Client, error), error) {
-	if k.value == "" || k.accountID != accountID {
-		return nil, ErrAccount
-	}
-	h, err := transportClient(transport)
-	if err != nil {
-		return nil, err
-	}
-	backends := stripe.NewBackendsWithConfig(&stripe.BackendConfig{
-		HTTPClient:        h,
-		LeveledLogger:     &stripe.LeveledLogger{Level: stripe.LevelNull},
-		MaxNetworkRetries: new(int64),
-	})
-	client := stripe.NewClient(k.value, stripe.WithBackends(backends))
-	return func(ctx context.Context) (*Client, error) {
-		if err := verifyAccount(ctx, client, accountID); err != nil {
-			h.CloseIdleConnections()
-			return nil, err
-		}
-		return &Client{sdk: client, http: h, write: k.write}, nil
-	}, nil
-}
-
-func verifyAccount(ctx context.Context, client *stripe.Client, accountID string) error {
-	account, err := client.V1Accounts.Retrieve(ctx, nil)
-	if err != nil {
-		return requestError(ctx, err)
-	}
-	if account.LastResponse == nil || account.LastResponse.StatusCode != http.StatusOK {
-		return ErrUnavailable
-	}
-	var identity struct {
-		Object string `json:"object"`
-		ID     string `json:"id"`
-	}
-	if json.Unmarshal(account.LastResponse.RawJSON, &identity) != nil || identity.Object != "account" || identity.ID != accountID {
-		return ErrAccount
-	}
-	return nil
-}
+func (c *Client) canRead() bool  { return c != nil && c.sdk != nil }
+func (c *Client) canWrite() bool { return c.canRead() && c.write }
 
 // CloseIdleConnections closes idle HTTP connections held by c.
 func (c *Client) CloseIdleConnections() {
-	c.http.CloseIdleConnections()
-}
-
-func requestError(ctx context.Context, err error) error {
-	if ctxerr.Only(ctx, err) {
-		return ctx.Err()
+	if c != nil && c.http != nil {
+		c.http.CloseIdleConnections()
 	}
-	return ErrUnavailable
 }
-
-const (
-	confirmationMethod = "manual"
-	captureMethod      = "automatic"
-)
 
 // Create creates an unconfirmed, manual-confirmation card PaymentIntent in
 // test mode under idempotency key "create:<paymentID>". It requires a write
 // key and verifies livemode == false, amount_received == 0, matching terms,
 // and requires_payment_method status (otherwise ErrCreateConflict).
 func (c *Client) Create(ctx context.Context, paymentID string, amount int64, currency string) (string, error) {
-	if c == nil || !c.write || !strict.ValidUUID(paymentID) || amount <= 0 || currency == "" {
+	if !c.canWrite() || !strict.ValidUUID(paymentID) || amount <= 0 || currency == "" {
 		return "", ErrAccount
 	}
 	currency = strings.ToLower(currency)
@@ -209,26 +219,40 @@ func (c *Client) Create(ctx context.Context, paymentID string, amount int64, cur
 		Confirm:                   new(false),
 		ConfirmationMethod:        new(confirmationMethod),
 		CaptureMethod:             new(captureMethod),
-		AllowedPaymentMethodTypes: []*string{new("card")},
+		AllowedPaymentMethodTypes: []*string{new(allowedPaymentMethod)},
 	}
-	params.SetIdempotencyKey("create:" + paymentID)
+	params.SetIdempotencyKey(createKeyPrefix + paymentID)
 	intent, err := c.sdk.V1PaymentIntents.Create(ctx, params)
 	intent, err = writeResponse(ctx, intent, err)
 	if err != nil {
 		return "", err
 	}
-	var proof struct {
-		Live     *bool  `json:"livemode"`
-		Received *int64 `json:"amount_received"`
-	}
-	if json.Unmarshal(intent.LastResponse.RawJSON, &proof) != nil || proof.Live == nil || proof.Received == nil ||
+	return verifyCreatedIntent(intent, amount, currency)
+}
+
+type createdIntentProof struct {
+	LiveMode       *bool  `json:"livemode"`
+	AmountReceived *int64 `json:"amount_received"`
+}
+
+func verifyCreatedIntent(intent *stripe.PaymentIntent, amount int64, currency string) (string, error) {
+	var proof createdIntentProof
+	if json.Unmarshal(intent.LastResponse.RawJSON, &proof) != nil ||
+		proof.LiveMode == nil ||
+		proof.AmountReceived == nil ||
 		!stripehook.ValidPaymentIntentID(intent.ID) {
 		return "", ErrUnavailable
 	}
-	if *proof.Live || *proof.Received != 0 || intent.Object != "payment_intent" ||
-		intent.Amount != amount || string(intent.Currency) != currency ||
-		intent.ConfirmationMethod != confirmationMethod || intent.CaptureMethod != captureMethod ||
-		intent.Status != stripe.PaymentIntentStatusRequiresPaymentMethod || intent.LatestCharge != nil || intent.PaymentMethod != nil {
+	if *proof.LiveMode ||
+		*proof.AmountReceived != 0 ||
+		intent.Object != paymentIntentObject ||
+		intent.Amount != amount ||
+		string(intent.Currency) != currency ||
+		intent.ConfirmationMethod != confirmationMethod ||
+		intent.CaptureMethod != captureMethod ||
+		intent.Status != stripe.PaymentIntentStatusRequiresPaymentMethod ||
+		intent.LatestCharge != nil ||
+		intent.PaymentMethod != nil {
 		return "", ErrCreateConflict
 	}
 	return intent.ID, nil
@@ -238,18 +262,18 @@ func (c *Client) Create(ctx context.Context, paymentID string, amount int64, cur
 // under idempotency key "confirm:<paymentID>". Requires a write key (test mode
 // only).
 func (c *Client) Confirm(ctx context.Context, paymentID, intentID string) (*stripe.PaymentIntent, error) {
-	if c == nil || !c.write || !strict.ValidUUID(paymentID) || !stripehook.ValidPaymentIntentID(intentID) {
+	if !c.canWrite() || !strict.ValidUUID(paymentID) || !stripehook.ValidPaymentIntentID(intentID) {
 		return nil, ErrAccount
 	}
-	params := &stripe.PaymentIntentConfirmParams{PaymentMethod: new("pm_card_visa")}
-	params.SetIdempotencyKey("confirm:" + paymentID)
+	params := &stripe.PaymentIntentConfirmParams{PaymentMethod: new(testPaymentMethod)}
+	params.SetIdempotencyKey(confirmKeyPrefix + paymentID)
 	intent, err := c.sdk.V1PaymentIntents.Confirm(ctx, intentID, params)
 	return writeResponse(ctx, intent, err)
 }
 
 // Retrieve fetches the current PaymentIntent for intentID from Stripe.
 func (c *Client) Retrieve(ctx context.Context, intentID string) (*stripe.PaymentIntent, error) {
-	if c == nil || c.sdk == nil || !stripehook.ValidPaymentIntentID(intentID) {
+	if !c.canRead() || !stripehook.ValidPaymentIntentID(intentID) {
 		return nil, ErrAccount
 	}
 	intent, err := c.sdk.V1PaymentIntents.Retrieve(ctx, intentID, nil)
@@ -277,8 +301,15 @@ func writeResponse(ctx context.Context, intent *stripe.PaymentIntent, err error)
 }
 
 func checkedIntent(intent *stripe.PaymentIntent) (*stripe.PaymentIntent, error) {
-	if intent.LastResponse == nil || intent.LastResponse.StatusCode != http.StatusOK {
+	if intent == nil || intent.LastResponse == nil || intent.LastResponse.StatusCode != http.StatusOK {
 		return nil, ErrUnavailable
 	}
 	return intent, nil
+}
+
+func requestError(ctx context.Context, err error) error {
+	if ctxerr.Only(ctx, err) {
+		return ctx.Err()
+	}
+	return ErrUnavailable
 }

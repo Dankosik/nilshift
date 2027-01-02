@@ -11,9 +11,15 @@ import (
 
 	"example.com/backend/internal/platform/payments/payworker"
 	"example.com/backend/internal/platform/payments/stripe/stripeclient"
-	"example.com/backend/internal/platform/service/strict"
 	stripehook "example.com/backend/internal/platform/webhook/stripe"
 )
+
+const (
+	providerName        = "stripe"
+	paymentIntentObject = "payment_intent"
+)
+
+var chargeIDPattern = regexp.MustCompile(`^ch_[a-zA-Z0-9_]+$`)
 
 // Reader queries test-mode Stripe PaymentIntents and validates returned terms,
 // livemode, amount_received, and charge IDs against a local Binding.
@@ -37,74 +43,118 @@ func NewReader(ctx context.Context, source stripehook.Source, readKeyFile string
 }
 
 // AccountID returns the Stripe account ID bound to r.
-func (r *Reader) AccountID() string { return r.accountID }
+func (r *Reader) AccountID() string {
+	if r == nil {
+		return ""
+	}
+	return r.accountID
+}
 
 // CloseIdleConnections closes idle HTTP connections on the underlying Stripe client.
-func (r *Reader) CloseIdleConnections() { r.client.CloseIdleConnections() }
+func (r *Reader) CloseIdleConnections() {
+	if r != nil {
+		r.client.CloseIdleConnections()
+	}
+}
 
 // Retrieve fetches b.IntentID from Stripe and maps it into a payworker.ChargeResult
 // after checking account, test-mode (b.LiveMode == false), amount, currency,
 // amount_received, and ch_ charge proof. Mismatched terms yield StatusConflict.
 func (r *Reader) Retrieve(ctx context.Context, b Binding) (payworker.ChargeResult, error) {
-	if r == nil || r.client == nil || b.AccountID != r.accountID || b.LiveMode ||
-		!stripehook.ValidPaymentIntentID(b.IntentID) || !strict.ValidUUID(b.PaymentID) || b.AmountMinor <= 0 || b.Currency == "" {
+	if r == nil || r.client == nil || !b.validForAccount(r.accountID) {
 		return payworker.ChargeResult{}, ErrBindingConflict
 	}
 	intent, err := r.client.Retrieve(ctx, b.IntentID)
 	if err != nil {
 		return payworker.ChargeResult{}, err
 	}
-	result, _ := observe(b, intent)
-	return result, nil
+	return observe(b, intent).result, nil
 }
 
-var chargeID = regexp.MustCompile(`^ch_[a-zA-Z0-9_]+$`)
-
-func bindingConflict() payworker.ChargeResult {
-	return payworker.ChargeResult{Status: payworker.StatusConflict, ProviderName: "stripe"}
+type intentObservation struct {
+	result         payworker.ChargeResult
+	requiresAction bool
 }
 
-func observe(b Binding, intent *stripe.PaymentIntent) (result payworker.ChargeResult, requiresAction bool) {
-	var proof struct {
-		Object   string                     `json:"object"`
-		ID       string                     `json:"id"`
-		LiveMode *bool                      `json:"livemode"`
-		Amount   *int64                     `json:"amount"`
-		Currency string                     `json:"currency"`
-		Status   stripe.PaymentIntentStatus `json:"status"`
-		Received *int64                     `json:"amount_received"`
-		Charge   string                     `json:"latest_charge"`
+type intentProof struct {
+	Object   string                     `json:"object"`
+	ID       string                     `json:"id"`
+	LiveMode *bool                      `json:"livemode"`
+	Amount   *int64                     `json:"amount"`
+	Currency string                     `json:"currency"`
+	Status   stripe.PaymentIntentStatus `json:"status"`
+	Received *int64                     `json:"amount_received"`
+	Charge   string                     `json:"latest_charge"`
+}
+
+func decodeIntentProof(intent *stripe.PaymentIntent) (intentProof, bool) {
+	if intent == nil || intent.LastResponse == nil {
+		return intentProof{}, false
 	}
-	insufficient := payworker.ChargeResult{Status: payworker.StatusInsufficient}
-	if intent == nil || json.Unmarshal(intent.LastResponse.RawJSON, &proof) != nil {
-		return insufficient, false
+	var proof intentProof
+	if json.Unmarshal(intent.LastResponse.RawJSON, &proof) != nil {
+		return intentProof{}, false
 	}
-	if proof.Object == "" || proof.ID == "" || proof.LiveMode == nil || proof.Amount == nil || proof.Currency == "" {
-		return insufficient, false
+	return proof, true
+}
+
+func (p intentProof) hasRequiredTerms() bool {
+	return p.Object != "" && p.ID != "" && p.LiveMode != nil && p.Amount != nil && p.Currency != ""
+}
+
+func (p intentProof) matchesBinding(b Binding) bool {
+	return p.Object == paymentIntentObject &&
+		p.ID == b.IntentID &&
+		*p.LiveMode == b.LiveMode &&
+		*p.Amount == b.AmountMinor &&
+		p.Currency == strings.ToLower(b.Currency)
+}
+
+func (p intentProof) validChargeID() bool {
+	return chargeIDPattern.MatchString(p.Charge) && payworker.ValidProviderProof(providerName, p.Charge)
+}
+
+func insufficientResult() payworker.ChargeResult {
+	return payworker.ChargeResult{Status: payworker.StatusInsufficient}
+}
+
+func conflictResult() payworker.ChargeResult {
+	return payworker.ChargeResult{Status: payworker.StatusConflict, ProviderName: providerName}
+}
+
+func observe(b Binding, intent *stripe.PaymentIntent) intentObservation {
+	proof, ok := decodeIntentProof(intent)
+	if !ok || !proof.hasRequiredTerms() {
+		return intentObservation{result: insufficientResult()}
 	}
-	if proof.Object != "payment_intent" || proof.ID != b.IntentID || *proof.LiveMode != b.LiveMode ||
-		*proof.Amount != b.AmountMinor || proof.Currency != strings.ToLower(b.Currency) {
-		return bindingConflict(), false
+	if !proof.matchesBinding(b) {
+		return intentObservation{result: conflictResult()}
 	}
 	var status payworker.ChargeStatus
 	switch proof.Status {
 	case stripe.PaymentIntentStatusRequiresAction:
-		return insufficient, true
+		return intentObservation{result: insufficientResult(), requiresAction: true}
 	case stripe.PaymentIntentStatusSucceeded:
 		if proof.Received == nil {
-			return insufficient, false
+			return intentObservation{result: insufficientResult()}
 		}
 		if *proof.Received != b.AmountMinor {
-			return bindingConflict(), false
+			return intentObservation{result: conflictResult()}
 		}
 		status = payworker.StatusSucceeded
 	case stripe.PaymentIntentStatusProcessing:
 		status = payworker.StatusProcessing
 	default:
-		return insufficient, false
+		return intentObservation{result: insufficientResult()}
 	}
-	if !chargeID.MatchString(proof.Charge) || !payworker.ValidProviderProof("stripe", proof.Charge) {
-		return insufficient, false
+	if !proof.validChargeID() {
+		return intentObservation{result: insufficientResult()}
 	}
-	return payworker.ChargeResult{Status: status, ProviderName: "stripe", ProviderChargeID: proof.Charge}, false
+	return intentObservation{
+		result: payworker.ChargeResult{
+			Status:           status,
+			ProviderName:     providerName,
+			ProviderChargeID: proof.Charge,
+		},
+	}
 }
