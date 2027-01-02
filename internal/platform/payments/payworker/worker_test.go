@@ -226,4 +226,42 @@ func TestWorkerValidationAndGuards(t *testing.T) {
 	}
 }
 
+func TestApplyStopBudget(t *testing.T) {
+	payworker.ApplyStopBudget(nil)
+
+	pool := postgrestest.ClosedPool(t)
+	newRegistry := func(t *testing.T) *jobs.Registry {
+		t.Helper()
+		r, err := payworker.LocalSettlement().Register(t.Context(), pool, 1, testGateway{})
+		if err != nil {
+			t.Fatalf("Register() = %v", err)
+		}
+		return r
+	}
+
+	matching := newRegistry(t)
+	matching.SetStopBudget(6*time.Second, 8*time.Second)
+	matching.RequireDrainReserve(2 * time.Second)
+	if err := matching.Validate(); err != nil {
+		t.Fatalf("matching 6s/8s budget rejected: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		mutate func(*jobs.Registry)
+	}{
+		{"different_soft_stop", func(r *jobs.Registry) { r.SetStopBudget(5*time.Second, 8*time.Second) }},
+		{"different_total_drain", func(r *jobs.Registry) { r.SetStopBudget(6*time.Second, 7*time.Second) }},
+		{"reserve_exceeds_window", func(r *jobs.Registry) { r.RequireDrainReserve(2*time.Second + time.Millisecond) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRegistry(t)
+			tc.mutate(r)
+			if err := r.Validate(); !errors.Is(err, jobs.ErrRegistry) {
+				t.Fatalf("%s Validate() = %v, want jobs.ErrRegistry", tc.name, err)
+			}
+		})
+	}
+}
+
 type testGateway struct{ payworker.Gateway }

@@ -67,3 +67,25 @@ func TestTemplateRefValidate(t *testing.T) {
 		})
 	}
 }
+
+func TestMessageValidUTF8Bodies(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		msg  mail.Message
+		want bool
+	}{
+		{name: "empty", msg: mail.Message{}, want: true},
+		{name: "ascii", msg: mail.Message{Text: "Hello", HTML: "<p>Hello</p>"}, want: true},
+		{name: "multibyte_utf8", msg: mail.Message{Text: "Привет, café", HTML: "<p>Übung</p>"}, want: true},
+		{name: "invalid_text", msg: mail.Message{Text: "Hello\xff", HTML: "<p>Hello</p>"}},
+		{name: "invalid_html", msg: mail.Message{Text: "Hello", HTML: "<p>Hello\xfe</p>"}},
+		{name: "truncated_utf8_text", msg: mail.Message{Text: "Hello\xc3"}},
+		{name: "invalid_both", msg: mail.Message{Text: "\xff", HTML: "\xfe"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.msg.ValidUTF8Bodies(); got != tc.want {
+				t.Fatalf("Message.ValidUTF8Bodies() = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}

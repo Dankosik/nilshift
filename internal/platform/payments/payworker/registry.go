@@ -14,6 +14,18 @@ import (
 	"example.com/backend/internal/platform/service/configerr"
 )
 
+const (
+	softStopBudget   = 6 * time.Second
+	totalDrainBudget = 8 * time.Second
+)
+
+// ApplyStopBudget sets the shared 6s soft-stop and 8s total-drain shutdown
+// budgets for payment workers on r so in-flight provider calls and detached
+// PersistTimeout writes finish cleanly.
+func ApplyStopBudget(r *jobs.Registry) {
+	r.SetStopBudget(softStopBudget, totalDrainBudget)
+}
+
 // ResolveMaxWorkers validates configured worker concurrency (0..10), defaulting
 // 0 to 2 workers.
 func ResolveMaxWorkers(configured int) (int, error) {
@@ -52,7 +64,7 @@ func (plan SettlementPlan) Register(ctx context.Context, pool *pgxpool.Pool, max
 		}
 		return plan.CheckAccess(ctx, pool)
 	})
-	r.SetStopBudget(6*time.Second, 8*time.Second)
+	ApplyStopBudget(r)
 	jobs.RegisterWorker(r, maxWorkers, worker)
 	jobs.RegisterWorker(r, maxWorkers, river.WorkFunc(worker.settlement().reconcile))
 	plan.DeclareJobs(r)

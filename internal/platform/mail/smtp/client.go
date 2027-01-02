@@ -273,7 +273,7 @@ func requiresSMTPUTF8(m *gomail.Msg) bool {
 }
 
 func (c *Client) buildMIME(msg mail.Message) (*gomail.Msg, mail.Receipt) {
-	if !msg.ValidDeliveryHeaders() || hasNonASCII(msg.DeliveryID) {
+	if !msg.ValidDeliveryHeaders() || !msg.ValidUTF8Bodies() || hasNonASCII(msg.DeliveryID) {
 		return nil, mail.Receipt{}
 	}
 	from := c.from

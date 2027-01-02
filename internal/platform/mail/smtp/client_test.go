@@ -465,6 +465,34 @@ func TestRecipientReplyClassification(t *testing.T) {
 	}
 }
 
+func TestInvalidUTF8BodiesRejectedBeforeTransport(t *testing.T) {
+	srv := smtptest.Start(t, smtptest.STARTTLS, "")
+	client := relayClient(t, srv, smtp.Config{
+		From:                 "Team <no-reply@example.test>",
+		RequestTimeoutMillis: 2000,
+	})
+	for name, mutate := range map[string]func(*mail.Message){
+		"invalid_text": func(m *mail.Message) { m.Text = "Hello\xff" },
+		"invalid_html": func(m *mail.Message) { m.HTML = "<p>Hello\xff</p>" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			msg := sampleMessage()
+			mutate(&msg)
+			receipt, err := client.Send(t.Context(), msg)
+			if !errors.Is(err, mail.ErrPermanent) || receipt != (mail.Receipt{}) || len(srv.Messages()) != 0 {
+				t.Fatalf("Send(%s) = (%+v, %v), delivered=%d, want ErrPermanent and 0 delivered", name, receipt, err, len(srv.Messages()))
+			}
+		})
+	}
+	valid := sampleMessage()
+	valid.Text = "Привет, мир — café"
+	valid.HTML = "<p>Übung — café</p>"
+	receipt, err := client.Send(t.Context(), valid)
+	if err != nil || !receipt.Valid() || len(srv.Messages()) != 1 {
+		t.Fatalf("Send(valid UTF-8) = (%+v, %v), delivered=%d, want 1 delivered", receipt, err, len(srv.Messages()))
+	}
+}
+
 func assertMIMEAddresses(t *testing.T, raw string, want map[string]netmail.Address) {
 	t.Helper()
 	message, err := netmail.ReadMessage(strings.NewReader(raw))

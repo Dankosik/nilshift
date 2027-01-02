@@ -40,7 +40,7 @@ type ReconcileConfig struct {
 // reconciliation) and SettlementRecorder.
 func Settlement(ctx context.Context, pool *pgxpool.Pool, accountID string, plan payworker.SettlementPlan, check func(context.Context, *pgxpool.Pool) error) (*jobs.Registry, *payworker.SettlementRecorder, error) {
 	r := jobs.NewRegistry()
-	r.SetStopBudget(6*time.Second, 8*time.Second)
+	payworker.ApplyStopBudget(r)
 	access := func(ctx context.Context) error {
 		if err := paymentstate.CheckStripe(ctx, pool, accountID); err != nil {
 			return err
