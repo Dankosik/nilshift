@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	"example.com/backend/internal/platform/rpc/peer/internal/rpcstatus"
@@ -68,6 +69,30 @@ func TestPublic(t *testing.T) {
 			}
 			if st.Message() != tc.want.String() {
 				t.Fatalf("message = %q, want %q", st.Message(), tc.want.String())
+			}
+		})
+	}
+}
+
+func TestUncommitted(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		trailer metadata.MD
+		want    bool
+	}{
+		{"nil", nil, false},
+		{"empty", metadata.MD{}, false},
+		{"unrelated", metadata.Pairs("other", "uncommitted"), false},
+		{"different_value", metadata.Pairs("write-outcome", "committed"), false},
+		{"blank_value", metadata.Pairs("write-outcome", ""), false},
+		{"exact", metadata.Pairs("write-outcome", "uncommitted"), true},
+		{"mixed_values", metadata.Pairs("write-outcome", "other", "write-outcome", "uncommitted"), false},
+		{"conflicting", metadata.Pairs("write-outcome", "uncommitted", "write-outcome", "committed"), false},
+		{"duplicate", metadata.Pairs("write-outcome", "uncommitted", "write-outcome", "uncommitted"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := rpcstatus.Uncommitted(tc.trailer); got != tc.want {
+				t.Fatalf("Uncommitted(%v) = %t, want %t", tc.trailer, got, tc.want)
 			}
 		})
 	}

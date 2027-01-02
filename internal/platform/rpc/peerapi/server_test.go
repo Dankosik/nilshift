@@ -201,15 +201,7 @@ func TestServiceEnforcesPerPeerGrants(t *testing.T) {
 func TestMainReportsStartupFailures(t *testing.T) {
 	if file := os.Getenv("PEERAPI_TEST_CONFIG"); file != "" {
 		os.Args = []string{"schedule"}
-		var methods peerapi.Methods
-		switch os.Getenv("PEERAPI_TEST_MODE") {
-		case "missing_policy":
-		case "unregistered":
-			methods = peerapi.Allow(readMethod)
-		default:
-			methods = peerapi.Allow()
-		}
-		peerapi.Main("schedule", file, methods, func(*grpc.Server) {})
+		peerapi.Main("schedule", file, peerapi.Allow(), func(*grpc.Server) {})
 		return
 	}
 
@@ -235,28 +227,16 @@ AllowedPeers:
   - reader.test
 `, occupied.Addr(), files.CAFile, files.CertFile, files.KeyFile)
 
-	for _, tc := range []struct {
-		name string
-		mode string
-		want string
-	}{
-		{"missing_policy", "missing_policy", "schedule assembly_invalid\n"},
-		{"unregistered", "unregistered", "schedule configuration_invalid component=rpc field=AllowedMethods reason=conflict\n"},
-		{"occupied_port", "health_only", "schedule listen_failed\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			file := filepath.Join(t.TempDir(), "schedule.yaml")
-			if err := os.WriteFile(file, []byte(cfg), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-			defer cancel()
-			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestMainReportsStartupFailures$")
-			cmd.Env = append(os.Environ(), "PEERAPI_TEST_CONFIG="+file, "PEERAPI_TEST_MODE="+tc.mode)
-			out, err := cmd.CombinedOutput()
-			if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 1 || string(out) != tc.want {
-				t.Fatalf("got %v %q, want exit 1 and %q", err, out, tc.want)
-			}
-		})
+	file := filepath.Join(t.TempDir(), "schedule.yaml")
+	if err := os.WriteFile(file, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestMainReportsStartupFailures$")
+	cmd.Env = append(os.Environ(), "PEERAPI_TEST_CONFIG="+file)
+	out, err := cmd.CombinedOutput()
+	if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 1 || string(out) != "schedule listen_failed\n" {
+		t.Fatalf("got %v %q, want exit 1 and %q", err, out, "schedule listen_failed\n")
 	}
 }

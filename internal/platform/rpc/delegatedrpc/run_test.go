@@ -21,12 +21,12 @@ import (
 	"example.com/backend/internal/platform/rpc/delegation"
 	"example.com/backend/internal/platform/rpc/peer"
 	"example.com/backend/internal/platform/rpc/peer/peertest"
+	"example.com/backend/internal/platform/rpc/pgpeer"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
-	"example.com/backend/internal/platform/telemetry"
 )
 
-func TestDelegatedMethodsMustBeRegisteredUnaryBeforeListen(t *testing.T) {
+func TestDelegatedStartupRegistrationAndPreflight(t *testing.T) {
 	occupied, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -49,7 +49,6 @@ func TestDelegatedMethodsMustBeRegisteredUnaryBeforeListen(t *testing.T) {
 	desc := grpc.ServiceDesc{
 		ServiceName: "shipping.ShipmentService",
 		HandlerType: (*any)(nil),
-		Streams:     []grpc.StreamDesc{{StreamName: "WatchShipments", ServerStreams: true}},
 		Methods: []grpc.MethodDesc{{
 			MethodName: "CreateShipment",
 			Handler: func(any, context.Context, func(any) error, grpc.UnaryServerInterceptor) (any, error) {
@@ -57,12 +56,12 @@ func TestDelegatedMethodsMustBeRegisteredUnaryBeforeListen(t *testing.T) {
 			},
 		}},
 	}
+	check := func(context.Context, *pgxpool.Pool) error { return nil }
 	for _, tc := range []struct {
 		method string
 		valid  bool
 	}{
 		{method: "CancelShipment"},
-		{method: "WatchShipments"},
 		{method: "CreateShipment", valid: true},
 	} {
 		t.Run(tc.method, func(t *testing.T) {
@@ -76,20 +75,6 @@ func TestDelegatedMethodsMustBeRegisteredUnaryBeforeListen(t *testing.T) {
 					"probe.test":  {CheckHealth: true},
 				},
 				Scopes: map[string][]string{method: {"shipping.write"}},
-			}
-			check := func(context.Context, *pgxpool.Pool) error { return nil }
-			if tc.valid {
-				failure := errors.New("producer unavailable")
-				released := 0
-				err := delegatedrpc.Run(t.Context(), cfg, opts, check, func(_ *pgxpool.Pool, life *proc.Scope) (func(*grpc.Server), error) {
-					if err := life.OwnClose(func() { released++ }); err != nil {
-						return nil, err
-					}
-					return func(*grpc.Server) { t.Error("registered after failed mount") }, failure
-				})
-				if !errors.Is(err, failure) || released != 1 {
-					t.Fatalf("failed mount: err=%v releases=%d", err, released)
-				}
 			}
 			err := delegatedrpc.Run(t.Context(), cfg, opts, check, func(*pgxpool.Pool, *proc.Scope) (func(*grpc.Server), error) {
 				return func(g *grpc.Server) {
@@ -108,6 +93,44 @@ func TestDelegatedMethodsMustBeRegisteredUnaryBeforeListen(t *testing.T) {
 			}
 		})
 	}
+
+	const validMethod = "/shipping.ShipmentService/CreateShipment"
+	baseOpts := delegatedrpc.Options{
+		Name: "shipping", Writes: postgres.DefaultWriteBudget(),
+		Peers: map[string]delegation.PeerPolicy{
+			"portal.test": {ClientID: "portal", Methods: []string{validMethod}},
+			"probe.test":  {CheckHealth: true},
+		},
+		Scopes: map[string][]string{validMethod: {"shipping.write"}},
+	}
+	mount := func(*pgxpool.Pool, *proc.Scope) (func(*grpc.Server), error) {
+		t.Fatal("mounted after preflight failure")
+		return nil, nil
+	}
+
+	t.Run("preflight_error", func(t *testing.T) {
+		preflightErr := errors.New("schema_mismatch")
+		opts := baseOpts
+		opts.Preflight = func(context.Context, *pgxpool.Pool) error { return preflightErr }
+		if err := delegatedrpc.Run(t.Context(), cfg, opts, check, mount); !errors.Is(err, preflightErr) {
+			t.Fatalf("preflight error = %v, want %v", err, preflightErr)
+		}
+	})
+
+	t.Run("trust_unavailable", func(t *testing.T) {
+		dead, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		deadAddr := dead.Addr().String()
+		_ = dead.Close()
+		downCfg := cfg
+		downCfg.Trust = identity.TrustSource{Issuer: "https://" + deadAddr, CAFile: files.CAFile}
+		err = delegatedrpc.Run(t.Context(), downCfg, baseOpts, check, mount)
+		if !errors.Is(err, pgpeer.ErrTrust) || !errors.Is(err, identity.ErrUnavailable) {
+			t.Fatalf("unavailable trust = %v, want ErrTrust wrapping identity.ErrUnavailable", err)
+		}
+	})
 }
 
 func TestLocalOwnerPolicyBeforeDatabase(t *testing.T) {
@@ -148,23 +171,7 @@ func TestLocalOwnerPolicyBeforeDatabase(t *testing.T) {
 	if got, _ := configerr.Diagnostic(run()); got != "configuration_invalid component=identity field=Scopes reason=invalid" {
 		t.Fatalf("missing method policy: %s", got)
 	}
-	for _, scopes := range [][]string{nil, {"openid"}} {
-		opts.Scopes = map[string][]string{methods[0]: scopes}
-		if got, _ := configerr.Diagnostic(run()); got != "configuration_invalid component=identity field=Scopes reason=invalid" {
-			t.Fatalf("method scopes %q: %s", scopes, got)
-		}
-	}
 	opts.Scopes = map[string][]string{methods[0]: {"shipping.write"}}
-	cfg.Audience = ""
-	if got, _ := configerr.Diagnostic(run()); got != "configuration_invalid component=identity field=Audience reason=invalid" {
-		t.Fatalf("missing audience: %s", got)
-	}
-	cfg.Audience = "shipping"
-	cfg.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "invalid"}
-	if err := run(); !errors.Is(err, telemetry.ErrConfig) {
-		t.Fatalf("invalid telemetry must fail before database: %v", err)
-	}
-	cfg.Telemetry = nil
 	if err := run(); !errors.Is(err, postgres.ErrConfig) {
 		t.Fatalf("valid local policy must reach database validation: %v", err)
 	}

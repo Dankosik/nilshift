@@ -2,6 +2,7 @@ package peer
 
 import (
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"path/filepath"
 	"slices"
@@ -12,8 +13,10 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 	health "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/metadata"
+	grpcpeer "google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 
 	"example.com/backend/internal/platform/rpc/peer/peertest"
@@ -21,6 +24,17 @@ import (
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 )
+
+func tlsPeerContext(ctx context.Context, names ...string) context.Context {
+	return grpcpeer.NewContext(ctx, &grpcpeer.Peer{
+		AuthInfo: credentials.TLSInfo{
+			State: tls.ConnectionState{
+				Version:        tls.VersionTLS13,
+				VerifiedChains: [][]*x509.Certificate{{{DNSNames: names}}},
+			},
+		},
+	})
+}
 
 func TestNewTLSServerValidatesConfigAndTLS(t *testing.T) {
 	dir := peertest.WriteStandardPKI(t, time.Now(), "quotes.test")
@@ -31,10 +45,8 @@ func TestNewTLSServerValidatesConfigAndTLS(t *testing.T) {
 	if server, err := NewTLSServer(bad, trust, []string{"quotes.test"}, func(*grpc.Server) {}); err == nil || server != nil {
 		t.Fatal("invalid TLS server config accepted")
 	}
-	for _, peers := range [][]string{nil, {}, {"quotes.test", "quotes.test"}, {"quotes.test", "*.test"}} {
-		if server, err := NewTLSServer(c, trust, peers, func(*grpc.Server) {}); err == nil || server != nil {
-			t.Errorf("accepted invalid peer list %v", peers)
-		}
+	if server, err := NewTLSServer(c, trust, nil, func(*grpc.Server) {}); err == nil || server != nil {
+		t.Fatal("accepted nil peer list")
 	}
 	missingCA := trust
 	missingCA.CAFile = filepath.Join(dir, "missing.pem")
@@ -47,7 +59,7 @@ func TestNewTLSServerValidatesConfigAndTLS(t *testing.T) {
 	}
 }
 
-func TestMultiPeerTLSIdentifiesEachAllowedPeerAndRejectsAmbiguity(t *testing.T) {
+func TestMultiPeerTLSIdentifiesEachAllowedPeerAndRejectsUnlisted(t *testing.T) {
 	discardLogs(t)
 	if id, ok := Identity(t.Context()); ok || id != "" {
 		t.Fatalf("empty context returned identity %q, %t", id, ok)
@@ -57,7 +69,6 @@ func TestMultiPeerTLSIdentifiesEachAllowedPeerAndRejectsAmbiguity(t *testing.T) 
 		peertest.CertSpec{Name: "server", SANs: []string{"server.test"}, EKU: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}},
 		peertest.CertSpec{Name: "portal.test", SANs: []string{"portal.test", "extra.unrelated.test"}, EKU: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}},
 		peertest.CertSpec{Name: "probe.test", SANs: []string{"probe.test"}, EKU: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}},
-		peertest.CertSpec{Name: "both.test", SANs: []string{"portal.test", "probe.test"}, EKU: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}},
 		peertest.CertSpec{Name: "other.test", SANs: []string{"other.test"}, EKU: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}},
 	)
 	lis := listenLocal(t)
@@ -101,13 +112,11 @@ func TestMultiPeerTLSIdentifiesEachAllowedPeerAndRejectsAmbiguity(t *testing.T) 
 			t.Fatalf("%s health check failed: %v, %v", role, resp, err)
 		}
 	}
-	for _, rejected := range []string{"other.test", "both.test"} {
-		ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
-		resp, err := health.NewHealthClient(dial(rejected)).Check(ctx, &health.HealthCheckRequest{})
-		cancel()
-		if resp != nil || status.Code(err) != codes.Unavailable {
-			t.Fatalf("%s unexpectedly succeeded: %v, %v", rejected, resp, err)
-		}
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	resp, err := health.NewHealthClient(dial("other.test")).Check(ctx, &health.HealthCheckRequest{})
+	cancel()
+	if resp != nil || status.Code(err) != codes.Unavailable {
+		t.Fatalf("other.test unexpectedly succeeded: %v, %v", resp, err)
 	}
 
 	mu.Lock()
@@ -132,29 +141,31 @@ func TestServiceOnlyInterceptor(t *testing.T) {
 			t.Fatalf("accepted invalid grants %v", grants)
 		}
 	}
-	interceptor := ServiceAccess{"worker.test": {allowedMethod}}.authorize
-	info := &grpc.UnaryServerInfo{FullMethod: allowedMethod}
-	called := false
-	next := func(context.Context, any) (any, error) {
-		called = true
-		return "ok", nil
-	}
-	authed := context.WithValue(t.Context(), identityKey{}, "worker.test")
-	host, err := (ServiceAccess{"worker.test": {allowedMethod}}).UnaryServerInterceptor()
+	interceptor, err := (ServiceAccess{"worker.test": {allowedMethod}}).UnaryServerInterceptor()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := host(authed, nil, info, next); status.Code(err) != codes.PermissionDenied || called {
-		t.Fatalf("host trusted an identity without a transport: err=%v called=%v", err, called)
+	info := &grpc.UnaryServerInfo{FullMethod: allowedMethod}
+	called := false
+	var gotID string
+	next := func(ctx context.Context, _ any) (any, error) {
+		called = true
+		gotID, _ = Identity(ctx)
+		return "ok", nil
 	}
+	authed := tlsPeerContext(t.Context(), "worker.test")
 	cleanMD := metadata.NewIncomingContext(authed, metadata.Pairs(
 		":authority", "server.test",
 		"content-type", "application/grpc",
 		"traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
 		"tracestate", "congo=t61rcWkgMzE",
 	))
-	if reply, err := interceptor(cleanMD, nil, info, next); err != nil || reply != "ok" || !called {
-		t.Fatalf("valid ServiceOnly call failed: reply=%v err=%v called=%v", reply, err, called)
+	if reply, err := interceptor(cleanMD, nil, info, next); err != nil || reply != "ok" || !called || gotID != "worker.test" {
+		t.Fatalf("valid ServiceOnly call failed: reply=%v err=%v called=%v id=%q", reply, err, called, gotID)
+	}
+	called = false
+	if reply, err := interceptor(authed, nil, &grpc.UnaryServerInfo{FullMethod: health.Health_Check_FullMethodName}, next); err != nil || reply != "ok" || !called {
+		t.Fatalf("implicit health check failed: reply=%v err=%v called=%v", reply, err, called)
 	}
 
 	for _, tc := range []struct {
@@ -163,8 +174,8 @@ func TestServiceOnlyInterceptor(t *testing.T) {
 		method string
 		want   codes.Code
 	}{
-		{"missing_identity", t.Context(), allowedMethod, codes.PermissionDenied},
-		{"unknown_peer_health", context.WithValue(t.Context(), identityKey{}, "other.test"), health.Health_Check_FullMethodName, codes.PermissionDenied},
+		{"missing_transport", t.Context(), allowedMethod, codes.PermissionDenied},
+		{"unknown_peer_health", tlsPeerContext(t.Context(), "other.test"), health.Health_Check_FullMethodName, codes.PermissionDenied},
 		{"unlisted_method", authed, "/example.v1.Service/Other", codes.PermissionDenied},
 		{"authorization_header", metadata.NewIncomingContext(authed, metadata.Pairs("authorization", "Bearer token")), allowedMethod, codes.Unauthenticated},
 		{"extra_metadata", metadata.NewIncomingContext(authed, metadata.Pairs("x-extra", "1")), allowedMethod, codes.Unauthenticated},

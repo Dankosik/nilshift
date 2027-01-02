@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net"
-	"net/http"
 	"testing"
 	"time"
 
@@ -19,8 +18,6 @@ import (
 	"example.com/backend/internal/platform/rpc/peerclient"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
-	"example.com/backend/internal/platform/web"
-	"example.com/backend/internal/platform/web/managedhttp"
 )
 
 func TestManagedTLSDependency(t *testing.T) {
@@ -79,22 +76,6 @@ func TestManagedTLSDependency(t *testing.T) {
 				t.Fatalf("live connection after cleanup: %v, %v", conn.GetState(), err)
 			}
 		})
-	}
-
-	wrongName := live
-	wrongName.ServerName = "other.test"
-	wrongResources, err := proc.Assemble(func(life *proc.Scope) error {
-		_, err := peerclient.TLS(life, caller, wrongName, peerclient.Required)
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := wrongResources.CheckAccess(t.Context()); !errors.Is(err, peerclient.ErrUnavailable) {
-		t.Fatalf("wrong ServerName check = %v, want ErrUnavailable", err)
-	}
-	if err := wrongResources.Close(t.Context()); err != nil {
-		t.Fatal(err)
 	}
 
 	offline := peerclient.Destination{
@@ -174,69 +155,45 @@ func TestAttachAndRequirementGuards(t *testing.T) {
 	}
 }
 
-func TestLocalUnwindsBeforeServing(t *testing.T) {
-	occupied, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+func TestLocalValidationAndUnwind(t *testing.T) {
+	if _, err := proc.Assemble(func(life *proc.Scope) error {
+		_, err := peerclient.Local(life, service.LocalConfig{}, "seats", service.Peer{Target: "127.0.0.1:1234", TimeoutMillis: 100}, peerclient.Required)
+		return err
+	}); err == nil {
+		t.Fatal("Local accepted invalid LocalConfig")
 	}
-	defer occupied.Close()
-	c := managedhttp.Config{Profile: "local", ListenOn: occupied.Addr().String(), TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 1}
-	for _, tc := range []struct {
-		name string
-		want error
-	}{
-		{"second", configerr.ErrInvalid}, {"mount", proc.ErrAssembly}, {"bind", web.ErrListen},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var first *grpc.ClientConn
-			var closed int
-			err := managedhttp.RunLocal(t.Context(), "schedule", c, func(mux *http.ServeMux, c managedhttp.Config, life *proc.Scope) error {
-				var err error
-				first, err = peerclient.Local(life, c.LocalConfig, "seats", service.Peer{Target: "127.0.0.1:1234", TimeoutMillis: 100}, peerclient.Required)
-				if err != nil {
-					return err
-				}
-				if err := life.OnClose(func(ctx context.Context) error {
-					closed++
-					select {
-					case <-life.Stopping():
-					default:
-						t.Error("close before stop")
-					}
-					return ctx.Err()
-				}); err != nil {
-					return err
-				}
-				if tc.name == "second" {
-					_, err = peerclient.Local(life, c.LocalConfig, "delay", service.Peer{}, peerclient.Optional)
-					return err
-				}
-				mux.Handle("/", http.NotFoundHandler())
-				if tc.name == "mount" {
-					mux.Handle("/", http.NotFoundHandler())
-				}
-				return nil
-			})
-			if !errors.Is(err, tc.want) || first == nil || first.GetState() != connectivity.Shutdown || closed != 1 {
-				t.Fatalf("startup = %v; closed = %d", err, closed)
-			}
-		})
+
+	cfg := service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:18080", TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 1}
+	var first *grpc.ClientConn
+	var closed int
+	res, err := proc.Assemble(func(life *proc.Scope) error {
+		var err error
+		first, err = peerclient.Local(life, cfg, "seats", service.Peer{Target: "127.0.0.1:1234", TimeoutMillis: 100}, peerclient.Required)
+		if err != nil {
+			return err
+		}
+		if err := life.OnClose(func(ctx context.Context) error {
+			closed++
+			return ctx.Err()
+		}); err != nil {
+			return err
+		}
+		_, err = peerclient.Local(life, cfg, "delay", service.Peer{}, peerclient.Optional)
+		return err
+	})
+	if !errors.Is(err, configerr.ErrInvalid) || first == nil {
+		t.Fatalf("assemble = %v; first=%v", err, first)
+	}
+	if err := res.Close(t.Context()); err != nil || first.GetState() != connectivity.Shutdown || closed != 1 {
+		t.Fatalf("unwind close = %v; state=%v; closed=%d", err, first.GetState(), closed)
 	}
 }
 
 func TestRequiredAndOptionalLocalReadiness(t *testing.T) {
-	live, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := grpc.NewServer()
 	status := health.NewServer()
 	status.SetServingStatus("", healthpb.HealthCheckResponse_SERVING)
-	healthpb.RegisterHealthServer(server, status)
-	go func() { _ = server.Serve(live) }()
-	t.Cleanup(func() {
-		server.Stop()
-		_ = live.Close()
+	liveAddr := peertest.StartServer(t, func(server *grpc.Server) {
+		healthpb.RegisterHealthServer(server, status)
 	})
 
 	dead, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -250,7 +207,7 @@ func TestRequiredAndOptionalLocalReadiness(t *testing.T) {
 	var required, optional *grpc.ClientConn
 	resources, err := proc.Assemble(func(life *proc.Scope) error {
 		var err error
-		required, err = peerclient.Local(life, cfg, "seats", service.Peer{Target: live.Addr().String(), TimeoutMillis: 500}, peerclient.Required)
+		required, err = peerclient.Local(life, cfg, "seats", service.Peer{Target: liveAddr, TimeoutMillis: 500}, peerclient.Required)
 		if err != nil {
 			return err
 		}

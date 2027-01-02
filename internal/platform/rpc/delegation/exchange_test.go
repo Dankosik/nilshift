@@ -88,6 +88,9 @@ func (*exchangeProvider) authenticatedContext(t *testing.T, trust *identity.Trus
 }
 
 func TestExchangerConfigurationAndZeroValue(t *testing.T) {
+	if (*delegation.Exchanger)(nil).Name() != "" {
+		t.Fatal("nil Exchanger returned non-empty Name")
+	}
 	var zero delegation.Exchanger
 	if _, err := zero.Exchange(t.Context(), "invitations.get"); !errors.Is(err, identity.ErrUnavailable) {
 		t.Fatalf("zero Exchanger = %v, want ErrUnavailable", err)
@@ -109,9 +112,12 @@ func TestExchangerConfigurationAndZeroValue(t *testing.T) {
 		{nil, validCfg},
 		{&identity.Trust{}, validCfg},
 		{trust, delegation.ExchangerConfig{ClientSecret: "s", Timeout: time.Second, MaxBytes: 4096, Name: "inv", Audience: "invitations-rpc"}},
+		{trust, delegation.ExchangerConfig{ClientID: "portal api", ClientSecret: "s", Timeout: time.Second, MaxBytes: 4096, Name: "inv", Audience: "invitations-rpc"}},
 		{trust, delegation.ExchangerConfig{ClientID: "portal", ClientSecret: " ", Timeout: time.Second, MaxBytes: 4096, Name: "inv", Audience: "invitations-rpc"}},
 		{trust, delegation.ExchangerConfig{ClientID: "portal", ClientSecret: "s", Timeout: 0, MaxBytes: 4096, Name: "inv", Audience: "invitations-rpc"}},
 		{trust, delegation.ExchangerConfig{ClientID: "portal", ClientSecret: "s", Timeout: time.Second, MaxBytes: 0, Name: "inv", Audience: "invitations-rpc"}},
+		{trust, delegation.ExchangerConfig{ClientID: "portal", ClientSecret: "s", Timeout: time.Second, MaxBytes: 4096, Name: " ", Audience: "invitations-rpc"}},
+		{trust, delegation.ExchangerConfig{ClientID: "portal", ClientSecret: "s", Timeout: time.Second, MaxBytes: 4096, Name: "inv"}},
 	} {
 		want := error(identity.ErrConfig)
 		if tc.trust == nil || tc.trust.Issuer() == "" {

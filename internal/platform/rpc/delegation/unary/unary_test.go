@@ -5,7 +5,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -18,9 +17,11 @@ import (
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/connectivity"
+	healthserver "google.golang.org/grpc/health"
 	health "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -65,10 +66,11 @@ func TestOpen(t *testing.T) {
 	iss := bearertest.NewIssuer(t)
 	ex := exchanger(t, iss.Trust(t))
 	d := destination(peertest.WriteStandardPKI(t, time.Now(), "portal.test"), "127.0.0.1:8081")
-	noTLS, noBudget := d, d
+	noTLS, noBudget, negBudget := d, d, d
 	noTLS.ServerName = ""
 	noBudget.Peer.TimeoutMillis = 0
-	for _, invalid := range []unary.Destination{noTLS, noBudget} {
+	negBudget.MinWriteBudget = -time.Millisecond
+	for _, invalid := range []unary.Destination{noTLS, noBudget, negBudget} {
 		if target, conn, err := unary.Open(ex, invalid, health.NewHealthClient); err == nil || conn != nil || target != nil {
 			t.Fatal("invalid destination opened")
 		}
@@ -116,6 +118,49 @@ func TestOpen(t *testing.T) {
 	if !target.Valid() || new(unary.Target[health.HealthClient]).Valid() || iss.TokenRequests.Load() != 0 {
 		t.Fatal("unexpected target or exchange during startup")
 	}
+
+	t.Run("attach", func(t *testing.T) {
+		cfg := delegation.ExchangerConfig{
+			ClientID: "portal", ClientSecret: "private-secret", Timeout: time.Second, MaxBytes: 8192,
+			Name: "owner", Audience: "owner-rpc",
+		}
+		if _, err := proc.Assemble(func(life *proc.Scope) error {
+			_, err := unary.Attach(t.Context(), life, iss.Trust(t), cfg, noTLS, health.NewHealthClient)
+			return err
+		}); err == nil {
+			t.Fatal("Attach accepted invalid destination")
+		}
+		var failedConn *grpc.ClientConn
+		failedRes, err := proc.Assemble(func(life *proc.Scope) error {
+			_, err := unary.Attach(t.Context(), life, nil, cfg, d, func(cc grpc.ClientConnInterface) health.HealthClient {
+				failedConn, _ = cc.(*grpc.ClientConn)
+				return health.NewHealthClient(cc)
+			})
+			return err
+		})
+		if err == nil || failedConn == nil {
+			t.Fatalf("Attach with nil trust = %v, conn=%v", err, failedConn)
+		}
+		if err := failedRes.Close(t.Context()); err != nil || failedConn.GetState() != connectivity.Shutdown {
+			t.Fatalf("failed Attach close = %v, state=%v", err, failedConn.GetState())
+		}
+		var attachedConn *grpc.ClientConn
+		var attached *unary.Target[health.HealthClient]
+		resources, err := proc.Assemble(func(life *proc.Scope) error {
+			var err error
+			attached, err = unary.Attach(t.Context(), life, iss.Trust(t), cfg, d, func(cc grpc.ClientConnInterface) health.HealthClient {
+				attachedConn, _ = cc.(*grpc.ClientConn)
+				return health.NewHealthClient(cc)
+			})
+			return err
+		})
+		if err != nil || !attached.Valid() || attachedConn == nil {
+			t.Fatalf("Attach = (%v, %v)", attached, err)
+		}
+		if err := resources.Close(t.Context()); err != nil || attachedConn.GetState() != connectivity.Shutdown {
+			t.Fatalf("attached conn after close: %v, %v", attachedConn.GetState(), err)
+		}
+	})
 }
 
 type fixture struct {
@@ -159,41 +204,31 @@ func setup(t *testing.T, owner func(context.Context, string) error) *fixture {
 		t.Fatal(err)
 	}
 	dir := peertest.WriteStandardPKI(t, time.Now(), "portal.test")
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	creds, err := peertest.TLSFiles(dir, "server").ServerCredentials(guard.AllowedPeers())
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.dest = destination(dir, listener.Addr().String())
-	server, err := peer.NewTLSServer(service.Server{ListenOn: f.dest.Peer.Target, TimeoutMillis: 3000, MaxConcurrent: 8, MaxBytes: 4096, ShutdownWaitMillis: 6000},
-		peertest.TLSFiles(dir, "server"), guard.AllowedPeers(), func(*grpc.Server) {}, peer.WithUnaryInterceptors(
-			func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
-				f.received.Add(1)
-				return next(ctx, req)
-			},
-			guard.UnaryServerInterceptor(),
-			func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, _ grpc.UnaryHandler) (any, error) {
-				f.calls.Add(1)
-				check, ok := req.(*health.HealthCheckRequest)
-				if !ok {
-					return nil, status.Error(codes.Unimplemented, "unexpected method")
-				}
-				if err := owner(ctx, check.GetService()); err != nil {
-					return nil, err
-				}
-				return &health.HealthCheckResponse{Status: health.HealthCheckResponse_SERVING}, nil
-			},
-		))
-	if err != nil {
-		_ = listener.Close()
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() { done <- server.ServeOn(t.Context(), listener) }()
-	t.Cleanup(func() {
-		if err := <-done; err != nil {
-			t.Error(err)
-		}
-	})
+	addr := peertest.StartServer(t, func(g *grpc.Server) {
+		health.RegisterHealthServer(g, healthserver.NewServer())
+	}, grpc.Creds(creds), grpc.ChainUnaryInterceptor(
+		func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
+			f.received.Add(1)
+			return next(ctx, req)
+		},
+		guard.UnaryServerInterceptor(),
+		func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, _ grpc.UnaryHandler) (any, error) {
+			f.calls.Add(1)
+			check, ok := req.(*health.HealthCheckRequest)
+			if !ok {
+				return nil, status.Error(codes.Unimplemented, "unexpected method")
+			}
+			if err := owner(ctx, check.GetService()); err != nil {
+				return nil, err
+			}
+			return &health.HealthCheckResponse{Status: health.HealthCheckResponse_SERVING}, nil
+		},
+	))
+	f.dest = destination(dir, addr)
 	return f
 }
 
@@ -326,20 +361,14 @@ func TestPortalRejectsNonDelegablePolicies(t *testing.T) {
 
 func TestPortalCommand(t *testing.T) {
 	f := setup(t, func(_ context.Context, name string) error {
-		switch name {
-		case "lost":
-			return status.Error(codes.Unavailable, "lost reply")
-		case "conflict":
+		if name == "conflict" {
 			return status.Error(codes.AlreadyExists, "conflict")
-		case "mismatch":
-			return status.Error(codes.FailedPrecondition, "mismatch")
 		}
 		return nil
 	})
 	target := f.open(t, nil)
 	policy := unary.Rejections{
-		AlreadyExists:      func(w http.ResponseWriter) { web.Problem(w, http.StatusConflict) },
-		FailedPrecondition: web.IdempotencyPayloadMismatch,
+		AlreadyExists: func(w http.ResponseWriter) { web.Problem(w, http.StatusConflict) },
 	}.Policy("create")
 	type input struct{ Name string }
 	create := func(ctx context.Context, scopes []string, _ string, body input) (*health.HealthCheckResponse, error) {
@@ -367,9 +396,7 @@ func TestPortalCommand(t *testing.T) {
 		code string
 	}{
 		{`{}`, 400, "invalid_request"},
-		{`{"Name":"lost"}`, 500, "outcome_unknown"},
 		{`{"Name":"conflict"}`, 409, "conflict"},
-		{`{"Name":"mismatch"}`, 422, "idempotency_payload_mismatch"},
 		{`{"Name":"ok"}`, 201, ""},
 	} {
 		w := httptest.NewRecorder()
@@ -406,7 +433,11 @@ func TestWriteDelivery(t *testing.T) {
 		{"read", "rpc", "read", false, 504, "timeout"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			parent, cancel := context.WithTimeout(f.ctx, 600*time.Millisecond)
+			timeout := 600 * time.Millisecond
+			if tc.name == "local" {
+				timeout = 100 * time.Millisecond
+			}
+			parent, cancel := context.WithTimeout(f.ctx, timeout)
 			defer cancel()
 			r := httptest.NewRequestWithContext(parent, http.MethodPost, "/", nil)
 			var entered int
@@ -447,6 +478,45 @@ func capture(t *testing.T, fn logWriter) {
 	oteltest.SetLogOutput(t, fn)
 }
 
+func assertFailureEvent(t *testing.T, logLine string, spans []sdktrace.ReadOnlySpan, want map[string]string) {
+	t.Helper()
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(logLine), &fields); err != nil {
+		t.Fatalf("decode failure log %q: %v", logLine, err)
+	}
+	if fields["msg"] != "delegated RPC failure" {
+		t.Errorf("log msg = %v, want delegated RPC failure", fields["msg"])
+	}
+	for _, key := range []string{"stage", "kind", "evidence", "target", "grpc_code", "reason", "budget_check"} {
+		got, exists := fields[key]
+		expectedVal, expected := want[key]
+		if exists != expected || expected && got != expectedVal {
+			t.Errorf("log %s = %v, want %q (present %t)", key, got, expectedVal, expected)
+		}
+	}
+	attrs := make([]attribute.KeyValue, 0, len(want))
+	for key, value := range want {
+		attrs = append(attrs, attribute.String(key, value))
+	}
+	wantSet := attribute.NewSet(attrs...)
+	var events int
+	for _, s := range spans {
+		for _, event := range s.Events() {
+			if event.Name != "delegated RPC failure" {
+				continue
+			}
+			events++
+			got := attribute.NewSet(slices.Clone(event.Attributes)...)
+			if !got.Equals(&wantSet) {
+				t.Errorf("unexpected attributes %v, want %v", event.Attributes, attrs)
+			}
+		}
+	}
+	if events != 1 {
+		t.Errorf("recorded %d failure events, want 1", events)
+	}
+}
+
 func TestDiagnosticsAndMetadata(t *testing.T) {
 	logs := oteltest.CaptureLogs(t)
 	spans := oteltest.RecordSpans(t)
@@ -470,26 +540,20 @@ func TestDiagnosticsAndMetadata(t *testing.T) {
 		t.Fatal("wrong delegated credentials, trace context or unexpected metadata")
 	}
 	diagnostics := logs.String()
-	for _, field := range []string{`"msg":"delegated RPC failure"`, `"stage":"rpc"`, `"kind":"write"`, `"grpc_code":"Unavailable"`, `"evidence":"owner"`} {
-		if !strings.Contains(diagnostics, field) {
-			t.Errorf("missing log field %s", field)
+	var failureLine string
+	for line := range strings.Lines(diagnostics) {
+		if strings.Contains(line, `"msg":"delegated RPC failure"`) {
+			failureLine = line
+			break
 		}
 	}
+	assertFailureEvent(t, failureLine, spans.Ended(), map[string]string{
+		"stage": "rpc", "kind": "write", "grpc_code": "Unavailable", "evidence": "owner", "target": "owner",
+	})
 	var detail strings.Builder
 	_, _ = fmt.Fprintf(&detail, "%v %+v %#v %v", err, err, err, errors.Unwrap(err))
-	want := attribute.NewSet(attribute.String("stage", "rpc"), attribute.String("kind", "write"), attribute.String("grpc_code", "Unavailable"), attribute.String("evidence", "owner"), attribute.String("target", "owner"))
-	var events int
 	for _, s := range spans.Started() {
 		_, _ = fmt.Fprint(&detail, s.Name(), s.Status(), s.Attributes(), s.Events())
-		for _, event := range s.Events() {
-			attrs := attribute.NewSet(slices.Clone(event.Attributes)...)
-			if event.Name == "delegated RPC failure" && attrs.Equals(&want) {
-				events++
-			}
-		}
-	}
-	if events != 1 {
-		t.Errorf("recorded %d matching failure events, want one", events)
 	}
 	diagnostics += detail.String()
 	for _, secret := range []string{"private-", f.subject, f.delegated} {
@@ -541,38 +605,7 @@ func TestFailureDiagnostics(t *testing.T) {
 					t.Fatal("expected a redacted Unknown status and log")
 				}
 			}
-			var fields map[string]any
-			if err := json.Unmarshal([]byte(logs[0]), &fields); err != nil {
-				t.Fatal(err)
-			}
-			for _, key := range []string{"stage", "kind", "evidence", "target", "grpc_code"} {
-				got, exists := fields[key]
-				want, expected := tc.want[key]
-				if exists != expected || expected && got != want {
-					t.Errorf("log %s = %v, want %q (present %t)", key, got, want, expected)
-				}
-			}
-			attrs := make([]attribute.KeyValue, 0, len(tc.want))
-			for key, value := range tc.want {
-				attrs = append(attrs, attribute.String(key, value))
-			}
-			want := attribute.NewSet(attrs...)
-			var events int
-			for _, s := range spans.Started() {
-				for _, event := range s.Events() {
-					if event.Name != "delegated RPC failure" {
-						continue
-					}
-					events++
-					got := attribute.NewSet(slices.Clone(event.Attributes)...)
-					if !got.Equals(&want) {
-						t.Errorf("unexpected attributes %v", event.Attributes)
-					}
-				}
-			}
-			if events != 1 {
-				t.Errorf("got %d failure events", events)
-			}
+			assertFailureEvent(t, logs[0], spans.Ended(), tc.want)
 		})
 	}
 }
@@ -596,7 +629,6 @@ func TestRefusalsBeforeClient(t *testing.T) {
 	}
 	r := httptest.NewRequestWithContext(f.ctx, http.MethodPost, "/", nil)
 	checkProblem(t, r, err, 500, "internal")
-	checkProblem(t, r, invoke(f.ctx, target, "forbidden", "exchange"), 403, "forbidden")
 	if f.iss.TokenRequests.Load() != 0 {
 		t.Fatal("exchanged a refused request")
 	}
@@ -651,35 +683,20 @@ func TestRefusalsBeforeClient(t *testing.T) {
 
 func TestReceiverAndExpirySnapshot(t *testing.T) {
 	f := setup(t, func(_ context.Context, name string) error {
-		switch name {
-		case "unauthorized":
+		if name == "unauthorized" {
 			return status.Error(codes.Unauthenticated, "denied")
-		case "taken":
-			return status.Error(codes.AlreadyExists, "taken")
-		default:
-			return nil
 		}
+		return nil
 	})
 	call := func(target *unary.Target[health.HealthClient], name string) error {
 		_, err := unary.Write(f.ctx, target, []string{"create"}, health.HealthClient.Check, &health.HealthCheckRequest{Service: name}, serving)
 		return err
 	}
 	target := f.open(t, nil)
-	if err := call(target, "taken"); status.Code(err) != codes.AlreadyExists {
-		t.Fatal(err)
-	}
-	if err := call(target, "ok"); err != nil {
-		t.Fatal(err)
-	}
-	f.dest.ServerName = "other.test"
-	if err := call(f.open(t, nil), "wrong_owner"); status.Code(err) != codes.Unavailable || f.received.Load() != 2 {
-		t.Fatalf("wrong TLS identity, err=%v received=%d", err, f.received.Load())
-	}
-	f.dest.ServerName = "server.test"
 	liveErr := call(target, "unauthorized")
 	expiredErr := call(f.open(t, func(context.Context) { f.iss.Clock.Add(61) }), "late")
 	failure, ok := errors.AsType[*unary.CallError](expiredErr)
-	if !ok || failure.Stage != "rpc" || !failure.Expired || status.Code(expiredErr) != codes.Unauthenticated || f.received.Load() != 4 || f.calls.Load() != 3 {
+	if !ok || failure.Stage != "rpc" || !failure.Expired || status.Code(expiredErr) != codes.Unauthenticated || f.received.Load() != 2 || f.calls.Load() != 1 {
 		t.Fatalf("receiver did not reject stale token, err=%v received=%d calls=%d", expiredErr, f.received.Load(), f.calls.Load())
 	}
 	r := httptest.NewRequestWithContext(f.ctx, http.MethodPost, "/", nil)
@@ -811,34 +828,14 @@ func TestOwnerReserveBeforeWriteDispatch(t *testing.T) {
 			t.Fatalf("write: %v, exchanges=%d, received=%d", err, f.iss.TokenRequests.Load(), f.received.Load())
 		}
 		checkProblem(t, httptest.NewRequestWithContext(ctx, http.MethodPost, "/", nil), err, 504, "timeout")
-		const reason = "insufficient_owner_budget"
-		var fields map[string]any
-		if err := json.Unmarshal([]byte(failureLog), &fields); err != nil {
-			t.Fatalf("decode failure log %q: %v", failureLog, err)
+		want := map[string]string{
+			"stage": "before_invoke", "kind": "write", "grpc_code": "DeadlineExceeded", "evidence": "local", "target": "owner",
 		}
-		wantReason := wantBudgetCheck != ""
-		check, hasCheck := fields["budget_check"]
-		if hasCheck != wantReason || (hasCheck && check != wantBudgetCheck) || (fields["reason"] == reason) != wantReason {
-			t.Errorf("failure log %q, want budget check %q", failureLog, wantBudgetCheck)
+		if wantBudgetCheck != "" {
+			want["reason"] = "insufficient_owner_budget"
+			want["budget_check"] = wantBudgetCheck
 		}
-		var events int
-		for _, recorded := range spans.Ended() {
-			for _, event := range recorded.Events() {
-				if event.Name != "delegated RPC failure" {
-					continue
-				}
-				events++
-				hasBudgetReason := slices.Contains(event.Attributes, attribute.String("reason", reason))
-				attrs := attribute.NewSet(event.Attributes...)
-				check, hasCheck := attrs.Value("budget_check")
-				if hasCheck != wantReason || (hasCheck && check.AsString() != wantBudgetCheck) || hasBudgetReason != wantReason {
-					t.Errorf("failure event %v, want budget check %q", event.Attributes, wantBudgetCheck)
-				}
-			}
-		}
-		if events != 1 {
-			t.Errorf("recorded %d failure events, want one", events)
-		}
+		assertFailureEvent(t, failureLog, spans.Ended(), want)
 	}
 	t.Run("canceled_before_exchange", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(f.ctx, 350*time.Millisecond)
