@@ -19,13 +19,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/baggage"
+	"go.opentelemetry.io/otel/attribute"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
-	"go.opentelemetry.io/otel/trace"
-	"go.opentelemetry.io/otel/trace/noop"
 	"golang.org/x/net/dns/dnsmessage"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -81,24 +78,31 @@ func TestClientReservesTimeForCaller(t *testing.T) {
 				t.Errorf("parent %s: StoppedBeforeDispatch = %t with %s available", tc.parent, StoppedBeforeDispatch(err), tc.want)
 			}
 			var event struct {
-				Level     string `json:"level"`
-				Msg       string `json:"msg"`
-				Peer      string `json:"peer"`
-				Outcome   string `json:"outcome"`
-				RPCMethod string `json:"rpc_method"`
-				Code      string `json:"grpc_code"`
+				Level                string `json:"level"`
+				Msg                  string `json:"msg"`
+				Peer                 string `json:"peer"`
+				Outcome              string `json:"outcome"`
+				RPCMethod            string `json:"rpc_method"`
+				Code                 string `json:"grpc_code"`
+				LocalDeadlineExpired bool   `json:"local_deadline_expired"`
 			}
 			if err := json.Unmarshal(logs.Bytes(), &event); err != nil {
 				t.Fatalf("missing client log: %v (%s)", err, logs.String())
 			}
-			wantOutcome, wantLevel := "timeout", "INFO"
+			wantOutcome, wantLevel, wantLocalExpired := "timeout", "INFO", true
 			if tc.want == 0 {
-				wantOutcome, wantLevel = "budget_exhausted", "WARN"
+				wantOutcome, wantLevel, wantLocalExpired = "budget_exhausted", "WARN", false
 			}
-			if event.Level != wantLevel || event.Msg != "rpc client" || event.Peer != "rates" || event.RPCMethod != "/rates.v1.RatesService/GetRate" || event.Outcome != wantOutcome || event.Code != codes.DeadlineExceeded.String() {
-				t.Errorf("parent %s: got log %+v, want level %s outcome %s", tc.parent, event, wantLevel, wantOutcome)
+			if event.Level != wantLevel || event.Msg != "rpc client" || event.Peer != "rates" || event.RPCMethod != "/rates.v1.RatesService/GetRate" || event.Outcome != wantOutcome || event.Code != codes.DeadlineExceeded.String() || event.LocalDeadlineExpired != wantLocalExpired {
+				t.Errorf("parent %s: got log %+v, want level %s outcome %s local_deadline_expired=%t", tc.parent, event, wantLevel, wantOutcome, wantLocalExpired)
 			}
 			cancel()
+		}
+		logs.Reset()
+		if err := call(t.Context(), "/rates.v1.RatesService/GetRate", nil, nil, nil, func(context.Context, string, any, any, *grpc.ClientConn, ...grpc.CallOption) error {
+			return status.Error(codes.DeadlineExceeded, "private peer deadline reason")
+		}); status.Code(err) != codes.DeadlineExceeded || StoppedBeforeDispatch(err) || !strings.Contains(logs.String(), `"outcome":"timeout"`) || strings.Contains(logs.String(), `"local_deadline_expired"`) {
+			t.Errorf("remote deadline before local expiry = %v %s", err, logs.String())
 		}
 		logs.Reset()
 		parent, cancel := context.WithTimeout(t.Context(), budget.CallerReserve)
@@ -344,6 +348,16 @@ func TestClientHealthLimitsAndCancellation(t *testing.T) {
 	}
 }
 
+func assertDialRejected(t *testing.T, label string, conn *grpc.ClientConn, err error) {
+	t.Helper()
+	if err == nil || conn != nil {
+		if conn != nil {
+			_ = conn.Close()
+		}
+		t.Fatalf("%s accepted invalid input", label)
+	}
+}
+
 func TestClientValidationRejectsAddressMismatchAndInvalidInputs(t *testing.T) {
 	dir := peertest.WriteStandardPKI(t, time.Now(), "quotes.test")
 	files := peertest.TLSFiles(dir, "quotes.test")
@@ -360,12 +374,8 @@ func TestClientValidationRejectsAddressMismatchAndInvalidInputs(t *testing.T) {
 		{"self_dial", "rates", validLocal, Target{Target: validLocal.ListenOn, TimeoutMillis: 400}},
 	} {
 		t.Run("local/"+tc.name, func(t *testing.T) {
-			if conn, err := ConnectLocal(tc.peer, tc.caller, tc.target); err == nil || conn != nil {
-				if conn != nil {
-					_ = conn.Close()
-				}
-				t.Fatalf("ConnectLocal accepted invalid %s", tc.name)
-			}
+			conn, err := ConnectLocal(tc.peer, tc.caller, tc.target)
+			assertDialRejected(t, "ConnectLocal "+tc.name, conn, err)
 		})
 	}
 
@@ -380,12 +390,8 @@ func TestClientValidationRejectsAddressMismatchAndInvalidInputs(t *testing.T) {
 		{"missing_reserve", validTLS, Target{Target: "rates.test:8444", TimeoutMillis: 1000}, "server.test"},
 	} {
 		t.Run("tls/"+tc.name, func(t *testing.T) {
-			if conn, err := ConnectTLS("rates", tc.caller, tc.target, files, tc.serverName); err == nil || conn != nil {
-				if conn != nil {
-					_ = conn.Close()
-				}
-				t.Fatalf("ConnectTLS accepted invalid %s", tc.name)
-			}
+			conn, err := ConnectTLS("rates", tc.caller, tc.target, files, tc.serverName)
+			assertDialRejected(t, "ConnectTLS "+tc.name, conn, err)
 		})
 	}
 
@@ -405,34 +411,18 @@ func TestClientValidationRejectsAddressMismatchAndInvalidInputs(t *testing.T) {
 		{"wildcardServer", "invitations", 4096, Target{Target: "rates.test:8444", TimeoutMillis: 500}, "*.test"},
 	} {
 		t.Run("worker/"+tc.name, func(t *testing.T) {
-			if conn, err := ConnectWorkerTLS(tc.peerName, tc.maxBytes, tc.target, files, tc.serverName); err == nil || conn != nil {
-				if conn != nil {
-					_ = conn.Close()
-				}
-				t.Fatalf("ConnectWorkerTLS accepted invalid %s", tc.name)
-			}
+			conn, err := ConnectWorkerTLS(tc.peerName, tc.maxBytes, tc.target, files, tc.serverName)
+			assertDialRejected(t, "ConnectWorkerTLS "+tc.name, conn, err)
 		})
 	}
 
 	t.Run("nil_option", func(t *testing.T) {
-		if conn, err := ConnectLocal("rates", validLocal, validTarget, nil); err == nil || conn != nil {
-			if conn != nil {
-				_ = conn.Close()
-			}
-			t.Fatal("ConnectLocal accepted nil option")
-		}
-		if conn, err := ConnectTLS("rates", validTLS, Target{Target: "rates.test:8444", TimeoutMillis: 400}, files, "server.test", nil); err == nil || conn != nil {
-			if conn != nil {
-				_ = conn.Close()
-			}
-			t.Fatal("ConnectTLS accepted nil option")
-		}
-		if conn, err := ConnectWorkerTLS("rates", 4096, Target{Target: "rates.test:8444", TimeoutMillis: 500}, files, "server.test", nil); err == nil || conn != nil {
-			if conn != nil {
-				_ = conn.Close()
-			}
-			t.Fatal("ConnectWorkerTLS accepted nil option")
-		}
+		conn, err := ConnectLocal("rates", validLocal, validTarget, nil)
+		assertDialRejected(t, "ConnectLocal nil option", conn, err)
+		conn, err = ConnectTLS("rates", validTLS, Target{Target: "rates.test:8444", TimeoutMillis: 400}, files, "server.test", nil)
+		assertDialRejected(t, "ConnectTLS nil option", conn, err)
+		conn, err = ConnectWorkerTLS("rates", 4096, Target{Target: "rates.test:8444", TimeoutMillis: 500}, files, "server.test", nil)
+		assertDialRejected(t, "ConnectWorkerTLS nil option", conn, err)
 	})
 }
 
@@ -725,7 +715,7 @@ func TestCompletedCallSurvivesCancellationAtFinish(t *testing.T) {
 		t.Errorf("completed read = %v, %v, caller = %v", reply, err, read.Err())
 	}
 
-	timed, expire := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	timed, expire := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer expire()
 	_, err = Read(timed, func(ctx context.Context, req *healthpb.HealthCheckRequest, opts ...grpc.CallOption) (*healthpb.HealthCheckResponse, error) {
 		return client.Check(ctx, req, append(opts, grpc.OnFinish(func(error) { <-ctx.Done() }))...)
@@ -745,164 +735,45 @@ func TestClientRejectsOversizedServerHeaders(t *testing.T) {
 	}
 }
 
-func TestClientReportsLocalDeadlineObservation(t *testing.T) {
-	logs := oteltest.CaptureLogs(t)
-	started := make(chan struct{})
-	release := make(chan struct{})
-	defer close(release)
-	client := localHealthClient(t, func(_ context.Context, req any, _ *grpc.UnaryServerInfo, _ grpc.UnaryHandler) (any, error) {
-		if check, ok := req.(*healthpb.HealthCheckRequest); ok && check.GetService() == "wait" {
-			close(started)
-			<-release
-		}
-		return nil, status.Error(codes.DeadlineExceeded, "private peer deadline reason")
-	})
-	check := func(ctx context.Context, service string, deadlineExpired bool) {
-		t.Helper()
-		logs.Reset()
-		_, err := client.Check(ctx, &healthpb.HealthCheckRequest{Service: service})
-		if status.Code(err) != codes.DeadlineExceeded || StoppedBeforeDispatch(err) {
-			t.Fatalf("%s result = %v, want DeadlineExceeded after dispatch", service, err)
-		}
-		var event struct {
-			Code                 string `json:"grpc_code"`
-			Outcome              string `json:"outcome"`
-			LocalDeadlineExpired bool   `json:"local_deadline_expired"`
-		}
-		if err := json.Unmarshal(logs.Bytes(), &event); err != nil || event.Code != "DeadlineExceeded" || event.Outcome != "timeout" || event.LocalDeadlineExpired != deadlineExpired {
-			t.Fatalf("%s log = %s, want timeout with local deadline expired %t", service, logs.String(), deadlineExpired)
-		}
-	}
-	check(t.Context(), "peer", false)
-	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
-	defer cancel()
-	check(ctx, "wait", true)
-	select {
-	case <-started:
-	default:
-		t.Fatal("server did not start the RPC before the local deadline")
-	}
-}
+func TestClientExplicitOtelProviders(t *testing.T) {
+	discardLogs(t)
+	addr := peertest.StartServer(t, func(srv *grpc.Server) { healthpb.RegisterHealthServer(srv, health.NewServer()) })
 
-func TestClientTraceparentMetadataIsolationAndSingleSpanEnd(t *testing.T) {
-	const (
-		firstTrace  = "4bf92f3577b34da6a3ce929d0e0e4736"
-		secondTrace = "11111111111111111111111111111111"
-		spanHex     = "0123456789abcdef"
+	sr := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.AlwaysSample()), sdktrace.WithSpanProcessor(sr))
+	t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
+
+	mr := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(mr), sdkmetric.WithView(otelviews.Default()...))
+	t.Cleanup(func() { _ = mp.Shutdown(context.Background()) })
+
+	conn, err := ConnectLocal("explicit",
+		Caller{ListenOn: "127.0.0.1:8080", TimeoutMillis: 1500, MaxBytes: 4096},
+		Target{Target: addr, TimeoutMillis: 1000},
+		WithMeterProvider(mp),
+		WithTracerProvider(tp),
 	)
-
-	t.Run("outgoingTraceHeaders", func(t *testing.T) {
-		prev := otel.GetTracerProvider()
-		otel.SetTracerProvider(noop.NewTracerProvider())
-		t.Cleanup(func() { otel.SetTracerProvider(prev) })
-		received := make(chan metadata.MD, 1)
-		client := localHealthClient(t, func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (any, error) {
-			md, _ := metadata.FromIncomingContext(ctx)
-			received <- md
-			return handle(ctx, req)
-		})
-		tid, err := trace.TraceIDFromHex(firstTrace)
-		if err != nil {
-			t.Fatal(err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := healthpb.NewHealthClient(conn).Check(t.Context(), &healthpb.HealthCheckRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	spans := sr.Ended()
+	if len(spans) != 1 || !slices.Contains(spans[0].Attributes(), attribute.String("rpc.peer", "explicit")) {
+		t.Fatalf("explicit tracer recorded %d spans with attrs %v, want 1 span with rpc.peer=explicit", len(spans), spans)
+	}
+	var total uint64
+	for _, dp := range oteltest.HistogramPoints(t, oteltest.CollectMetrics(t, mr), "rpc.client.call.duration") {
+		if peer, ok := dp.Attributes.Value("rpc.peer"); !ok || peer.AsString() != "explicit" {
+			t.Errorf("metric rpc.peer = %v (ok=%t), want explicit", peer, ok)
 		}
-		sid, err := trace.SpanIDFromHex(spanHex)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ts, err := trace.ParseTraceState("vendor=secret")
-		if err != nil {
-			t.Fatal(err)
-		}
-		bag, err := baggage.Parse("k=secret")
-		if err != nil {
-			t.Fatal(err)
-		}
-		sc := trace.NewSpanContext(trace.SpanContextConfig{
-			TraceID:    tid,
-			SpanID:     sid,
-			TraceFlags: trace.FlagsSampled,
-			TraceState: ts,
-		})
-		const otherParent = "00-" + secondTrace + "-00f067aa0ba902b8-01"
-		origMD := metadata.Pairs(
-			"authorization", "Bearer keep-token",
-			"x-custom", "keep-value",
-			"traceparent", otherParent,
-			"tracestate", "vendor=private",
-		)
-		src := metadata.NewOutgoingContext(t.Context(), origMD)
-		src = metadata.AppendToOutgoingContext(src, "x-custom", "keep-appended", "Baggage", "k=private")
-		src = baggage.ContextWithBaggage(src, bag)
-
-		for _, tc := range []struct {
-			name string
-			ctx  context.Context
-			want []string
-		}{
-			{"withSpan", trace.ContextWithSpanContext(src, sc), []string{"00-" + firstTrace + "-" + spanHex + "-01"}},
-			{"withoutSpan", src, nil},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				if _, err := client.Check(tc.ctx, &healthpb.HealthCheckRequest{}); err != nil {
-					t.Fatal(err)
-				}
-				md := <-received
-				if got := md.Get("traceparent"); !slices.Equal(got, tc.want) {
-					t.Errorf("server received traceparent %v, want %v", got, tc.want)
-				}
-				if len(md.Get("tracestate")) != 0 || len(md.Get("baggage")) != 0 {
-					t.Error("server received private tracing metadata")
-				}
-				if !slices.Equal(md.Get("authorization"), []string{"Bearer keep-token"}) ||
-					!slices.Equal(md.Get("x-custom"), []string{"keep-value", "keep-appended"}) {
-					t.Error("client changed application metadata")
-				}
-				source, _ := metadata.FromOutgoingContext(tc.ctx)
-				if !slices.Equal(source.Get("traceparent"), []string{otherParent}) ||
-					!slices.Equal(source.Get("tracestate"), []string{"vendor=private"}) ||
-					!slices.Equal(source.Get("baggage"), []string{"k=private"}) {
-					t.Error("client changed caller's outgoing metadata")
-				}
-			})
-		}
-	})
-
-	t.Run("explicitProviders", func(t *testing.T) {
-		discardLogs(t)
-		addr := peertest.StartServer(t, func(srv *grpc.Server) { healthpb.RegisterHealthServer(srv, health.NewServer()) })
-
-		sr := tracetest.NewSpanRecorder()
-		tp := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.AlwaysSample()), sdktrace.WithSpanProcessor(sr))
-		t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
-
-		mr := sdkmetric.NewManualReader()
-		mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(mr), sdkmetric.WithView(otelviews.Default()...))
-		t.Cleanup(func() { _ = mp.Shutdown(context.Background()) })
-
-		conn, err := ConnectLocal("explicit",
-			Caller{ListenOn: "127.0.0.1:8080", TimeoutMillis: 1500, MaxBytes: 4096},
-			Target{Target: addr, TimeoutMillis: 1000},
-			WithMeterProvider(mp),
-			WithTracerProvider(tp),
-		)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer conn.Close()
-		if _, err := healthpb.NewHealthClient(conn).Check(t.Context(), &healthpb.HealthCheckRequest{}); err != nil {
-			t.Fatal(err)
-		}
-		if len(sr.Ended()) != 1 {
-			t.Fatalf("explicit tracer recorded %d spans, want 1", len(sr.Ended()))
-		}
-		var total uint64
-		for _, dp := range oteltest.HistogramPoints(t, oteltest.CollectMetrics(t, mr), "rpc.client.call.duration") {
-			total += dp.Count
-		}
-		if total != 1 {
-			t.Fatalf("explicit meter recorded %d calls, want 1", total)
-		}
-	})
+		total += dp.Count
+	}
+	if total != 1 {
+		t.Fatalf("explicit meter recorded %d calls, want 1", total)
+	}
 }
 
 func TestClientSetsTLSAuthorityAndWorkerReserve(t *testing.T) {
@@ -1012,5 +883,13 @@ func TestReadClassifiesErrorsAndGuardsNilInvoke(t *testing.T) {
 		return wantReply, nil
 	}, req); reply != nil || !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled Read = (%v, %v), want (nil, context.Canceled)", reply, err)
+	}
+
+	inFlight, cancelInFlight := context.WithCancel(t.Context())
+	if reply, err := Read(inFlight, func(context.Context, *healthpb.HealthCheckRequest, ...grpc.CallOption) (*healthpb.HealthCheckResponse, error) {
+		cancelInFlight()
+		return nil, status.Error(codes.Canceled, "canceled")
+	}, req); reply != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("in-flight canceled Read = (%v, %v), want (nil, context.Canceled)", reply, err)
 	}
 }

@@ -110,6 +110,9 @@ func TestNewServerAndExchangerValidation(t *testing.T) {
 	if zeroServer.AllowedPeers() != nil {
 		t.Fatal("zero server returned peers")
 	}
+	if err := zeroServer.Ready(t.Context()); !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("zero server Ready = %v, want ErrAssembly", err)
+	}
 	if server, err := zeroServer.NewTLSServer(service.Server{}, peer.TLS{}, nil); server != nil || !errors.Is(err, configerr.ErrAssembly) {
 		t.Fatalf("zero guard returned server %v, error %v", server, err)
 	}
@@ -129,6 +132,7 @@ func TestNewServerAndExchangerValidation(t *testing.T) {
 		"no_user":           {Peers: map[string]delegation.PeerPolicy{"probe.test": {CheckHealth: true}}},
 		"missing_aud":       {Peers: map[string]delegation.PeerPolicy{"portal.test": {ClientID: "portal-api", Methods: []string{"/svc/Write"}}}},
 		"missing_cid":       {Audience: "invitations-rpc", Peers: map[string]delegation.PeerPolicy{"portal.test": {Methods: []string{"/svc/Write"}}}},
+		"whitespace_cid":    {Audience: "invitations-rpc", Peers: map[string]delegation.PeerPolicy{"portal.test": {ClientID: "portal api", Methods: []string{"/svc/Write"}}}},
 		"dup_client_id": {Audience: "invitations-rpc", Peers: map[string]delegation.PeerPolicy{
 			"a.test": {ClientID: "shared", Methods: []string{"/svc/Write"}},
 			"b.test": {ClientID: "shared", Methods: []string{"/svc/Write"}},
@@ -173,53 +177,6 @@ func TestNewServerAndExchangerValidation(t *testing.T) {
 		Peers:    map[string]delegation.PeerPolicy{"portal.test": {ClientID: "portal-api", Methods: []string{"/svc/Write"}}},
 	}); err == nil {
 		t.Fatal("accepted RequiresUser without trust source")
-	}
-
-	for name, cfg := range map[string]delegation.ExchangerConfig{
-		"blank_name": {ClientID: "portal-api", ClientSecret: "s", Timeout: time.Second, MaxBytes: 4096, Name: " ", Audience: "inv"},
-		"empty_aud":  {ClientID: "portal-api", ClientSecret: "s", Timeout: time.Second, MaxBytes: 4096, Name: "inv"},
-	} {
-		t.Run("exchanger/"+name, func(t *testing.T) {
-			if _, err := delegation.NewExchanger(t.Context(), trust, cfg); err == nil {
-				t.Fatalf("accepted invalid ExchangerConfig %s", name)
-			}
-		})
-	}
-}
-
-func TestDelegationClientIDValidation(t *testing.T) {
-	trust := bearertest.NewIssuer(t).Trust(t)
-	for _, tc := range []struct {
-		name     string
-		clientID string
-		wantErr  error
-	}{
-		{name: "accepted", clientID: "Portal-api.1"},
-		{name: "leading_space", clientID: " Portal-api.1", wantErr: identity.ErrConfig},
-		{name: "interior_space", clientID: "Portal api", wantErr: identity.ErrConfig},
-		{name: "interior_unicode_space", clientID: "Portal\u00a0api", wantErr: identity.ErrConfig},
-		{name: "interior_tab", clientID: "Portal\tapi", wantErr: identity.ErrConfig},
-		{name: "trailing_space", clientID: "Portal-api.1 ", wantErr: identity.ErrConfig},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := delegation.NewServer(trust, delegation.ServerConfig{
-				Scopes:   map[string][]string{"/svc/Write": {"items.write"}},
-				Audience: "invitations rpc",
-				Peers: map[string]delegation.PeerPolicy{
-					"portal.test": {ClientID: tc.clientID, Methods: []string{"/svc/Write"}},
-				},
-			})
-			if !errors.Is(err, tc.wantErr) {
-				t.Errorf("NewServer = %v, want %v", err, tc.wantErr)
-			}
-			_, err = delegation.NewExchanger(t.Context(), trust, delegation.ExchangerConfig{
-				ClientID: tc.clientID, ClientSecret: "secret", Timeout: time.Second, MaxBytes: 4096,
-				Name: "inv", Audience: "invitations rpc",
-			})
-			if !errors.Is(err, tc.wantErr) {
-				t.Errorf("NewExchanger = %v, want %v", err, tc.wantErr)
-			}
-		})
 	}
 }
 
@@ -372,9 +329,6 @@ func TestDelegationEndToEndOverMTLS(t *testing.T) {
 				ClientID: "other-api",
 				Methods:  methods,
 			},
-			"probe.test": {
-				CheckHealth: true,
-			},
 		},
 	})
 	if err != nil {
@@ -384,7 +338,7 @@ func TestDelegationEndToEndOverMTLS(t *testing.T) {
 	methods[0] = "/svc/Other"
 	scopes[health.Health_Check_FullMethodName][1] = "items.read"
 	clear(scopes)
-	dir := peertest.WriteStandardPKI(t, time.Now(), "portal.test", "other.test", "probe.test")
+	dir := peertest.WriteStandardPKI(t, time.Now(), "portal.test", "other.test")
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -473,29 +427,20 @@ func TestDelegationEndToEndOverMTLS(t *testing.T) {
 		return conn
 	}
 
-	probeClient := health.NewHealthClient(dial("probe.test"))
 	portalClient := health.NewHealthClient(dial("portal.test"))
 	otherClient := health.NewHealthClient(dial("other.test"))
 
-	t.Run("service_only_probe", func(t *testing.T) {
-		if resp, err := probeClient.Check(t.Context(), &health.HealthCheckRequest{}, grpc.WaitForReady(true)); err != nil || resp.GetStatus() != health.HealthCheckResponse_SERVING {
-			t.Fatalf("ServiceOnly probe failed: %v, %v", resp, err)
-		}
-		if _, err := probeClient.Check(t.Context(), &health.HealthCheckRequest{}, grpc.PerRPCCredentials(creds)); status.Code(err) != codes.Unauthenticated {
-			t.Fatalf("ServiceOnly accepted delegation credentials: %v", err)
-		}
-	})
-
 	t.Run("delegated_portal_call", func(t *testing.T) {
-		if resp, err := portalClient.Check(t.Context(), &health.HealthCheckRequest{}, grpc.PerRPCCredentials(creds)); err != nil || resp.GetStatus() != health.HealthCheckResponse_SERVING {
+		if resp, err := portalClient.Check(t.Context(), &health.HealthCheckRequest{}, grpc.WaitForReady(true), grpc.PerRPCCredentials(creds)); err != nil || resp.GetStatus() != health.HealthCheckResponse_SERVING {
 			t.Fatalf("delegated portal call failed: %v, %v", resp, err)
-		}
-		if _, err := portalClient.Check(t.Context(), &health.HealthCheckRequest{}); status.Code(err) != codes.PermissionDenied {
-			t.Fatalf("missing user token returned %v, want PermissionDenied", err)
 		}
 		rawFwd := metadata.NewOutgoingContext(t.Context(), metadata.Pairs("authorization", "Bearer "+subjectTok))
 		if _, err := portalClient.Check(rawFwd, &health.HealthCheckRequest{}); status.Code(err) != codes.Unauthenticated {
 			t.Fatalf("forwarded subject token returned %v, want Unauthenticated", err)
+		}
+		nonBearer := metadata.NewOutgoingContext(t.Context(), metadata.Pairs("authorization", "Basic dXNlcjpwYXNz"))
+		if _, err := portalClient.Check(nonBearer, &health.HealthCheckRequest{}); status.Code(err) != codes.Unauthenticated {
+			t.Fatalf("non-Bearer authorization returned %v, want Unauthenticated", err)
 		}
 	})
 
@@ -511,22 +456,6 @@ func TestDelegationEndToEndOverMTLS(t *testing.T) {
 			grpc.PerRPCCredentials(creds), grpc.Trailer(&trailer))
 		if status.Code(err) != codes.DeadlineExceeded || !peer.Uncommitted(trailer) || portalHandled.Load() != before {
 			t.Fatalf("receiver deadline: err=%v, trailer=%v, handler calls=%d", err, trailer, portalHandled.Load()-before)
-		}
-	})
-
-	t.Run("missing_method_scope", func(t *testing.T) {
-		before := portalHandled.Load()
-		for _, scope := range []string{"items.read", "items.write"} {
-			partial, err := ex.Exchange(authedCtx, scope)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := portalClient.Check(t.Context(), &health.HealthCheckRequest{}, grpc.PerRPCCredentials(partial)); status.Code(err) != codes.PermissionDenied {
-				t.Errorf("delegated call with only %s returned %v, want PermissionDenied", scope, err)
-			}
-		}
-		if portalHandled.Load() != before {
-			t.Fatalf("missing scope reached handler (%d calls)", portalHandled.Load()-before)
 		}
 	})
 

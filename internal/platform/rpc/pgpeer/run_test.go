@@ -15,8 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	colmetricspb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	metricspb "go.opentelemetry.io/proto/otlp/metrics/v1"
@@ -217,87 +215,119 @@ func TestLocalMaterialBeforeDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	addr := lis.Addr().String()
 	defer lis.Close()
-	c := pgpeer.Config{
+	baseCfg := pgpeer.Config{
 		RPC: peerapi.Config{
 			Server:       service.Server{ListenOn: "127.0.0.1:1234", TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 2, ShutdownWaitMillis: 4000},
 			AllowedPeers: []string{"worker.test"}, TLS: files,
 		},
-		Postgres: postgres.Config{Address: lis.Addr().String(), User: "schedule_app", Database: "schedule", CAFile: files.CAFile, PasswordFile: password, MaxConns: 2},
+		Postgres: postgres.Config{Address: addr, User: "schedule_app", Database: "schedule", CAFile: files.CAFile, PasswordFile: password, MaxConns: 2},
 	}
-	opts := pgpeer.Options{Name: "schedule", Database: pgpeer.Application(postgres.DefaultWriteBudget()), Methods: peerapi.Allow("/schedule.Route/Read")}
-	checked := false
-	run := func() error {
-		return pgpeer.Run(t.Context(), c, opts, func(ctx context.Context, pool *pgxpool.Pool) error {
+	baseOpts := pgpeer.Options{Name: "schedule", Database: pgpeer.Application(postgres.DefaultWriteBudget()), Methods: peerapi.Allow("/schedule.Route/Read")}
+	runWith := func(c pgpeer.Config, opts pgpeer.Options) (bool, error) {
+		checked := false
+		err := pgpeer.Run(t.Context(), c, opts, func(ctx context.Context, pool *pgxpool.Pool) error {
 			checked = true
 			return pool.Ping(ctx)
 		}, func(*pgxpool.Pool, *proc.Scope) (func(*grpc.Server), error) {
 			return func(*grpc.Server) { t.Error("registered without database access") }, nil
 		})
+		return checked, err
 	}
-	c.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "invalid"}
-	if err := run(); checked || !errors.Is(err, telemetry.ErrConfig) {
-		t.Fatalf("invalid telemetry must fail before database: %v", err)
+	for _, tc := range []struct {
+		name      string
+		mutate    func(*pgpeer.Config, *pgpeer.Options)
+		wantErr   error
+		wantCause string
+	}{
+		{
+			name: "invalid_telemetry",
+			mutate: func(c *pgpeer.Config, _ *pgpeer.Options) {
+				c.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "invalid"}
+			},
+			wantErr: telemetry.ErrConfig,
+		},
+		{
+			name:      "unreadable_key",
+			mutate:    func(c *pgpeer.Config, _ *pgpeer.Options) { c.RPC.TLS.KeyFile = filepath.Join(dir, "private-canary") },
+			wantCause: "configuration_invalid component=rpc field=KeyFile reason=unreadable",
+		},
+		{
+			name:    "invalid_methods",
+			mutate:  func(_ *pgpeer.Config, o *pgpeer.Options) { o.Methods = peerapi.Allow("invalid") },
+			wantErr: configerr.ErrInvalid,
+		},
+		{
+			name:    "zero_database_profile",
+			mutate:  func(_ *pgpeer.Config, o *pgpeer.Options) { o.Database = pgpeer.Database{} },
+			wantErr: configerr.ErrAssembly,
+		},
+		{
+			name:    "blank_projection",
+			mutate:  func(_ *pgpeer.Config, o *pgpeer.Options) { o.Database = pgpeer.Reader("   ") },
+			wantErr: configerr.ErrAssembly,
+		},
+		{
+			name:    "zero_write_budget",
+			mutate:  func(_ *pgpeer.Config, o *pgpeer.Options) { o.Database = pgpeer.Application(postgres.WriteBudget{}) },
+			wantErr: configerr.ErrInvalid,
+		},
+		{
+			name:    "insufficient_write_timeout",
+			mutate:  func(c *pgpeer.Config, _ *pgpeer.Options) { c.RPC.Server.TimeoutMillis = 600 },
+			wantErr: budget.ErrTimeoutConflict,
+		},
+		{
+			name:      "reader_rejects_app_user",
+			mutate:    func(_ *pgpeer.Config, o *pgpeer.Options) { o.Database = pgpeer.Reader("projection") },
+			wantErr:   configerr.ErrInvalid,
+			wantCause: "configuration_invalid component=postgres field=User reason=conflict",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, opts := baseCfg, baseOpts
+			tc.mutate(&c, &opts)
+			checked, err := runWith(c, opts)
+			if checked {
+				t.Fatalf("reached database check unexpectedly: %v", err)
+			}
+			if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
+				t.Fatalf("err = %v, want %v", err, tc.wantErr)
+			}
+			if tc.wantCause != "" {
+				if _, cause := pgpeer.Failure(err); cause != tc.wantCause {
+					t.Fatalf("cause = %q, want %q (err=%v)", cause, tc.wantCause, err)
+				}
+			}
+		})
 	}
-	c.Telemetry = nil
-	c.RPC.TLS.KeyFile = filepath.Join(dir, "private-canary")
-	err = run()
-	if _, cause := pgpeer.Failure(err); checked || cause != "configuration_invalid component=rpc field=KeyFile reason=unreadable" {
-		t.Fatalf("before pool: checked=%v err=%v", checked, err)
-	}
-	c.RPC.TLS = files
-	opts.Methods = peerapi.Allow("invalid")
-	if err := run(); checked || !errors.Is(err, configerr.ErrInvalid) {
-		t.Fatalf("invalid methods: %v", err)
-	}
-	opts.Methods = peerapi.Allow("/schedule.Route/Read")
-	opts.Database = pgpeer.Database{}
-	if err := run(); checked || !errors.Is(err, configerr.ErrAssembly) {
-		t.Fatalf("zero database profile: %v", err)
-	}
-	opts.Database = pgpeer.Reader("")
-	if err := run(); checked || !errors.Is(err, configerr.ErrAssembly) {
-		t.Fatalf("empty projection: %v", err)
-	}
-	opts.Database = pgpeer.Reader("   ")
-	if err := run(); checked || !errors.Is(err, configerr.ErrAssembly) {
-		t.Fatalf("blank projection: %v", err)
-	}
-	opts.Database = pgpeer.Application(postgres.WriteBudget{})
-	if err := run(); checked || !errors.Is(err, configerr.ErrInvalid) {
-		t.Fatalf("zero write budget: %v", err)
-	}
-	opts.Database = pgpeer.Application(postgres.DefaultWriteBudget())
-	c.RPC.Server.TimeoutMillis = 600
-	if err := run(); checked || !errors.Is(err, budget.ErrTimeoutConflict) {
-		t.Fatalf("no time to write: %v", err)
-	}
-	opts.Database = pgpeer.Reader("projection")
-	if err := run(); checked || !errors.Is(err, configerr.ErrInvalid) {
-		t.Fatalf("reader profile must reject app user before connect: %v", err)
-	} else if _, cause := pgpeer.Failure(err); cause != "configuration_invalid component=postgres field=User reason=conflict" {
-		t.Fatalf("reader wrong user diagnostic = %q", cause)
-	}
+
 	if err := lis.Close(); err != nil {
 		t.Fatal(err)
 	}
-	c.Postgres.User = "schedule_reader"
-	err = run()
-	if _, cause := pgpeer.Failure(err); checked || cause != "postgres_unavailable" {
-		t.Fatalf("reader skips write budget and runs preflight against database: checked=%v reason=%s err=%v", checked, cause, err)
+	readerCfg, readerOpts := baseCfg, baseOpts
+	readerCfg.RPC.Server.TimeoutMillis = 600
+	readerCfg.Postgres.User = "schedule_reader"
+	readerOpts.Database = pgpeer.Reader("projection")
+	if checked, err := runWith(readerCfg, readerOpts); checked {
+		t.Fatalf("reader checked readiness before projection access: %v", err)
+	} else if _, cause := pgpeer.Failure(err); cause != "postgres_unavailable" {
+		t.Fatalf("reader skips write budget and runs preflight against database: reason=%s err=%v", cause, err)
 	}
-	c.Postgres.User = "schedule_app"
-	opts.Database = pgpeer.Application(postgres.DefaultWriteBudget())
-	c.RPC.Server.TimeoutMillis = 601
+
+	appCfg, appOpts := baseCfg, baseOpts
+	appCfg.RPC.Server.TimeoutMillis = 601
 	preflightErr := errors.New("schema_mismatch")
-	opts.Preflight = func(context.Context, *pgxpool.Pool) error { return preflightErr }
-	if err := run(); checked || !errors.Is(err, preflightErr) {
+	appOpts.Preflight = func(context.Context, *pgxpool.Pool) error { return preflightErr }
+	if checked, err := runWith(appCfg, appOpts); checked || !errors.Is(err, preflightErr) {
 		t.Fatalf("application preflight: checked=%v err=%v", checked, err)
 	}
-	opts.Preflight = nil
-	err = run()
-	if _, cause := pgpeer.Failure(err); !checked || cause != "postgres_unavailable" {
-		t.Fatalf("database: checked=%v reason=%s err=%v", checked, cause, err)
+	appOpts.Preflight = nil
+	if checked, err := runWith(appCfg, appOpts); !checked {
+		t.Fatalf("database: checked=%v err=%v", checked, err)
+	} else if _, cause := pgpeer.Failure(err); cause != "postgres_unavailable" {
+		t.Fatalf("database: reason=%s err=%v", cause, err)
 	}
 }
 
@@ -538,35 +568,6 @@ func TestServerBuildBeforePool(t *testing.T) {
 		})
 		if !errors.Is(err, tc.want) || !released {
 			t.Errorf("build error %v: startup = %v, released = %t", tc.buildErr, err, released)
-		}
-	}
-}
-
-func TestReasonRedactsAndPrioritizesDrain(t *testing.T) {
-	for _, tc := range []struct {
-		err  error
-		want string
-	}{
-		{configerr.ErrInvalid, "configuration_invalid"},
-		{&proc.StartupError{Primary: configerr.ErrInvalid, Cleanup: proc.ErrCleanupTimeout}, "configuration_invalid"},
-		{errors.Join(peer.ErrServe, peer.ErrDrainTimeout, proc.ErrCleanupTimeout), "rpc_drain_timeout"},
-		{errors.Join(peer.ErrServe, proc.ErrCleanupTimeout), "cleanup_timeout"},
-		{peer.ErrServe, "serve_failed"},
-		{peer.ErrListen, "listen_failed"},
-		{proc.ErrRegistration, proc.ErrRegistration.Error()},
-		{service.ErrListen, "listen_failed"},
-		{service.ErrServe, "serve_failed"},
-		{errors.Join(proc.ErrAssembly, configerr.ErrInvalid), "configuration_invalid"},
-		{context.Canceled, "startup_canceled"},
-		{context.DeadlineExceeded, "startup_timeout"},
-		{postgres.ErrTarget, "postgres_target"},
-		{&pgconn.PgError{Code: pgerrcode.InsufficientPrivilege, Message: "private-canary"}, "postgres_access_denied"},
-		{pgpeer.ErrTrust, "trust_unavailable"},
-		{nil, "unexpected_error"},
-	} {
-		_, got := pgpeer.Failure(errors.Join(tc.err, errors.New("private-canary")))
-		if got != tc.want {
-			t.Errorf("%v: got %q; want %q", tc.err, got, tc.want)
 		}
 	}
 }

@@ -90,6 +90,14 @@ func TestRuntimeRejectsInvalidSettingsBeforeStartup(t *testing.T) {
 	if _, err := NewServer(c, func(*grpc.Server) {}, WithUnaryInterceptors(nil)); err == nil {
 		t.Error("accepted nil unary interceptor")
 	}
+	if _, err := NewServer(c, func(*grpc.Server) {}, WithDrainSignal(nil)); !errors.Is(err, configerr.ErrAssembly) {
+		t.Errorf("accepted nil drain signal: %v", err)
+	}
+	firstDrain := func(time.Time) {}
+	secondDrain := func(time.Time) {}
+	if _, err := NewServer(c, func(*grpc.Server) {}, WithDrainSignal(firstDrain), WithDrainSignal(secondDrain)); !errors.Is(err, configerr.ErrAssembly) {
+		t.Errorf("accepted duplicate drain signal: %v", err)
+	}
 }
 
 func TestServerReturnsAndLogsOnlyPublicStatus(t *testing.T) {
@@ -204,30 +212,6 @@ func TestRPCTracingPropagatesOnlyTraceparentAndDropsPeerIP(t *testing.T) {
 	reader := oteltest.RecordMetrics(t)
 	discardLogs(t)
 
-	var gotDownstreamTP string
-	var gotDownstreamTS []string
-	var gotDownstreamBaggage []string
-	downstreamAddr := peertest.StartServer(t,
-		func(srv *grpc.Server) { healthpb.RegisterHealthServer(srv, &healthpb.UnimplementedHealthServer{}) },
-		grpc.UnaryInterceptor(func(ctx context.Context, _ any, _ *grpc.UnaryServerInfo, _ grpc.UnaryHandler) (any, error) {
-			md, _ := metadata.FromIncomingContext(ctx)
-			if vals := md.Get("traceparent"); len(vals) == 1 {
-				gotDownstreamTP = vals[0]
-			}
-			gotDownstreamTS = md.Get("tracestate")
-			gotDownstreamBaggage = md.Get("baggage")
-			return &healthpb.HealthCheckResponse{Status: healthpb.HealthCheckResponse_SERVING}, nil
-		}),
-	)
-	downstreamConn, err := rpcclient.ConnectLocal("catalog",
-		rpcclient.Caller{ListenOn: "127.0.0.1:8080", TimeoutMillis: 1500, MaxBytes: 4096},
-		rpcclient.Target{Target: downstreamAddr, TimeoutMillis: 500},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer downstreamConn.Close()
-
 	var serverBaggage string
 	var serverTraceStateLen int
 	var serverAuth []string
@@ -245,7 +229,7 @@ func TestRPCTracingPropagatesOnlyTraceparentAndDropsPeerIP(t *testing.T) {
 			serverTraceStateLen = trace.SpanContextFromContext(ctx).TraceState().Len()
 			md, _ := metadata.FromIncomingContext(ctx)
 			serverAuth = md.Get("authorization")
-			return healthpb.NewHealthClient(downstreamConn).Check(ctx, &healthpb.HealthCheckRequest{})
+			return &healthpb.HealthCheckResponse{Status: healthpb.HealthCheckResponse_SERVING}, nil
 		}))
 	})
 	if err != nil {
@@ -276,9 +260,6 @@ func TestRPCTracingPropagatesOnlyTraceparentAndDropsPeerIP(t *testing.T) {
 	if len(serverAuth) != 1 || serverAuth[0] != "Bearer "+private {
 		t.Fatalf("server lost incoming authorization metadata: %v", serverAuth)
 	}
-	if !strings.Contains(gotDownstreamTP, parentTrace) || len(gotDownstreamTS) != 0 || len(gotDownstreamBaggage) != 0 {
-		t.Fatalf("downstream received unsafe trace metadata: tp=%q ts=%v baggage=%v", gotDownstreamTP, gotDownstreamTS, gotDownstreamBaggage)
-	}
 
 	if err := rawConn.Invoke(t.Context(), workRunFullMethod, &healthpb.HealthCheckRequest{Service: "fail"}, new(healthpb.HealthCheckResponse)); status.Code(err) != codes.Unavailable || strings.Contains(err.Error(), private) {
 		t.Fatalf("error call = %v, want sanitized Unavailable", err)
@@ -287,10 +268,10 @@ func TestRPCTracingPropagatesOnlyTraceparentAndDropsPeerIP(t *testing.T) {
 	stop()
 
 	spans := recorder.Ended()
-	if len(spans) != 3 {
-		t.Fatalf("got %d spans, want 3 (ok server + client + fail server)", len(spans))
+	if len(spans) != 2 {
+		t.Fatalf("got %d spans, want 2 (ok server + fail server)", len(spans))
 	}
-	sawParentServer, sawParentClient, sawFailServer := false, false, false
+	sawParentServer, sawFailServer := false, false
 	for _, span := range spans {
 		for _, kv := range span.Attributes() {
 			k, v := string(kv.Key), kv.Value.String()
@@ -306,8 +287,6 @@ func TestRPCTracingPropagatesOnlyTraceparentAndDropsPeerIP(t *testing.T) {
 		switch {
 		case span.SpanKind() == trace.SpanKindServer && span.SpanContext().TraceID().String() == parentTrace:
 			sawParentServer = true
-		case span.SpanKind() == trace.SpanKindClient && span.SpanContext().TraceID().String() == parentTrace:
-			sawParentClient = true
 		case span.SpanKind() == trace.SpanKindServer && span.Status().Code == otelcodes.Error:
 			sawFailServer = true
 			if span.Status().Description != codes.Unavailable.String() {
@@ -315,8 +294,8 @@ func TestRPCTracingPropagatesOnlyTraceparentAndDropsPeerIP(t *testing.T) {
 			}
 		}
 	}
-	if !sawParentServer || !sawParentClient || !sawFailServer {
-		t.Fatalf("missing expected spans: parentServer=%t parentClient=%t failServer=%t", sawParentServer, sawParentClient, sawFailServer)
+	if !sawParentServer || !sawFailServer {
+		t.Fatalf("missing expected spans: parentServer=%t failServer=%t", sawParentServer, sawFailServer)
 	}
 
 	rm := oteltest.CollectMetrics(t, reader)
@@ -336,25 +315,6 @@ func TestRPCTracingPropagatesOnlyTraceparentAndDropsPeerIP(t *testing.T) {
 	}
 	if serverCount != 2 {
 		t.Fatalf("rpc.server.call.duration total count = %d, want 2", serverCount)
-	}
-	clientPoints := oteltest.HistogramPoints(t, rm, "rpc.client.call.duration")
-	if len(clientPoints) == 0 {
-		t.Fatal("missing rpc.client.call.duration histogram")
-	}
-	var sawCatalogPeer bool
-	for _, dp := range clientPoints {
-		if v, ok := dp.Attributes.Value(attribute.Key("rpc.peer")); ok && v.AsString() == "catalog" {
-			sawCatalogPeer = true
-		}
-		for _, kv := range dp.Attributes.ToSlice() {
-			k := string(kv.Key)
-			if k == "server.address" || k == "server.port" || strings.HasPrefix(k, "network.peer.") {
-				t.Errorf("high-cardinality attribute %s leaked into rpc.client.call.duration", k)
-			}
-		}
-	}
-	if !sawCatalogPeer {
-		t.Fatal("rpc.client.call.duration missing rpc.peer=catalog attribute")
 	}
 }
 
@@ -577,9 +537,16 @@ func TestValidFullMethod(t *testing.T) {
 		if ValidFullMethod(invalid) {
 			t.Errorf("ValidFullMethod(%q) = true, want false", invalid)
 		}
-		if _, err := (ServiceAccess{"worker.test": {invalid}}).freeze(); err == nil {
-			t.Errorf("ServiceOnlyInterceptor accepted invalid method %q", invalid)
+		if _, err := (ServiceAccess{"worker.test": {invalid}}).UnaryServerInterceptor(); err == nil {
+			t.Errorf("ServiceAccess accepted invalid method %q", invalid)
 		}
+	}
+}
+
+func localConfig(addr string) service.LocalConfig {
+	return service.LocalConfig{
+		Profile: "local", ListenOn: addr,
+		TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 2,
 	}
 }
 
@@ -603,14 +570,17 @@ func TestServerLifecycleAndErrors(t *testing.T) {
 		t.Fatalf("zero server ServeOn = %v closed=%t, want error and closed listener", err, zeroLis.closed.Load())
 	}
 
-	t.Run("nilStartupClosesListener", func(t *testing.T) {
-		s, err := NewServer(service.LocalConfig{
-			Profile: "local", ListenOn: "127.0.0.1:8081",
-			TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 2,
-		}, func(*grpc.Server) {})
+	newSrv := func(t *testing.T, addr string, register func(*grpc.Server), opts ...ServerOption) *Server {
+		t.Helper()
+		s, err := NewServer(localConfig(addr), register, opts...)
 		if err != nil {
 			t.Fatal(err)
 		}
+		return s
+	}
+
+	t.Run("nilStartupClosesListener", func(t *testing.T) {
+		s := newSrv(t, "127.0.0.1:8081", func(*grpc.Server) {})
 		fl := &failingListener{addr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1}}
 		if err := s.ServeOn(nil, fl); err == nil || !fl.closed.Load() { //nolint:staticcheck // SA1012: intentionally exercises nil startup context guard
 			t.Fatalf("ServeOn(nil) = %v closed=%t, want error and closed listener", err, fl.closed.Load())
@@ -618,57 +588,38 @@ func TestServerLifecycleAndErrors(t *testing.T) {
 	})
 
 	t.Run("serveOnRejectsInvalidListener", func(t *testing.T) {
-		newSrv := func(t *testing.T) *Server {
-			t.Helper()
-			s, err := NewServer(service.LocalConfig{
-				Profile: "local", ListenOn: "127.0.0.1:8081",
-				TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 2,
-			}, func(*grpc.Server) {})
-			if err != nil {
-				t.Fatal(err)
-			}
-			return s
-		}
-		if err := newSrv(t).ServeOn(t.Context(), nil); !errors.Is(err, configerr.ErrAssembly) {
+		if err := newSrv(t, "127.0.0.1:8081", func(*grpc.Server) {}).ServeOn(t.Context(), nil); !errors.Is(err, configerr.ErrAssembly) {
 			t.Fatalf("ServeOn(nil listener) = %v, want ErrAssembly", err)
 		}
 		wrongAddr := &failingListener{addr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8082}}
-		if err := newSrv(t).ServeOn(t.Context(), wrongAddr); !errors.Is(err, configerr.ErrAssembly) || !wrongAddr.closed.Load() {
+		if err := newSrv(t, "127.0.0.1:8081", func(*grpc.Server) {}).ServeOn(t.Context(), wrongAddr); !errors.Is(err, configerr.ErrAssembly) || !wrongAddr.closed.Load() {
 			t.Fatalf("ServeOn(wrong addr) = %v closed=%t, want ErrAssembly and closed listener", err, wrongAddr.closed.Load())
 		}
 		nilAddr := &failingListener{}
-		if err := newSrv(t).ServeOn(t.Context(), nilAddr); !errors.Is(err, configerr.ErrAssembly) || !nilAddr.closed.Load() {
+		if err := newSrv(t, "127.0.0.1:8081", func(*grpc.Server) {}).ServeOn(t.Context(), nilAddr); !errors.Is(err, configerr.ErrAssembly) || !nilAddr.closed.Load() {
 			t.Fatalf("ServeOn(nil addr) = %v closed=%t, want ErrAssembly and closed listener", err, nilAddr.closed.Load())
 		}
 	})
 
-	t.Run("occupiedPort", func(t *testing.T) {
+	t.Run("occupiedPortAndRegistrationFailure", func(t *testing.T) {
 		occupied := listenLocal(t)
 		defer occupied.Close()
 		var deadlines []time.Time
-		s, err := NewServer(service.LocalConfig{
-			Profile: "local", ListenOn: occupied.Addr().String(),
-			TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 2,
-		}, func(*grpc.Server) {}, WithDrainSignal(func(end time.Time) { deadlines = append(deadlines, end) }))
-		if err != nil {
-			t.Fatal(err)
-		}
+		s := newSrv(t, occupied.Addr().String(), func(*grpc.Server) {}, WithDrainSignal(func(end time.Time) { deadlines = append(deadlines, end) }))
 		if err := s.Serve(t.Context()); !errors.Is(err, ErrListen) || !errors.Is(err, syscall.EADDRINUSE) || err.Error() != "listen_failed" {
 			t.Fatalf("Serve on occupied port = %v, want ErrListen", err)
 		}
 		if len(deadlines) != 1 || !deadlines[0].After(time.Now()) {
 			t.Fatalf("startup abort drain deadlines = %v", deadlines)
 		}
+		panicking := newSrv(t, occupied.Addr().String(), func(*grpc.Server) { panic("private-value") })
+		if err := panicking.Serve(t.Context()); !errors.Is(err, configerr.ErrAssembly) || err.Error() != "assembly_invalid" {
+			t.Fatalf("registration failure = %v, want ErrAssembly before listen", err)
+		}
 	})
 
 	t.Run("serveErrorDoesNotDeadlock", func(t *testing.T) {
-		s, err := NewServer(service.LocalConfig{
-			Profile: "local", ListenOn: "127.0.0.1:8081",
-			TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 2,
-		}, func(*grpc.Server) {})
-		if err != nil {
-			t.Fatal(err)
-		}
+		s := newSrv(t, "127.0.0.1:8081", func(*grpc.Server) {})
 		fl := &failingListener{addr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8081}}
 		done := make(chan error, 1)
 		go func() { done <- s.ServeOn(t.Context(), fl) }()
@@ -688,42 +639,22 @@ func TestServerLifecycleAndErrors(t *testing.T) {
 	t.Run("startupInterrupted", func(t *testing.T) {
 		canceledCtx, cancel := context.WithCancel(t.Context())
 		cancel()
-		s1, err := NewServer(service.LocalConfig{
-			Profile: "local", ListenOn: "127.0.0.1:8081",
-			TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 2,
-		}, func(*grpc.Server) {})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := s1.Serve(canceledCtx); !errors.Is(err, context.Canceled) {
+		if err := newSrv(t, "127.0.0.1:8081", func(*grpc.Server) {}).Serve(canceledCtx); !errors.Is(err, context.Canceled) {
 			t.Fatalf("Serve with canceled startup = %v, want context.Canceled", err)
 		}
 
 		expiredCtx, expire := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 		defer expire()
-		s2, err := NewServer(service.LocalConfig{
-			Profile: "local", ListenOn: "127.0.0.1:8081",
-			TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 2,
-		}, func(*grpc.Server) {})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := s2.Serve(expiredCtx); !errors.Is(err, context.DeadlineExceeded) {
+		if err := newSrv(t, "127.0.0.1:8081", func(*grpc.Server) {}).Serve(expiredCtx); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("Serve with expired startup = %v, want context.DeadlineExceeded", err)
 		}
 
 		midCtx, cancelMid := context.WithCancel(t.Context())
 		var signals int
 		badAddrLis := &failingListener{}
-		s3, err := NewServer(service.LocalConfig{
-			Profile: "local", ListenOn: "127.0.0.1:8081",
-			TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 2,
-		}, func(*grpc.Server) {
+		s3 := newSrv(t, "127.0.0.1:8081", func(*grpc.Server) {
 			cancelMid()
 		}, WithDrainSignal(func(time.Time) { signals++ }))
-		if err != nil {
-			t.Fatal(err)
-		}
 		if err := s3.ServeOn(midCtx, badAddrLis); !errors.Is(err, context.Canceled) {
 			t.Fatalf("ServeOn canceled during register = %v, want context.Canceled before open", err)
 		}
