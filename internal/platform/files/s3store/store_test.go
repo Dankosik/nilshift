@@ -60,6 +60,7 @@ func openStore(t *testing.T, cfg s3store.Config) *s3store.Store {
 }
 
 func TestClientPinsSignedRequests(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	accept := func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); w.WriteHeader(http.StatusNoContent) }
 	cfg := config(t, accept)
@@ -90,9 +91,15 @@ func TestClientPinsSignedRequests(t *testing.T) {
 }
 
 func TestLocalConfig(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	cfg := config(t, func(http.ResponseWriter, *http.Request) { calls.Add(1) })
 	openStore(t, cfg)
+	t.Cleanup(func() {
+		if calls.Load() != 0 {
+			t.Fatal("New contacted storage")
+		}
+	})
 	for name, change := range map[string]func(*s3store.Config){
 		"http":             func(c *s3store.Config) { c.Endpoint = "http://localhost" },
 		"userinfo":         func(c *s3store.Config) { c.Endpoint = "https://user@localhost" },
@@ -114,6 +121,7 @@ func TestLocalConfig(t *testing.T) {
 		"overflow":         func(c *s3store.Config) { c.RequestTimeoutMillis = math.MaxInt64 },
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			bad := cfg
 			change(&bad)
 			if store, err := s3store.New(bad); store != nil || !errors.Is(err, s3store.ErrConfig) {
@@ -121,12 +129,10 @@ func TestLocalConfig(t *testing.T) {
 			}
 		})
 	}
-	if calls.Load() != 0 {
-		t.Fatal("New contacted storage")
-	}
 }
 
 func TestCredentialFileDiagnostics(t *testing.T) {
+	t.Parallel()
 	cfg := config(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected storage request") })
 	openStore(t, cfg)
 	bad := cfg
@@ -152,6 +158,7 @@ func TestCredentialFileDiagnostics(t *testing.T) {
 }
 
 func TestShutdown(t *testing.T) {
+	t.Parallel()
 	conns := make(chan string, 3)
 	cfg := config(t, func(w http.ResponseWriter, r *http.Request) {
 		conns <- r.RemoteAddr
@@ -177,6 +184,7 @@ func TestShutdown(t *testing.T) {
 }
 
 func TestUntrustedTLSAndRedirect(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	cfg := config(t, func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -196,8 +204,10 @@ func TestUntrustedTLSAndRedirect(t *testing.T) {
 }
 
 func TestBudgets(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"caller", "store", "cancel"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			parent, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			ctx := parent
@@ -282,15 +292,20 @@ func TestSafeFailures(t *testing.T) {
 }
 
 func TestZeroStoreRejectsOperations(t *testing.T) {
-	var nilStore *s3store.Store
-	nilStore.CloseIdleConnections()
-	if _, err := nilStore.PutVerified(t.Context(), "key", []byte("abc")); !errors.Is(err, s3store.ErrConfig) {
-		t.Fatalf("nil PutVerified = %v, want ErrConfig", err)
-	}
-	if _, err := nilStore.ReadVerified(t.Context(), reference(), 10); !errors.Is(err, s3store.ErrConfig) {
-		t.Fatalf("nil ReadVerified = %v, want ErrConfig", err)
-	}
-	if err := nilStore.Delete(t.Context(), "key"); !errors.Is(err, s3store.ErrConfig) {
-		t.Fatalf("nil Delete = %v, want ErrConfig", err)
+	t.Parallel()
+	for _, store := range []*s3store.Store{nil, {}} {
+		store.CloseIdleConnections()
+		if _, err := store.PutVerified(t.Context(), "key", []byte("abc")); !errors.Is(err, s3store.ErrConfig) {
+			t.Fatalf("unopened PutVerified = %v, want ErrConfig", err)
+		}
+		if _, err := store.ReadVerified(t.Context(), reference(), 10); !errors.Is(err, s3store.ErrConfig) {
+			t.Fatalf("unopened ReadVerified = %v, want ErrConfig", err)
+		}
+		if _, err := store.ReadVersionVerified(t.Context(), reference(), "v1", 10); !errors.Is(err, s3store.ErrConfig) {
+			t.Fatalf("unopened ReadVersionVerified = %v, want ErrConfig", err)
+		}
+		if err := store.Delete(t.Context(), "key"); !errors.Is(err, s3store.ErrConfig) {
+			t.Fatalf("unopened Delete = %v, want ErrConfig", err)
+		}
 	}
 }

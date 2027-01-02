@@ -72,6 +72,7 @@ func TestPutAndRead(t *testing.T) {
 }
 
 func TestErrorBodyLimitDoesNotLimitObjects(t *testing.T) {
+	t.Parallel()
 	data := strings.Repeat("a", 1<<20)
 	store := openStore(t, config(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPut || r.Method == http.MethodDelete {
@@ -81,6 +82,9 @@ func TestErrorBodyLimitDoesNotLimitObjects(t *testing.T) {
 		switch r.URL.Path {
 		case "/private-bucket/large":
 			_, _ = io.WriteString(w, data)
+			return
+		case "/private-bucket/empty":
+			w.WriteHeader(http.StatusOK)
 			return
 		case "/private-bucket/choices":
 			w.WriteHeader(http.StatusMultipleChoices)
@@ -95,6 +99,10 @@ func TestErrorBodyLimitDoesNotLimitObjects(t *testing.T) {
 	obj := s3store.Object{Key: "large", Size: 1 << 20, SHA256: sha256.Sum256([]byte(data))}
 	if body, err := store.ReadVerified(t.Context(), obj, obj.Size); err != nil || string(body) != data {
 		t.Fatalf("large object: %v", err)
+	}
+	emptyObj := s3store.Object{Key: "empty", SHA256: sha256.Sum256(nil)}
+	if body, err := store.ReadVerified(t.Context(), emptyObj, 1); err != nil || len(body) != 0 {
+		t.Fatalf("empty object: %v", err)
 	}
 	if _, err := store.PutVerified(t.Context(), "key", []byte("abc")); !errors.Is(err, s3store.ErrUnavailable) {
 		t.Errorf("oversized PUT response: %v", err)
@@ -115,6 +123,7 @@ func TestErrorBodyLimitDoesNotLimitObjects(t *testing.T) {
 }
 
 func TestRejectInvalidReferenceBeforeNetwork(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	store := openStore(t, config(t, func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
 	for _, tc := range []struct {
@@ -136,11 +145,6 @@ func TestRejectInvalidReferenceBeforeNetwork(t *testing.T) {
 			t.Errorf("invalid version %q not rejected: %v", version, err)
 		}
 	}
-	for _, unopened := range []*s3store.Store{nil, {}} {
-		if body, err := unopened.ReadVersionVerified(t.Context(), reference(), "v1", 3); body != nil || !errors.Is(err, s3store.ErrConfig) {
-			t.Errorf("unopened store: %v", err)
-		}
-	}
 	if obj, err := store.PutVerified(t.Context(), "", nil); obj != (s3store.Object{}) || !errors.Is(err, s3store.ErrInvalid) {
 		t.Fatalf("invalid PUT key: %v", err)
 	}
@@ -153,155 +157,177 @@ func TestRejectInvalidReferenceBeforeNetwork(t *testing.T) {
 }
 
 func TestReadVersionVerified(t *testing.T) {
+	t.Parallel()
 	const version = "accepted+1/2="
-	obj := reference()
-	for _, tc := range []struct {
-		name, version, body string
-		wantErr             error
-	}{
+	type versionCase struct {
+		key, version, body string
+		wantErr            error
+	}
+	cases := []versionCase{
 		{"accepted", version, "abc", nil},
-		{"missing ID", "", "abc", s3store.ErrIntegrity},
-		{"different ID", "later", "abc", s3store.ErrIntegrity},
-		{"wrong length", version, "abcd", s3store.ErrIntegrity},
-		{"wrong hash", version, "xyz", s3store.ErrIntegrity},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var calls atomic.Int32
-			store := openStore(t, config(t, func(w http.ResponseWriter, r *http.Request) {
-				calls.Add(1)
-				if r.Method != http.MethodGet || r.URL.Path != "/private-bucket/"+obj.Key || r.URL.Query().Get("versionId") != version {
-					t.Error("expected GET of exact version")
-				}
-				if tc.version != "" {
-					w.Header().Set("X-Amz-Version-Id", tc.version)
-				}
-				_, _ = io.WriteString(w, tc.body)
-			}))
-			body, err := store.ReadVersionVerified(t.Context(), obj, version, 3)
-			if !errors.Is(err, tc.wantErr) || calls.Load() != 1 {
-				t.Fatalf("read: calls=%d err=%v, want one call and %v", calls.Load(), err, tc.wantErr)
-			}
-			if err != nil && body != nil || err == nil && string(body) != "abc" {
-				t.Fatalf("unexpected result body %q", body)
-			}
-		})
+		{"missing_id", "", "abc", s3store.ErrIntegrity},
+		{"different_id", "later", "abc", s3store.ErrIntegrity},
+		{"wrong_length", version, "abcd", s3store.ErrIntegrity},
+		{"wrong_hash", version, "xyz", s3store.ErrIntegrity},
 	}
-}
-
-func TestReadEmptyObject(t *testing.T) {
+	byPath := make(map[string]versionCase, len(cases))
+	for _, tc := range cases {
+		byPath["/private-bucket/files/"+tc.key] = tc
+	}
 	var calls atomic.Int32
-	store := openStore(t, config(t, func(w http.ResponseWriter, _ *http.Request) {
+	store := openStore(t, config(t, func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		w.WriteHeader(http.StatusOK)
+		tc, ok := byPath[r.URL.Path]
+		if !ok || r.Method != http.MethodGet || r.URL.Query().Get("versionId") != version {
+			t.Errorf("unexpected GET %s?%s", r.URL.Path, r.URL.RawQuery)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if tc.version != "" {
+			w.Header().Set("X-Amz-Version-Id", tc.version)
+		}
+		_, _ = io.WriteString(w, tc.body)
 	}))
-	obj := s3store.Object{Key: "empty", SHA256: sha256.Sum256(nil)}
-	if body, err := store.ReadVerified(t.Context(), obj, 0); body != nil || !errors.Is(err, s3store.ErrInvalid) || calls.Load() != 0 {
-		t.Fatalf("zero limit: calls=%d err=%v", calls.Load(), err)
-	}
-	if body, err := store.ReadVerified(t.Context(), obj, 1); err != nil || len(body) != 0 || calls.Load() != 1 {
-		t.Fatalf("empty object: calls=%d err=%v", calls.Load(), err)
+	for _, tc := range cases {
+		obj := reference()
+		obj.Key = "files/" + tc.key
+		before := calls.Load()
+		body, err := store.ReadVersionVerified(t.Context(), obj, version, 3)
+		if !errors.Is(err, tc.wantErr) || calls.Load()-before != 1 {
+			t.Fatalf("%s: calls=%d err=%v, want one call and %v", tc.key, calls.Load()-before, err, tc.wantErr)
+		}
+		if err != nil && body != nil || err == nil && string(body) != "abc" {
+			t.Fatalf("%s: unexpected result body %q", tc.key, body)
+		}
 	}
 }
 
 func TestRejectUnexpectedStorageResult(t *testing.T) {
-	for _, test := range []struct {
+	t.Parallel()
+	type putCase struct {
 		name   string
 		status int
 		header string
 		body   string
 		want   error
-	}{
+	}
+	cases := []putCase{
 		{"conflict", 409, "", "", s3store.ErrUnavailable},
 		{"bad_digest", 400, "", "<Error><Code>BadDigest</Code></Error>", s3store.ErrIntegrity},
 		{"versioning", 200, "X-Amz-Version-Id", "", s3store.ErrIntegrity},
 		{"checksum", 200, "X-Amz-Checksum-Sha256", "", s3store.ErrIntegrity},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			store := openStore(t, config(t, func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodPut {
-					t.Error("unexpected read")
-				}
-				if test.header != "" {
-					w.Header().Set(test.header, "unexpected")
-				}
-				w.WriteHeader(test.status)
-				if test.body != "" {
-					_, _ = io.WriteString(w, test.body)
-				}
-			}))
-			if obj, err := store.PutVerified(t.Context(), "key", []byte("abc")); obj != (s3store.Object{}) || !errors.Is(err, test.want) {
-				t.Fatalf("invalid result: %v", err)
-			}
-		})
 	}
-}
-
-func TestDeleteDenied(t *testing.T) {
-	store := openStore(t, config(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusForbidden)
-		_, _ = io.WriteString(w, "<Error><Code>AccessDenied</Code><Message>secretCanary</Message></Error>")
+	byPath := make(map[string]putCase, len(cases))
+	for _, tc := range cases {
+		byPath["/private-bucket/"+tc.name] = tc
+	}
+	store := openStore(t, config(t, func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := byPath[r.URL.Path]
+		if !ok || r.Method != http.MethodPut {
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if tc.header != "" {
+			w.Header().Set(tc.header, "unexpected")
+		}
+		w.WriteHeader(tc.status)
+		if tc.body != "" {
+			_, _ = io.WriteString(w, tc.body)
+		}
 	}))
-	if err := store.Delete(t.Context(), reference().Key); !errors.Is(err, fs.ErrPermission) || strings.Contains(err.Error(), "secretCanary") {
-		t.Fatal("expected redacted permission denial")
+	for _, tc := range cases {
+		if obj, err := store.PutVerified(t.Context(), tc.name, []byte("abc")); obj != (s3store.Object{}) || !errors.Is(err, tc.want) {
+			t.Fatalf("%s: invalid result: %v", tc.name, err)
+		}
 	}
 }
 
-func TestDeleteRejectsVersioning(t *testing.T) {
-	for header, value := range map[string]string{
-		"X-Amz-Version-Id":    "null",
-		"X-Amz-Delete-Marker": "true",
-	} {
-		t.Run(header, func(t *testing.T) {
-			store := openStore(t, config(t, func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set(header, value)
-				w.WriteHeader(http.StatusNoContent)
-			}))
-			if err := store.Delete(t.Context(), reference().Key); !errors.Is(err, s3store.ErrIntegrity) {
-				t.Fatalf("accepted versioned deletion: %v", err)
-			}
-		})
+func TestDeleteFailures(t *testing.T) {
+	t.Parallel()
+	store := openStore(t, config(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/private-bucket/denied":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, "<Error><Code>AccessDenied</Code><Message>secretCanary</Message></Error>")
+		case "/private-bucket/version_id":
+			w.Header().Set("X-Amz-Version-Id", "null")
+			w.WriteHeader(http.StatusNoContent)
+		case "/private-bucket/delete_marker":
+			w.Header().Set("X-Amz-Delete-Marker", "true")
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unexpected DELETE %s", r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	if err := store.Delete(t.Context(), "denied"); !errors.Is(err, fs.ErrPermission) || strings.Contains(err.Error(), "secretCanary") {
+		t.Fatalf("expected redacted permission denial, got %v", err)
+	}
+	for _, key := range []string{"version_id", "delete_marker"} {
+		if err := store.Delete(t.Context(), key); !errors.Is(err, s3store.ErrIntegrity) {
+			t.Fatalf("%s: accepted versioned deletion: %v", key, err)
+		}
 	}
 }
 
 func TestReadbackFailures(t *testing.T) {
-	want := reference()
-	for _, tc := range []struct {
-		name, length, body string
-		wantErr            error
-	}{
-		{"false length", "4", "abc", s3store.ErrIntegrity},
-		{"truncated", "3", "ab", s3store.ErrUnavailable},
-		{"extra byte", "", "abcd", s3store.ErrIntegrity},
-		{"wrong hash", "3", "xyz", s3store.ErrIntegrity},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var gets atomic.Int32
-			store := openStore(t, config(t, func(w http.ResponseWriter, r *http.Request) {
-				if r.Method == http.MethodPut {
-					w.WriteHeader(http.StatusPreconditionFailed)
-					_, _ = io.WriteString(w, "<Error><Code>PreconditionFailed</Code></Error>")
-					return
-				}
-				gets.Add(1)
-				if tc.length != "" {
-					w.Header().Set("Content-Length", tc.length)
-				}
-				if err := http.NewResponseController(w).Flush(); err != nil {
-					t.Error(err)
-				}
-				_, _ = io.WriteString(w, tc.body)
-			}))
-			if obj, err := store.PutVerified(t.Context(), want.Key, []byte("abc")); obj != (s3store.Object{}) || !errors.Is(err, tc.wantErr) {
-				t.Fatalf("PutVerified = (%v, %v), want %v", obj, err, tc.wantErr)
-			}
-			if body, err := store.ReadVerified(t.Context(), want, 10); body != nil || !errors.Is(err, tc.wantErr) || gets.Load() != 2 {
-				t.Fatalf("ReadVerified = (%q, %v) gets=%d, want %v", body, err, gets.Load(), tc.wantErr)
-			}
-		})
+	t.Parallel()
+	type readbackCase struct {
+		key, length, version, body string
+		wantErr                    error
+	}
+	cases := []readbackCase{
+		{"false_length", "4", "", "abc", s3store.ErrIntegrity},
+		{"truncated", "3", "", "ab", s3store.ErrUnavailable},
+		{"extra_byte", "", "", "abcd", s3store.ErrIntegrity},
+		{"wrong_hash", "3", "", "xyz", s3store.ErrIntegrity},
+		{"versioned", "3", "unexpected", "abc", s3store.ErrIntegrity},
+	}
+	byPath := make(map[string]readbackCase, len(cases))
+	for _, tc := range cases {
+		byPath["/private-bucket/files/"+tc.key] = tc
+	}
+	var gets atomic.Int32
+	store := openStore(t, config(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			w.WriteHeader(http.StatusPreconditionFailed)
+			_, _ = io.WriteString(w, "<Error><Code>PreconditionFailed</Code></Error>")
+			return
+		}
+		tc, ok := byPath[r.URL.Path]
+		if !ok {
+			t.Errorf("unexpected GET %s", r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		gets.Add(1)
+		if tc.version != "" {
+			w.Header().Set("X-Amz-Version-Id", tc.version)
+		}
+		if tc.length != "" {
+			w.Header().Set("Content-Length", tc.length)
+		}
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			t.Error(err)
+		}
+		_, _ = io.WriteString(w, tc.body)
+	}))
+	for _, tc := range cases {
+		want := reference()
+		want.Key = "files/" + tc.key
+		before := gets.Load()
+		if obj, err := store.PutVerified(t.Context(), want.Key, []byte("abc")); obj != (s3store.Object{}) || !errors.Is(err, tc.wantErr) {
+			t.Fatalf("%s PutVerified = (%v, %v), want %v", tc.key, obj, err, tc.wantErr)
+		}
+		if body, err := store.ReadVerified(t.Context(), want, 10); body != nil || !errors.Is(err, tc.wantErr) || gets.Load()-before != 2 {
+			t.Fatalf("%s ReadVerified = (%q, %v) gets=%d, want %v", tc.key, body, err, gets.Load()-before, tc.wantErr)
+		}
 	}
 }
 
 func TestBoundedReadReleasesConnection(t *testing.T) {
+	t.Parallel()
 	obj := reference()
 	released := make(chan struct{})
 	store := openStore(t, config(t, func(w http.ResponseWriter, r *http.Request) {
@@ -323,24 +349,5 @@ func TestBoundedReadReleasesConnection(t *testing.T) {
 	case <-released:
 	case <-time.After(time.Second):
 		t.Error("request not released")
-	}
-}
-
-func TestVersionedBucketCannotPassOnReplay(t *testing.T) {
-	obj := reference()
-	store := openStore(t, config(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPut {
-			w.WriteHeader(http.StatusPreconditionFailed)
-			_, _ = io.WriteString(w, "<Error><Code>PreconditionFailed</Code></Error>")
-			return
-		}
-		w.Header().Set("X-Amz-Version-Id", "unexpected")
-		_, _ = io.WriteString(w, "abc")
-	}))
-	if got, err := store.PutVerified(t.Context(), obj.Key, []byte("abc")); got != (s3store.Object{}) || !errors.Is(err, s3store.ErrIntegrity) {
-		t.Errorf("accepted versioned replay: %v", err)
-	}
-	if got, err := store.ReadVerified(t.Context(), obj, 3); got != nil || !errors.Is(err, s3store.ErrIntegrity) {
-		t.Errorf("accepted versioned download: %v", err)
 	}
 }

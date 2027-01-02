@@ -128,19 +128,6 @@ func offlineWorker(fix postgrestest.Fixture) worker.Options {
 	}
 }
 
-func TestInvalidDatabaseLeavesTelemetryAlone(t *testing.T) {
-	isolateTelemetry(t)
-	before := otel.GetTracerProvider()
-	opts := worker.Options{Owner: "orders", ServiceName: "orders-worker"}
-	err := worker.Run(t.Context(), opts, func(context.Context, *pgxpool.Pool) error {
-		t.Fatal("started without database configuration")
-		return nil
-	})
-	if !errors.Is(err, postgres.ErrConfig) || !errors.Is(err, worker.ErrConfig) || otel.GetTracerProvider() != before {
-		t.Fatalf("invalid database: %v, tracer replaced=%t", err, otel.GetTracerProvider() != before)
-	}
-}
-
 func TestRunLifecycleAndDrainTimeoutLeakGuard(t *testing.T) {
 	isolateTelemetry(t)
 	fix := postgrestest.WriteFixture(t, "worker-pass-canary\n")
@@ -329,8 +316,12 @@ func TestRunLifecycleAndDrainTimeoutLeakGuard(t *testing.T) {
 		}
 		badPG := opts
 		badPG.Postgres = postgres.Config{}
-		if err := worker.Run(t.Context(), badPG, func(context.Context, *pgxpool.Pool) error { return nil }); !errors.Is(err, worker.ErrConfig) || !errors.Is(err, postgres.ErrConfig) {
-			t.Fatalf("invalid postgres = %v, want worker.ErrConfig + postgres.ErrConfig", err)
+		before := otel.GetTracerProvider()
+		if err := worker.Run(t.Context(), badPG, func(context.Context, *pgxpool.Pool) error {
+			t.Fatal("started without database configuration")
+			return nil
+		}); !errors.Is(err, worker.ErrConfig) || !errors.Is(err, postgres.ErrConfig) || otel.GetTracerProvider() != before {
+			t.Fatalf("invalid postgres = %v, tracer replaced=%t", err, otel.GetTracerProvider() != before)
 		}
 	})
 }
