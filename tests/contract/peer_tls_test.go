@@ -111,6 +111,7 @@ func requireUnavailable(t *testing.T, ch *grpc.ClientConn) {
 }
 
 func TestProtectedPeer(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if err := mtls.Write(dir, "quotes.test"); err != nil {
 		t.Fatal(err)
@@ -175,24 +176,11 @@ func TestProtectedPeer(t *testing.T) {
 
 	server := startProtectedRates(t, addr, dir)
 	available(t)
-	t.Run("wrongServer", func(t *testing.T) {
-		requireUnavailable(t, dial(t, files, "other.test"))
-	})
 	other := t.TempDir()
 	if err := mtls.Write(other, "quotes.test"); err != nil {
 		t.Fatal(err)
 	}
-	t.Run("untrustedClient", func(t *testing.T) {
-		wrong := peerFiles(other, "quotes.test")
-		wrong.CAFile = files.CAFile
-		requireUnavailable(t, dial(t, wrong, "server.test"))
-	})
-	t.Run("untrustedServer", func(t *testing.T) {
-		wrong := files
-		wrong.CAFile = peerFiles(other, "quotes.test").CAFile
-		requireUnavailable(t, dial(t, wrong, "server.test"))
-	})
-	checkInsecureClients(t, addr, files)
+	checkPeerRejections(t, addr, files, other, dial)
 
 	stopIdle := pauseIdleClient(t, addr, files)
 	server.wait(t)
@@ -254,6 +242,18 @@ func testClientTLS(t *testing.T, files peer.TLS) *tls.Config {
 	return &tls.Config{RootCAs: roots, ServerName: "server.test", Certificates: []tls.Certificate{pair}}
 }
 
+func checkPeerRejections(t *testing.T, addr string, files peer.TLS, other string, dial func(*testing.T, peer.TLS, string) *grpc.ClientConn) {
+	t.Helper()
+	requireUnavailable(t, dial(t, files, "other.test"))
+	wrongClient := peerFiles(other, "quotes.test")
+	wrongClient.CAFile = files.CAFile
+	requireUnavailable(t, dial(t, wrongClient, "server.test"))
+	wrongServer := files
+	wrongServer.CAFile = peerFiles(other, "quotes.test").CAFile
+	requireUnavailable(t, dial(t, wrongServer, "server.test"))
+	checkInsecureClients(t, addr, files)
+}
+
 func checkInsecureClients(t *testing.T, addr string, files peer.TLS) {
 	t.Helper()
 	legacy := testClientTLS(t, files)
@@ -266,18 +266,17 @@ func checkInsecureClients(t *testing.T, addr string, files peer.TLS) {
 		{"missingClient", credentials.NewTLS(&tls.Config{RootCAs: legacy.RootCAs, ServerName: "server.test"})},
 		{"TLS12", credentials.NewTLS(legacy)},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ch, err := grpc.NewClient("passthrough:///"+addr, grpc.WithTransportCredentials(tc.creds), grpc.WithNoProxy())
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer ch.Close()
-			requireUnavailable(t, ch)
-		})
+		ch, err := grpc.NewClient("passthrough:///"+addr, grpc.WithTransportCredentials(tc.creds), grpc.WithNoProxy())
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		requireUnavailable(t, ch)
+		_ = ch.Close()
 	}
 }
 
 func TestRPCClientTrust(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, identity string
 		version        uint16
@@ -286,6 +285,7 @@ func TestRPCClientTrust(t *testing.T) {
 		{"legacy", "server.test", tls.VersionTLS12},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
 			if err := mtls.WriteServer(dir, tc.identity, time.Now(), "quotes.test"); err != nil {
 				t.Fatal(err)

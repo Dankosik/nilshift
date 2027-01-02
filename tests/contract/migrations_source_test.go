@@ -65,6 +65,7 @@ func validateMigrationPolicy(data []byte) error {
 }
 
 func TestRepositoryMigrationSourcesContract(t *testing.T) {
+	t.Parallel()
 	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
@@ -122,6 +123,7 @@ func TestRepositoryMigrationSourcesContract(t *testing.T) {
 }
 
 func TestMigrationPolicy(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		sql     string
@@ -138,6 +140,7 @@ func TestMigrationPolicy(t *testing.T) {
 		{"empty_up", "-- +goose Up\n-- only comment\n", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			err := validateMigrationPolicy([]byte(tc.sql))
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("validateMigrationPolicy(%s) err=%v, wantErr=%t", tc.name, err, tc.wantErr)
@@ -147,11 +150,13 @@ func TestMigrationPolicy(t *testing.T) {
 }
 
 func TestMigrationsScriptContract(t *testing.T) {
+	t.Parallel()
 	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
 	}
-	runScript := func(args ...string) (string, error) {
+	runScript := func(t *testing.T, args ...string) (string, error) {
+		t.Helper()
 		cmd := exec.CommandContext(t.Context(), "bash", append([]string{"dev/migrations.sh"}, args...)...)
 		cmd.Dir = root
 		out, err := cmd.CombinedOutput()
@@ -190,8 +195,9 @@ func TestMigrationsScriptContract(t *testing.T) {
 		{"jobs_app", []string{"jobs-app"}, []string{"00001_river.sql", "00002_enqueue_app.sql"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			dir := filepath.Join(t.TempDir(), "migrations")
-			if out, err := runScript(append([]string{"add", dir + "/"}, tc.features...)...); err != nil {
+			if out, err := runScript(t, append([]string{"add", dir + "/"}, tc.features...)...); err != nil {
 				t.Fatalf("add %v failed: %v\n%s", tc.features, err, out)
 			}
 			if got := listFiles(t, dir); !slices.Equal(got, tc.want) {
@@ -201,8 +207,9 @@ func TestMigrationsScriptContract(t *testing.T) {
 	}
 
 	t.Run("append_mail_to_jobs", func(t *testing.T) {
+		t.Parallel()
 		dir := t.TempDir()
-		if out, err := runScript("add", dir, "jobs-app"); err != nil {
+		if out, err := runScript(t, "add", dir, "jobs-app"); err != nil {
 			t.Fatalf("add jobs: %v\n%s", err, out)
 		}
 		grant := filepath.Join(dir, "00002_enqueue_app.sql")
@@ -213,7 +220,7 @@ func TestMigrationsScriptContract(t *testing.T) {
 		if err := os.WriteFile(grant, []byte("-- +goose Up\nSELECT 1;\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if out, err := runScript("add", dir, "sessions", "mail-app"); err == nil || !strings.Contains(out, "00002_enqueue_app.sql") {
+		if out, err := runScript(t, "add", dir, "sessions", "mail-app"); err == nil || !strings.Contains(out, "00002_enqueue_app.sql") {
 			t.Fatalf("expected conflicting grant: %v\n%s", err, out)
 		}
 		if got := listFiles(t, dir); !slices.Equal(got, []string{"00001_river.sql", "00002_enqueue_app.sql"}) {
@@ -222,7 +229,7 @@ func TestMigrationsScriptContract(t *testing.T) {
 		if err := os.WriteFile(grant, original, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if out, err := runScript("add", dir, "mail-app"); err != nil {
+		if out, err := runScript(t, "add", dir, "mail-app"); err != nil {
 			t.Fatalf("add mail: %v\n%s", err, out)
 		}
 		if got := listFiles(t, dir); !slices.Equal(got, []string{"00001_river.sql", "00002_enqueue_app.sql", "00003_mail.sql", "00004_mail_app.sql"}) {
@@ -231,34 +238,39 @@ func TestMigrationsScriptContract(t *testing.T) {
 	})
 
 	t.Run("grants_require_earlier_tables", func(t *testing.T) {
+		t.Parallel()
 		for _, tc := range []struct{ feature, grant, path string }{
 			{"sessions", "grant_sessions", "identity/browser/grant_app.sql"},
 			{"jobs-app", "enqueue_app", "jobs/jobsmigrate/enqueue_app.sql"},
 			{"mail-app", "mail_app", "mail/mailenqueue/enqueue_app.sql"},
 			{"mail-worker", "mail_worker", "mail/mailenqueue/enqueue_worker.sql"},
 		} {
-			dir := t.TempDir()
-			sql, err := os.ReadFile(filepath.Join(root, "internal", "platform", tc.path))
-			if err != nil {
-				t.Fatal(err)
-			}
-			file := "00002_" + tc.grant + ".sql"
-			if err := os.WriteFile(filepath.Join(dir, file), sql, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if out, err := runScript("add", dir, tc.feature); err == nil || !strings.Contains(out, file) {
-				t.Errorf("accepted grant before table for %s: %v\n%s", tc.feature, err, out)
-			}
-			if got := listFiles(t, dir); !slices.Equal(got, []string{file}) {
-				t.Errorf("changed invalid history for %s: %v", tc.feature, got)
-			}
+			t.Run(tc.feature, func(t *testing.T) {
+				t.Parallel()
+				dir := t.TempDir()
+				sql, err := os.ReadFile(filepath.Join(root, "internal", "platform", tc.path))
+				if err != nil {
+					t.Fatal(err)
+				}
+				file := "00002_" + tc.grant + ".sql"
+				if err := os.WriteFile(filepath.Join(dir, file), sql, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if out, err := runScript(t, "add", dir, tc.feature); err == nil || !strings.Contains(out, file) {
+					t.Errorf("accepted grant before table for %s: %v\n%s", tc.feature, err, out)
+				}
+				if got := listFiles(t, dir); !slices.Equal(got, []string{file}) {
+					t.Errorf("changed invalid history for %s: %v", tc.feature, got)
+				}
+			})
 		}
 	})
 
 	t.Run("add_second_mail_producer", func(t *testing.T) {
+		t.Parallel()
 		dir := t.TempDir()
 		for _, feature := range []string{"mail-worker", "mail-app"} {
-			if out, err := runScript("add", dir, feature); err != nil {
+			if out, err := runScript(t, "add", dir, feature); err != nil {
 				t.Fatalf("add %s: %v\n%s", feature, err, out)
 			}
 		}
@@ -268,48 +280,52 @@ func TestMigrationsScriptContract(t *testing.T) {
 	})
 
 	t.Run("refuses_duplicates_and_invalid_history", func(t *testing.T) {
-		dir := filepath.Join(t.TempDir(), "migrations")
-		if out, err := runScript("add", dir, "receipts"); err != nil {
-			t.Fatalf("initial add failed: %v\n%s", err, out)
-		}
-		if out, err := runScript("add", dir, "receipts"); err == nil {
-			t.Fatalf("duplicate by name accepted: %s", out)
-		}
-		if err := os.Rename(filepath.Join(dir, "00001_receipts.sql"), filepath.Join(dir, "00001_custom.sql")); err != nil {
-			t.Fatal(err)
-		}
-		if out, err := runScript("add", dir, "receipts"); err == nil {
-			t.Fatalf("duplicate by content accepted: %s", out)
-		}
-		if out, err := runScript("add", dir, "unknown-feature"); err == nil {
-			t.Fatalf("unknown feature accepted: %s", out)
-		}
-		if out, err := runScript("check", t.TempDir()); err == nil {
-			t.Fatalf("empty check directory accepted: %s", out)
-		}
+		t.Parallel()
+		t.Run("duplicates_and_unknown", func(t *testing.T) {
+			t.Parallel()
+			dir := filepath.Join(t.TempDir(), "migrations")
+			if out, err := runScript(t, "add", dir, "receipts"); err != nil {
+				t.Fatalf("initial add failed: %v\n%s", err, out)
+			}
+			if out, err := runScript(t, "add", dir, "receipts"); err == nil {
+				t.Fatalf("duplicate by name accepted: %s", out)
+			}
+			if err := os.Rename(filepath.Join(dir, "00001_receipts.sql"), filepath.Join(dir, "00001_custom.sql")); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := runScript(t, "add", dir, "receipts"); err == nil {
+				t.Fatalf("duplicate by content accepted: %s", out)
+			}
+			if out, err := runScript(t, "add", dir, "unknown-feature"); err == nil {
+				t.Fatalf("unknown feature accepted: %s", out)
+			}
+			if out, err := runScript(t, "check", t.TempDir()); err == nil {
+				t.Fatalf("empty check directory accepted: %s", out)
+			}
+		})
 		for _, bad := range []struct {
 			name  string
-			setup func(string) error
+			setup func(*testing.T, string) error
 		}{
-			{"invalid_name", func(d string) error {
+			{"invalid_name", func(_ *testing.T, d string) error {
 				return os.WriteFile(filepath.Join(d, "bad.sql"), []byte("-- +goose Up\nSELECT 1;\n"), 0o600)
 			}},
-			{"dotfile", func(d string) error {
+			{"dotfile", func(_ *testing.T, d string) error {
 				return os.WriteFile(filepath.Join(d, ".DS_Store"), []byte("x"), 0o600)
 			}},
-			{"empty_file", func(d string) error {
+			{"empty_file", func(_ *testing.T, d string) error {
 				return os.WriteFile(filepath.Join(d, "00001_empty.sql"), nil, 0o600)
 			}},
-			{"zero_version", func(d string) error {
+			{"zero_version", func(_ *testing.T, d string) error {
 				return os.WriteFile(filepath.Join(d, "00000_zero.sql"), []byte("-- +goose Up\nSELECT 1;\n"), 0o600)
 			}},
-			{"duplicate_version", func(d string) error {
+			{"duplicate_version", func(_ *testing.T, d string) error {
 				if err := os.WriteFile(filepath.Join(d, "00001_a.sql"), []byte("-- +goose Up\nSELECT 1;\n"), 0o600); err != nil {
 					return err
 				}
 				return os.WriteFile(filepath.Join(d, "00001_b.sql"), []byte("-- +goose Up\nSELECT 1;\n"), 0o600)
 			}},
-			{"symlink", func(d string) error {
+			{"symlink", func(t *testing.T, d string) error {
 				target := filepath.Join(t.TempDir(), "real.sql")
 				if err := os.WriteFile(target, []byte("-- +goose Up\nSELECT 1;\n"), 0o600); err != nil {
 					return err
@@ -317,16 +333,19 @@ func TestMigrationsScriptContract(t *testing.T) {
 				return os.Symlink(target, filepath.Join(d, "00001_link.sql"))
 			}},
 		} {
-			badDir := t.TempDir()
-			if err := bad.setup(badDir); err != nil {
-				t.Fatal(err)
-			}
-			if out, err := runScript("add", badDir, "inbox"); err == nil {
-				t.Errorf("add accepted %s: %s", bad.name, out)
-			}
-			if out, err := runScript("check", badDir); err == nil {
-				t.Errorf("check accepted %s: %s", bad.name, out)
-			}
+			t.Run(bad.name, func(t *testing.T) {
+				t.Parallel()
+				badDir := t.TempDir()
+				if err := bad.setup(t, badDir); err != nil {
+					t.Fatal(err)
+				}
+				if out, err := runScript(t, "add", badDir, "inbox"); err == nil {
+					t.Errorf("add accepted %s: %s", bad.name, out)
+				}
+				if out, err := runScript(t, "check", badDir); err == nil {
+					t.Errorf("check accepted %s: %s", bad.name, out)
+				}
+			})
 		}
 	})
 }

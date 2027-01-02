@@ -21,7 +21,7 @@ const (
 	OtherTenantID = "019a0000-0000-7000-8000-000000000102"
 	UserID        = "019a0000-0000-7000-8000-000000000201"
 	OtherUserID   = "019a0000-0000-7000-8000-000000000202"
-	ForeignUserID = "019a0000-0000-7000-8000-000000000203"
+	foreignUserID = "019a0000-0000-7000-8000-000000000203"
 	Issuer        = "https://issuer.example.test"
 	OtherIssuer   = "https://other.example.test"
 	Subject       = "alice"
@@ -77,12 +77,12 @@ func SeedExports(t *testing.T, admin *pgx.Conn) {
 	_, err := admin.Exec(ctx, `
 		INSERT INTO app.ticket_users (user_id,issuer,subject)
 		VALUES ($1,$4,$6), ($2,$4,$7), ($3,$5,$6)`,
-		UserID, OtherUserID, ForeignUserID, Issuer, OtherIssuer, Subject, OtherSubject)
+		UserID, OtherUserID, foreignUserID, Issuer, OtherIssuer, Subject, OtherSubject)
 	Check(t, err)
 	_, err = admin.Exec(ctx, `
 		INSERT INTO app.ticket_members (tenant_id,user_id,active,can_export)
 		VALUES ($1,$3,true,true), ($2,$3,true,true), ($1,$4,true,true), ($1,$5,true,true)`,
-		TenantID, OtherTenantID, UserID, OtherUserID, ForeignUserID)
+		TenantID, OtherTenantID, UserID, OtherUserID, foreignUserID)
 	Check(t, err)
 	_, err = admin.Exec(ctx, `
 		INSERT INTO app.tickets (tenant_id,ticket_id,status,title)

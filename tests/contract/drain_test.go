@@ -22,6 +22,7 @@ import (
 )
 
 func TestChildCleanupProtectsLiveDependencies(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		child      error
@@ -35,6 +36,7 @@ func TestChildCleanupProtectsLiveDependencies(t *testing.T) {
 		{"similar text", errors.New("http_drain_timeout"), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var released []string
 			host, err := proc.Assemble(func(s *proc.Scope) error {
 				if err := s.OwnClose(func() { released = append(released, "journal") }); err != nil {
@@ -67,6 +69,7 @@ func TestChildCleanupProtectsLiveDependencies(t *testing.T) {
 }
 
 func TestFailedWorkerStartupKeepsJournalForUnfinishedHTTPProbe(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	pool := postgrestest.UnreachablePool(t)

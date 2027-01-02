@@ -17,6 +17,7 @@ import (
 )
 
 func TestCredentialValuesInStructuredLogs(t *testing.T) {
+	t.Parallel()
 	const canary = "private-value-74283"
 	var buf bytes.Buffer
 	logger := correlation.NewLogger(&buf).With(slog.Any("config", browser.Config{ClientSecret: canary}))
@@ -53,6 +54,7 @@ func TestCredentialValuesInStructuredLogs(t *testing.T) {
 }
 
 func TestCredentialFormatting(t *testing.T) {
+	t.Parallel()
 	const canary = "private-token-74283"
 	login := identity.IDBinding{Nonce: canary, AccessToken: canary}
 	payment := payenqueue.Spec{PaymentToken: canary}

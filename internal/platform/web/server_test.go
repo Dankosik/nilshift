@@ -2551,3 +2551,136 @@ func TestWithMiddlewareOrderingAndFailureGuards(t *testing.T) {
 		t.Fatalf("web.New route pattern lost across WithContext middleware: got %q, want /items/{id}", plainRoute)
 	}
 }
+
+func TestNewWithAuthStartup(t *testing.T) {
+	now := time.Now()
+	files := writeProtectedCertPair(t, t.TempDir(), "server", now.Add(-time.Hour), now.Add(time.Hour), []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth})
+	prepared, err := web.PrepareTLS(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := service.Server{ListenOn: "127.0.0.1:8443", TimeoutMillis: 1000, ShutdownWaitMillis: 4550, MaxConcurrent: 1, MaxBytes: 256}
+	passMW := func(h http.Handler) http.Handler { return h }
+	unready := func(context.Context) bool { return false }
+	for _, invalid := range []struct {
+		mw    func(http.Handler) http.Handler
+		ready func(context.Context) bool
+	}{
+		{},
+		{ready: unready},
+		{ready: func(context.Context) bool { return true }},
+		{mw: passMW},
+		{mw: passMW, ready: unready},
+	} {
+		want := web.ErrTrust
+		if invalid.mw == nil || invalid.ready == nil {
+			want = configerr.ErrAssembly
+		}
+		if s, err := web.NewWithAuth(t.Context(), c, http.NotFoundHandler(), invalid.mw, invalid.ready, prepared); s != nil || !errors.Is(err, want) {
+			t.Errorf("NewWithAuth(%t, %t) = (%v, %v), want %v", invalid.mw != nil, invalid.ready != nil, s, err, want)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cancelReady := func(got context.Context) bool {
+		cancel()
+		if got.Err() != context.Canceled {
+			t.Error("verifier did not receive startup cancellation")
+		}
+		return false
+	}
+	if s, err := web.NewWithAuth(ctx, c, http.NotFoundHandler(), passMW, cancelReady, prepared); s != nil || !errors.Is(err, context.Canceled) {
+		t.Errorf("cancellation during verification returned %v", err)
+	}
+	neverReady := func(context.Context) bool { t.Error("called verifier after startup deadline"); return true }
+	expired, stop := context.WithTimeout(t.Context(), 0)
+	defer stop()
+	if s, err := web.NewWithAuth(expired, c, http.NotFoundHandler(), passMW, neverReady, prepared); s != nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("expired startup returned %v", err)
+	}
+}
+
+func TestNewWithAuthMiddlewareObservabilityAndPanic(t *testing.T) {
+	const panicMarker = "auth-panic-canary-74283"
+	now := time.Now()
+	files := writeProtectedCertPair(t, t.TempDir(), "server", now.Add(-time.Hour), now.Add(time.Hour), []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth})
+	prepared, err := web.PrepareTLS(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := service.Server{ListenOn: "127.0.0.1:8443", TimeoutMillis: 1000, ShutdownWaitMillis: 4550, MaxConcurrent: 1, MaxBytes: 256}
+	logs := oteltest.CaptureLogs(t)
+	recorder := oteltest.RecordSpans(t)
+
+	ready := true
+	readyCalls := 0
+	entries := 0
+	mw := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") == "Bearer panic" {
+				panic(panicMarker)
+			}
+			if _, ok := r.Context().Deadline(); !ok || !trace.SpanContextFromContext(r.Context()).IsValid() {
+				t.Error("authentication lost the request deadline or server span")
+			}
+			if r.Header.Get("Authorization") == "Bearer ok" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			web.Problem(w, http.StatusUnauthorized)
+		})
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /items/{id}", func(w http.ResponseWriter, _ *http.Request) {
+		entries++
+		w.WriteHeader(http.StatusNoContent)
+	})
+	s, err := web.NewWithAuth(t.Context(), c, mux, mw, func(context.Context) bool {
+		readyCalls++
+		return ready
+	}, prepared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	startupReady := readyCalls
+
+	unauth := httptest.NewRecorder()
+	s.ServeHTTP(unauth, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/items/7", http.NoBody))
+	if unauth.Code != http.StatusUnauthorized || unauth.Header().Get("WWW-Authenticate") != "Bearer" || unauth.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("unauth = %d header=%v", unauth.Code, unauth.Header())
+	}
+	if spans := recorder.Ended(); len(spans) != 1 || spans[0].Name() != "GET" {
+		t.Fatalf("unauthenticated denial span = %v, want single GET span", spans)
+	}
+
+	ready = false
+	probeRec := httptest.NewRecorder()
+	s.ServeHTTP(probeRec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/readyz", http.NoBody))
+	if probeRec.Code != http.StatusServiceUnavailable || readyCalls != startupReady+1 {
+		t.Fatalf("unready /readyz = %d readyCalls=%d", probeRec.Code, readyCalls-startupReady)
+	}
+
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		start, spanStart := len(logs.Bytes()), len(recorder.Ended())
+		req := httptest.NewRequestWithContext(t.Context(), method, "/items/7", http.NoBody)
+		req.Header.Set("Authorization", "Bearer panic")
+		reply := httptest.NewRecorder()
+		s.ServeHTTP(reply, req)
+		if entries != 0 || reply.Code != http.StatusInternalServerError || reply.Header().Get("Allow") != "" || reply.Header().Get("Traceparent") == "" ||
+			!strings.Contains(reply.Body.String(), `"code":"internal"`) ||
+			strings.Contains(reply.Body.String(), panicMarker) || strings.Contains(logs.String(), panicMarker) {
+			t.Fatalf("unexpected verifier panic response for %s: %d header=%v", method, reply.Code, reply.Header())
+		}
+		var event struct {
+			Status int    `json:"status"`
+			Code   string `json:"code"`
+			Span   string `json:"span_id"`
+			Panic  bool   `json:"panic"`
+		}
+		spans := recorder.Ended()[spanStart:]
+		if json.Unmarshal(logs.Bytes()[start:], &event) != nil || event.Status != 500 || event.Code != "internal" || !event.Panic || len(spans) != 1 || event.Span != spans[0].SpanContext().SpanID().String() {
+			t.Fatalf("missing or inconsistent panic completion for %s", method)
+		}
+	}
+}

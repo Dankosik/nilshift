@@ -13,12 +13,7 @@ type RequiredTest = testevents.RequiredTest
 
 type GoTestResult = testevents.GoTestResult
 
-type EventVerifier = testevents.EventVerifier
-
-var (
-	NewEventVerifier   = testevents.NewEventVerifier
-	VerifyGoTestResult = testevents.VerifyGoTestResult
-)
+var VerifyGoTestResult = testevents.VerifyGoTestResult
 
 func RunGoTest(t *testing.T, dir string, args []string, required ...RequiredTest) {
 	t.Helper()

@@ -11,6 +11,7 @@ import (
 )
 
 func TestPublishedOperations(t *testing.T) {
+	t.Parallel()
 	contracts := map[string][]string{
 		"examples/invitations": {
 			"createInvitation POST /v1/invitations invitations.get invitations.create",
@@ -50,6 +51,7 @@ func TestPublishedOperations(t *testing.T) {
 	}
 	for service, want := range contracts {
 		t.Run(service, func(t *testing.T) {
+			t.Parallel()
 			data, err := os.ReadFile(filepath.Join("..", "..", service, "api", "openapi.yaml"))
 			if err != nil {
 				t.Fatal(err)
