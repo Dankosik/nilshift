@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"example.com/backend/internal/platform/service"
-	"example.com/backend/internal/platform/service/configerr"
 )
 
 // StartupError combines a primary startup failure with a cleanup error
@@ -79,23 +78,18 @@ func FormatFailure(err error, classify func(error) (phase, cause string)) string
 	return fmt.Sprintf("phase=%s outcome=failed cause=%s%s", phase, cause, cleanup)
 }
 
-// ServerStartupCause maps common server startup errors (configuration
-// diagnostics, listener/trust errors, assembly/registration errors, and
-// startup cancellation or timeout) to stable diagnostic cause tokens.
+// ServerStartupCause maps common server startup errors via
+// [service.StartupCause], layering [ErrAssembly] and [ErrRegistration] ahead of
+// cancellation and timeout causes.
 func ServerStartupCause(err error) (string, bool) {
-	if diagnostic, ok := configerr.Diagnostic(err); ok {
-		return diagnostic, true
+	cause, ok := service.StartupCause(err)
+	if ok && cause != "startup_canceled" && cause != "startup_timeout" {
+		return cause, true
 	}
-	for _, cause := range []error{service.ErrListen, service.ErrTrust, ErrAssembly, ErrRegistration} {
-		if errors.Is(err, cause) {
-			return cause.Error(), true
+	for _, procCause := range []error{ErrAssembly, ErrRegistration} {
+		if errors.Is(err, procCause) {
+			return procCause.Error(), true
 		}
 	}
-	if errors.Is(err, context.Canceled) {
-		return "startup_canceled", true
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return "startup_timeout", true
-	}
-	return "", false
+	return cause, ok
 }

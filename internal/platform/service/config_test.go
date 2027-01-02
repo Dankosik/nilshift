@@ -547,13 +547,16 @@ func TestParseConfigFlag(t *testing.T) {
 
 func TestLocalStartupReason(t *testing.T) {
 	listenErr := ListenerFailure(ErrListen, errors.New("private listener cause"))
+	trustErr := ListenerFailure(ErrTrust, errors.New("private trust cause"))
 	configErr := configerr.New("server").Field("ListenOn", configerr.Invalid)
 	for _, tc := range []struct {
 		name string
 		err  error
 		want string
 	}{
-		{"listener_precedes_config", errors.Join(configErr, listenErr), "listen_failed"},
+		{"config_precedes_listener", errors.Join(configErr, listenErr), "configuration_invalid component=server field=ListenOn reason=invalid"},
+		{"listener", listenErr, "listen_failed"},
+		{"trust", trustErr, "trust_unavailable"},
 		{"canceled", context.Canceled, "startup_canceled"},
 		{"expired", context.DeadlineExceeded, "startup_timeout"},
 		{"config", errors.Join(errors.New("private cleanup"), configErr), "configuration_invalid component=server field=ListenOn reason=invalid"},

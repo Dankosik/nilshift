@@ -6,7 +6,6 @@ package runner
 import (
 	"context"
 	"errors"
-	"io"
 	"log/slog"
 	"strings"
 	"time"
@@ -17,7 +16,6 @@ import (
 	"example.com/backend/internal/platform/messaging/jetstream"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/worker"
@@ -30,8 +28,6 @@ var (
 	ErrConfig = inbox.ErrConfig
 	// ErrAccess indicates missing required PostgreSQL inbox or handler privileges.
 	ErrAccess = inbox.ErrAccess
-
-	errStartup = errors.New("subscriber_startup_failed")
 )
 
 // Config holds the base YAML configuration for a managed inbox subscriber
@@ -95,14 +91,7 @@ func Fixed[C Settings](handler inbox.Handler) func(context.Context, *pgxpool.Poo
 // Main runs the subscriber process CLI using defaultConfig and exits with the
 // resulting process code.
 func (s Subscriber[C]) Main(defaultConfig string) {
-	service.Main(func(ctx context.Context, args []string, stderr io.Writer) int {
-		return s.execute(ctx, execEnv[C]{
-			defaultConfig: defaultConfig,
-			args:          args,
-			run:           func(ctx context.Context, cfg C) error { return s.runValidated(ctx, cfg, defaultStartupTimeout) },
-			stderr:        stderr,
-		})
-	})
+	s.command(defaultConfig, defaultStartupTimeout).Main()
 }
 
 // Run validates s and cfg (including service.ValidateConfig and embedded Config
@@ -115,13 +104,22 @@ func (s Subscriber[C]) Run(ctx context.Context, cfg C) error {
 }
 
 func (s Subscriber[C]) run(ctx context.Context, cfg C, startupTimeout time.Duration) error {
-	if err := s.validate(); err != nil {
-		return err
+	return s.command("", startupTimeout).Run(ctx, cfg)
+}
+
+func (s Subscriber[C]) command(defaultConfig string, startupTimeout time.Duration) worker.Command[C] {
+	return worker.Command[C]{
+		Label:          worker.CommandLabel(s.ServiceName, "subscriber"),
+		ConfigFile:     defaultConfig,
+		StartupTimeout: startupTimeout,
+		Validate:       s.validate,
+		FailureReason:  s.reason,
+		OnStop:         func() { slog.Info(s.logPrefix() + "_stopping") },
+		OnDrained:      func(ctx context.Context) { slog.InfoContext(ctx, s.logPrefix()+"_drained") },
+		RunValidated: func(ctx context.Context, cfg C) error {
+			return s.runValidated(ctx, cfg, startupTimeout)
+		},
 	}
-	if err := service.ValidateConfig(&cfg); err != nil {
-		return err
-	}
-	return s.runValidated(ctx, cfg, startupTimeout)
 }
 
 func (s Subscriber[C]) runValidated(ctx context.Context, cfg C, startupTimeout time.Duration) error {
@@ -130,7 +128,7 @@ func (s Subscriber[C]) runValidated(ctx context.Context, cfg C, startupTimeout t
 	}
 	base := cfg.base()
 	if err := base.Validate(); err != nil {
-		return err
+		return worker.ConfigError(err)
 	}
 	return worker.RunManaged(ctx, worker.Options{
 		Owner:          s.Owner,
@@ -160,14 +158,17 @@ func (s Subscriber[C]) runValidated(ctx context.Context, cfg C, startupTimeout t
 func (s Subscriber[C]) serve(runCtx, startup context.Context, pool *pgxpool.Pool, cfg Config, life *proc.Scope, handler inbox.Handler, started func()) (runErr error) {
 	subscriber, err := inbox.NewSubscriber(startup, pool)
 	if err != nil {
-		return classifyStartupError(runCtx, startup, err)
+		return err
 	}
 	if err := s.CheckAccess(startup, pool); err != nil {
-		return classifyAccessError(runCtx, startup, err)
+		if postgres.IsRequiredAccessFailure(err) {
+			return ErrAccess
+		}
+		return err
 	}
 	client, err := jetstream.Open(startup, cfg.JetStream)
 	if err != nil {
-		return classifyStartupError(runCtx, startup, err)
+		return err
 	}
 	defer func() {
 		if !errors.Is(runErr, worker.ErrDrainTimeout) {
@@ -181,7 +182,7 @@ func (s Subscriber[C]) serve(runCtx, startup context.Context, pool *pgxpool.Pool
 		HandlerBudget: inbox.HandlerBudget,
 	})
 	if err != nil {
-		return classifyStartupError(runCtx, startup, err)
+		return err
 	}
 	signal := worker.NewReadiness(runCtx)
 	defer func() {
@@ -193,15 +194,15 @@ func (s Subscriber[C]) serve(runCtx, startup context.Context, pool *pgxpool.Pool
 	}()
 	if s.BeforeIntake != nil && startup.Err() == nil {
 		if err := s.BeforeIntake(startup, signal.Ready); err != nil {
-			return classifyStartupError(runCtx, startup, err)
+			return err
 		}
 	}
 	if err := startup.Err(); err != nil {
-		return classifyStartupError(runCtx, startup, err)
+		return err
 	}
 	subscriber.OnIteratorOpen = func() (func(), error) {
 		if err := startup.Err(); err != nil {
-			return nil, classifyStartupError(runCtx, startup, err)
+			return nil, err
 		}
 		if !client.Conn.IsConnected() {
 			return nil, jetstream.ErrUnavailable
@@ -219,104 +220,37 @@ func (s Subscriber[C]) serve(runCtx, startup context.Context, pool *pgxpool.Pool
 	return subscriber.Run(runCtx, consumer, cfg.LogicalConsumer, cfg.Generation, handler)
 }
 
-func classifyAccessError(ctx, startup context.Context, err error) error {
-	if postgres.IsRequiredAccessFailure(err) {
-		err = ErrAccess
-	}
-	return classifyStartupError(ctx, startup, err)
-}
-
-func classifyStartupError(ctx, startup context.Context, err error) error {
-	if ctx.Err() != nil {
-		return proc.CheckStartup(ctx, err)
-	}
-	if errors.Is(err, jetstream.ErrConfig) ||
-		errors.Is(err, jetstream.ErrPermission) ||
-		errors.Is(err, jetstream.ErrConsumer) ||
-		errors.Is(err, jetstream.ErrUnavailable) {
-		return err
-	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return errStartup
-	}
-	if startup.Err() != nil {
-		return errors.Join(err, errStartup)
-	}
-	return err
-}
-
 func (s Subscriber[C]) reason(err error) string {
-	if diagnostic, ok := configerr.Diagnostic(err); ok {
-		return diagnostic
-	}
-	switch {
-	case errors.Is(err, ErrAccess), postgres.IsRequiredAccessFailure(err):
-		return ErrAccess.Error()
-	case errors.Is(err, jetstream.ErrConsumer):
-		return jetstream.ErrConsumer.Error()
-	case errors.Is(err, jetstream.ErrPermission):
-		return jetstream.ErrPermission.Error()
-	case errors.Is(err, jetstream.ErrUnavailable):
-		return jetstream.ErrUnavailable.Error()
-	case errors.Is(err, context.Canceled):
-		return "startup_canceled"
-	case errors.Is(err, context.DeadlineExceeded):
-		return "startup_timeout"
-	case errors.Is(err, errStartup), errors.Is(err, worker.ErrStartup):
-		return s.logPrefix() + "_failed"
-	case errors.Is(err, worker.ErrDrainTimeout):
-		return "subscriber_drain_timeout"
-	case errors.Is(err, jetstream.ErrDrain):
-		return jetstream.ErrDrain.Error()
-	case errors.Is(err, proc.ErrCleanupTimeout):
-		return proc.ErrCleanupTimeout.Error()
-	case errors.Is(err, inbox.ErrPull):
-		return "inbox_pull_failed"
-	case errors.Is(err, inbox.ErrFetch):
-		return "inbox_fetch_failed"
-	case errors.Is(err, inbox.ErrMetadataMismatch):
-		return "inbox_metadata_mismatch"
-	default:
-		return s.logPrefix() + "_failed"
-	}
+	return s.reasons().Reason(err)
 }
 
-type execEnv[C Settings] struct {
-	defaultConfig string
-	args          []string
-	run           func(context.Context, C) error
-	stderr        io.Writer
-}
-
-func (s Subscriber[C]) execute(ctx context.Context, env execEnv[C]) int {
-	noticeDone := make(chan struct{})
-	stopNotice := context.AfterFunc(ctx, func() {
-		defer close(noticeDone)
-		slog.Info(s.logPrefix() + "_stopping")
-	})
-	err := s.runCommand(ctx, env)
-	if ctx.Err() != nil || !stopNotice() {
-		<-noticeDone
+func (s Subscriber[C]) reasons() worker.StartupReasons {
+	return worker.StartupReasons{
+		DrainTimeout: "subscriber_drain_timeout",
+		AccessError:  ErrAccess,
+		Fallback:     s.logPrefix() + "_failed",
+		Domain: func(err error) (string, bool) {
+			if cause, ok := jetstream.Reason(err); ok && cause != jetstream.ErrDrain.Error() {
+				return cause, true
+			}
+			return "", false
+		},
+		Runtime: func(err error) (string, bool) {
+			if cause, ok := jetstream.Reason(err); ok {
+				return cause, true
+			}
+			switch {
+			case errors.Is(err, inbox.ErrPull):
+				return "inbox_pull_failed", true
+			case errors.Is(err, inbox.ErrFetch):
+				return "inbox_fetch_failed", true
+			case errors.Is(err, inbox.ErrMetadataMismatch):
+				return "inbox_metadata_mismatch", true
+			default:
+				return "", false
+			}
+		},
 	}
-	if err != nil {
-		return worker.ReportFailure(env.stderr, worker.CommandLabel(s.ServiceName, "subscriber"), err, s.reason)
-	}
-	slog.InfoContext(ctx, s.logPrefix()+"_drained")
-	return 0
-}
-
-func (s Subscriber[C]) runCommand(ctx context.Context, env execEnv[C]) error {
-	if err := s.validate(); err != nil {
-		return err
-	}
-	cfg, err := worker.LoadConfig[C](ctx, env.defaultConfig, env.args)
-	if err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return env.run(ctx, cfg)
 }
 
 func (s Subscriber[C]) validate() error {

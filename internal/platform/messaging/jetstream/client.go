@@ -64,6 +64,18 @@ var (
 	inbox    = regexp.MustCompile(`^_INBOX\.[a-zA-Z0-9_-]+$`)
 )
 
+// Reason maps known JetStream operational sentinels (ErrConsumer,
+// ErrPermission, ErrUnavailable, and ErrDrain, in that precedence order) to
+// their redacted diagnostic tokens.
+func Reason(err error) (string, bool) {
+	for _, cause := range []error{ErrConsumer, ErrPermission, ErrUnavailable, ErrDrain} {
+		if errors.Is(err, cause) {
+			return cause.Error(), true
+		}
+	}
+	return "", false
+}
+
 // Ready reports whether c is connected and has not observed a broker permission
 // violation. Safe for concurrent calls and nil receivers.
 func (c *Client) Ready() bool {
@@ -263,6 +275,9 @@ func (cfg Config) validEndpoint() bool {
 }
 
 func (cfg Config) rootCAs() (*x509.CertPool, error) {
+	if cfg.CAFile == tlsroots.System {
+		return nil, ErrConfig.Field("CAFile", configerr.Unsupported)
+	}
 	roots, err := tlsroots.LoadFile(cfg.CAFile)
 	if err != nil {
 		return nil, ErrConfig.File("CAFile", err, tlsroots.ErrInvalid)

@@ -71,14 +71,8 @@ func reason(err error) string {
 		}
 		return diagnostic.Text
 	}
-	if errors.Is(err, jetstream.ErrPermission) {
-		return jetstream.ErrPermission.Error()
-	}
-	if errors.Is(err, jetstream.ErrUnavailable) {
-		return jetstream.ErrUnavailable.Error()
-	}
-	if errors.Is(err, jetstream.ErrDrain) {
-		return jetstream.ErrDrain.Error()
+	if cause, ok := jetstream.Reason(err); ok {
+		return cause
 	}
 	return jobs.ErrStartup.Error()
 }

@@ -24,6 +24,7 @@ import (
 
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/service/regfile"
+	"example.com/backend/internal/platform/service/tlsroots"
 )
 
 func TestConfigRequiresOneTLSAuthorityAndRoleInbox(t *testing.T) {
@@ -87,6 +88,7 @@ func TestOpenRejectsInvalidLocalTrustBeforeDial(t *testing.T) {
 		name, ca, cert, key, field, reason string
 	}{
 		{"missing_roots", bad + ".missing", cert, key, "CAFile", "unreadable"},
+		{"system_roots", tlsroots.System, cert, key, "CAFile", "unsupported"},
 		{"malformed_roots", bad, cert, key, "CAFile", "invalid"},
 		{"malformed_certificate", ca, bad, key, "CertFile/KeyFile", "invalid"},
 		{"server_only", ca, server, serverKey, "CertFile", "invalid"},
@@ -106,6 +108,65 @@ func TestOpenRejectsInvalidLocalTrustBeforeDial(t *testing.T) {
 			d, ok := configerr.Details(err)
 			if !errors.Is(err, ErrConfig) || !ok || d.Component != "jetstream" || d.Field != tc.field || d.Reason != tc.reason {
 				t.Fatalf("local TLS error = (%v, %+v), want jetstream/%s/%s", err, d, tc.field, tc.reason)
+			}
+		})
+	}
+}
+
+func TestOpenRejectsSystemTrustEvenWithLiteralSystemFile(t *testing.T) {
+	ca, cert, key := writeTestCertFiles(t)
+	pemBytes, err := os.ReadFile(ca)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, tlsroots.System), pemBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+
+	explicit := Config{URL: "tls://localhost:4222", CAFile: ca, CertFile: cert, KeyFile: key, InboxPrefix: "_INBOX.example"}
+	if roots, err := explicit.rootCAs(); err != nil || roots == nil {
+		t.Fatalf("explicit CAFile rootCAs = (%v, %v), want non-nil pool", roots, err)
+	}
+
+	systemCfg := explicit
+	systemCfg.CAFile = tlsroots.System
+	tcp := &net.Dialer{ControlContext: func(context.Context, string, string, syscall.RawConn) error {
+		t.Error("attempted dial with tlsroots.System")
+		return syscall.ECONNREFUSED
+	}}
+	c, err := openWithDialer(t.Context(), systemCfg, tcp, openTimeout)
+	requireNoClient(t, c)
+	d, ok := configerr.Details(err)
+	if !errors.Is(err, ErrConfig) || !ok || d.Component != "jetstream" || d.Field != "CAFile" || d.Reason != "unsupported" {
+		t.Fatalf("system CAFile error = (%v, %+v), want jetstream/CAFile/unsupported", err, d)
+	}
+}
+
+func TestReason(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		want   string
+		wantOK bool
+	}{
+		{"consumer", ErrConsumer, "jetstream_consumer", true},
+		{"permission", ErrPermission, "jetstream_access_denied", true},
+		{"unavailable", ErrUnavailable, "jetstream_unavailable", true},
+		{"drain", ErrDrain, "jetstream_drain", true},
+		{"consumer_precedes_all", errors.Join(ErrDrain, ErrUnavailable, ErrPermission, ErrConsumer), "jetstream_consumer", true},
+		{"permission_precedes_unavailable", errors.Join(ErrDrain, ErrUnavailable, ErrPermission), "jetstream_access_denied", true},
+		{"unavailable_precedes_drain", errors.Join(ErrDrain, ErrUnavailable), "jetstream_unavailable", true},
+		{"config_not_matched", ErrConfig, "", false},
+		{"stream_not_matched", ErrStream, "", false},
+		{"unknown", errors.New("private-canary"), "", false},
+		{"nil", nil, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := Reason(tc.err)
+			if got != tc.want || ok != tc.wantOK {
+				t.Errorf("Reason(%v) = (%q, %t), want (%q, %t)", tc.err, got, ok, tc.want, tc.wantOK)
 			}
 		})
 	}

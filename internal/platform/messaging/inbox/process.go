@@ -79,11 +79,17 @@ func Transact(ctx context.Context, pool *pgxpool.Pool, work func(pgx.Tx) error) 
 	if pool == nil {
 		return ErrAccess
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = postgres.Rollback(ctx, tx) }()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := work(tx); err != nil {
 		return err
 	}

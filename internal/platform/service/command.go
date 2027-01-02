@@ -94,21 +94,32 @@ func parseConfigFlag(defaultFile string, args []string) (string, error) {
 	return file, nil
 }
 
-// LocalStartupReason maps local service startup errors (ErrListen,
-// configerr.Diagnostic, context.Canceled, and context.DeadlineExceeded) to a
-// redacted diagnostic string suitable for stderr output.
-func LocalStartupReason(err error) string {
-	if errors.Is(err, ErrListen) {
-		return "listen_failed"
-	}
+// StartupCause maps common service startup errors (configerr.Diagnostic,
+// ErrListen, ErrTrust, context.Canceled, and context.DeadlineExceeded) to a
+// stable redacted diagnostic token.
+func StartupCause(err error) (string, bool) {
 	if reason, ok := configerr.Diagnostic(err); ok {
-		return reason
+		return reason, true
+	}
+	for _, cause := range []error{ErrListen, ErrTrust} {
+		if errors.Is(err, cause) {
+			return cause.Error(), true
+		}
 	}
 	if errors.Is(err, context.Canceled) {
-		return "startup_canceled"
+		return "startup_canceled", true
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		return "startup_timeout"
+		return "startup_timeout", true
+	}
+	return "", false
+}
+
+// LocalStartupReason maps local service startup errors via [StartupCause],
+// falling back to "startup or shutdown failed" for unrecognized errors.
+func LocalStartupReason(err error) string {
+	if reason, ok := StartupCause(err); ok {
+		return reason
 	}
 	return "startup or shutdown failed"
 }

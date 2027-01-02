@@ -144,11 +144,8 @@ func TestWarehouseLeaderScheduleAndStartup(t *testing.T) {
 			}
 			return warehouseRegistry("pickups"), nil
 		})
-		if !errors.Is(err, context.DeadlineExceeded) || !released || t.Context().Err() != nil {
+		if !errors.Is(err, worker.ErrStartupTimeout) || errors.Is(err, context.DeadlineExceeded) || !released || t.Context().Err() != nil {
 			t.Fatalf("startup error %v closed %v", err, released)
-		}
-		if !errors.Is(err, worker.ErrStartupTimeout) {
-			t.Fatalf("lost worker startup timeout: %v", err)
 		}
 		if !errors.Is(err, proc.ErrCleanup) || jobs.StartupReason(err) != "startup_timeout" {
 			t.Fatalf("worker dropped startup or cleanup cause: %v", err)

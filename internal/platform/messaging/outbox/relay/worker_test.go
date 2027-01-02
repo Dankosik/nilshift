@@ -188,6 +188,7 @@ func TestRelayCommandFailureReason(t *testing.T) {
 		{name: "drain_timeout", err: jobs.ErrDrainTimeout, want: jobs.ErrDrainTimeout.Error()},
 		{name: "cleanup_jetstream_drain", err: errors.Join(proc.ErrCleanup, jetstream.ErrDrain), want: jetstream.ErrDrain.Error()},
 		{name: "cleanup_other", err: proc.ErrCleanup, want: proc.ErrCleanup.Error()},
+		{name: "jetstream_consumer", err: jetstream.ErrConsumer, want: jetstream.ErrConsumer.Error()},
 		{name: "jetstream_permission", err: jetstream.ErrPermission, want: jetstream.ErrPermission.Error()},
 		{name: "jetstream_unavailable", err: jetstream.ErrUnavailable, want: jetstream.ErrUnavailable.Error()},
 		{name: "jetstream_drain", err: jetstream.ErrDrain, want: jetstream.ErrDrain.Error()},
