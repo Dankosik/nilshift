@@ -80,6 +80,15 @@ func TestWorkersRegisterAndMaintain(t *testing.T) {
 	if err := r.Validate(); err != nil {
 		t.Fatalf("Validate = %v", err)
 	}
+	minInterval := base
+	minInterval.Every = time.Second
+	rMin := jobs.NewRegistry()
+	if err := minInterval.Register(rMin); err != nil {
+		t.Fatalf("Register(Every=1s) = %v", err)
+	}
+	if err := rMin.Validate(); err != nil {
+		t.Fatalf("Validate(Every=1s) = %v", err)
+	}
 	r.SetStopBudget(time.Second, 1100*time.Millisecond)
 	if err := r.Validate(); !errors.Is(err, jobs.ErrRegistry) {
 		t.Fatalf("short confirmation reserve: %v", err)
@@ -145,6 +154,9 @@ func TestWorkersFailClosedOnInvalidConfig(t *testing.T) {
 			t.Errorf("Reconcile(%s) = %v, want ErrTarget", tc.name, err)
 		}
 	}
+	if err := valid.Reconcile(t.Context(), nil); err == nil || errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("Reconcile(valid on closed pool) = %v, want pool error", err)
+	}
 
 	job := &river.Job[exportjob.GenerateArgs]{
 		JobRow: &rivertype.JobRow{ID: 1, Queue: profile.Queue, Attempt: 1, State: rivertype.JobStateRunning},
@@ -171,8 +183,20 @@ func TestWorkersFailClosedOnInvalidConfig(t *testing.T) {
 	}
 	noAccess := valid
 	noAccess.LockPermission = nil
-	if err := noAccess.RetryExhausted(t.Context(), target, approve); !errors.Is(err, postgres.ErrTarget) {
-		t.Fatalf("missing permission check: %v", err)
+	for _, tc := range []struct {
+		name string
+		w    exportworker.Workers[string]
+	}{
+		{"nil_pool", exportworker.Workers[string]{Profile: profile, LockPermission: valid.LockPermission}},
+		{"missing_profile", exportworker.Workers[string]{Pool: pool, LockPermission: valid.LockPermission}},
+		{"nil_lock_permission", noAccess},
+	} {
+		if err := tc.w.RetryExhausted(t.Context(), target, approve); !errors.Is(err, postgres.ErrTarget) {
+			t.Errorf("RetryExhausted(%s) = %v, want ErrTarget", tc.name, err)
+		}
+	}
+	if err := valid.RetryExhausted(t.Context(), target, approve); err == nil || errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("RetryExhausted(valid on closed pool) = %v, want pool error", err)
 	}
 	for _, tc := range []struct {
 		name string
@@ -189,5 +213,8 @@ func TestWorkersFailClosedOnInvalidConfig(t *testing.T) {
 		if err := tc.w.Generate(t.Context(), tc.job); !errors.Is(err, postgres.ErrTarget) {
 			t.Errorf("Generate(%s) = %v, want ErrTarget", tc.name, err)
 		}
+	}
+	if err := valid.Generate(t.Context(), job); err == nil || errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("Generate(valid on closed pool) = %v, want pool error", err)
 	}
 }

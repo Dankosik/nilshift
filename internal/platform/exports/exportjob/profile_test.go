@@ -2,6 +2,9 @@ package exportjob_test
 
 import (
 	"errors"
+	"math"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +17,65 @@ type filter struct {
 	Warehouse string `json:"warehouse"`
 }
 
+func TestActorValid(t *testing.T) {
+	const (
+		tenantID = "019a0000-0000-7000-8000-000000000001"
+		userID   = "019a0000-0000-7000-8000-000000000002"
+	)
+	for _, tc := range []struct {
+		name  string
+		actor exportjob.Actor
+		want  bool
+	}{
+		{"valid", exportjob.Actor{TenantID: tenantID, UserID: userID}, true},
+		{"missing_tenant", exportjob.Actor{UserID: userID}, false},
+		{"missing_user", exportjob.Actor{TenantID: tenantID}, false},
+		{"bad_tenant", exportjob.Actor{TenantID: "bad", UserID: userID}, false},
+		{"bad_user", exportjob.Actor{TenantID: tenantID, UserID: "bad"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.actor.Valid(); got != tc.want {
+				t.Fatalf("Actor(%+v).Valid() = %t, want %t", tc.actor, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestProfileValidBoundaries(t *testing.T) {
+	valid := exportjob.Profile[filter]{
+		Queue:          "statements",
+		IntentVersion:  1,
+		MaxResultBytes: 1,
+		ResultTTL:      time.Microsecond,
+		Validate:       func(f filter) bool { return f.Warehouse != "" },
+	}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*exportjob.Profile[filter])
+		want   bool
+	}{
+		{"min_bounds", func(*exportjob.Profile[filter]) {}, true},
+		{"max_result_bytes", func(p *exportjob.Profile[filter]) { p.MaxResultBytes = 1 << 20 }, true},
+		{"empty_queue", func(p *exportjob.Profile[filter]) { p.Queue = "" }, false},
+		{"invalid_queue", func(p *exportjob.Profile[filter]) { p.Queue = "reports.daily" }, false},
+		{"zero_intent_version", func(p *exportjob.Profile[filter]) { p.IntentVersion = 0 }, false},
+		{"zero_max_result_bytes", func(p *exportjob.Profile[filter]) { p.MaxResultBytes = 0 }, false},
+		{"oversized_max_result_bytes", func(p *exportjob.Profile[filter]) { p.MaxResultBytes = (1 << 20) + 1 }, false},
+		{"zero_result_ttl", func(p *exportjob.Profile[filter]) { p.ResultTTL = 0 }, false},
+		{"submicrosecond_result_ttl", func(p *exportjob.Profile[filter]) { p.ResultTTL = time.Nanosecond }, false},
+		{"non_microsecond_multiple_ttl", func(p *exportjob.Profile[filter]) { p.ResultTTL = time.Microsecond + time.Nanosecond }, false},
+		{"nil_validate", func(p *exportjob.Profile[filter]) { p.Validate = nil }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := valid
+			tc.mutate(&p)
+			if got := p.Valid(); got != tc.want {
+				t.Fatalf("Profile.Valid() = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestRestore(t *testing.T) {
 	validations := 0
 	p := exportjob.Profile[filter]{
@@ -23,36 +85,52 @@ func TestRestore(t *testing.T) {
 			return f.Warehouse != ""
 		},
 	}
-	for _, saved := range []string{
-		`{"filter":{"warehouse":"north"},"lifetime_us":3600000000}`,
-		`{"filter":{"warehouse":"north"},"lifetime_us":3600000000,"request":{"operation":"shipping.statement","key":"019a0000-0000-7000-8000-000000000001"}}`,
+	const (
+		saved          = `{"filter":{"warehouse":"north"},"lifetime_us":3600000000}`
+		maxInputBytes  = 16 << 10
+		maxTTLDuration = time.Duration(math.MaxInt64/int64(time.Microsecond)) * time.Microsecond
+	)
+	exactLimit := strings.Repeat(" ", maxInputBytes-len(saved)) + saved
+	for _, tc := range []struct {
+		name    string
+		raw     string
+		wantTTL time.Duration
+	}{
+		{"unbound", saved, time.Hour},
+		{"bound_request", `{"filter":{"warehouse":"north"},"lifetime_us":3600000000,"request":{"operation":"shipping.statement","key":"019a0000-0000-7000-8000-000000000001"}}`, time.Hour},
+		{"exact_input_limit", exactLimit, time.Hour},
+		{"max_lifetime", `{"filter":{"warehouse":"north"},"lifetime_us":9223372036854775}`, maxTTLDuration},
 	} {
-		f, ttl, err := p.Restore(1, []byte(saved))
-		if err != nil || f.Warehouse != "north" || ttl != time.Hour {
-			t.Fatalf("restore %s: %v %v %v", saved, f, ttl, err)
-		}
+		t.Run("valid/"+tc.name, func(t *testing.T) {
+			f, ttl, err := p.Restore(1, []byte(tc.raw))
+			if err != nil || f.Warehouse != "north" || ttl != tc.wantTTL {
+				t.Fatalf("restore %s: %v %v %v", tc.name, f, ttl, err)
+			}
+		})
 	}
-	const saved = `{"filter":{"warehouse":"north"},"lifetime_us":3600000000}`
 	for _, tc := range []struct {
 		name        string
+		profile     exportjob.Profile[filter]
 		version     int64
 		raw         string
 		validations int
 	}{
-		{"wrong_version", 2, saved, 0},
-		{"oversized_input", 1, strings.Repeat(" ", 16<<10) + saved, 0},
-		{"missing_lifetime", 1, `{"filter":{"warehouse":"north"}}`, 0},
-		{"overflowing_lifetime", 1, `{"filter":{"warehouse":"north"},"lifetime_us":9223372036854775807}`, 0},
-		{"invalid_filter", 1, `{"filter":{},"lifetime_us":1}`, 1},
-		{"empty_request", 1, `{"filter":{"warehouse":"north"},"lifetime_us":1,"request":{}}`, 0},
-		{"missing_operation", 1, `{"filter":{"warehouse":"north"},"lifetime_us":1,"request":{"key":"019a0000-0000-7000-8000-000000000001"}}`, 0},
-		{"invalid_operation", 1, `{"filter":{"warehouse":"north"},"lifetime_us":1,"request":{"key":"019a0000-0000-7000-8000-000000000001","operation":"BAD OP"}}`, 0},
-		{"invalid_key", 1, `{"filter":{"warehouse":"north"},"lifetime_us":1,"request":{"key":"bad","operation":"shipping.statement"}}`, 0},
-		{"unknown_member", 1, `{"filter":{"warehouse":"north","extra":true},"lifetime_us":1}`, 0},
+		{"invalid_profile", exportjob.Profile[filter]{}, 1, saved, 0},
+		{"wrong_version", p, 2, saved, 0},
+		{"oversized_input", p, 1, " " + exactLimit, 0},
+		{"missing_lifetime", p, 1, `{"filter":{"warehouse":"north"}}`, 0},
+		{"zero_lifetime", p, 1, `{"filter":{"warehouse":"north"},"lifetime_us":0}`, 0},
+		{"overflowing_lifetime", p, 1, `{"filter":{"warehouse":"north"},"lifetime_us":9223372036854776}`, 0},
+		{"invalid_filter", p, 1, `{"filter":{},"lifetime_us":1}`, 1},
+		{"empty_request", p, 1, `{"filter":{"warehouse":"north"},"lifetime_us":1,"request":{}}`, 0},
+		{"missing_operation", p, 1, `{"filter":{"warehouse":"north"},"lifetime_us":1,"request":{"key":"019a0000-0000-7000-8000-000000000001"}}`, 0},
+		{"invalid_operation", p, 1, `{"filter":{"warehouse":"north"},"lifetime_us":1,"request":{"key":"019a0000-0000-7000-8000-000000000001","operation":"BAD OP"}}`, 0},
+		{"invalid_key", p, 1, `{"filter":{"warehouse":"north"},"lifetime_us":1,"request":{"key":"bad","operation":"shipping.statement"}}`, 0},
+		{"unknown_member", p, 1, `{"filter":{"warehouse":"north","extra":true},"lifetime_us":1}`, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			validations = 0
-			f, ttl, err := p.Restore(tc.version, []byte(tc.raw))
+			f, ttl, err := tc.profile.Restore(tc.version, []byte(tc.raw))
 			if f != (filter{}) || ttl != 0 || !errors.Is(err, postgres.ErrTarget) {
 				t.Fatalf("restore = %v %v %v, want zero input and %v", f, ttl, err, postgres.ErrTarget)
 			}
@@ -60,5 +138,42 @@ func TestRestore(t *testing.T) {
 				t.Fatalf("validated the filter %d times, want %d", validations, tc.validations)
 			}
 		})
+	}
+}
+
+func TestSchemaConstantsMatchInstalledDDL(t *testing.T) {
+	ddl, err := os.ReadFile("schema.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(ddl)
+	for _, state := range []string{
+		exportjob.StatePending,
+		exportjob.StateSucceeded,
+		exportjob.StateFailed,
+	} {
+		if !strings.Contains(text, "status = '"+state+"'") {
+			t.Errorf("schema.sql missing status %q", state)
+		}
+	}
+	_, rest, found := strings.Cut(text, "failure_code text CHECK (failure_code IN (")
+	list, _, closed := strings.Cut(rest, "))")
+	if !found || !closed {
+		t.Fatal("missing failure_code CHECK constraint in schema.sql")
+	}
+	var ddlCodes []string
+	for part := range strings.SplitSeq(list, ",") {
+		ddlCodes = append(ddlCodes, strings.Trim(strings.TrimSpace(part), "'"))
+	}
+	goCodes := []string{
+		exportjob.FailureAttemptsExhausted,
+		exportjob.FailureExecutionLost,
+		exportjob.FailureResultTooLarge,
+		exportjob.FailureAccessRevoked,
+	}
+	slices.Sort(ddlCodes)
+	slices.Sort(goCodes)
+	if !slices.Equal(goCodes, ddlCodes) {
+		t.Fatalf("failure code constants = %v, schema.sql has %v", goCodes, ddlCodes)
 	}
 }
