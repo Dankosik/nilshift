@@ -3,6 +3,7 @@ package budget_test
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -49,4 +50,35 @@ func TestOperationContextRespectsCallerReserve(t *testing.T) {
 			t.Fatalf("sub-reserve parent err = %v, want DeadlineExceeded", expired.Err())
 		}
 	})
+}
+
+func TestOperationContextWithReserveBounds(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		maximum time.Duration
+		reserve time.Duration
+		want    time.Duration
+	}{
+		{"positive_reserve", time.Second, 100 * time.Millisecond, 200 * time.Millisecond},
+		{"zero_reserve", time.Second, 0, 300 * time.Millisecond},
+		{"negative_reserve", time.Second, -100 * time.Millisecond, 300 * time.Millisecond},
+		{"min_int64_reserve", time.Second, math.MinInt64, 300 * time.Millisecond},
+		{"shorter_maximum", 150 * time.Millisecond, 100 * time.Millisecond, 150 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				parentLimit := time.Now().Add(300 * time.Millisecond)
+				parent, cancel := context.WithDeadline(t.Context(), parentLimit)
+				defer cancel()
+				ctx, stop := budget.OperationContextWithReserve(parent, tc.maximum, tc.reserve)
+				defer stop()
+				if got, ok := ctx.Deadline(); !ok || time.Until(got) != tc.want {
+					t.Fatalf("deadline = (%v, %v), want %v remaining", got, ok, tc.want)
+				}
+				if err := ctx.Err(); err != nil {
+					t.Fatalf("unexpected context error: %v", err)
+				}
+			})
+		})
+	}
 }

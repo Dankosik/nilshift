@@ -16,8 +16,19 @@ type listenerError struct{ category, cause error }
 
 // ListenerFailure wraps cause under category so Error and GoString expose only
 // category.Error() (redacting low-level socket or path details) while Unwrap
-// keeps both category and cause matchable with errors.Is and errors.As.
+// keeps both category and cause matchable with errors.Is and errors.AsType.
+// Returns nil when both category and cause are nil, category directly when
+// cause is nil, and defaults a nil category to ErrServe when cause is non-nil.
 func ListenerFailure(category, cause error) error {
+	if category == nil {
+		if cause == nil {
+			return nil
+		}
+		category = ErrServe
+	}
+	if cause == nil {
+		return category
+	}
 	return listenerError{category: category, cause: cause}
 }
 

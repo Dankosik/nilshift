@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/service/regfile"
 )
 
 func TestValidationPreservesNonConfigurationFailures(t *testing.T) {
@@ -48,6 +49,11 @@ func TestFilePreservesCauseAndOmitsPrivatePath(t *testing.T) {
 		fmt.Sprintf("%#v", err) != "configuration_invalid component=relay field=KeyFile reason=invalid" {
 		t.Errorf("unexpected file error: %v", err)
 	}
+	nested := configerr.New("inner").Field("Other", configerr.Invalid)
+	wrapped := component.File("CertFile", nested, nil)
+	if !errors.Is(wrapped, nested) || wrapped.Error() != "configuration_invalid component=relay field=CertFile reason=unreadable" {
+		t.Errorf("outer file error shadowed by inner issue: %v", wrapped)
+	}
 }
 
 func TestFileReasonDistinguishesWrappedInvalidContent(t *testing.T) {
@@ -57,5 +63,14 @@ func TestFileReasonDistinguishesWrappedInvalidContent(t *testing.T) {
 	}
 	if got := configerr.FileReason(errors.New("invalid contents"), invalid); got != configerr.Unreadable {
 		t.Errorf("unrelated file error: got %q, want unreadable", got)
+	}
+	if got := configerr.FileReason(nil, nil); got != configerr.Unreadable {
+		t.Errorf("nil errors: got %q, want unreadable", got)
+	}
+	if got := configerr.FileReason(regfile.ErrNotRegular, nil); got != configerr.NotRegular {
+		t.Errorf("not regular: got %q, want %q", got, configerr.NotRegular)
+	}
+	if got := configerr.FileReason(regfile.ErrTooLarge, nil); got != configerr.TooLarge {
+		t.Errorf("too large: got %q, want %q", got, configerr.TooLarge)
 	}
 }

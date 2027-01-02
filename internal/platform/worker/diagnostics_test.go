@@ -38,6 +38,7 @@ func TestKnownStartupReasonAndStartupReasons(t *testing.T) {
 			{"startup_timeout", worker.ErrStartupTimeout, "startup_timeout", nil, true},
 			{"startup", worker.ErrStartup, worker.ErrStartup.Error(), nil, true},
 			{"startup_error_primary", &proc.StartupError{Primary: worker.ErrStartupTimeout, Cleanup: proc.ErrCleanup}, "startup_timeout", nil, true},
+			{"typed_nil_startup_error", (*proc.StartupError)(nil), "", nil, false},
 			{"unknown", errors.New("private-canary"), "", nil, false},
 		} {
 			t.Run(tc.name, func(t *testing.T) {

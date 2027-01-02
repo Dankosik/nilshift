@@ -23,12 +23,18 @@ func OperationContext(parent context.Context, maximum time.Duration) (context.Co
 }
 
 // OperationContextWithReserve derives a child context bounded by maximum and
-// clamped to parent's deadline minus reserve when parent has a deadline.
+// clamped to parent's deadline minus positive reserve when parent has a
+// deadline. Non-positive reserve values leave the parent deadline unshifted.
 // Callers must call the returned CancelFunc.
 func OperationContextWithReserve(parent context.Context, maximum, reserve time.Duration) (context.Context, context.CancelFunc) {
 	deadline := time.Now().Add(maximum)
-	if limit, ok := parent.Deadline(); ok && limit.Add(-reserve).Before(deadline) {
-		deadline = limit.Add(-reserve)
+	if limit, ok := parent.Deadline(); ok {
+		if reserve > 0 {
+			limit = limit.Add(-reserve)
+		}
+		if limit.Before(deadline) {
+			deadline = limit
+		}
 	}
 	return context.WithDeadline(parent, deadline)
 }

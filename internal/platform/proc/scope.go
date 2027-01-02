@@ -35,19 +35,30 @@ var (
 	// deadline before finishing.
 	ErrCleanupTimeout  = errors.New("cleanup_timeout")
 	errCleanupCanceled = errors.New("cleanup_canceled")
+
+	stoppedChan = closedChannel()
 )
 
-// Scope collects readiness checks, drain waits, and cleanup hooks during
-// Assemble or Open. Registration methods are safe for concurrent use until
-// assembly completes and seals the scope.
-type Scope struct {
-	resources *Resources
+func closedChannel() <-chan struct{} {
+	ch := make(chan struct{})
+	close(ch)
+	return ch
 }
 
 type steps []func(context.Context) error
 
+// Scope collects readiness checks, drain waits, and cleanup hooks during
+// Assemble or Open. Registration methods are safe for concurrent use until
+// assembly completes and seals the scope. A nil or zero-value Scope fails
+// closed on registration and access checks and reports Stopping as closed.
+type Scope struct {
+	resources *Resources
+}
+
 // Resources manages the lifecycle of resources registered on a Scope.
-// Stop, CheckAccess, and Close are safe for concurrent use.
+// Stop, CheckAccess, and Close are safe for concurrent use. A nil or zero-value
+// Resources fails closed on CheckAccess and treats Stop and Close as safe
+// no-ops.
 type Resources struct {
 	mu      sync.Mutex
 	sealed  bool
@@ -62,9 +73,9 @@ type Resources struct {
 }
 
 // Assemble runs build with a fresh Scope and seals it before returning.
-// Panics in build are recovered and returned as ErrAssembly. Assemble always
-// returns a non-nil Resources (signaling Stop on failure); callers remain
-// responsible for calling Resources.Close to unwind partial registrations.
+// Panics in build and nil builders return ErrAssembly. Assemble always returns
+// a non-nil Resources (signaling Stop on failure); callers remain responsible
+// for calling Resources.Close to unwind partial registrations.
 func Assemble(build func(*Scope) error) (resources *Resources, err error) {
 	resources = &Resources{stopping: make(chan struct{})}
 	defer func() {
@@ -78,6 +89,9 @@ func Assemble(build func(*Scope) error) (resources *Resources, err error) {
 			resources.Stop()
 		}
 	}()
+	if build == nil {
+		return resources, ErrAssembly
+	}
 	return resources, build(&Scope{resources: resources})
 }
 
@@ -147,14 +161,22 @@ func (s *Scope) OwnCloser(c io.Closer) error {
 }
 
 // Stopping returns a channel that is closed when Resources.Stop or
-// Resources.Close is called.
+// Resources.Close is called. An uninitialized or nil Scope returns an
+// already-closed channel.
 func (s *Scope) Stopping() <-chan struct{} {
+	if s == nil || s.resources == nil {
+		return stoppedChan
+	}
 	return s.resources.stopping
 }
 
 // CheckAccess runs all registered readiness checks after Assemble has sealed s.
-// Returns ErrAssembly if called before assembly finishes.
+// Returns ErrAssembly if s is nil, uninitialized, or not yet sealed, or if ctx
+// is nil.
 func (s *Scope) CheckAccess(ctx context.Context) error {
+	if s == nil || s.resources == nil {
+		return ErrAssembly
+	}
 	r := s.resources
 	r.mu.Lock()
 	sealed := r.sealed
@@ -168,7 +190,14 @@ func (s *Scope) CheckAccess(ctx context.Context) error {
 // Stop closes the Stopping channel at most once to signal that shutdown has
 // begun.
 func (r *Resources) Stop() {
-	r.stop.Do(func() { close(r.stopping) })
+	if r == nil {
+		return
+	}
+	r.stop.Do(func() {
+		if r.stopping != nil {
+			close(r.stopping)
+		}
+	})
 }
 
 // CheckStartupAccess runs CheckAccess during startup and converts any panic
@@ -183,9 +212,12 @@ func (r *Resources) CheckStartupAccess(ctx context.Context) (err error) {
 }
 
 // CheckAccess runs registered readiness checks in registration order.
-// It stops early and returns context.Canceled once Stop has been called, or
-// ctx.Err() if ctx expires.
+// It returns ErrAssembly if r is uninitialized or ctx is nil, and stops early
+// with context.Canceled once Stop has been called or ctx.Err() if ctx expires.
 func (r *Resources) CheckAccess(ctx context.Context) error {
+	if r == nil || r.stopping == nil || ctx == nil {
+		return ErrAssembly
+	}
 	for _, check := range r.checks {
 		if err := r.accessErr(ctx); err != nil {
 			return err
@@ -211,6 +243,9 @@ func (r *Resources) accessErr(ctx context.Context) error {
 // step times out or is canceled, remaining dependencies are left open. Close
 // executes shutdown at most once and returns the cached error on repeat calls.
 func (r *Resources) Close(ctx context.Context) error {
+	if r == nil {
+		return nil
+	}
 	r.Stop()
 	r.close.Do(func() {
 		r.closeErr = r.shutdown(ctx)
@@ -218,33 +253,12 @@ func (r *Resources) Close(ctx context.Context) error {
 	return r.closeErr
 }
 
-// CleanupContext derives an uncancelable context from parent bounded by maxWait
-// and clamped to shutdownDeadline when non-zero. Callers must call the returned
-// CancelFunc.
-func CleanupContext(parent context.Context, shutdownDeadline time.Time, maxWait time.Duration) (context.Context, context.CancelFunc) {
-	deadline := time.Now().Add(maxWait)
-	if !shutdownDeadline.IsZero() && shutdownDeadline.Before(deadline) {
-		deadline = shutdownDeadline
-	}
-	return context.WithDeadline(context.WithoutCancel(parent), deadline)
-}
-
-// CanReleaseDependencies reports whether err permits releasing downstream
-// dependencies. It returns false when err matches drainTimeout, ErrDrain,
-// ErrCleanupTimeout, or cleanup cancellation.
-func CanReleaseDependencies(err, drainTimeout error) bool {
-	return (drainTimeout == nil || !errors.Is(err, drainTimeout)) &&
-		!errors.Is(err, ErrDrain) &&
-		!errors.Is(err, ErrCleanupTimeout) &&
-		!errors.Is(err, errCleanupCanceled)
-}
-
 func (r *Resources) shutdown(ctx context.Context) error {
 	var result error
 	for _, wait := range r.drains {
 		if err := runStep(ctx, wait); err != nil {
 			result = errors.Join(result, err)
-			if ctx.Err() != nil {
+			if cleanupContextErr(ctx) != nil {
 				break
 			}
 		}
@@ -289,6 +303,9 @@ func runStep(ctx context.Context, step func(context.Context) error) error {
 }
 
 func cleanupContextErr(ctx context.Context) error {
+	if ctx == nil {
+		return errors.Join(errCleanupCanceled, context.Canceled)
+	}
 	err := ctx.Err()
 	if errors.Is(err, context.Canceled) {
 		return errors.Join(errCleanupCanceled, context.Canceled)
@@ -298,4 +315,25 @@ func cleanupContextErr(ctx context.Context) error {
 		return ErrCleanupTimeout
 	}
 	return nil
+}
+
+// CleanupContext derives an uncancelable context from parent bounded by maxWait
+// and clamped to shutdownDeadline when non-zero. Callers must call the returned
+// CancelFunc.
+func CleanupContext(parent context.Context, shutdownDeadline time.Time, maxWait time.Duration) (context.Context, context.CancelFunc) {
+	deadline := time.Now().Add(maxWait)
+	if !shutdownDeadline.IsZero() && shutdownDeadline.Before(deadline) {
+		deadline = shutdownDeadline
+	}
+	return context.WithDeadline(context.WithoutCancel(parent), deadline)
+}
+
+// CanReleaseDependencies reports whether err permits releasing downstream
+// dependencies. It returns false when err matches drainTimeout, ErrDrain,
+// ErrCleanupTimeout, or cleanup cancellation.
+func CanReleaseDependencies(err, drainTimeout error) bool {
+	return (drainTimeout == nil || !errors.Is(err, drainTimeout)) &&
+		!errors.Is(err, ErrDrain) &&
+		!errors.Is(err, ErrCleanupTimeout) &&
+		!errors.Is(err, errCleanupCanceled)
 }
