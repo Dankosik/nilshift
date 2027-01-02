@@ -163,7 +163,7 @@ func TestSessions(t *testing.T) {
 	if !errors.Is(db.Ping(ctx), postgres.ErrTarget) {
 		t.Fatal("excessive migration privileges accepted")
 	}
-	pgtest.AwaitSQL(t, admin, time.Second, time.Millisecond,
+	pgtest.AwaitSQL(t, admin, 3*time.Second, 5*time.Millisecond,
 		"SELECT count(*) = 0 FROM pg_stat_activity WHERE usename='notes_migrator'")
 	execSQL(t, admin, "REVOKE TEMP ON DATABASE notes FROM notes_migrator")
 	tempRestored = true

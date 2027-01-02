@@ -12,11 +12,14 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/integration/booking/internal/ownerapi"
 )
 
 func TestTypeScriptClient(t *testing.T) {
-	set := newReservationSet(t)
+	cluster := pgtest.Start(t)
+	cluster.Provision(t, "..")
+	set := newReservationSet(t, cluster)
 	k1, _ := cursorKey(t)
 	k2, _ := cursorKey(t)
 	first := httptest.NewServer(set.replica(k1, k2))

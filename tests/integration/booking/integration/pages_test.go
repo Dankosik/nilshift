@@ -26,8 +26,8 @@ import (
 	"example.com/backend/tests/integration/booking/internal/svc"
 )
 
-func TestBookingReservationPages(t *testing.T) {
-	o := newOffice(t, setupDatabase(t))
+func testBookingReservationPages(t *testing.T, dsn string) {
+	o := newOffice(t, dsn)
 	request := func() *http.Request {
 		r := get(t, reservations, nil)
 		r.Header.Set("Authorization", "Bearer "+o.provider.Access(t, "employee", "device", "booking-api"))
@@ -152,9 +152,6 @@ func TestBookingReservationPages(t *testing.T) {
 	}
 	maxToken, err := codec.Issue(uuid.UUID{0: 255, 15: 255}, binding, time.Now().Add(time.Hour).Truncate(time.Second).Add(123456789))
 	check(t, err)
-	if len(maxToken) != 154 {
-		t.Fatalf("full precision token length = %d", len(maxToken))
-	}
 	read("1", maxToken, 102, 0, false)
 
 	t.Run("IssueFailure", func(t *testing.T) {

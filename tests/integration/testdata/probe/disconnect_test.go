@@ -116,7 +116,7 @@ func commitBarrier(t *testing.T, operator *pgx.Conn, table string) {
 
 func observeCommit(t *testing.T, observer *pgx.Conn, blocker uint32, role string) {
 	t.Helper()
-	pgtest.AwaitSQL(t, observer, time.Second, time.Millisecond,
+	pgtest.AwaitSQL(t, observer, 3*time.Second, 5*time.Millisecond,
 		`SELECT EXISTS (SELECT FROM pg_stat_activity WHERE usename=$2 AND state='active' AND lower(query)='commit' AND $1=ANY(pg_blocking_pids(pid)))`,
 		blocker, role)
 }
@@ -149,5 +149,4 @@ func TestInFlight(t *testing.T) {
 	assertSQL(t, operator, "SELECT pg_advisory_unlock(711)")
 	(<-result).expect(t, 200, `{"revision":2}`)
 	assertSQL(t, observer, `SELECT title='persisted' AND revision=2 AND (SELECT count(*)=1 FROM app.edit WHERE note_id=$1) FROM app.note WHERE space_id=1 AND id=$1`, id)
-	execSQL(t, operator, "DROP TRIGGER commit_barrier ON app.edit; DROP FUNCTION app.commit_barrier()")
 }

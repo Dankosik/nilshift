@@ -17,9 +17,7 @@ import (
 	"example.com/backend/tests/integration/booking/internal/svc"
 )
 
-func TestReservationQuery(t *testing.T) {
-	cluster := pgtest.Start(t)
-	db := cluster.Provision(t, "..")
+func testReservationQuery(t *testing.T, cluster *pgtest.Cluster, appCfg postgres.Config) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	admin, err := pgx.Connect(ctx, cluster.AdminDSN("booking"))
@@ -29,8 +27,10 @@ func TestReservationQuery(t *testing.T) {
 		defer stop()
 		check(t, admin.Close(cleanup))
 	})
-	cfg := db.App
+	cfg := appCfg
 	cfg.MaxConns = 1
+	cfg.LockTimeoutMillis = 5000
+	cfg.StatementTimeoutMillis = 5000
 	pool, err := postgres.NewPool(ctx, "booking", cfg)
 	check(t, err)
 	t.Cleanup(pool.Close)

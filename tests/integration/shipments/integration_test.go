@@ -191,6 +191,8 @@ func TestShipmentOwner(t *testing.T) {
 		t.Fatalf("owner startup without user trust: %v", err)
 	}
 	provider.Down(false)
+	cfg.Postgres.WriteLockTimeoutMillis = 1250
+	cfg.Postgres.WriteStatementTimeoutMillis = 1300
 	link := probe.StartCountingProxy(t, cfg.Server.ListenOn)
 	start(t, func(ctx context.Context) error {
 		return delegatedrpc.Run(ctx, cfg, opts, owner.Check, func(pool *pgxpool.Pool, _ *proc.Scope) (func(*grpc.Server), error) {
@@ -202,8 +204,8 @@ func TestShipmentOwner(t *testing.T) {
 	})
 	waitOwner(t, dir, cfg.Server.ListenOn)
 	replicaConfig := cfg
-	replicaConfig.Postgres.LockTimeoutMillis = 650
-	replicaConfig.Postgres.StatementTimeoutMillis = 750
+	replicaConfig.Postgres.LockTimeoutMillis = 1250
+	replicaConfig.Postgres.StatementTimeoutMillis = 1300
 	replica := startReplica(t, dir, replicaConfig)
 	token := provider.Access(t, "operator", "device", clientID)
 	trust, err := identity.OpenTrust(cfg.Trust)

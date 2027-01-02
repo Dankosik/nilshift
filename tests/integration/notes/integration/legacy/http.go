@@ -44,7 +44,7 @@ func (s *ServiceContext) get(w http.ResponseWriter, r *http.Request) {
 	if id == 0 {
 		return
 	}
-	n, err := s.Notes.Get(r.Context(), alice, id)
+	n, err := s.Notes.Get(r.Context(), s.identity(), id)
 	if err != nil {
 		notes.Problem(r.Context(), w, err)
 		return
@@ -86,7 +86,7 @@ func (s *ServiceContext) rename(w http.ResponseWriter, r *http.Request) {
 		web.Problem(w, http.StatusBadRequest)
 		return
 	}
-	result, err := s.Notes.Rename(r.Context(), alice, op, notes.Edit{ID: req.ID, Expected: req.Expected, Title: req.Title})
+	result, err := s.Notes.Rename(r.Context(), s.identity(), op, notes.Edit{ID: req.ID, Expected: req.Expected, Title: req.Title})
 	if (err == nil && !result.Changed || errors.Is(err, notes.ErrPayloadMismatch)) && !s.allowed() {
 		web.Problem(w, http.StatusForbidden)
 		return

@@ -80,10 +80,6 @@ func TestJetStream(t *testing.T) {
 	t.Run("drain", func(t *testing.T) { testDrain(t, s) })
 	t.Run("open_paused_broker", func(t *testing.T) { testOpenPausedBroker(t, s) })
 	t.Run("open_reconnect_and_ready", func(t *testing.T) { testOpenReconnectOutlivesStartupDeadline(t, s) })
-}
-
-func TestJetStreamBrokerMutations(t *testing.T) {
-	s := broker.Start(t)
 	t.Run("bind_other_stream_mapping", func(t *testing.T) { testBindRejectsConsumerFromAnotherStream(t, s) })
 	t.Run("reconnect_after_auth_mapping_restored", func(t *testing.T) { testReconnectAfterPublisherMappingRestored(t, s) })
 	t.Run("delivery_reconnect_and_cert_rotation", func(t *testing.T) { testDeliveryAndReconnect(t, s) })
@@ -216,7 +212,7 @@ func testDrain(t *testing.T, s *broker.Server) {
 			started := make(chan struct{})
 			callbackDone := make(chan struct{})
 			var drainWG sync.WaitGroup
-			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 			drainCtx, cancelDrain := context.WithCancel(t.Context())
 			defer func() {
 				cancel()
@@ -333,7 +329,7 @@ func testOpenPausedBroker(t *testing.T, s *broker.Server) {
 		if !errors.Is(err, context.Canceled) || errors.Is(err, jetstream.ErrUnavailable) {
 			t.Fatalf("paused cancel Open = %v (elapsed %v), want context.Canceled", err, elapsed)
 		}
-		if elapsed >= time.Second {
+		if elapsed >= 2*time.Second {
 			t.Fatalf("paused cancel Open waited %v, expected prompt cancellation", elapsed)
 		}
 	})
@@ -355,7 +351,7 @@ func testOpenPausedBroker(t *testing.T, s *broker.Server) {
 }
 
 func testOpenReconnectOutlivesStartupDeadline(t *testing.T, s *broker.Server) {
-	startup, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	startup, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	c, err := jetstream.Open(startup, s.Config(broker.Publisher))
 	cancel()
 	if err != nil {

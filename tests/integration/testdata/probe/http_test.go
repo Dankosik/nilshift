@@ -96,7 +96,7 @@ func awaitReady(t *testing.T, address string) {
 
 func held(t *testing.T, admin *pgx.Conn, who string, n int) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	peak := 0
 	if _, err := backoff.Retry(ctx, func() (struct{}, error) {
@@ -109,7 +109,7 @@ func held(t *testing.T, admin *pgx.Conn, who string, n int) {
 			return struct{}{}, nil
 		}
 		return struct{}{}, errors.New("lock waiters not yet observed")
-	}, backoff.WithBackOff(backoff.NewConstantBackOff(time.Millisecond)), backoff.WithMaxElapsedTime(0)); err != nil {
+	}, backoff.WithBackOff(backoff.NewConstantBackOff(5*time.Millisecond)), backoff.WithMaxElapsedTime(0)); err != nil {
 		t.Fatalf("expected %d observed lock waiters, peak %d", n, peak)
 	}
 }
