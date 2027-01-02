@@ -67,6 +67,23 @@ func WriteLoopbackCA(t testing.TB, dir, name string, dnsNames ...string) (string
 	return caFile, ca
 }
 
+func writeFile(t testing.TB, dir, name string, data []byte) string {
+	t.Helper()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if closeErr := root.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	}()
+	if err := root.WriteFile(name, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(dir, name)
+}
+
 func writeLoopbackCA(t testing.TB, dir, name string, dnsNames ...string) (string, *x509.Certificate, *ecdsa.PrivateKey) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -90,19 +107,8 @@ func writeLoopbackCA(t testing.TB, dir, name string, dnsNames ...string) (string
 	if err != nil {
 		t.Fatal(err)
 	}
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if closeErr := root.Close(); closeErr != nil {
-			t.Error(closeErr)
-		}
-	}()
-	if err := root.WriteFile(name, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return filepath.Join(dir, name), ca, key
+	path := writeFile(t, dir, name, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	return path, ca, key
 }
 
 // WriteFixture clears PG* env vars and creates a temporary CA file, password
@@ -113,18 +119,7 @@ func WriteFixture(t testing.TB, password string) Fixture {
 	UnsetEnv(t)
 	dir := t.TempDir()
 	caFile, _ := WriteLoopbackCA(t, dir, "ca.pem")
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if closeErr := root.Close(); closeErr != nil {
-			t.Error(closeErr)
-		}
-	}()
-	if err := root.WriteFile("password", []byte(password), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	passwordFile := writeFile(t, dir, "password", []byte(password))
 	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -133,7 +128,7 @@ func WriteFixture(t testing.TB, password string) Fixture {
 	if err := ln.Close(); err != nil {
 		t.Fatal(err)
 	}
-	return Fixture{Address: addr, CAFile: caFile, PasswordFile: filepath.Join(dir, "password")}
+	return Fixture{Address: addr, CAFile: caFile, PasswordFile: passwordFile}
 }
 
 func newUnreachablePool(t testing.TB) *pgxpool.Pool {

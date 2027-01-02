@@ -18,6 +18,18 @@ const (
 	transactionWritableSQL = `NOT current_setting('transaction_read_only')::boolean`
 	// WritableSQL is a SQL predicate true only on a writable primary session.
 	WritableSQL = `(` + PrimarySQL + ` AND ` + transactionWritableSQL + `)`
+
+	tableAccessSQL = `SELECT
+		` + PrimarySQL + `
+		AND (NOT $2::boolean OR ` + transactionWritableSQL + `)
+		AND (NOT $3::boolean OR has_table_privilege($1::regclass,'SELECT'))
+		AND NOT EXISTS (SELECT FROM unnest($4::text[]) col
+			WHERE has_column_privilege($1::regclass,col,'SELECT') IS NOT TRUE)
+		AND (NOT $5::boolean OR has_table_privilege($1::regclass,'INSERT'))
+		AND NOT EXISTS (SELECT FROM unnest($6::text[]) col
+			WHERE has_column_privilege($1::regclass,col,'INSERT') IS NOT TRUE)
+		AND NOT EXISTS (SELECT FROM unnest($7::text[]) col
+			WHERE has_column_privilege($1::regclass,col,'UPDATE') IS NOT TRUE)`
 )
 
 // TableAccess declares required table-level or per-column SELECT, INSERT, and
@@ -82,18 +94,9 @@ func (a TableAccess) CheckAccess(ctx context.Context, pool *pgxpool.Pool) error 
 	}
 	requiresWrite := a.Insert || len(a.InsertColumns) != 0 || len(a.Update) != 0
 	observer := Observer{Pool: pool, Message: "table access"}
-	return RequiredAccessError(ctx, observer.CheckAccess(ctx, "table_access", `SELECT
-		`+PrimarySQL+`
-		AND (NOT $2::boolean OR `+transactionWritableSQL+`)
-		AND (NOT $3::boolean OR has_table_privilege($1::regclass,'SELECT'))
-		AND NOT EXISTS (SELECT FROM unnest($4::text[]) col
-			WHERE has_column_privilege($1::regclass,col,'SELECT') IS NOT TRUE)
-		AND (NOT $5::boolean OR has_table_privilege($1::regclass,'INSERT'))
-		AND NOT EXISTS (SELECT FROM unnest($6::text[]) col
-			WHERE has_column_privilege($1::regclass,col,'INSERT') IS NOT TRUE)
-		AND NOT EXISTS (SELECT FROM unnest($7::text[]) col
-			WHERE has_column_privilege($1::regclass,col,'UPDATE') IS NOT TRUE)`,
-		a.Table, requiresWrite, a.Select, a.SelectColumns, a.Insert, a.InsertColumns, a.Update))
+	err := observer.CheckAccess(ctx, phaseTableAccess, tableAccessSQL,
+		a.Table, requiresWrite, a.Select, a.SelectColumns, a.Insert, a.InsertColumns, a.Update)
+	return RequiredAccessError(ctx, err)
 }
 
 // CheckInsertColumns verifies that table exists, every listed column is a
@@ -144,8 +147,8 @@ func CheckAccess(ctx context.Context, pool *pgxpool.Pool, query string, args ...
 
 // IsInsufficientPrivilege reports whether err carries PostgreSQL SQLSTATE 42501.
 func IsInsufficientPrivilege(err error) bool {
-	pg, _ := errors.AsType[*pgconn.PgError](err)
-	return pg != nil && pg.Code == pgerrcode.InsufficientPrivilege
+	pg, ok := asPgError(err)
+	return ok && pg.Code == pgerrcode.InsufficientPrivilege
 }
 
 // IsAccessDenied reports whether err is ErrTarget or a post-connect
@@ -180,8 +183,8 @@ func IsRequiredAccessFailure(err error) bool {
 	if _, connecting := errors.AsType[*pgconn.ConnectError](err); connecting {
 		return false
 	}
-	pg, _ := errors.AsType[*pgconn.PgError](err)
-	if pg == nil {
+	pg, ok := asPgError(err)
+	if !ok {
 		return false
 	}
 	switch pg.Code {

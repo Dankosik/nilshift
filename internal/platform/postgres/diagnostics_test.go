@@ -14,7 +14,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"example.com/backend/internal/platform/postgres"
@@ -39,6 +42,13 @@ func TestRequiredAccessError(t *testing.T) {
 		if got := postgres.RequiredAccessError(ctx, err); !errors.Is(got, err) {
 			t.Errorf("unexpected classification %v for %v", got, err)
 		}
+	}
+	connectErr := &pgconn.ConnectError{}
+	if postgres.IsAccessDenied(errors.Join(connectErr, &pgconn.PgError{Code: "42501"})) {
+		t.Fatal("connect-stage privilege error must not classify as post-connect access denial")
+	}
+	if postgres.IsRequiredAccessFailure(errors.Join(connectErr, &pgconn.PgError{Code: "42501"})) {
+		t.Fatal("connect-stage privilege error must not classify as required access failure")
 	}
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
@@ -342,8 +352,8 @@ func TestObservePoolAndOperationMetrics(t *testing.T) {
 	}
 	defer pool.Close()
 
-	postgres.ObservePool(nil, "app")()
-	postgres.ObservePool(pool, "")()
+	defer postgres.ObservePool(nil, "app")()
+	defer postgres.ObservePool(pool, "")()
 	stopPool := postgres.ObservePool(pool, "app")
 	defer stopPool()
 
@@ -443,6 +453,7 @@ func TestObservePoolAndOperationMetrics(t *testing.T) {
 	}
 
 	stopPool()
+	stopPool()
 	afterStop := oteltest.CollectMetrics(t, reader)
 	if m, ok := afterStop["db_pool_connections"]; ok {
 		if g, ok := m.Data.(metricdata.Gauge[int64]); ok && len(g.DataPoints) != 0 {
@@ -458,5 +469,80 @@ func TestObservePoolAndOperationMetrics(t *testing.T) {
 	}
 	if got, _ := nextPoints[0].Attributes.Value("db.outcome"); got.AsString() != "ok" {
 		t.Fatalf("next provider db.outcome = %q, want ok", got.AsString())
+	}
+}
+
+type failingMeterProvider struct{ noop.MeterProvider }
+
+func (failingMeterProvider) Meter(string, ...metric.MeterOption) metric.Meter { return failingMeter{} }
+
+type failingMeter struct{ noop.Meter }
+
+func (failingMeter) Float64Histogram(string, ...metric.Float64HistogramOption) (metric.Float64Histogram, error) {
+	return nil, errors.New("meter unavailable")
+}
+
+func TestObserverSurvivesMetricBindingFailure(t *testing.T) {
+	prev := otel.GetMeterProvider()
+	otel.SetMeterProvider(&failingMeterProvider{})
+	t.Cleanup(func() { otel.SetMeterProvider(prev) })
+
+	logs := oteltest.CaptureLogs(t)
+	ctx, cfg, _ := testConfig(t)
+	pool, err := postgres.NewPool(ctx, "ledger2", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+
+	obs := postgres.Observer{Pool: pool, Message: "ledger postgres"}
+	if err := obs.Observe(ctx, "write", time.Now(), nil); err != nil {
+		t.Fatalf("Observe returned %v, want nil", err)
+	}
+	var event struct {
+		Phase   string `json:"phase"`
+		Outcome string `json:"outcome"`
+		Cause   string `json:"cause"`
+	}
+	if err := json.Unmarshal(logs.Bytes(), &event); err != nil || event.Phase != "write" || event.Outcome != "ok" || event.Cause != "none" {
+		t.Fatalf("log event = %s, err = %v", logs.Bytes(), err)
+	}
+}
+
+func TestStartupCauseAndConnectionTimeout(t *testing.T) {
+	cfg, err := pgconn.ParseConfig("postgres://127.0.0.1/db?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.DialFunc = func(context.Context, string, string) (net.Conn, error) {
+		return nil, os.ErrDeadlineExceeded
+	}
+	_, connTimeout := pgconn.ConnectConfig(t.Context(), cfg)
+	if !postgres.IsConnectionTimeout(connTimeout) {
+		t.Fatal("connect dial timeout not recognized")
+	}
+	if postgres.IsConnectionTimeout(context.DeadlineExceeded) || postgres.IsConnectionTimeout(&pgconn.ConnectError{}) {
+		t.Fatal("non-connect error falsely matched IsConnectionTimeout")
+	}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"timeout", connTimeout, "postgres_timeout"},
+		{"query_canceled", &pgconn.PgError{Code: "57014"}, "postgres_timeout"},
+		{"invalid_password", &pgconn.PgError{Code: "28P01"}, "postgres_authentication_failed"},
+		{"invalid_auth_spec", &pgconn.PgError{Code: "28000"}, "postgres_authentication_failed"},
+		{"insufficient_privilege", &pgconn.PgError{Code: "42501"}, "postgres_access_denied"},
+		{"lock_not_available", &pgconn.PgError{Code: "55P03"}, "postgres_lock_unavailable"},
+		{"trust_failed", &tls.CertificateVerificationError{Err: errors.New("untrusted")}, "postgres_trust_failed"},
+		{"connection_unavailable", pgconn.ErrConnClosed, "postgres_unavailable"},
+		{"unexpected", errors.New("private"), "unexpected_error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := postgres.StartupCause(tc.err); got != tc.want {
+				t.Fatalf("StartupCause(%v) = %q, want %q", tc.err, got, tc.want)
+			}
+		})
 	}
 }
