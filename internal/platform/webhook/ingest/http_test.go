@@ -28,4 +28,7 @@ func TestNewRequiresCompleteIntake(t *testing.T) {
 	reject(ingest.New(t.Context(), pool, 1024, 2*time.Second, verify, same))
 	reject(ingest.New(t.Context(), pool, 1024, time.Second, nil, same))
 	reject(ingest.New(t.Context(), pool, 1024, time.Second, verify, nil))
+	if h, err := ingest.New(t.Context(), pool, 1024, time.Second, verify, same); h != nil || err == nil || errors.Is(err, ingest.ErrConfig) {
+		t.Fatalf("valid intake args on closed pool = (%v, %v), want non-ErrConfig access failure", h, err)
+	}
 }

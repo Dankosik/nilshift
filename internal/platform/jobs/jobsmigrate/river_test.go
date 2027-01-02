@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"unicode"
 
 	"example.com/backend/internal/platform/jobs/enqueue"
@@ -23,6 +24,14 @@ func TestRiverApplyRejectsInvalidInputsAndPreservesContext(t *testing.T) {
 	}
 	if err := jobsmigrate.Apply(t.Context(), nil); !errors.Is(err, pgmigrate.ErrSources) {
 		t.Fatalf("Apply(nil pool) = %v, want ErrSources", err)
+	}
+	input := pgmigrate.Input{FS: fstest.MapFS{
+		"00001_river.sql": &fstest.MapFile{Data: []byte("-- +goose Up\nSELECT 1;")},
+	}}
+	riverOnly := jobsmigrate.AppProducer("lab", input)
+	riverOnly.Roles = []string{"worker"}
+	if _, err := riverOnly.Plan(); !errors.Is(err, pgmigrate.ErrSources) {
+		t.Fatalf("river.app_producer accepted worker-only roles: %v", err)
 	}
 }
 

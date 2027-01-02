@@ -59,7 +59,7 @@ func TestCurrentDecodesResultAndClearsPartialScanOnError(t *testing.T) {
 		want mailstate.Result
 	}{
 		{"accepted_under_review", "ready/rental-1", mailstate.Result{Status: mailstate.Sent, Accepted: true, UnderReview: true}},
-		{"delivered_only", "ready/rental-2", mailstate.Result{Status: mailstate.Sent, Delivered: true, DeliveredAt: &deliveredAt}},
+		{"delivered_only", "ready/rental-2", mailstate.Result{Status: mailstate.Sent, Accepted: true, Delivered: true, DeliveredAt: &deliveredAt}},
 		{"pending_zero", "ready/rental-3", mailstate.Result{Status: mailstate.Pending}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
