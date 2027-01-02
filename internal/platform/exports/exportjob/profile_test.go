@@ -123,6 +123,7 @@ func TestRestore(t *testing.T) {
 		{"oversized_input", p, 1, " " + exactLimit, 0},
 		{"missing_lifetime", p, 1, `{"filter":{"warehouse":"north"}}`, 0},
 		{"zero_lifetime", p, 1, `{"filter":{"warehouse":"north"},"lifetime_us":0}`, 0},
+		{"negative_lifetime", p, 1, `{"filter":{"warehouse":"north"},"lifetime_us":-1}`, 0},
 		{"overflowing_lifetime", p, 1, `{"filter":{"warehouse":"north"},"lifetime_us":9223372036854776}`, 0},
 		{"invalid_filter", p, 1, `{"filter":{},"lifetime_us":1}`, 1},
 		{"empty_request", p, 1, `{"filter":{"warehouse":"north"},"lifetime_us":1,"request":{}}`, 0},
@@ -167,10 +168,17 @@ func TestSchemaConstantsMatchInstalledDDL(t *testing.T) {
 		}
 		remaining = tail
 	}
-	goStates := []string{
-		exportjob.StatePending,
-		exportjob.StateSucceeded,
-		exportjob.StateFailed,
+	statePairs := []struct{ got, want string }{
+		{exportjob.StatePending, "pending"},
+		{exportjob.StateSucceeded, "succeeded"},
+		{exportjob.StateFailed, "failed"},
+	}
+	var goStates []string
+	for _, pair := range statePairs {
+		if pair.got != pair.want {
+			t.Fatalf("state constant = %q, want %q", pair.got, pair.want)
+		}
+		goStates = append(goStates, pair.got)
 	}
 	slices.Sort(ddlStates)
 	slices.Sort(goStates)
@@ -187,11 +195,18 @@ func TestSchemaConstantsMatchInstalledDDL(t *testing.T) {
 	for part := range strings.SplitSeq(list, ",") {
 		ddlCodes = append(ddlCodes, strings.Trim(strings.TrimSpace(part), "'"))
 	}
-	goCodes := []string{
-		exportjob.FailureAttemptsExhausted,
-		exportjob.FailureExecutionLost,
-		exportjob.FailureResultTooLarge,
-		exportjob.FailureAccessRevoked,
+	codePairs := []struct{ got, want string }{
+		{exportjob.FailureAttemptsExhausted, "attempts_exhausted"},
+		{exportjob.FailureExecutionLost, "execution_lost"},
+		{exportjob.FailureResultTooLarge, "result_too_large"},
+		{exportjob.FailureAccessRevoked, "access_revoked"},
+	}
+	var goCodes []string
+	for _, pair := range codePairs {
+		if pair.got != pair.want {
+			t.Fatalf("failure code constant = %q, want %q", pair.got, pair.want)
+		}
+		goCodes = append(goCodes, pair.got)
 	}
 	slices.Sort(ddlCodes)
 	slices.Sort(goCodes)

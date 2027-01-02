@@ -81,6 +81,8 @@ func TestWorkersRegisterAndMaintain(t *testing.T) {
 		t.Fatalf("Validate = %v", err)
 	}
 	minInterval := base
+	minInterval.Concurrency = 1
+	minInterval.BatchSize = 1
 	minInterval.Every = time.Second
 	rMin := jobs.NewRegistry()
 	if err := minInterval.Register(rMin); err != nil {
@@ -156,6 +158,11 @@ func TestWorkersFailClosedOnInvalidConfig(t *testing.T) {
 	}
 	if err := valid.Reconcile(t.Context(), nil); err == nil || errors.Is(err, postgres.ErrTarget) {
 		t.Fatalf("Reconcile(valid on closed pool) = %v, want pool error", err)
+	}
+	withBatch := valid
+	withBatch.BatchSize = 1
+	if err := withBatch.Reconcile(t.Context(), nil); err == nil || errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("Reconcile(batch=1 on closed pool) = %v, want pool error", err)
 	}
 
 	job := &river.Job[exportjob.GenerateArgs]{
