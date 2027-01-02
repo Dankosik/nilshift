@@ -15,6 +15,7 @@ import (
 )
 
 func TestAttachedTrustClosesWithScope(t *testing.T) {
+	t.Parallel()
 	issuer := bearertest.NewIssuer(t)
 	cfg := identity.BearerConfig{
 		TrustSource: issuer.TrustSource(t),
@@ -64,6 +65,7 @@ func TestAttachedTrustClosesWithScope(t *testing.T) {
 }
 
 func TestPublicGETRegistration(t *testing.T) {
+	t.Parallel()
 	issuer := bearertest.NewIssuer(t)
 	var auth bearerassembly.Bearer
 	resources, err := proc.Assemble(func(life *proc.Scope) error {

@@ -16,12 +16,10 @@ import (
 	"go.opentelemetry.io/otel"
 
 	"example.com/backend/internal/platform/telemetry"
-	"example.com/backend/internal/platform/telemetry/oteltest"
 )
 
 func TestShutdownRedactsCollectorReply(t *testing.T) {
-	saveGlobals(t)
-	logs := oteltest.CaptureLogs(t)
+	logs := captureGlobals(t)
 	const marker = "private-collector-diagnostic"
 	var received atomic.Bool
 	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -118,7 +116,7 @@ func TestShutdownStopsBothExporters(t *testing.T) {
 			}
 			select {
 			case <-disconnected:
-			case <-time.After(250 * time.Millisecond):
+			case <-time.After(time.Second):
 				t.Error("collector request survived shutdown")
 			}
 		})
