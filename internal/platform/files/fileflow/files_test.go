@@ -24,6 +24,7 @@ import (
 )
 
 func TestUploadLimits(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name              string
 		put, read         int64
@@ -41,6 +42,7 @@ func TestUploadLimits(t *testing.T) {
 		{"timeout above minimum request", 4, 8, 4, 2001, 2 * time.Second, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			server := service.Server{MaxBytes: tc.maxBytes, TimeoutMillis: tc.timeout}
 			write := budget.DefaultWrite()
 			write.MinimumRequest = tc.minRequest
@@ -52,22 +54,43 @@ func TestUploadLimits(t *testing.T) {
 	}
 }
 
-func attach(t *testing.T, write budget.Write, handler http.HandlerFunc) *fileflow.Files {
+func testStoreConfig(t *testing.T, handler http.HandlerFunc) s3store.Config {
 	t.Helper()
 	srv := httptest.NewTLSServer(handler)
 	t.Cleanup(srv.Close)
 	dir := t.TempDir()
-	if err := os.WriteFile(dir+"/ca", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600); err != nil {
+	caPath := dir + "/ca"
+	secretPath := dir + "/secret"
+	if err := os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(dir+"/secret", []byte("token"), 0o600); err != nil {
+	if err := os.WriteFile(secretPath, []byte("token"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg := s3store.Config{Endpoint: srv.URL, Region: "us-east-1", Bucket: "acts", CAFile: dir + "/ca", AccessKeyIDFile: dir + "/secret", SecretAccessKeyFile: dir + "/secret", RequestTimeoutMillis: 1000}
+	return s3store.Config{
+		Endpoint:             srv.URL,
+		Region:               "us-east-1",
+		Bucket:               "acts",
+		CAFile:               caPath,
+		AccessKeyIDFile:      secretPath,
+		SecretAccessKeyFile:  secretPath,
+		RequestTimeoutMillis: 1000,
+	}
+}
+
+func attach(t *testing.T, write budget.Write, handler http.HandlerFunc) *fileflow.Files {
+	t.Helper()
+	cfg := testStoreConfig(t, handler)
 	var files *fileflow.Files
 	resources, err := proc.Assemble(func(scope *proc.Scope) error {
 		var err error
-		files, err = fileflow.Attach(scope, cfg, service.Server{MaxBytes: 4, TimeoutMillis: 2500}, write, fileflow.Limits{PutBytes: 4, ReadBytes: 8})
+		files, err = fileflow.Attach(
+			scope,
+			cfg,
+			service.Server{MaxBytes: 4, TimeoutMillis: 2500},
+			write,
+			fileflow.Limits{PutBytes: 4, ReadBytes: 8},
+		)
 		return err
 	})
 	if err != nil {
@@ -81,7 +104,52 @@ func attach(t *testing.T, write budget.Write, handler http.HandlerFunc) *fileflo
 	return files
 }
 
+func TestAttachValidation(t *testing.T) {
+	t.Parallel()
+	cfg := testStoreConfig(t, func(http.ResponseWriter, *http.Request) {
+		t.Error("Attach contacted storage")
+	})
+	server := service.Server{MaxBytes: 4, TimeoutMillis: 2500}
+	write := budget.DefaultWrite()
+	limits := fileflow.Limits{PutBytes: 4, ReadBytes: 8}
+
+	var sealedScope *proc.Scope
+	resources, err := proc.Assemble(func(scope *proc.Scope) error {
+		sealedScope = scope
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := resources.Close(context.WithoutCancel(t.Context())); err != nil {
+			t.Error(err)
+		}
+	})
+
+	for _, tc := range []struct {
+		name   string
+		scope  *proc.Scope
+		cfg    s3store.Config
+		limits fileflow.Limits
+		want   error
+	}{
+		{"invalid limits", nil, cfg, fileflow.Limits{PutBytes: 0, ReadBytes: 8}, s3store.ErrConfig},
+		{"invalid s3 config", nil, s3store.Config{}, limits, s3store.ErrConfig},
+		{"nil scope", nil, cfg, limits, proc.ErrRegistration},
+		{"sealed scope", sealedScope, cfg, limits, proc.ErrRegistration},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got, err := fileflow.Attach(tc.scope, tc.cfg, server, write, tc.limits); got != nil || !errors.Is(err, tc.want) {
+				t.Fatalf("Attach = (%v, %v), want nil and %v", got, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestDownload(t *testing.T) {
+	t.Parallel()
 	files := attach(t, budget.DefaultWrite(), func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("<html>"))
 	})
@@ -90,7 +158,11 @@ func TestDownload(t *testing.T) {
 		method string
 		revoke bool
 		body   string
-	}{{"GET", false, "<html>"}, {"HEAD", false, ""}, {"GET", true, ""}} {
+	}{
+		{http.MethodGet, false, "<html>"},
+		{http.MethodHead, false, ""},
+		{http.MethodGet, true, ""},
+	} {
 		calls := 0
 		mux := http.NewServeMux()
 		mux.HandleFunc("GET /file", func(w http.ResponseWriter, r *http.Request) {
@@ -100,7 +172,9 @@ func TestDownload(t *testing.T) {
 					return obj, errors.New("hidden")
 				}
 				return obj, nil
-			}, func(_ context.Context, w http.ResponseWriter, _ error) { w.WriteHeader(http.StatusNotFound) })
+			}, func(_ context.Context, w http.ResponseWriter, _ error) {
+				w.WriteHeader(http.StatusNotFound)
+			})
 		})
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, httptest.NewRequest(tc.method, "/file", http.NoBody))
@@ -109,10 +183,12 @@ func TestDownload(t *testing.T) {
 		}
 		h := w.Result().Header
 		if tc.revoke {
-			if w.Code != 404 || h.Get("Content-Disposition") != "" || h.Get("Content-Length") != "" {
+			if w.Code != http.StatusNotFound || h.Get("Content-Disposition") != "" || h.Get("Content-Length") != "" {
 				t.Fatal("published file headers after revocation")
 			}
-		} else if w.Code != 200 || h.Get("Content-Type") != "application/octet-stream" || h.Get("Content-Length") != "6" ||
+			continue
+		}
+		if w.Code != http.StatusOK || h.Get("Content-Type") != "application/octet-stream" || h.Get("Content-Length") != "6" ||
 			h.Get("Content-Disposition") != `attachment; filename="attachment.bin"` ||
 			h.Get("Cache-Control") != "no-store" || h.Get("X-Content-Type-Options") != "nosniff" {
 			t.Fatalf("unsafe download: %d %v", w.Code, h)
@@ -141,8 +217,45 @@ func TestDownload(t *testing.T) {
 	}
 }
 
+func TestReadAuthorizedErrors(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	files := attach(t, budget.DefaultWrite(), func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte("<Error><Code>NoSuchKey</Code></Error>"))
+	})
+
+	if body, err := (&fileflow.Files{}).ReadAuthorized(t.Context(), func(context.Context) (s3store.Object, error) {
+		return s3store.Object{}, nil
+	}); body != nil || !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("zero files = (%v, %v), want ErrAssembly", body, err)
+	}
+	if body, err := files.ReadAuthorized(t.Context(), nil); body != nil || !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("nil visible = (%v, %v), want ErrAssembly", body, err)
+	}
+
+	denied := errors.New("denied")
+	if body, err := files.ReadAuthorized(t.Context(), func(context.Context) (s3store.Object, error) {
+		return s3store.Object{}, denied
+	}); body != nil || !errors.Is(err, denied) || calls.Load() != 0 {
+		t.Fatalf("pre-check error = (%v, %v) calls=%d", body, err, calls.Load())
+	}
+
+	obj := s3store.Object{Key: "acts/missing", Size: 3, SHA256: sha256.Sum256([]byte("abc"))}
+	visibleCalls := 0
+	body, err := files.ReadAuthorized(t.Context(), func(context.Context) (s3store.Object, error) {
+		visibleCalls++
+		return obj, nil
+	})
+	if body != nil || visibleCalls != 1 || calls.Load() != 1 || !errors.Is(err, fileflow.ErrStorage) || !errors.Is(err, s3store.ErrNotFound) {
+		t.Fatalf("storage error = (%v, %v) visibleCalls=%d storageCalls=%d", body, err, visibleCalls, calls.Load())
+	}
+}
+
 func TestReadAfterAccessChange(t *testing.T) {
-	files := attach(t, budget.DefaultWrite(), func(w http.ResponseWriter, r *http.Request) {
+	t.Parallel()
+	files := attach(t, budget.DefaultWrite(), func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("signed"))
 	})
 	denied := errors.New("access revoked")
@@ -151,9 +264,15 @@ func TestReadAfterAccessChange(t *testing.T) {
 		name string
 		want error
 	}{
-		{"ok", nil}, {"denied", denied}, {"key", fileflow.ErrBindingChanged}, {"size", fileflow.ErrBindingChanged}, {"checksum", fileflow.ErrBindingChanged}, {"cancelled", context.Canceled},
+		{"ok", nil},
+		{"denied", denied},
+		{"key", fileflow.ErrBindingChanged},
+		{"size", fileflow.ErrBindingChanged},
+		{"checksum", fileflow.ErrBindingChanged},
+		{"cancelled", context.Canceled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			calls := 0
@@ -184,6 +303,7 @@ func TestReadAfterAccessChange(t *testing.T) {
 }
 
 func TestUploadValidation(t *testing.T) {
+	t.Parallel()
 	files := attach(t, budget.DefaultWrite(), func(http.ResponseWriter, *http.Request) {
 		t.Error("invalid upload reached storage")
 	})
@@ -204,6 +324,7 @@ func TestUploadValidation(t *testing.T) {
 	reject(fileflow.Upload[string](files, nil, finalizeOK, problemOK))
 	reject(fileflow.Upload(files, loadOK, nil, problemOK))
 	reject(fileflow.Upload(files, loadOK, finalizeOK, nil))
+
 	for name, invalid := range map[string]fileflow.Target{
 		"missing key":   {Object: s3store.Object{Size: 3, SHA256: obj.SHA256}},
 		"empty file":    {Object: s3store.Object{Key: "acts/empty", SHA256: sha256.Sum256(nil)}},
@@ -236,6 +357,94 @@ func TestUploadValidation(t *testing.T) {
 	}
 }
 
+func TestUploadErrors(t *testing.T) {
+	t.Parallel()
+	var storageCalls atomic.Int32
+	files := attach(t, budget.DefaultWrite(), func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/acts/acts/put-fail" {
+			t.Errorf("unexpected storage call: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		storageCalls.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	obj := s3store.Object{Key: "acts/put-fail", Size: 3, SHA256: sha256.Sum256([]byte("abc"))}
+
+	t.Run("load error", func(t *testing.T) {
+		t.Parallel()
+		loadErr := errors.New("not found")
+		var gotErr error
+		upload, err := fileflow.Upload(files, func(context.Context, string, string) (fileflow.Target, error) {
+			return fileflow.Target{}, loadErr
+		}, func(context.Context, string, string, fileflow.Observation) error {
+			t.Error("finalized after load failure")
+			return nil
+		}, func(_ context.Context, w http.ResponseWriter, err error) {
+			gotErr = err
+			w.WriteHeader(http.StatusNotFound)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPut, "/", strings.NewReader("abc"))
+		req.Header.Set("Content-Type", "text/plain")
+		w := httptest.NewRecorder()
+		upload(w, req, "owner", "a")
+		if !errors.Is(gotErr, loadErr) || w.Code != http.StatusNotFound {
+			t.Fatalf("load error: err=%v code=%d", gotErr, w.Code)
+		}
+	})
+
+	t.Run("bad media type", func(t *testing.T) {
+		t.Parallel()
+		badMediaObj := obj
+		badMediaObj.Key = "acts/bad-media"
+		upload, err := fileflow.Upload(files, func(context.Context, string, string) (fileflow.Target, error) {
+			return fileflow.Target{Object: badMediaObj}, nil
+		}, func(context.Context, string, string, fileflow.Observation) error {
+			t.Error("finalized after unsupported media type")
+			return nil
+		}, func(_ context.Context, _ http.ResponseWriter, err error) {
+			t.Errorf("unexpected problem callback: %v", err)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPut, "/", strings.NewReader("abc"))
+		req.Header.Set("Content-Type", "text/plain")
+		w := httptest.NewRecorder()
+		upload(w, req, "owner", "a")
+		if w.Code != http.StatusUnsupportedMediaType {
+			t.Fatalf("status = %d, want 415", w.Code)
+		}
+	})
+
+	t.Run("storage put failure", func(t *testing.T) {
+		t.Parallel()
+		var gotErr error
+		upload, err := fileflow.Upload(files, func(context.Context, string, string) (fileflow.Target, error) {
+			return fileflow.Target{Object: obj}, nil
+		}, func(context.Context, string, string, fileflow.Observation) error {
+			t.Error("finalized after failed storage PUT")
+			return nil
+		}, func(_ context.Context, w http.ResponseWriter, err error) {
+			gotErr = err
+			w.WriteHeader(http.StatusServiceUnavailable)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPut, "/", strings.NewReader("abc"))
+		req.Header.Set("Content-Type", "application/octet-stream")
+		w := httptest.NewRecorder()
+		upload(w, req, "owner", "a")
+		if !errors.Is(gotErr, fileflow.ErrStorage) || !errors.Is(gotErr, s3store.ErrUnavailable) || w.Code != http.StatusServiceUnavailable || storageCalls.Load() != 1 {
+			t.Fatalf("put error: err=%v code=%d calls=%d", gotErr, w.Code, storageCalls.Load())
+		}
+	})
+}
+
 func TestUploadDecision(t *testing.T) {
 	if bind, err := (fileflow.Observation{}).ShouldBind(fileflow.Target{}); bind || !errors.Is(err, fileflow.ErrBindingChanged) {
 		t.Fatalf("zero observation: bind=%v err=%v", bind, err)
@@ -263,15 +472,15 @@ func TestUploadDecision(t *testing.T) {
 		bind            bool
 		code            int
 	}{
-		{"fresh", pending, pending, "abc", 1, true, 204},
-		{"concurrent", pending, accepted, "abc", 1, false, 204},
-		{"replay", accepted, accepted, "abc", 0, false, 204},
-		{"lost acceptance", accepted, pending, "abc", 0, false, 409},
-		{"changed key", accepted, otherKey, "abc", 0, false, 409},
-		{"changed size", pending, otherSize, "abc", 1, false, 409},
-		{"changed digest", pending, otherDigest, "abc", 1, false, 409},
-		{"wrong digest", pending, pending, "xyz", 0, false, 422},
-		{"wrong length", otherSize, otherSize, "abc", 0, false, 422},
+		{"fresh", pending, pending, "abc", 1, true, http.StatusNoContent},
+		{"concurrent", pending, accepted, "abc", 1, false, http.StatusNoContent},
+		{"replay", accepted, accepted, "abc", 0, false, http.StatusNoContent},
+		{"lost acceptance", accepted, pending, "abc", 0, false, http.StatusConflict},
+		{"changed key", accepted, otherKey, "abc", 0, false, http.StatusConflict},
+		{"changed size", pending, otherSize, "abc", 1, false, http.StatusConflict},
+		{"changed digest", pending, otherDigest, "abc", 1, false, http.StatusConflict},
+		{"wrong digest", pending, pending, "xyz", 0, false, http.StatusUnprocessableEntity},
+		{"wrong length", otherSize, otherSize, "abc", 0, false, http.StatusUnprocessableEntity},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := puts.Load()
@@ -281,7 +490,14 @@ func TestUploadDecision(t *testing.T) {
 			}, func(_ context.Context, _, _ string, seen fileflow.Observation) error {
 				var log strings.Builder
 				slog.New(slog.NewJSONHandler(&log, nil)).Info("upload", "target", tc.target, "seen", seen)
-				if strings.Contains(fmt.Sprintf("%+v %#v %s", tc.target, seen, log.String()), "key-canary") {
+				if tc.target.String() != "[redacted]" || tc.target.GoString() != "fileflow.Target{[redacted]}" {
+					t.Fatalf("unexpected target redaction: %q %q", tc.target.String(), tc.target.GoString())
+				}
+				if seen.String() != "[redacted]" || seen.GoString() != "fileflow.Observation{[redacted]}" {
+					t.Fatalf("unexpected observation redaction: %q %q", seen.String(), seen.GoString())
+				}
+				formatted := fmt.Sprintf("%v %+v %#v %v %+v %#v %s", tc.target, tc.target, tc.target, seen, seen, seen, log.String())
+				if strings.Contains(formatted, "key-canary") {
 					t.Fatal("object key in diagnostics")
 				}
 				if !strings.Contains(log.String(), `"target":"[redacted]"`) || !strings.Contains(log.String(), `"seen":"[redacted]"`) {
@@ -316,10 +532,13 @@ func TestUploadDecision(t *testing.T) {
 }
 
 func TestUploadReservesFinalWrite(t *testing.T) {
+	t.Parallel()
 	t.Run("write and reply", func(t *testing.T) {
+		t.Parallel()
 		checkUploadReserve(t, budget.DefaultWrite(), 1400*time.Millisecond)
 	})
 	t.Run("minimum request", func(t *testing.T) {
+		t.Parallel()
 		write := budget.DefaultWrite()
 		write.MinimumRequest = 2 * time.Second
 		checkUploadReserve(t, write, 2*time.Second)
@@ -371,6 +590,7 @@ func checkUploadReserve(t *testing.T, write budget.Write, reserve time.Duration)
 }
 
 func TestUploadRechecksBeforeDisclosingMismatch(t *testing.T) {
+	t.Parallel()
 	var requests atomic.Int32
 	files := attach(t, budget.DefaultWrite(), func(http.ResponseWriter, *http.Request) { requests.Add(1) })
 	for _, body := range []string{"abc", "bad"} {
@@ -378,20 +598,24 @@ func TestUploadRechecksBeforeDisclosingMismatch(t *testing.T) {
 		upload, err := fileflow.Upload(files, func(context.Context, string, string) (fileflow.Target, error) {
 			obj := s3store.Object{Key: "acts/a", Size: 3, SHA256: sha256.Sum256([]byte("abc"))}
 			return fileflow.Target{Object: obj, AlreadyAccepted: true}, nil
-		}, func(_ context.Context, actor, id string, seen fileflow.Observation) error {
+		}, func(_ context.Context, actor, id string, _ fileflow.Observation) error {
 			checked = actor == "owner" && id == "a"
 			return errors.New("hidden")
-		}, func(_ context.Context, w http.ResponseWriter, _ error) { w.WriteHeader(http.StatusNotFound) })
+		}, func(_ context.Context, w http.ResponseWriter, _ error) {
+			w.WriteHeader(http.StatusNotFound)
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		mux := http.NewServeMux()
-		mux.HandleFunc("PUT /acts/{id}", func(w http.ResponseWriter, r *http.Request) { upload(w, r, "owner", r.PathValue("id")) })
+		mux.HandleFunc("PUT /acts/{id}", func(w http.ResponseWriter, r *http.Request) {
+			upload(w, r, "owner", r.PathValue("id"))
+		})
 		req := httptest.NewRequest(http.MethodPut, "/acts/a", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/octet-stream")
 		reply := httptest.NewRecorder()
 		mux.ServeHTTP(reply, req)
-		if !checked || reply.Code != 404 || requests.Load() != 0 {
+		if !checked || reply.Code != http.StatusNotFound || requests.Load() != 0 {
 			t.Fatal("replay or mismatch bypassed final access check")
 		}
 	}

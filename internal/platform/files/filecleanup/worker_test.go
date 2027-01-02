@@ -41,24 +41,27 @@ func validS3(t *testing.T) s3store.Config {
 	}))
 	t.Cleanup(srv.Close)
 	dir := t.TempDir()
-	if err := os.WriteFile(dir+"/ca", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600); err != nil {
+	caPath := dir + "/ca"
+	secretPath := dir + "/secret"
+	if err := os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(dir+"/secret", []byte("token"), 0o600); err != nil {
+	if err := os.WriteFile(secretPath, []byte("token"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return s3store.Config{
 		Endpoint:             srv.URL,
 		Region:               "us-east-1",
 		Bucket:               "files",
-		CAFile:               dir + "/ca",
-		AccessKeyIDFile:      dir + "/secret",
-		SecretAccessKeyFile:  dir + "/secret",
+		CAFile:               caPath,
+		AccessKeyIDFile:      secretPath,
+		SecretAccessKeyFile:  secretPath,
 		RequestTimeoutMillis: 1000,
 	}
 }
 
 func TestOpenValidation(t *testing.T) {
+	t.Parallel()
 	policy := validPolicy()
 	for _, deleteObjects := range []bool{false, true} {
 		w, err := filecleanup.Open(nil, filecleanup.Config{DeleteObjects: deleteObjects}, policy)
@@ -83,6 +86,7 @@ func TestOpenValidation(t *testing.T) {
 		{"missing expire in delete mode", true, noExpire},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			w, err := filecleanup.Open(nil, filecleanup.Config{HistoryVerified: true, DeleteObjects: tc.deleteObjects}, tc.policy)
 			if w != nil || !errors.Is(err, jobs.ErrRegistry) {
 				t.Fatalf("want ErrRegistry, got %v %v", w, err)
@@ -113,6 +117,21 @@ func TestOpenValidation(t *testing.T) {
 		t.Fatalf("nil scope: want ErrRegistration, got %v %v", w, err)
 	}
 
+	var sealedScope *proc.Scope
+	emptyResources, err := proc.Assemble(func(scope *proc.Scope) error {
+		sealedScope = scope
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := emptyResources.Close(context.WithoutCancel(t.Context())); err != nil {
+		t.Fatal(err)
+	}
+	if w, err := filecleanup.Open(sealedScope, filecleanup.Config{HistoryVerified: true, DeleteObjects: true, S3: s3Cfg}, policy); w != nil || !errors.Is(err, proc.ErrRegistration) {
+		t.Fatalf("sealed scope: want ErrRegistration, got %v %v", w, err)
+	}
+
 	var opened *filecleanup.Worker
 	resources, err := proc.Assemble(func(scope *proc.Scope) error {
 		var err error
@@ -128,6 +147,7 @@ func TestOpenValidation(t *testing.T) {
 }
 
 func TestRegisterAndBindValidation(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.UnreachablePool(t)
 	opened, err := filecleanup.Open(nil, filecleanup.Config{HistoryVerified: true}, validPolicy())
 	if err != nil {
@@ -148,6 +168,7 @@ func TestRegisterAndBindValidation(t *testing.T) {
 		{"zero worker", jobs.NewRegistry(), "files", pool, &filecleanup.Worker{}},
 	} {
 		t.Run("register/"+tc.name, func(t *testing.T) {
+			t.Parallel()
 			if err := filecleanup.Register[cleanupArgs](tc.registry, tc.queue, tc.pool, tc.worker); !errors.Is(err, jobs.ErrRegistry) {
 				t.Fatalf("want ErrRegistry, got %v", err)
 			}
@@ -180,6 +201,7 @@ func TestRegisterAndBindValidation(t *testing.T) {
 		{"nil pool", opened, nil},
 	} {
 		t.Run("bind/"+tc.name, func(t *testing.T) {
+			t.Parallel()
 			if batch, err := tc.worker.Bind(t.Context(), tc.pool); batch != nil || !errors.Is(err, jobs.ErrRegistry) {
 				t.Fatalf("bind: batch=%t err=%v, want nil and ErrRegistry", batch != nil, err)
 			}
@@ -199,6 +221,7 @@ func TestRegisterAndBindValidation(t *testing.T) {
 }
 
 func TestDeletionFailureReason(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		err  error
 		want string
