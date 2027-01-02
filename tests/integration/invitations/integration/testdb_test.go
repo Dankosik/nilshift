@@ -157,7 +157,7 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-func buildBinary(t *testing.T, _, name, pkg string) string {
+func buildBinary(t *testing.T, name, pkg string) string {
 	t.Helper()
 	binaryCacheMu.Lock()
 	entry, ok := binaryCache[pkg]
@@ -281,9 +281,24 @@ func migrateInvitations(t *testing.T, cluster *pgtest.Cluster, want int) {
 	}
 }
 
-func startDB(t *testing.T) *testDB {
+func dropOwner(t *testing.T, c *pgtest.Cluster, owner string) {
 	t.Helper()
-	cluster := pgtest.Start(t)
+	admin := connectConn(t, c.AdminDSN("postgres"))
+	_, err := admin.Exec(t.Context(), "DROP DATABASE IF EXISTS "+pgx.Identifier{owner}.Sanitize()+" WITH (FORCE)")
+	check(t, err)
+	_, err = admin.Exec(t.Context(), fmt.Sprintf(`DO $$
+DECLARE r record;
+BEGIN
+	FOR r IN SELECT rolname FROM pg_roles WHERE rolname LIKE '%s\_%%' ESCAPE '\' LOOP
+		EXECUTE format('DROP ROLE IF EXISTS %%I', r.rolname);
+	END LOOP;
+END $$;`, owner))
+	check(t, err)
+}
+
+func startDBOn(t *testing.T, cluster *pgtest.Cluster) *testDB {
+	t.Helper()
+	dropOwner(t, cluster, "invitations")
 	cluster.Prepare(t, "invitations", "app")
 	migrateInvitations(t, cluster, 2)
 	return openDB(t, cluster)

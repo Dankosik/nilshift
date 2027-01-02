@@ -103,9 +103,9 @@ type trackedDispatch struct {
 	opts  migrate.Options
 }
 
-func newTrackedDispatch(t *testing.T) (*trackedDispatch, delivery.Tracker) {
+func newTrackedDispatchOn(t *testing.T, cluster *pgtest.Cluster) (*trackedDispatch, delivery.Tracker) {
 	t.Helper()
-	s := newDispatchSuite(t)
+	s := newDispatchSuiteOn(t, cluster)
 	s.assertSQL(t, "SELECT to_regclass('app.resend_attempts') IS NULL")
 	opts := trackDeliveries(t, s)
 	keyFile := t.TempDir() + "/recipient"
@@ -177,8 +177,8 @@ func resumeDispatch(t *testing.T, s *trackedDispatch, id string) {
 	}
 }
 
-func TestResendDeliveryFacts(t *testing.T) {
-	s, tracker := newTrackedDispatch(t)
+func testResendDeliveryFacts(t *testing.T, cluster *pgtest.Cluster) {
+	s, tracker := newTrackedDispatchOn(t, cluster)
 	t.Run("access", func(t *testing.T) { testResendDeliveryAccess(t, s.dispatchSuite, s.opts) })
 	reader := pgtest.DiagnosticReader(t, s.admin, "tests/diagnostics/sql/resend_gaps.sql")
 	t.Run("business effect rolls back with late delivery", func(t *testing.T) {

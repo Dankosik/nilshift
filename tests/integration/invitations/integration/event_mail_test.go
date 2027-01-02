@@ -124,7 +124,7 @@ func newEventMailSuite(t *testing.T) *eventMailSuite {
 	certDir := t.TempDir()
 	check(t, mtls.WriteServer(certDir, "invitations-mail.test", time.Now(), "mail-worker.test", "intruder.test"))
 	rpcAddr := freeAddress(t)
-	sourceBin := buildBinary(t, certDir, "mail-source", "../events/cmd/mail-source")
+	sourceBin := buildBinary(t, "mail-source", "../events/cmd/mail-source")
 	sourceCfgPath := writeJSONFile(t, certDir, "mail-source.yaml", pgpeer.Config{
 		Postgres: cluster.Config("invitations_reader"),
 		RPC: peerapi.Config{
@@ -309,15 +309,25 @@ func (s *eventMailSuite) runMailWorkerUntil(t *testing.T, workers int, cond stri
 	check(t, stopRun())
 }
 
-func TestInvitationEventMailDelivery(t *testing.T) {
+func TestInvitationsEventMail(t *testing.T) {
 	s := newEventMailSuite(t)
-	t.Run("schemaAndBoundaryAccess", s.testSchemaAndBoundaryAccess)
-	t.Run("happyPathMatchAndUnlockedPrepare", s.testHappyPathMatchAndUnlockedPrepare)
-	t.Run("specConflictQuarantine", s.testSpecConflictQuarantine)
-	t.Run("sourceOutageRecoversAutomatically", s.testSourceOutageRecoversAutomatically)
-	t.Run("revokedAndMissingInvitations", s.testRevokedAndMissingInvitations)
-	t.Run("subscriberAndWorkerBinaries", s.testSubscriberAndWorkerBinaries)
-	t.Run("subscriberReadiness", s.testSubscriberReadiness)
+	t.Run("delivery", func(t *testing.T) {
+		t.Run("schemaAndBoundaryAccess", s.testSchemaAndBoundaryAccess)
+		t.Run("happyPathMatchAndUnlockedPrepare", s.testHappyPathMatchAndUnlockedPrepare)
+		t.Run("specConflictQuarantine", s.testSpecConflictQuarantine)
+		t.Run("sourceOutageRecoversAutomatically", s.testSourceOutageRecoversAutomatically)
+		t.Run("revokedAndMissingInvitations", s.testRevokedAndMissingInvitations)
+		t.Run("subscriberAndWorkerBinaries", s.testSubscriberAndWorkerBinaries)
+		t.Run("subscriberReadiness", s.testSubscriberReadiness)
+	})
+	t.Run("quarantine_redrive", func(t *testing.T) {
+		s.resetRestoreState(t)
+		s.testEventMailQuarantineRedrive(t)
+	})
+	t.Run("independent_restore", func(t *testing.T) {
+		s.resetRestoreState(t)
+		s.testEventMailIndependentRestore(t)
+	})
 }
 
 func (s *eventMailSuite) testSchemaAndBoundaryAccess(t *testing.T) {
@@ -594,6 +604,20 @@ func (s *eventMailSuite) testHappyPathMatchAndUnlockedPrepare(t *testing.T) {
 	done, errFn, stop := startBackground(t, ctx, func(runCtx context.Context) error {
 		return s.mailRunner.Run(runCtx, s.mailRunnerConfig())
 	})
+	provisioner := connect(t, s.brokerSrv, broker.Provisioner)
+	streamCfg := stream.CachedInfo().Config
+	origDuplicates := streamCfg.Duplicates
+	streamCfg.Duplicates = 150 * time.Millisecond
+	_, err = provisioner.JS.UpdateStream(ctx, streamCfg)
+	check(t, err)
+	_, err = stream.Info(ctx)
+	check(t, err)
+	t.Cleanup(func() {
+		cleanCtx, cleanCancel := cleanupCtx(t)
+		defer cleanCancel()
+		streamCfg.Duplicates = origDuplicates
+		_, _ = provisioner.JS.UpdateStream(cleanCtx, streamCfg)
+	})
 	republish := func(previous uint64, data []byte) uint64 {
 		t.Helper()
 		prev, err := stream.GetMsg(ctx, previous)
@@ -795,7 +819,7 @@ func (s *eventMailSuite) testRevokedAndMissingInvitations(t *testing.T) {
 func (s *eventMailSuite) testSubscriberAndWorkerBinaries(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
-	subBin := buildBinary(t, dir, "mail-subscriber", "../events/mail/cmd/subscriber")
+	subBin := buildBinary(t, "mail-subscriber", "../events/mail/cmd/subscriber")
 	subCfgPath := writeJSONFile(t, dir, "mail-subscriber.yaml", map[string]any{
 		"Postgres":        s.cluster.Config("mail_worker"),
 		"JetStream":       s.brokerSrv.Config(broker.MailSubscriber),
@@ -834,7 +858,7 @@ func (s *eventMailSuite) testSubscriberAndWorkerBinaries(t *testing.T) {
 	}
 
 	cmdSubDelID := s.deliveryIDFor(t, cmdSubID)
-	workerBin := buildBinary(t, dir, "mail-worker", "../events/mail/cmd/worker")
+	workerBin := buildBinary(t, "mail-worker", "../events/mail/cmd/worker")
 	workerCfgPath := writeJSONFile(t, dir, "mail-worker.yaml", map[string]any{
 		"Postgres": s.cluster.Config("mail_worker"),
 		"Source": map[string]any{

@@ -26,8 +26,8 @@ import (
 	"example.com/backend/tests/integration/invitations/internal/app"
 )
 
-func TestInvitationTrustConfigAndLifecycle(t *testing.T) {
-	cluster := pgtest.Start(t)
+func testInvitationTrustConfigAndLifecycle(t *testing.T, cluster *pgtest.Cluster) {
+	dropOwner(t, cluster, "invitations")
 	cluster.Prepare(t, "invitations", "app,worker")
 
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
@@ -60,7 +60,7 @@ func TestInvitationTrustConfigAndLifecycle(t *testing.T) {
 		accountID = "20000000-0000-4000-8000-000000000001"
 	)
 
-	apiBin := buildBinary(t, t.TempDir(), "invitations-api", "../jobs/cmd/api")
+	apiBin := buildBinary(t, "invitations-api", "../jobs/cmd/api")
 	apiAddr := freeAddress(t)
 
 	validAPICfg := app.Config{

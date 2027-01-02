@@ -40,11 +40,11 @@ func (tx *queryRowHookTx) QueryRow(ctx context.Context, sql string, args ...any)
 	return tx.Tx.QueryRow(ctx, sql, args...)
 }
 
-func TestMailMatchReadCommittedAndConflictAdmission(t *testing.T) {
+func testMailMatchReadCommittedAndConflictAdmission(t *testing.T, cluster *pgtest.Cluster) {
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 
-	cluster := pgtest.Start(t)
+	dropOwner(t, cluster, "mail")
 	provisionMailDB(t, cluster)
 
 	admin := connectConn(t, cluster.AdminDSN("mail"))
@@ -278,8 +278,7 @@ func TestMailMatchReadCommittedAndConflictAdmission(t *testing.T) {
 	})
 }
 
-func TestEventMailQuarantineRedrive(t *testing.T) {
-	s := newEventMailSuite(t)
+func (s *eventMailSuite) testEventMailQuarantineRedrive(t *testing.T) {
 	ctx := t.Context()
 	deliveries, err := mailsub.New()
 	check(t, err)

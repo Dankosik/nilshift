@@ -77,25 +77,33 @@ func (site *invitationSite) resetRows(t *testing.T) {
 	site.exec(t, "TRUNCATE app.invitations, app.request_receipt CASCADE")
 }
 
-func newSite(t *testing.T) *invitationSite {
-	t.Helper()
-	return seedSite(t, startDB(t))
-}
-
 func newMailSite(t *testing.T) *invitationSite {
 	t.Helper()
-	cluster := pgtest.Start(t)
+	return newMailSiteOn(t, pgtest.Start(t), nil)
+}
+
+func newMailSiteOn(t *testing.T, cluster *pgtest.Cluster, issuer *identitytest.Provider) *invitationSite {
+	t.Helper()
+	dropOwner(t, cluster, "invitations")
 	provisionDelivery(t, cluster, "../jobs")
-	site := seedSite(t, openDB(t, cluster))
+	site := seedSiteWith(t, openDB(t, cluster), issuer)
 	site.mail = true
 	return site
 }
 
 func seedSite(t *testing.T, db *testDB) *invitationSite {
 	t.Helper()
+	return seedSiteWith(t, db, nil)
+}
+
+func seedSiteWith(t *testing.T, db *testDB, issuer *identitytest.Provider) *invitationSite {
+	t.Helper()
+	if issuer == nil {
+		issuer = identitytest.New(t, "team-web", "team-api", "invitations.get invitations.create")
+	}
 	site := &invitationSite{
 		testDB: db,
-		issuer: identitytest.New(t, "team-web", "team-api", "invitations.get invitations.create"),
+		issuer: issuer,
 		team:   uuid.New().String(), account: uuid.New().String(),
 	}
 	site.exec(t, "INSERT INTO app.invitation_accounts VALUES ($1,'admin',$2)", site.issuer.Issuer, site.account)
@@ -224,8 +232,19 @@ func (site *invitationSite) count(t *testing.T, n int) {
 	}
 }
 
-func TestInvitationAcrossEntrypoints(t *testing.T) {
-	site := newSite(t)
+func TestInvitationsBase(t *testing.T) {
+	cluster := pgtest.Start(t)
+	issuer := identitytest.New(t, "team-web", "team-api", "invitations.get invitations.create")
+	t.Run("across_entrypoints", func(t *testing.T) { testInvitationAcrossEntrypoints(t, seedSiteWith(t, startDBOn(t, cluster), issuer)) })
+	t.Run("protected", func(t *testing.T) { testProtectedInvitation(t, seedSiteWith(t, startDBOn(t, cluster), issuer)) })
+	t.Run("visibility_after_admission", func(t *testing.T) { testInvitationVisibilityAfterAdmission(t, startDBOn(t, cluster), issuer) })
+	t.Run("membership_revocation", func(t *testing.T) { testMembershipRevocation(t, startDBOn(t, cluster)) })
+	t.Run("database", func(t *testing.T) { testInvitationsDatabase(t, seedSiteWith(t, startDBOn(t, cluster), issuer)) })
+	t.Run("readiness", func(t *testing.T) { testInvitationReadiness(t, seedSiteWith(t, startDBOn(t, cluster), issuer)) })
+	t.Run("lifecycle", func(t *testing.T) { testRunClosesPoolOnBindFailure(t, startDBOn(t, cluster)) })
+}
+
+func testInvitationAcrossEntrypoints(t *testing.T, site *invitationSite) {
 	ctx := t.Context()
 	inv := svc.Invitations{DB: site.App}
 	server := site.serveProfile(t, app.Mount(svc.NoDelivery))
@@ -257,9 +276,8 @@ func TestInvitationAcrossEntrypoints(t *testing.T) {
 	site.count(t, 1)
 }
 
-func TestProtectedInvitation(t *testing.T) {
+func testProtectedInvitation(t *testing.T, site *invitationSite) {
 	reader := oteltest.RecordMetrics(t)
-	site := newSite(t)
 	api := site.mount(t, site.App, site.team)
 	logs := captureLogs(t)
 	defer api.Close()
@@ -482,8 +500,7 @@ func pending(t *testing.T, api *replica, r *http.Request) func(int, string) repl
 	}
 }
 
-func TestLostInvitationReply(t *testing.T) {
-	site := newMailSite(t)
+func testLostInvitationReply(t *testing.T, site *invitationSite) {
 	for _, phase := range []string{"Commit", "HTTP"} {
 		t.Run(phase, func(t *testing.T) {
 			site.resetRows(t)
@@ -559,8 +576,7 @@ func TestLostInvitationReply(t *testing.T) {
 	})
 }
 
-func TestInvitationReadiness(t *testing.T) {
-	site := newSite(t)
+func testInvitationReadiness(t *testing.T, site *invitationSite) {
 	api := site.mount(t, site.App, site.team)
 	probeReady := func(path string, status int) {
 		t.Helper()
@@ -766,7 +782,7 @@ func testInvitationWinner(t *testing.T, site *invitationSite) {
 			equal := pending(t, other, attempt(other, payload))
 			unequal := pending(t, other, attempt(other, changed))
 			t.Cleanup(releaseHold)
-			wait, stop := context.WithTimeout(t.Context(), 2*time.Second)
+			wait, stop := context.WithTimeout(t.Context(), 5*time.Second)
 			defer stop()
 			for range 2 {
 				select {

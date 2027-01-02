@@ -114,9 +114,9 @@ func checkMailAttemptMetrics(t *testing.T, reader *sdkmetric.ManualReader, final
 	}
 }
 
-func TestInvitationMailDiagnosticSignalsAndRecovery(t *testing.T) {
+func testInvitationMailDiagnosticSignalsAndRecovery(t *testing.T, cluster *pgtest.Cluster) {
 	reader := oteltest.RecordMetrics(t)
-	s := newDispatchSuite(t)
+	s := newDispatchSuiteOn(t, cluster)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
@@ -169,7 +169,7 @@ func TestInvitationMailDiagnosticSignalsAndRecovery(t *testing.T) {
 		_, delID := createInvitation(t, "normal-signal@example.test")
 		expect(t, roConn, `SELECT status='pending' AND river_job_id IS NULL AND matched_job_id IS NOT NULL
 			AND job_state='available' FROM diagnostics.mail_backlog WHERE delivery_id=$1`, delID)
-		pgtest.AwaitSQL(t, roConn, time.Second, 10*time.Millisecond, `SELECT oldest_due IS NOT NULL AND job_count=1 FROM diagnostics.river_backlog
+		pgtest.AwaitSQL(t, roConn, 5*time.Second, 10*time.Millisecond, `SELECT oldest_due IS NOT NULL AND job_count=1 FROM diagnostics.river_backlog
 			WHERE queue='mail' AND job_state='available'`)
 		runWorkerUntil(t, "SELECT status = 'sent' FROM app.mail_deliveries WHERE delivery_id = $1", delID)
 

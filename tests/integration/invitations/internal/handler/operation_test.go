@@ -5,13 +5,18 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"uuid"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/integration/invitations/internal/api"
 	"example.com/backend/tests/integration/invitations/internal/handler"
@@ -95,5 +100,59 @@ func TestGeneratedRegisterRejectsNilHandler(t *testing.T) {
 	})
 	if d, ok := configerr.Details(err); mux != nil || !ok || d.Component != "routes" || d.Reason != "missing_routes" {
 		t.Fatalf("nil handler registration = %v, want missing_routes", err)
+	}
+}
+
+func TestMissingCallerFailsClosed(t *testing.T) {
+	id := uuid.New().String()
+	service, err := handler.NewServiceContext(4096, uuid.New().String(), svc.Invitations{DB: new(pgxpool.Pool)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var authorizeCalls atomic.Int32
+	service.Authorize = func(context.Context, svc.Action) (svc.Actor, error) {
+		authorizeCalls.Add(1)
+		return svc.Actor{}, nil
+	}
+	mux, err := web.Protect(nil, handler.Routes(service))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := web.New(web.LocalServer(serviceConfig()), mux)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := oteltest.CaptureLogs(t)
+	for _, tc := range []struct {
+		method, path, body string
+	}{
+		{http.MethodGet, "/v1/invitations/" + id, ""},
+		{http.MethodPost, "/v1/invitations", `{"email":"alex@example.test"}`},
+	} {
+		body := strings.NewReader(tc.body)
+		r := httptest.NewRequestWithContext(t.Context(), tc.method, tc.path, body)
+		r.Header.Set("Authorization", "Bearer unsigned-token")
+		if tc.body != "" {
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("Idempotency-Key", `"`+uuid.New().String()+`"`)
+		}
+		w := httptest.NewRecorder()
+		server.ServeHTTP(w, r)
+		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), `"code":"internal"`) ||
+			strings.Contains(w.Body.String(), id) || body.Len() != len(tc.body) {
+			t.Fatalf("%s %s = %d %q (unread=%d), want 500 internal hiding id and unread body", tc.method, tc.path, w.Code, w.Body.String(), body.Len())
+		}
+	}
+	if authorizeCalls.Load() != 0 {
+		t.Fatalf("requireCaller let request reach Authorize (%d)", authorizeCalls.Load())
+	}
+	if got := logs.String(); strings.Count(got, `"status":500`) != 2 || strings.Count(got, `"code":"internal"`) != 2 {
+		t.Fatalf("missing internal access logs: %s", got)
+	}
+}
+
+func serviceConfig() service.LocalConfig {
+	return service.LocalConfig{
+		Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 4,
 	}
 }

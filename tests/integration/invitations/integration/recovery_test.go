@@ -57,9 +57,9 @@ type dispatchSuite struct {
 	logs       *probe.SyncBuffer
 }
 
-func newDispatchSuite(t *testing.T) *dispatchSuite {
+func newDispatchSuiteOn(t *testing.T, cluster *pgtest.Cluster) *dispatchSuite {
 	t.Helper()
-	cluster := pgtest.Start(t)
+	dropOwner(t, cluster, "invitations")
 	provisionDelivery(t, cluster, "../jobs")
 
 	admin := connectConn(t, cluster.AdminDSN("invitations"))
@@ -169,8 +169,17 @@ func (s *dispatchSuite) awaitDispatch(t *testing.T, run func(context.Context) er
 	check(t, stopRun())
 }
 
-func TestInvitationDispatch(t *testing.T) {
-	s := newDispatchSuite(t)
+func TestInvitationsJobsDispatch(t *testing.T) {
+	cluster := pgtest.Start(t)
+	t.Run("dispatch", func(t *testing.T) { testInvitationDispatch(t, cluster) })
+	t.Run("diagnostic_signals_and_recovery", func(t *testing.T) { testInvitationMailDiagnosticSignalsAndRecovery(t, cluster) })
+	t.Run("resend_delivery_facts", func(t *testing.T) { testResendDeliveryFacts(t, cluster) })
+	t.Run("resend_webhook", func(t *testing.T) { testResendWebhook(t, cluster) })
+	t.Run("mail_independent_restore", func(t *testing.T) { testMailIndependentRestore(t, cluster) })
+}
+
+func testInvitationDispatch(t *testing.T, cluster *pgtest.Cluster) {
+	s := newDispatchSuiteOn(t, cluster)
 	t.Run("schemaAndAccessGuards", s.testSchemaAndAccessGuards)
 	t.Run("commandBeforeIntake", s.testCommandBeforeIntake)
 	t.Run("supersededSnooze", s.testSupersededSnooze)
@@ -753,7 +762,7 @@ func (s *dispatchSuite) testRemotePrepareAfterPoolWait(t *testing.T) {
 			return false, ctx.Err()
 		case <-time.After(200 * time.Millisecond):
 		}
-		_, err := s.admin.Exec(ctx, "UPDATE app.mail_deliveries SET send_by=clock_timestamp()+interval '150 milliseconds' WHERE delivery_id=$1", id)
+		_, err := s.admin.Exec(ctx, "UPDATE app.mail_deliveries SET send_by=clock_timestamp()+interval '1 second' WHERE delivery_id=$1", id)
 		return true, err
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)

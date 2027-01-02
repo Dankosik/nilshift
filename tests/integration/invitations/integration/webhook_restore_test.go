@@ -12,14 +12,15 @@ import (
 	delivery "example.com/backend/internal/platform/mail/resenddelivery"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
+	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/integration/invitations/internal/svc"
 	"example.com/backend/tests/integration/invitations/jobs/producer"
 	"example.com/backend/tests/integration/invitations/jobs/webhooks"
 )
 
-func TestMailIndependentRestore(t *testing.T) {
+func testMailIndependentRestore(t *testing.T, cluster *pgtest.Cluster) {
 	ctx := t.Context()
-	s, tracker := newTrackedDispatch(t)
+	s, tracker := newTrackedDispatchOn(t, cluster)
 	opts := webhooks.Migrations()
 	opts.Config = s.cluster.Config("invitations_migrator")
 	actor := svc.Actor{TenantID: uuid.New().String(), PrincipalID: uuid.New().String()}

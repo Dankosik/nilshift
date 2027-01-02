@@ -15,28 +15,17 @@ import (
 
 	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/identitytest"
-	"example.com/backend/tests/integration/invitations/internal/handler"
 	"example.com/backend/tests/integration/invitations/internal/svc"
 )
 
-func invitationIssuer(t *testing.T) (*identitytest.Provider, *identity.Trust, identity.Profile) {
-	t.Helper()
-	profile := identity.Profile{ClientID: "web", Audience: "invitations"}
-	p := identitytest.New(t, profile.ClientID, profile.Audience, "invitations.get invitations.create")
+func testInvitationVisibilityAfterAdmission(t *testing.T, db *testDB, provider *identitytest.Provider) {
+	profile := identity.Profile{ClientID: "team-web", Audience: "team-api"}
 	trust, err := identity.NewTrust(identity.Config{
-		Issuer: p.Issuer, Roots: p.Roots, Now: p.Now, MaxBytes: 64 << 10,
+		Issuer: provider.Issuer, Roots: provider.Roots, Now: provider.Now, MaxBytes: 64 << 10,
 		RefreshInterval: time.Minute, MaxAge: time.Hour, Timeout: time.Second,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	check(t, err)
 	t.Cleanup(trust.Close)
-	return p, trust, profile
-}
-
-func TestInvitationVisibilityAfterAdmission(t *testing.T) {
-	db := startDB(t)
-	provider, trust, profile := invitationIssuer(t)
 	ctx := t.Context()
 	actor := svc.Actor{TenantID: uuid.New().String(), PrincipalID: uuid.New().String()}
 	id := uuid.New().String()
@@ -142,38 +131,4 @@ func TestInvitationVisibilityAfterAdmission(t *testing.T) {
 	read(id, 403, "forbidden")
 	exec("UPDATE app.invitation_accounts SET issuer=$1", provider.Issuer)
 	read(id, 200, "")
-
-	t.Run("missingCallerFailsClosed", func(t *testing.T) {
-		unwrapped, err := handler.NewServiceContext(4096, actor.TenantID, inv)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var authorizeCalls atomic.Int32
-		origAuthz := unwrapped.Authorize
-		unwrapped.Authorize = func(ctx context.Context, action svc.Action) (svc.Actor, error) {
-			authorizeCalls.Add(1)
-			return origAuthz(ctx, action)
-		}
-		var reads atomic.Int32
-		logs := captureLogs(t)
-		unprotected := mountInvitations(t, unwrapped, nil, &reads)
-		defer unprotected.Close()
-
-		getReq := request(t, unprotected, "GET", collection+"/"+id, "")
-		getReq.Header.Set("Authorization", "Bearer "+token)
-		send(t, unprotected, getReq, 500, "internal").hides(t, id)
-
-		postReq := post(t, unprotected, payload)
-		postReq.Header.Set("Authorization", "Bearer "+token)
-		send(t, unprotected, postReq, 500, "internal").hides(t, id)
-
-		unprotected.Close()
-		if authorizeCalls.Load() != 0 || reads.Load() != 0 {
-			t.Fatalf("requireCaller let request reach Authorize (%d) or read body (%d)", authorizeCalls.Load(), reads.Load())
-		}
-		checkAccessLog(t, logs.String(), []accessOutcome{
-			{500, "internal"},
-			{500, "internal"},
-		})
-	})
 }

@@ -49,10 +49,12 @@ var indexedShardSpecs = []indexedShardSpec{
 		pkg:      "tests/integration/invitations/integration",
 		parallel: 2,
 		weights: map[string]int{
-			"TestEventMailQuarantineRedrive":                 3,
-			"TestInvitationEventMailDelivery":                3,
-			"TestInvitationMailDiagnosticSignalsAndRecovery": 3,
-			"TestInvitationRelayRunnerLifecycle":             3,
+			"TestInvitationsEventMail":    3,
+			"TestInvitationsJobsDispatch": 3,
+			"TestInvitationsBase":         2,
+			"TestInvitationsEventsCore":   2,
+			"TestInvitationsJobsHTTP":     2,
+			"TestInvitationsMigrations":   1,
 		},
 	},
 }

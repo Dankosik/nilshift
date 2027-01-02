@@ -198,7 +198,7 @@ func TestResolveShard(t *testing.T) {
 		if pkg == "tests/adoption" {
 			return adoptionTests, nil
 		}
-		return []string{"TestA", "TestInvitationEventMailDelivery"}, nil
+		return []string{"TestA", "TestInvitationsEventMail"}, nil
 	}
 
 	var covered []string
@@ -226,7 +226,7 @@ func TestResolveShard(t *testing.T) {
 	}
 
 	inv0, err := resolveShard("integration-invitations-0/2", mod, integPkgs, listTests)
-	if err != nil || !slices.Equal(inv0.testArgs, []string{"-parallel=2", "-run", "^(TestInvitationEventMailDelivery)$", "./tests/integration/invitations/integration"}) {
+	if err != nil || !slices.Equal(inv0.testArgs, []string{"-parallel=2", "-run", "^(TestInvitationsEventMail)$", "./tests/integration/invitations/integration"}) {
 		t.Fatalf("integration-invitations-0/2 = (%+v, %v)", inv0, err)
 	}
 
