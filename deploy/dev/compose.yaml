@@ -2,14 +2,14 @@
 # Run `bash deploy/dev/setup.sh` first so ephemeral TLS certificates, SCRAM-SHA-256
 # credentials, and configs exist under deploy/dev/.local/.
 
-name: nilshift-dev
+name: "${NILSHIFT_DEV_PROJECT:-nilshift-dev}"
 
 services:
   postgres:
     image: postgres:18.7-bookworm@sha256:d010eedf02d9fddccef1645e12d6ea4154b2b412606e130bc2149740613fcbc0
     restart: "no"
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${NILSHIFT_DEV_PG_PORT:-5432}:5432"
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD_FILE: /tmp/postgres.password
@@ -63,7 +63,7 @@ services:
     image: nats:2.15.3-alpine3.22@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a
     restart: "no"
     ports:
-      - "127.0.0.1:4222:4222"
+      - "127.0.0.1:${NILSHIFT_DEV_NATS_PORT:-4222}:4222"
     command:
       - --config
       - /etc/nats-dev/nats.conf
