@@ -60,6 +60,7 @@ func readRate(ctx context.Context, upstream *providerhttp.Endpoint, path string)
 }
 
 func TestDirectRateBudget(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -74,7 +75,7 @@ func TestDirectRateBudget(t *testing.T) {
 
 	lookup := func(parent context.Context, want error) {
 		t.Helper()
-		ctx, cancel := budget.OperationContext(parent, 500*time.Millisecond)
+		ctx, cancel := budget.OperationContext(parent, 120*time.Millisecond)
 		defer cancel()
 		if status, body, err := readRate(ctx, rates, "/rates/west"); status != 0 || body != nil || !errors.Is(err, want) {
 			t.Fatalf("rate = (%d, %q, %v), want (0, nil, %v)", status, body, err, want)
@@ -105,6 +106,7 @@ func TestDirectRateBudget(t *testing.T) {
 }
 
 func TestDirectRateHTTP2Cancellation(t *testing.T) {
+	t.Parallel()
 	first, cancel := context.WithCancel(t.Context())
 	arrivals := make(chan string, 2)
 	stopped := make(chan struct{})
@@ -155,11 +157,13 @@ func TestDirectRateHTTP2Cancellation(t *testing.T) {
 }
 
 func TestDirectRateAssembly(t *testing.T) {
+	t.Parallel()
 	failed := errors.New("later assembly failed")
 	for name, outcome := range map[string]error{
 		"shutdown": nil, "startup failure": failed,
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			closed := make(chan struct{})
 			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				_, _ = io.WriteString(w, `{"cents":425}`)

@@ -16,6 +16,7 @@ import (
 )
 
 func TestTLSIdentityUsageMatchesCertificateVerifier(t *testing.T) {
+	t.Parallel()
 	unknown := []asn1.ObjectIdentifier{{1, 3, 6, 1, 4, 1, 32473, 1}}
 	for _, spec := range []peertest.CertSpec{
 		{Name: "none"},
@@ -26,6 +27,7 @@ func TestTLSIdentityUsageMatchesCertificateVerifier(t *testing.T) {
 		{Name: "any", EKU: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}, UnknownEKU: unknown},
 	} {
 		t.Run(spec.Name, func(t *testing.T) {
+			t.Parallel()
 			spec.SANs = []string{"example.test"}
 			dir := peertest.WritePKI(t, time.Now(), spec)
 			files := peertest.TLSFiles(dir, spec.Name)

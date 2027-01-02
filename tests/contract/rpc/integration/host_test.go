@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"net"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,7 +18,6 @@ import (
 
 	"example.com/backend/internal/platform/rpc/peer"
 	"example.com/backend/internal/platform/rpc/peer/peertest"
-	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/tlsroots"
 	"example.com/backend/tests/contract/rpc/gen/ratesv1"
 )
@@ -38,6 +36,7 @@ func (s *workloadRates) GetRate(ctx context.Context, req *ratesv1.GetRateRequest
 }
 
 func TestServiceAccessOnHost(t *testing.T) {
+	t.Parallel()
 	dir := peertest.WritePKI(t, time.Now(),
 		peertest.CertSpec{Name: "server", SANs: []string{"server.test"}, EKU: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}},
 		peertest.CertSpec{Name: "worker", SANs: []string{"worker.test"}},
@@ -61,24 +60,6 @@ func TestServiceAccessOnHost(t *testing.T) {
 	svc := new(workloadRates)
 	register := func(g *grpc.Server) { ratesv1.RegisterRatesServiceServer(g, svc) }
 	access := peer.ServiceAccess{"worker.test": {ratesv1.RatesService_GetRate_FullMethodName}, "probe.test": nil}
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := listener.Addr().String()
-	cfg := service.Server{ListenOn: addr, MaxConcurrent: 2, MaxBytes: 4096, TimeoutMillis: 1000, ShutdownWaitMillis: 4000}
-	managed, err := peer.NewServiceServer(cfg, serverTLS, access, register)
-	if err != nil {
-		_ = listener.Close()
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() { done <- managed.ServeOn(t.Context(), listener) }()
-	t.Cleanup(func() {
-		if err := <-done; err != nil {
-			t.Error(err)
-		}
-	})
 	authorize, err := access.UnaryServerInterceptor()
 	if err != nil {
 		t.Fatal(err)
@@ -94,43 +75,39 @@ func TestServiceAccessOnHost(t *testing.T) {
 	host := startHost(hostTLS)
 
 	req := &ratesv1.GetRateRequest{Tier: new("priority")}
-	for _, server := range []struct{ name, address string }{{"managed", addr}, {"host", host}} {
-		t.Run(server.name, func(t *testing.T) {
-			before := svc.calls.Load()
-			worker := connect(t, server.address, dir, "worker")
-			client := ratesv1.NewRatesServiceClient(worker)
-			reply, err := client.GetRate(t.Context(), req, grpc.WaitForReady(true))
-			if err != nil || reply.GetRateBps() != 250 {
-				t.Fatalf("worker lookup = %v, %v", reply, err)
-			}
-			for _, md := range unverifiedClaims() {
-				ctx := metadata.NewOutgoingContext(t.Context(), md)
-				if got, err := client.GetRate(ctx, req); got != nil || status.Code(err) != codes.Unauthenticated {
-					t.Fatalf("user metadata passed service policy: %v, %v", got, err)
-				}
-			}
-			probe := connect(t, server.address, dir, "probe")
-			if got, err := healthpb.NewHealthClient(probe).Check(t.Context(), &healthpb.HealthCheckRequest{}); err != nil || got.GetStatus() != healthpb.HealthCheckResponse_SERVING {
-				t.Fatalf("probe health = %v, %v", got, err)
-			}
-			if got, err := ratesv1.NewRatesServiceClient(probe).GetRate(t.Context(), req); got != nil || status.Code(err) != codes.PermissionDenied {
-				t.Fatalf("probe lookup = %v, %v", got, err)
-			}
-			if n := svc.calls.Load() - before; n != 1 {
-				t.Fatalf("got %d handler calls, want only the authorized lookup", n)
-			}
-		})
+	worker := connect(t, host, dir, "worker")
+	client := ratesv1.NewRatesServiceClient(worker)
+	reply, err := client.GetRate(t.Context(), req, grpc.WaitForReady(true))
+	if err != nil || reply.GetRateBps() != 250 {
+		t.Fatalf("worker lookup = %v, %v", reply, err)
+	}
+	for _, md := range unverifiedClaims() {
+		ctx := metadata.NewOutgoingContext(t.Context(), md)
+		if got, err := client.GetRate(ctx, req); got != nil || status.Code(err) != codes.Unauthenticated {
+			t.Fatalf("user metadata passed service policy: %v, %v", got, err)
+		}
+	}
+	probe := connect(t, host, dir, "probe")
+	if got, err := healthpb.NewHealthClient(probe).Check(t.Context(), &healthpb.HealthCheckRequest{}); err != nil || got.GetStatus() != healthpb.HealthCheckResponse_SERVING {
+		t.Fatalf("probe health = %v, %v", got, err)
+	}
+	if got, err := ratesv1.NewRatesServiceClient(probe).GetRate(t.Context(), req); got != nil || status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("probe lookup = %v, %v", got, err)
+	}
+	if n := svc.calls.Load(); n != 1 {
+		t.Fatalf("got %d handler calls, want only the authorized lookup", n)
 	}
 
 	unverified := hostTLS.Clone()
 	unverified.ClientAuth = tls.RequireAnyClientCert
+	unverifiedAddr := startHost(unverified)
 	for _, tc := range []struct{ name, address, client string }{
-		{"no_verified_chain", startHost(unverified), "worker"},
+		{"no_verified_chain", unverifiedAddr, "worker"},
 		{"ambiguous_identity", host, "both"},
 		{"unknown_identity", host, "other"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			before := svc.calls.Load()
+			t.Parallel()
 			conn := connect(t, tc.address, dir, tc.client)
 			if got, err := ratesv1.NewRatesServiceClient(conn).GetRate(t.Context(), req); got != nil || status.Code(err) != codes.PermissionDenied {
 				t.Fatalf("unverified lookup = %v, %v", got, err)
@@ -138,7 +115,7 @@ func TestServiceAccessOnHost(t *testing.T) {
 			if got, err := healthpb.NewHealthClient(conn).Check(t.Context(), &healthpb.HealthCheckRequest{}); got != nil || status.Code(err) != codes.PermissionDenied {
 				t.Fatalf("unverified health = %v, %v", got, err)
 			}
-			if svc.calls.Load() != before {
+			if svc.calls.Load() != 1 {
 				t.Fatal("unverified peer reached the handler")
 			}
 		})

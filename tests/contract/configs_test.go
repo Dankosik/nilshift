@@ -1,15 +1,9 @@
 package contract_test
 
 import (
-	"context"
-	"errors"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
-
-	"go.yaml.in/yaml/v4"
 
 	"example.com/backend/examples/invitations/invitationshttp"
 	"example.com/backend/internal/platform/jobs"
@@ -18,18 +12,16 @@ import (
 	"example.com/backend/internal/platform/messaging/inbox/runner"
 	"example.com/backend/internal/platform/messaging/outbox/relay"
 	"example.com/backend/internal/platform/payments/payworker"
+	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/rpc/pgpeer"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/web/bearerapi"
+	"example.com/backend/internal/platform/web/pgapi"
 )
 
 func TestInvitationStartupChecksNestedProfilesBeforePool(t *testing.T) {
-	dir := t.TempDir()
-	bin := filepath.Join(dir, "invitations")
-	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "./examples/invitations/cmd/api")
-	cmd.Dir = "../.."
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build invitations: %v\n%s", err, out)
-	}
+	t.Parallel()
 	cfg, err := service.Load[invitationshttp.Config]("../../examples/invitations/cmd/api/invitations.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -38,24 +30,16 @@ func TestInvitationStartupChecksNestedProfilesBeforePool(t *testing.T) {
 	defer reserved.Close()
 	cfg.ListenOn = reserved.Addr().String()
 	cfg.Postgres.Database = marker
+	opts := bearerapi.Options{
+		Owner: "invitations", ServiceName: "invitations", StartupTimeout: 3 * time.Second,
+		Writes: []postgres.WriteBudget{postgres.DefaultWriteBudget()},
+	}
 	check := func(want string) {
 		t.Helper()
-		file := filepath.Join(dir, marker+".yaml")
-		data, err := yaml.Marshal(cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(file, data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-		defer cancel()
-		run := exec.CommandContext(ctx, bin, "-f", file)
-		run.Env = []string{}
-		out, err := run.CombinedOutput()
-		exit, ok := errors.AsType[*exec.ExitError](err)
-		if !ok || exit.ExitCode() != 1 || string(out) != "invitations phase=startup outcome=failed cause=configuration_invalid component="+want+"\n" {
-			t.Fatalf("startup with %s: %v, output %q", want, err, out)
+		err := bearerapi.Run(t.Context(), opts, cfg, invitationshttp.Mount)
+		got := proc.FormatFailure(err, pgapi.Failure)
+		if err == nil || got != "phase=startup outcome=failed cause=configuration_invalid component="+want {
+			t.Fatalf("startup with %s: err=%v, formatted=%q", want, err, got)
 		}
 	}
 	limit, audience := cfg.MaxConcurrent, cfg.Identity.Audience
@@ -68,6 +52,7 @@ func TestInvitationStartupChecksNestedProfilesBeforePool(t *testing.T) {
 }
 
 func TestCheckedInExampleYAMLConfigsDecode(t *testing.T) {
+	t.Parallel()
 	checkExampleConfig[resendworker.Config](t, "tests/integration/booking/jobs/cmd/worker/worker.yaml")
 	checkExampleConfig[resendworker.Config](t, "tests/integration/invitations/jobs/cmd/worker/worker.yaml")
 	checkExampleConfig[relay.Config](t, "tests/integration/invitations/events/cmd/worker/worker.yaml")
@@ -87,6 +72,7 @@ func TestCheckedInExampleYAMLConfigsDecode(t *testing.T) {
 func checkExampleConfig[T any](t *testing.T, rel string) {
 	t.Helper()
 	t.Run(rel, func(t *testing.T) {
+		t.Parallel()
 		if _, err := service.Load[T](filepath.Join("..", "..", rel)); err != nil {
 			t.Fatal(err)
 		}

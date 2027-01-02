@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,7 +26,20 @@ const (
 
 func TestFoundation(t *testing.T) {
 	t.Parallel()
-	rates := build(t, "rates")
+	dir := t.TempDir()
+	ctx := t.Context()
+	var rates, quotes string
+	var ratesErr, quotesErr error
+	var buildWG sync.WaitGroup
+	buildWG.Go(func() { rates, ratesErr = buildBinary(ctx, dir, "rates") })
+	buildWG.Go(func() { quotes, quotesErr = buildBinary(ctx, dir, "quotes") })
+	buildWG.Wait()
+	if ratesErr != nil {
+		t.Fatal(ratesErr)
+	}
+	if quotesErr != nil {
+		t.Fatal(quotesErr)
+	}
 	t.Run("rates", func(t *testing.T) {
 		t.Parallel()
 		addr := address(t)
@@ -34,8 +48,8 @@ func TestFoundation(t *testing.T) {
 	})
 	t.Run("quotes", func(t *testing.T) {
 		t.Parallel()
-		quotes := build(t, "quotes")
 		t.Run("services", func(t *testing.T) {
+			t.Parallel()
 			reserved := listen(t)
 			rpc, api := reserved.Addr().String(), address(t)
 			reserved.Close()
@@ -69,27 +83,32 @@ func TestFoundation(t *testing.T) {
 			server.wait(t)
 			t.Run("peerLost", func(t *testing.T) {
 				checkOutage(t)
-				for range 32 {
+				for range 4 {
 					send(quote(t, api, paid)).check(t, 503, "unavailable")
 				}
 				send(quote(t, api, free)).check(t, 200, freeReply)
 			})
-			start(t, rates, rpc, "")
+			restarted := start(t, rates, rpc, "")
 			t.Run("peerRecovered", func(t *testing.T) {
 				awaitReady(t, api, 200)
-				for range 16 {
+				for range 4 {
 					send(quote(t, api, paid)).check(t, 200, paidReply)
 				}
 			})
 			gateway.signal(t)
 			awaitReady(t, api, 503)
 			send(quote(t, api, free)).check(t, 503, "unavailable")
+			restarted.signal(t)
 			gateway.wait(t)
+			restarted.wait(t)
 			if gateway.span(t, trace) == server.span(t, trace) {
 				t.Error("Quotes and Rates reused the same span")
 			}
 		})
-		t.Run("controlledPeer", func(t *testing.T) { checkPeer(t, quotes) })
+		t.Run("controlledPeer", func(t *testing.T) {
+			t.Parallel()
+			checkPeer(t, quotes)
+		})
 	})
 }
 

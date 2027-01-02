@@ -15,8 +15,10 @@ import (
 )
 
 func TestStandaloneCommand(t *testing.T) {
+	t.Parallel()
 	bin := build(t, "standalone")
 	t.Run("bindFailure", func(t *testing.T) {
+		t.Parallel()
 		l := listen(t)
 		defer l.Close()
 		addr := l.Addr().String()
@@ -69,6 +71,7 @@ func TestStandaloneCommand(t *testing.T) {
 		{"unknown", []string{"-" + marker}, "reason=invalid_flags"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, bin, tc.args...)

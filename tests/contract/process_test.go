@@ -25,19 +25,27 @@ const (
 	peerBudget = 1850 * time.Millisecond
 )
 
-func build(t *testing.T, name string) string {
-	t.Helper()
-	bin := filepath.Join(t.TempDir(), name)
+func buildBinary(ctx context.Context, dir, name string) (string, error) {
+	bin := filepath.Join(dir, name)
 	target := "./rpc/" + name + "/cmd/" + name
 	cmdDir := ""
 	if name == "standalone" {
 		target = "./examples/http/cmd/api"
 		cmdDir = "../.."
 	}
-	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", bin, target)
+	cmd := exec.CommandContext(ctx, "go", "build", "-o", bin, target)
 	cmd.Dir = cmdDir
 	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build %s: %v\n%s", name, err, output)
+		return "", fmt.Errorf("build %s: %w\n%s", name, err, output)
+	}
+	return bin, nil
+}
+
+func build(t *testing.T, name string) string {
+	t.Helper()
+	bin, err := buildBinary(t.Context(), t.TempDir(), name)
+	if err != nil {
+		t.Fatal(err)
 	}
 	return bin
 }

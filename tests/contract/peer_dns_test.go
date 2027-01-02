@@ -228,7 +228,7 @@ func TestPeerAddressChange(t *testing.T) {
 			return nil, backoff.Permanent(err)
 		}
 		return nil, err
-	}, backoff.WithBackOff(backoff.NewConstantBackOff(250*time.Millisecond)), backoff.WithMaxElapsedTime(0))
+	}, backoff.WithBackOff(backoff.NewConstantBackOff(50*time.Millisecond)), backoff.WithMaxElapsedTime(0))
 	if err != nil {
 		t.Fatalf("failed to recover after %d lookups: %v", failures, err)
 	}
