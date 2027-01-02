@@ -22,9 +22,12 @@ const (
 	maxBundleBytes int64 = 4 << 20
 )
 
-// ErrInvalid reports malformed, headered, or empty PEM certificate material,
-// or an empty system certificate pool.
-var ErrInvalid = errors.New("CA file must contain valid PEM certificates")
+var (
+	// ErrInvalid reports malformed, headered, or empty PEM certificate material,
+	// or an empty system certificate pool.
+	ErrInvalid    = errors.New("CA file must contain valid PEM certificates")
+	errSystemRead = errors.New("system CA certificates cannot be read")
+)
 
 // Load returns a certificate pool from the host system trust store when source
 // equals System (failing with ErrInvalid if the pool is empty), or from the
@@ -35,7 +38,7 @@ func Load(source string) (*x509.CertPool, error) {
 	}
 	roots, err := x509.SystemCertPool()
 	if err != nil {
-		return nil, errors.New("system CA certificates cannot be read")
+		return nil, errSystemRead
 	}
 	if roots.Equal(x509.NewCertPool()) {
 		return nil, ErrInvalid
@@ -86,8 +89,11 @@ func ParseCertificates(data []byte) ([]*x509.Certificate, error) {
 		if block.Type != "CERTIFICATE" {
 			continue
 		}
+		if len(block.Headers) != 0 {
+			return nil, ErrInvalid
+		}
 		cert, err := x509.ParseCertificate(block.Bytes)
-		if err != nil || len(block.Headers) != 0 {
+		if err != nil {
 			return nil, ErrInvalid
 		}
 		certs = append(certs, cert)

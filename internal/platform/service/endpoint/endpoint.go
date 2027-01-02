@@ -11,20 +11,19 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 )
 
-var (
-	dnsLabel     = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
-	numericLabel = regexp.MustCompile(`^(0x[0-9a-f]+|[0-9]+)$`)
-	errTarget    = errors.New("require a DNS name or non-wildcard IP and nonzero port")
+const (
+	maxDNSNameLen  = 253
+	maxDNSLabelLen = 63
 )
 
-func allowedIP(ip netip.Addr) bool {
-	return ip.Zone() == "" && !ip.Is4In6() && !ip.IsMulticast()
-}
+var (
+	errListener = errors.New("require an explicit IP and nonzero port")
+	errTarget   = errors.New("require a DNS name or non-wildcard IP and nonzero port")
+)
 
 // Listener parses address as a canonical explicit IP and nonzero port
 // (allowing unspecified wildcard IPs for listening, but rejecting hostnames,
@@ -32,7 +31,7 @@ func allowedIP(ip netip.Addr) bool {
 func Listener(address string) (netip.AddrPort, error) {
 	ap, err := netip.ParseAddrPort(address)
 	if err != nil || ap.Port() == 0 || ap.String() != address || !allowedIP(ap.Addr()) {
-		return netip.AddrPort{}, errors.New("require an explicit IP and nonzero port")
+		return netip.AddrPort{}, errListener
 	}
 	return ap, nil
 }
@@ -50,23 +49,6 @@ func Target(address string) (string, uint16, error) {
 		return "", 0, errTarget
 	}
 	return host, uint16(port), nil
-}
-
-// ValidDNSName reports whether host is a canonical lowercase ASCII DNS name of
-// at most 253 bytes with valid labels, no trailing dot, and a non-numeric final
-// label.
-func ValidDNSName(host string) bool {
-	if len(host) > 253 {
-		return false
-	}
-	var lastLabel string
-	for label := range strings.SplitSeq(host, ".") {
-		if !dnsLabel.MatchString(label) {
-			return false
-		}
-		lastLabel = label
-	}
-	return !numericLabel.MatchString(lastLabel)
 }
 
 // ValidTargetHost reports whether host is either a canonical non-unspecified
@@ -98,3 +80,50 @@ func ValidURLHost(u *url.URL) bool {
 	}
 	return u.Host == host
 }
+
+// ValidDNSName reports whether host is a canonical lowercase ASCII DNS name of
+// at most 253 bytes with valid labels, no trailing dot, and a non-numeric final
+// label.
+func ValidDNSName(host string) bool {
+	if len(host) > maxDNSNameLen {
+		return false
+	}
+	var lastLabel string
+	for label := range strings.SplitSeq(host, ".") {
+		if !isDNSLabel(label) {
+			return false
+		}
+		lastLabel = label
+	}
+	return !isNumericLabel(lastLabel)
+}
+
+func allowedIP(ip netip.Addr) bool {
+	return ip.Zone() == "" && !ip.Is4In6() && !ip.IsMulticast()
+}
+
+func isDNSLabel(label string) bool {
+	if label == "" || len(label) > maxDNSLabelLen {
+		return false
+	}
+	if label[0] == '-' || label[len(label)-1] == '-' {
+		return false
+	}
+	return !strings.ContainsFunc(label, func(r rune) bool {
+		return !isLowerAlpha(r) && !isDigit(r) && r != '-'
+	})
+}
+
+func isNumericLabel(label string) bool {
+	if hex, ok := strings.CutPrefix(label, "0x"); ok {
+		return hex != "" && !strings.ContainsFunc(hex, func(r rune) bool {
+			return !isDigit(r) && (r < 'a' || r > 'f')
+		})
+	}
+	return label != "" && !strings.ContainsFunc(label, func(r rune) bool {
+		return !isDigit(r)
+	})
+}
+
+func isLowerAlpha(r rune) bool { return r >= 'a' && r <= 'z' }
+func isDigit(r rune) bool      { return r >= '0' && r <= '9' }

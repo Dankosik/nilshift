@@ -17,9 +17,13 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"example.com/backend/internal/platform/web/httpclient"
 )
 
 func TestTLSAndConnectionReuse(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
 		proto   string
 		version uint16
@@ -28,6 +32,7 @@ func TestTLSAndConnectionReuse(t *testing.T) {
 		{"HTTP/2.0", tls.VersionTLS13},
 	} {
 		t.Run(tc.proto, func(t *testing.T) {
+			t.Parallel()
 			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Peer", r.RemoteAddr)
 				_, _ = io.WriteString(w, "ok")
@@ -111,6 +116,8 @@ func TestEnvironmentProxy(t *testing.T) {
 }
 
 func TestTLSTrust(t *testing.T) {
+	t.Parallel()
+
 	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -171,6 +178,8 @@ func (b trailerBody) Read(p []byte) (int, error) {
 }
 
 func TestRequestTrailerSetDuringUpload(t *testing.T) {
+	t.Parallel()
+
 	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		if err != nil || string(body) != "payload" {
@@ -201,6 +210,8 @@ func TestRequestTrailerSetDuringUpload(t *testing.T) {
 }
 
 func TestProtocolSwitch(t *testing.T) {
+	t.Parallel()
+
 	closed := make(chan struct{})
 	var reached atomic.Bool
 	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -231,6 +242,16 @@ func TestProtocolSwitch(t *testing.T) {
 }
 
 func TestNoRedirect(t *testing.T) {
+	t.Parallel()
+
+	if err := httpclient.NoRedirect(nil, nil); !errors.Is(err, http.ErrUseLastResponse) {
+		t.Fatalf("NoRedirect(nil, nil) = %v, want http.ErrUseLastResponse", err)
+	}
+	directBody := &requestBody{Reader: strings.NewReader("data")}
+	if err := httpclient.NoRedirect(&http.Request{Body: directBody}, nil); !errors.Is(err, http.ErrUseLastResponse) || !directBody.closed.Load() {
+		t.Fatalf("NoRedirect(req, nil) = (%v, closed:%t), want (http.ErrUseLastResponse, true)", err, directBody.closed.Load())
+	}
+
 	var calls atomic.Int32
 	other := httptest.NewTestServer(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		calls.Add(1)
@@ -251,14 +272,20 @@ func TestNoRedirect(t *testing.T) {
 	}))
 	server.StartTLS()
 	c := newClient(t, parseURL(t, server.URL), trust(server), limits())
-	for path, status := range map[string]int{"/same": http.StatusFound, "/other": http.StatusTemporaryRedirect} {
-		resp, err := c.Get(server.URL + path)
+	for _, tc := range []struct {
+		path   string
+		status int
+	}{
+		{"/same", http.StatusFound},
+		{"/other", http.StatusTemporaryRedirect},
+	} {
+		resp, err := c.Get(server.URL + tc.path)
 		if err != nil {
 			t.Fatal(err)
 		}
 		resp.Body.Close()
-		if resp.StatusCode != status || calls.Swap(0) != 1 {
-			t.Fatalf("followed %q redirect, final status %d", path, resp.StatusCode)
+		if resp.StatusCode != tc.status || calls.Swap(0) != 1 {
+			t.Fatalf("followed %q redirect, final status %d", tc.path, resp.StatusCode)
 		}
 	}
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/post", strings.NewReader("data"))
@@ -285,6 +312,8 @@ func TestNoRedirect(t *testing.T) {
 }
 
 func TestCloseIdleConnections(t *testing.T) {
+	t.Parallel()
+
 	release := make(chan struct{})
 	closed := make(chan string, 2)
 	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
