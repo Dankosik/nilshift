@@ -17,9 +17,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/identity/identitytest"
-	outbox "example.com/backend/internal/platform/outbox/record"
+	"example.com/backend/internal/platform/messaging/event"
+	outbox "example.com/backend/internal/platform/messaging/outbox/record"
 	"example.com/backend/tests/fixtures/adoptiontest"
 	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -33,9 +33,9 @@ func TestInvitationEventMailAdoption(t *testing.T) {
 	dir := t.TempDir()
 	binDir := t.TempDir()
 	platform := append(invitationPlatform(),
-		"event", "outbox/record", "outbox/outboxjob", "outbox/relay",
-		"inbox/consume", "inbox/runner", "inboxmail", "jetstream", "jobs", "mail",
-		"peerapi", "peerclient", "pgpeer", "pgrpc", "resendremote", "worker",
+		"messaging/event", "messaging/outbox/record", "messaging/outbox/job", "messaging/outbox/relay",
+		"messaging/inbox/consume", "messaging/inbox/runner", "messaging/inbox/mail", "messaging/jetstream", "jobs", "mail",
+		"rpc/peerapi", "rpc/peerclient", "rpc/pgpeer", "rpc/pgrpc", "worker",
 	)
 	product := []string{
 		"api", "cmd", "internal", "notice", "migrations",
@@ -69,8 +69,8 @@ func TestInvitationEventMailAdoption(t *testing.T) {
 			forbidMods: []string{"github.com/nats-io/"},
 			forbidPkgs: []string{
 				"example.org/acme/internal/platform/mail/",
-				"example.org/acme/internal/platform/inbox/",
-				"example.org/acme/internal/platform/peer",
+				"example.org/acme/internal/platform/messaging/inbox/",
+				"example.org/acme/internal/platform/rpc/peer",
 			},
 		},
 		{
@@ -80,8 +80,8 @@ func TestInvitationEventMailAdoption(t *testing.T) {
 			forbidMods: []string{"github.com/nats-io/", "github.com/pressly/goose/v3"},
 			forbidPkgs: []string{
 				"example.org/acme/internal/platform/mail/",
-				"example.org/acme/internal/platform/peer",
-				"example.org/acme/internal/platform/delegation",
+				"example.org/acme/internal/platform/rpc/peer",
+				"example.org/acme/internal/platform/rpc/delegation",
 			},
 		},
 		{
@@ -100,7 +100,7 @@ func TestInvitationEventMailAdoption(t *testing.T) {
 			forbidMods: []string{"github.com/pressly/goose/v3"},
 			forbidPkgs: []string{
 				"example.org/acme/internal/platform/mail/",
-				"example.org/acme/internal/platform/peer",
+				"example.org/acme/internal/platform/rpc/peer",
 			},
 		},
 		{
@@ -119,8 +119,8 @@ func TestInvitationEventMailAdoption(t *testing.T) {
 				"example.org/acme/internal/platform/mail/resend",
 				"example.org/acme/internal/platform/mail/smtp",
 				"example.org/acme/internal/platform/mail/template",
-				"example.org/acme/internal/platform/peer",
-				"example.org/acme/internal/platform/delegation",
+				"example.org/acme/internal/platform/rpc/peer",
+				"example.org/acme/internal/platform/rpc/delegation",
 			},
 		},
 		{
@@ -129,8 +129,8 @@ func TestInvitationEventMailAdoption(t *testing.T) {
 			reqMods:    []string{"github.com/riverqueue/river", "google.golang.org/grpc"},
 			forbidMods: []string{"github.com/pressly/goose/v3", "github.com/nats-io/"},
 			forbidPkgs: []string{
-				"example.org/acme/internal/platform/inbox",
-				"example.org/acme/internal/platform/delegation",
+				"example.org/acme/internal/platform/messaging/inbox",
+				"example.org/acme/internal/platform/rpc/delegation",
 				"example.org/acme/internal/platform/identity",
 				"example.org/acme/internal/platform/identity/bearer",
 			},

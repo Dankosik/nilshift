@@ -14,9 +14,9 @@ import (
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 
-	"example.com/backend/internal/platform/managedhttp"
-	"example.com/backend/internal/platform/peer/peertest"
+	"example.com/backend/internal/platform/rpc/peer/peertest"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/web/managed"
 	"example.com/backend/timetable"
 	pb "example.com/backend/timetable/gen/timetablev1"
 )

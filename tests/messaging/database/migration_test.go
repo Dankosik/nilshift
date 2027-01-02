@@ -489,7 +489,7 @@ func testPlatformSnapshots(t *testing.T, c *pgtest.Cluster) {
 	}
 	files := fstest.MapFS{
 		"00001_receipt.sql":      snapshot("idempotency/schema.sql"),
-		"00002_inbox.sql":        snapshot("inbox/consume/schema.sql"),
+		"00002_inbox.sql":        snapshot("messaging/inbox/consume/schema.sql"),
 		"00003_sessions.sql":     snapshot("identity/browser/schema.sql"),
 		"00004_sessions_app.sql": snapshot("identity/browser/grant_app.sql"),
 	}

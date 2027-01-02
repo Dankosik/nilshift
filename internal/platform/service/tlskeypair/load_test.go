@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"example.com/backend/internal/platform/regfile"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/service/regfile"
 	"example.com/backend/internal/platform/service/tlskeypair"
 )
 

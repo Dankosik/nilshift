@@ -5,7 +5,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"example.com/backend/internal/platform/filecleanup"
+	"example.com/backend/internal/platform/files/filecleanup"
 )
 
 func Expire(ctx context.Context, tx pgx.Tx, limit int) (filecleanup.Expiry, error) {

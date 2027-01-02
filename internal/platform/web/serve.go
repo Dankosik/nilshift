@@ -18,17 +18,24 @@ import (
 )
 
 var (
-	ErrConfig       = configerr.New("http")
-	ErrListen       = service.ErrListen
-	ErrServe        = service.ErrServe
+	// ErrConfig is the component configuration error root for HTTP server settings.
+	ErrConfig = configerr.New("http")
+	// ErrListen categorizes failures opening the TCP listener.
+	ErrListen = service.ErrListen
+	// ErrServe categorizes unexpected HTTP serving or shutdown failures.
+	ErrServe = service.ErrServe
+	// ErrDrainTimeout reports that in-flight HTTP requests did not finish before
+	// the graceful drain budget expired.
 	ErrDrainTimeout = drain.Timeout("http_drain_timeout")
 )
 
 const (
-	headerLimit    = time.Second
-	writeReserve   = 500 * time.Millisecond
-	shutdownDelay  = time.Second
-	drainReserve   = 550 * time.Millisecond
+	headerLimit   = time.Second
+	writeReserve  = 500 * time.Millisecond
+	shutdownDelay = time.Second
+	drainReserve  = 550 * time.Millisecond
+	// CleanupTimeout is the time reserved at the end of ShutdownWaitMillis for
+	// closing downstream dependencies after HTTP draining completes.
 	CleanupTimeout = time.Second
 )
 
@@ -47,10 +54,15 @@ func timeouts(c service.Server) serverTimeouts {
 	}
 }
 
+// ValidateHTTPS validates c for HTTPS serving, ensuring ShutdownWaitMillis
+// covers readiness withdrawal, TLS/header setup, request write reserve, drain
+// reserve, and CleanupTimeout. Returned errors wrap configerr.ErrInvalid.
 func ValidateHTTPS(c service.Server) error {
 	return validateShutdown(c, true)
 }
 
+// LocalServer converts c into a service.Server with ShutdownWaitMillis raised
+// if needed to satisfy the minimum HTTP shutdown budget.
 func LocalServer(c service.LocalConfig) service.Server {
 	cfg := c.Server()
 	cfg.ShutdownWaitMillis = max(cfg.ShutdownWaitMillis, minimumShutdown(cfg, false))
@@ -135,10 +147,17 @@ func (s *Server) httpServer() *http.Server {
 	return server
 }
 
+// Serve binds the configured TCP listener, logs Go runtime metrics, and serves
+// HTTP (or TLS 1.3 HTTPS) until ctx is canceled or serving fails, then
+// withdraws readiness for 1 s and drains in-flight requests within
+// ShutdownWaitMillis minus CleanupTimeout.
 func (s *Server) Serve(ctx context.Context) error {
 	return s.ServeManaged(ctx, nil)
 }
 
+// ServeManaged behaves like Serve and invokes stopping(shutdownDeadline) as
+// soon as shutdown begins (before the 1 s readiness withdrawal delay) so
+// managed runners can share the exact shutdown deadline with downstream cleanup.
 func (s *Server) ServeManaged(ctx context.Context, stopping func(shutdownDeadline time.Time)) error {
 	listener, err := s.listen(ctx)
 	if err != nil {
@@ -168,6 +187,12 @@ func (s *Server) listen(ctx context.Context) (net.Listener, error) {
 	return listener, nil
 }
 
+// Start binds the TCP listener under startup, launches serving asynchronously
+// under lifetime, and waits until the HTTP server enters its accept loop.
+//
+// If serving terminates while lifetime is still active, cancelLifetime(ErrServe)
+// is called. On success, callers shut down the server by canceling lifetime and
+// receiving the final result from serveDone.
 func (s *Server) Start(lifetime, startup context.Context, cancelLifetime context.CancelCauseFunc) (listener net.Listener, serveDone <-chan error, err error) {
 	if lifetime == nil || cancelLifetime == nil {
 		return nil, nil, ErrServe

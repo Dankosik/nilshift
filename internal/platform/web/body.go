@@ -12,6 +12,8 @@ import (
 	"example.com/backend/internal/platform/service/strict"
 )
 
+// NoBody enforces that r carries no request body (r.ContentLength == 0).
+// Otherwise it writes a 400 Bad Request problem response and returns false.
 func NoBody(w http.ResponseWriter, r *http.Request) bool {
 	if r.ContentLength != 0 {
 		Problem(w, http.StatusBadRequest)
@@ -20,6 +22,10 @@ func NoBody(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
+// ReadBinary requires a single unencoded Content-Type of
+// application/octet-stream (ASCII case-insensitive, no Content-Encoding) and
+// reads at most limit bytes. On failure it writes the matching problem response
+// (415, 413, 408, 499, 400, or 500) and returns nil, false.
 func ReadBinary(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {
 	value, ok := unencodedContentType(r.Header)
 	return readBody(w, r, limit, ok && strict.EqualFoldASCII(value, "application/octet-stream"))
@@ -86,10 +92,17 @@ func bodyReadError(w http.ResponseWriter, r *http.Request, read int64, err error
 	Problem(w, http.StatusBadRequest)
 }
 
+// RequirePathOnly rejects any query string (including a trailing bare "?"),
+// Idempotency-Key header, or request body, writing 400 Bad Request and
+// returning false on violation.
 func RequirePathOnly(w http.ResponseWriter, r *http.Request) bool {
 	return RequireQuery(w, r)
 }
 
+// RequireQuery validates that r has no Idempotency-Key header, no request body,
+// and at most one non-empty value for each allowed query parameter in names
+// (rejecting unknown parameters, duplicates, empty values, or bare "?"). Writes
+// 400 Bad Request and returns false on violation.
 func RequireQuery(w http.ResponseWriter, r *http.Request, names ...string) bool {
 	if len(r.Header.Values("Idempotency-Key")) != 0 || !validQuery(r.URL, names) {
 		Problem(w, http.StatusBadRequest)

@@ -5,12 +5,12 @@ import (
 	"errors"
 	"net/http"
 
-	"example.com/backend/internal/platform/managedhttp"
-	"example.com/backend/internal/platform/peer/rpcclient"
-	"example.com/backend/internal/platform/peerclient"
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/rpc/peer/rpcclient"
+	"example.com/backend/internal/platform/rpc/peerclient"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
+	"example.com/backend/internal/platform/web/managed"
 	"example.com/backend/tests/contract/rpc/gen/ratesv1"
 	"example.com/backend/tests/contract/rpc/quotes/internal/api"
 )

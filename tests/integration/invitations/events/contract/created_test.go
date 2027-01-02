@@ -9,7 +9,7 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
-	"example.com/backend/internal/platform/event"
+	"example.com/backend/internal/platform/messaging/event"
 	"example.com/backend/tests/integration/invitations/events/contract"
 	v1 "example.com/backend/tests/integration/invitations/events/internal/gen/events/invitations/v1"
 )

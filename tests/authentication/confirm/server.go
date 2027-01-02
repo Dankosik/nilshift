@@ -5,11 +5,11 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/internal/platform/browserapi"
 	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/browser"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
+	"example.com/backend/internal/platform/web/browserapi"
 	"example.com/backend/tests/authentication/confirm/internal/handler"
 	"example.com/backend/tests/authentication/confirm/internal/svc"
 )
@@ -26,5 +26,5 @@ func New(c service.LocalConfig, cfg browser.Config, trust *identity.Trust, pool 
 			return handler.Mount(mux, confirmation)
 		},
 	}
-	return site.Local(c, cfg, trust, pool)
+	return browserapi.Local(c, cfg, trust, pool, site)
 }

@@ -19,7 +19,6 @@ import (
 	"example.com/backend/examples/invitations"
 	"example.com/backend/examples/invitations/internal/api"
 	"example.com/backend/examples/invitations/invitationshttp"
-	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
@@ -27,6 +26,7 @@ import (
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/telemetry/oteltest"
+	"example.com/backend/internal/platform/web/bearerapi"
 	"example.com/backend/internal/platform/web/webtest"
 )
 

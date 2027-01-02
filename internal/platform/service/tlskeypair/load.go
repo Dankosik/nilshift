@@ -1,3 +1,5 @@
+// Package tlskeypair provides a Layer 1 fail-closed loader for PEM-encoded TLS
+// certificate and private key pairs.
 package tlskeypair
 
 import (
@@ -7,11 +9,16 @@ import (
 	"slices"
 	"time"
 
-	"example.com/backend/internal/platform/regfile"
 	"example.com/backend/internal/platform/service/configerr"
-	"example.com/backend/internal/platform/tlsroots"
+	"example.com/backend/internal/platform/service/regfile"
+	"example.com/backend/internal/platform/service/tlsroots"
 )
 
+// Load reads certFile and keyFile as regular files up to 4 MiB each, validates
+// the PEM certificates strictly via tlsroots.ParseCertificates, verifies that
+// the leaf certificate is valid at the current time, and checks that extended
+// key usages (when present on the leaf) permit usage or x509.ExtKeyUsageAny.
+// All failures are classified under component as configerr.ErrInvalid errors.
 func Load(certFile, keyFile string, usage x509.ExtKeyUsage, component configerr.ComponentError) (tls.Certificate, error) {
 	const maxFileBytes = 4 << 20
 	cert, err := regfile.Read(certFile, maxFileBytes)

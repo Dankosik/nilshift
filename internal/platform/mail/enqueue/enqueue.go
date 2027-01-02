@@ -1,3 +1,6 @@
+// Package mailenqueue records transactional email delivery rows in
+// app.mail_deliveries and enqueues their River send jobs in the caller's
+// transaction.
 package mailenqueue
 
 import (
@@ -16,37 +19,54 @@ import (
 )
 
 const (
-	Kind  = "mail_send_v1"
+	// Kind is the River job kind for mail delivery jobs.
+	Kind = "mail_send_v1"
+	// Queue is the River queue dedicated to mail delivery jobs.
 	Queue = "mail"
 
+	// DeliveryAccess is a PostgreSQL boolean expression verifying INSERT privileges on producer columns of app.mail_deliveries.
 	DeliveryAccess = `(SELECT bool_and(has_column_privilege('app.mail_deliveries', col, 'INSERT'))
 		FROM unnest(ARRAY[` + privileges.DeliveryInsertColumns + `]) AS col)`
 )
 
 var (
-	ErrInvalid    = errors.New("mail_spec_invalid")
+	// ErrInvalid indicates a nil transaction/client or invalid Spec field.
+	ErrInvalid = errors.New("mail_spec_invalid")
+	// ErrNotCreated indicates an app.mail_deliveries row with the same DeliveryKey already exists; no River job was inserted.
 	ErrNotCreated = errors.New("mail_delivery_not_created")
 )
 
+// Args is the River job payload identifying an app.mail_deliveries row.
 type Args struct {
-	DeliveryID string    `json:"delivery_id"`
-	RetryAt    time.Time `json:"-"`
+	DeliveryID string `json:"delivery_id"`
+	// RetryAt carries a computed in-memory wake time for Worker.NextRetry and is not serialized.
+	RetryAt time.Time `json:"-"`
 }
 
+// Kind returns Kind.
 func (Args) Kind() string { return Kind }
 
+// InsertOpts routes mail delivery jobs to Queue.
 func (Args) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{Queue: Queue}
 }
 
+// Spec describes a transactional email delivery obligation to record atomically
+// with product state.
 type Spec struct {
+	// DeliveryKey uniquely identifies this delivery obligation across retries (max 256 bytes).
 	DeliveryKey string
-	SourceKind  string
-	SourceID    string
-	Template    mail.TemplateRef
-	SendBy      time.Time
+	// SourceKind identifies the owning domain entity kind (max 64 bytes).
+	SourceKind string
+	// SourceID is the UUID of the domain record used to render the email.
+	SourceID string
+	// Template selects the template name and version used to render the email.
+	Template mail.TemplateRef
+	// SendBy is the non-zero deadline after which workers cancel the pending delivery as expired.
+	SendBy time.Time
 }
 
+// Validate checks all Spec fields and Template bounds, wrapping ErrInvalid on failure.
 func (s Spec) Validate() error {
 	switch {
 	case !strict.CleanBounded(s.DeliveryKey, 256):
@@ -64,6 +84,10 @@ func (s Spec) Validate() error {
 	return nil
 }
 
+// RecordTx validates spec, inserts a pending app.mail_deliveries row with a new
+// UUIDv7 delivery_id using ON CONFLICT DO NOTHING, and enqueues the matching
+// River job in tx. Duplicate delivery keys return ErrNotCreated without
+// inserting a job.
 func RecordTx(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], spec Spec) error {
 	if tx == nil || client == nil {
 		return fmt.Errorf("missing transaction or River client: %w", ErrInvalid)

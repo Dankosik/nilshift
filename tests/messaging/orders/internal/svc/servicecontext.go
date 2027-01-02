@@ -9,8 +9,8 @@ import (
 	"google.golang.org/grpc"
 
 	"example.com/backend/internal/platform/jobs/enqueue"
-	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/rpc/peer/rpcclient"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/contract/rpc/gen/catalogv1"

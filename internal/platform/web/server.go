@@ -1,3 +1,12 @@
+// Package web provides a Layer 1 fail-closed HTTP server, route authorization
+// wiring, strict request body and query validators, and RFC 9457 problem JSON
+// writers.
+//
+// Non-loopback listeners require TLS 1.3 via PrepareTLS; loopback listeners
+// may serve plaintext HTTP. Built-in /livez and /readyz probes, concurrency
+// admission, per-request deadlines, MaxBytesReader limits, Cache-Control:
+// no-store, panic recovery, and Traceparent-only propagation are enforced by
+// default without requiring the OpenTelemetry metric SDK.
 package web
 
 import (
@@ -21,6 +30,10 @@ import (
 	"example.com/backend/internal/platform/telemetry/oteltrace"
 )
 
+// Server is a fail-closed HTTP server providing concurrency admission,
+// per-request deadlines, body size bounds, /livez and /readyz probes,
+// OpenTelemetry tracing/metrics, and graceful drain.
+// Construct with New or NewWithAuth; ServeHTTP is safe for concurrent use.
 type Server struct {
 	config        service.Server
 	identity      *tls.Certificate
@@ -33,11 +46,16 @@ type Server struct {
 	serveCtx      atomic.Pointer[context.Context]
 }
 
+// TLS holds PEM server certificate and private key file paths for PrepareTLS.
 type TLS struct {
+	// CertFile is the path to the PEM server certificate chain.
 	CertFile string `yaml:"CertFile"`
-	KeyFile  string `yaml:"KeyFile"`
+	// KeyFile is the path to the matching PEM private key.
+	KeyFile string `yaml:"KeyFile"`
 }
 
+// ErrTrust is returned by NewWithAuth when the initial authentication
+// readiness check reports that trust material is unavailable.
 var ErrTrust = service.ErrTrust
 
 type options struct {
@@ -48,8 +66,13 @@ type options struct {
 	tracerProvider trace.TracerProvider
 }
 
+// Option configures a Server constructed by New or NewWithAuth.
 type Option func(*options)
 
+// PrepareTLS loads and validates files as a server TLS certificate/key pair
+// (requiring x509.ExtKeyUsageServerAuth when extended key usages are present)
+// and returns an Option enabling HTTP/1.1 over TLS 1.3. Errors wrap
+// configerr.ErrInvalid under ErrConfig.
 func PrepareTLS(files TLS) (Option, error) {
 	cert, err := tlskeypair.Load(files.CertFile, files.KeyFile, x509.ExtKeyUsageServerAuth, ErrConfig)
 	if err != nil {
@@ -60,6 +83,8 @@ func PrepareTLS(files TLS) (Option, error) {
 	}, nil
 }
 
+// WithReady registers readiness checks evaluated sequentially by /readyz under
+// a 250 ms timeout. Nil checks are ignored.
 func WithReady(checks ...func(context.Context) bool) Option {
 	return func(o *options) {
 		for _, check := range checks {
@@ -70,22 +95,30 @@ func WithReady(checks ...func(context.Context) bool) Option {
 	}
 }
 
+// AddReadinessCheck appends an error-returning readiness check to s.
+// Callers must register all checks before serving requests concurrently.
 func (s *Server) AddReadinessCheck(check func(context.Context) error) {
 	s.ready = append(s.ready, func(ctx context.Context) bool { return check(ctx) == nil })
 }
 
+// WithoutProbes disables built-in /livez and /readyz interception so all paths
+// pass through to the server's handler.
 func WithoutProbes() Option {
 	return func(o *options) {
 		o.withoutProbes = true
 	}
 }
 
+// WithMeterProvider configures the OpenTelemetry MeterProvider used by
+// otelhttp instrumentation instead of the global provider.
 func WithMeterProvider(mp metric.MeterProvider) Option {
 	return func(o *options) {
 		o.meterProvider = mp
 	}
 }
 
+// WithTracerProvider configures the OpenTelemetry TracerProvider used by
+// otelhttp instrumentation instead of the global provider.
 func WithTracerProvider(tp trace.TracerProvider) Option {
 	return func(o *options) {
 		o.tracerProvider = tp
@@ -140,6 +173,10 @@ func checkAuthStartup(ctx context.Context, middleware func(http.Handler) http.Ha
 	return nil
 }
 
+// New validates cfg and handler and returns an initialized Server.
+// Non-loopback ListenOn addresses require TLS via PrepareTLS; cfg must satisfy
+// shutdown budget bounds, and handler must be non-nil (otherwise returns
+// configerr.ErrInvalid or configerr.ErrAssembly).
 func New(cfg service.Server, handler http.Handler, opts ...Option) (*Server, error) {
 	o := parseOptions(opts)
 	if err := validateBase(cfg, handler, o.identity != nil); err != nil {
@@ -148,6 +185,10 @@ func New(cfg service.Server, handler http.Handler, opts ...Option) (*Server, err
 	return finishServer(cfg, handler, o), nil
 }
 
+// NewWithAuth validates cfg, handler, middleware, and ready, verifies ready(ctx)
+// during startup (returning ErrTrust if unusable or ctx.Err() if canceled),
+// prepends ready ahead of other readiness checks, and wraps handler with
+// middleware while preserving route pattern observation.
 func NewWithAuth(
 	ctx context.Context,
 	cfg service.Server,

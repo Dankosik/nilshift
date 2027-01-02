@@ -26,12 +26,20 @@ var problemCodes = map[int]string{
 	http.StatusGatewayTimeout:        "timeout",
 }
 
+// ErrInvalidCursor is translated by Error into a 400 Bad Request problem with
+// code "invalid_cursor".
 var ErrInvalidCursor = errors.New("invalid cursor")
 
+// StatusError carries an HTTP error status code that Error translates into a
+// standard problem response via Problem.
 type StatusError int
 
+// Error returns http.StatusText for s.
 func (s StatusError) Error() string { return http.StatusText(int(s)) }
 
+// ErrorWith delegates err translation to handle if no status has been written
+// yet, falling back to resetting headers and calling Error(w, err) when handle
+// is nil or returns without writing a status.
 func ErrorWith(w http.ResponseWriter, err error, handle func(http.ResponseWriter, error)) {
 	if handle == nil {
 		Error(w, err)
@@ -51,6 +59,9 @@ func ErrorWith(w http.ResponseWriter, err error, handle func(http.ResponseWriter
 	}
 }
 
+// Error writes a redacted problem response for err: ErrInvalidCursor maps to
+// 400 "invalid_cursor", StatusError maps to Problem(w, int(status)), and all
+// other errors fall back to 500 Internal Server Error.
 func Error(w http.ResponseWriter, err error) {
 	if errors.Is(err, ErrInvalidCursor) {
 		WriteProblem(w, http.StatusBadRequest, "invalid_cursor", "Restart from the first page")
@@ -63,30 +74,46 @@ func Error(w http.ResponseWriter, err error) {
 	Problem(w, http.StatusInternalServerError)
 }
 
+// Problem writes a standard redacted application/problem+json response for
+// status using the built-in status code token and http.StatusText. Unmapped or
+// non-4xx/5xx status codes fall back to 500 Internal Server Error.
 func Problem(w http.ResponseWriter, status int) {
 	WriteProblem(w, status, problemCodes[status], http.StatusText(status))
 }
 
+// OutcomeUnknown writes a 500 problem response with code "outcome_unknown"
+// signaling that a keyed write outcome could not be confirmed and only the
+// original request with the same operation key may be retried.
 func OutcomeUnknown(w http.ResponseWriter) {
 	WriteProblem(w, http.StatusInternalServerError, "outcome_unknown", "Retry only the original request with the same operation key")
 }
 
+// IdempotencyPayloadMismatch writes a 422 problem response with code
+// "idempotency_payload_mismatch" when an operation key is reused with different
+// intent.
 func IdempotencyPayloadMismatch(w http.ResponseWriter) {
 	WriteProblem(w, http.StatusUnprocessableEntity, "idempotency_payload_mismatch", "The operation key is bound to another request")
 }
 
+// IdempotencyInProgress writes a 409 problem response with code
+// "idempotency_in_progress" when a matching keyed write is still executing.
 func IdempotencyInProgress(w http.ResponseWriter) {
 	WriteProblem(w, http.StatusConflict, "idempotency_in_progress", "Retry the same request later")
 }
 
+// VersionConflict writes a 409 problem response with code "version_conflict"
+// for optimistic concurrency precondition failures.
 func VersionConflict(w http.ResponseWriter) {
 	WriteProblem(w, http.StatusConflict, "version_conflict", "Check the latest version before retrying")
 }
 
+// DependencyUnavailable writes a 503 problem response with code
+// "dependency_unavailable" when a required backing dependency is unavailable.
 func DependencyUnavailable(w http.ResponseWriter) {
 	WriteProblem(w, http.StatusServiceUnavailable, "dependency_unavailable", "A dependency is unavailable")
 }
 
+// RequestCanceled writes a 499 problem response with code "request_canceled".
 func RequestCanceled(w http.ResponseWriter) {
 	WriteProblem(w, 499, "request_canceled", "Request canceled")
 }
@@ -128,6 +155,11 @@ func resetProblemHeaders(h http.Header) {
 	}
 }
 
+// WriteProblem writes a JSON problem document ({"status", "code", "title"})
+// with Content-Type: application/problem+json, removing Location,
+// Content-Length, and Transfer-Encoding headers. It is a no-op if a status was
+// already written on an observed response, and falls back to 500 Internal
+// Server Error if status is outside [400, 599] or code or title is empty.
 func WriteProblem(w http.ResponseWriter, status int, code, title string) {
 	rw := observedResponse(w)
 	if rw != nil && rw.status != 0 {

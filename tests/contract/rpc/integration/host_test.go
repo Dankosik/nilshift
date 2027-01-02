@@ -17,10 +17,10 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
-	"example.com/backend/internal/platform/peer"
-	"example.com/backend/internal/platform/peer/peertest"
+	"example.com/backend/internal/platform/rpc/peer"
+	"example.com/backend/internal/platform/rpc/peer/peertest"
 	"example.com/backend/internal/platform/service"
-	"example.com/backend/internal/platform/tlsroots"
+	"example.com/backend/internal/platform/service/tlsroots"
 	"example.com/backend/tests/contract/rpc/gen/ratesv1"
 )
 

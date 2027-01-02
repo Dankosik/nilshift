@@ -12,8 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"example.com/backend/internal/platform/files/s3store"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/s3store"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/tests/integration/attachments/internal/objectkey"
 )

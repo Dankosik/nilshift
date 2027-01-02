@@ -1,3 +1,5 @@
+// Package smtptest provides an in-process loopback SMTP test server supporting
+// STARTTLS, implicit TLS, auth failure, SMTPUTF8, and fault-injection modes.
 package smtptest
 
 import (
@@ -21,17 +23,25 @@ import (
 	"time"
 )
 
+// Mode selects the TLS, extension, and protocol behavior simulated by Server.
 type Mode int
 
 const (
+	// STARTTLS advertises and upgrades connections via STARTTLS.
 	STARTTLS Mode = iota
+	// ImplicitTLS wraps connections in TLS immediately upon accept.
 	ImplicitTLS
+	// PlaintextOnly serves cleartext without advertising STARTTLS.
 	PlaintextOnly
+	// CloseAfterAcceptance uses implicit TLS and drops the connection right after accepting DATA.
 	CloseAfterAcceptance
+	// ImplicitTLSUTF8 uses implicit TLS and advertises/requires SMTPUTF8 on MAIL FROM.
 	ImplicitTLSUTF8
+	// ImplicitTLSAuth uses implicit TLS and rejects AUTH with 535 and unauthenticated MAIL with 530.
 	ImplicitTLSAuth
 )
 
+// Server is a loopback SMTP test server with an ephemeral self-signed CA.
 type Server struct {
 	Port        int
 	CAFile      string
@@ -44,6 +54,9 @@ type Server struct {
 	requested   chan struct{}
 }
 
+// Start launches a loopback Server in mode on an ephemeral port, writes its CA
+// certificate to t.TempDir, and registers shutdown on t.Cleanup. Non-empty
+// rcptCode overrides the RCPT reply line.
 func Start(t *testing.T, mode Mode, rcptCode string) *Server {
 	t.Helper()
 	cert, caPEM := generateLocalCert(t)
@@ -87,6 +100,8 @@ func Start(t *testing.T, mode Mode, rcptCode string) *Server {
 	return s
 }
 
+// HoldCommand stalls the server when command is next received, closing the
+// returned channel once reached until the client disconnects.
 func (s *Server) HoldCommand(command string) <-chan struct{} {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -95,6 +110,8 @@ func (s *Server) HoldCommand(command string) <-chan struct{} {
 	return s.requested
 }
 
+// HoldNextReply stalls the server after receiving the next DATA body before
+// sending 250 Queued, closing the returned channel once stalled.
 func (s *Server) HoldNextReply() <-chan struct{} {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -102,12 +119,15 @@ func (s *Server) HoldNextReply() <-chan struct{} {
 	return s.holdNext
 }
 
+// DropNextReply causes the server to close the connection without sending
+// 250 Queued after receiving the next DATA body.
 func (s *Server) DropNextReply() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.dropNext = true
 }
 
+// Messages returns a defensive copy of all raw DATA bodies received so far.
 func (s *Server) Messages() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()

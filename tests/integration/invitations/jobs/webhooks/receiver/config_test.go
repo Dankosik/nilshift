@@ -13,14 +13,14 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/mail/resend"
+	"example.com/backend/internal/platform/mail/resenddelivery"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/regfile"
-	"example.com/backend/internal/platform/resenddelivery"
-	"example.com/backend/internal/platform/secretfile"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/service/regfile"
+	"example.com/backend/internal/platform/service/secretfile"
+	"example.com/backend/internal/platform/web/bearerapi"
 	"example.com/backend/internal/platform/webhook/resendhook"
 	"example.com/backend/tests/integration/invitations/jobs/prepare"
 	"example.com/backend/tests/integration/invitations/jobs/webhooks/receiver"

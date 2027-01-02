@@ -4,8 +4,8 @@ import (
 	"time"
 
 	"example.com/backend/examples/invitations/invitationshttp"
-	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/web/bearerapi"
 )
 
 func main() {

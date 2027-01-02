@@ -13,7 +13,7 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 
-	"example.com/backend/internal/platform/fileflow"
+	"example.com/backend/internal/platform/files/fileflow"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/telemetry/correlation"

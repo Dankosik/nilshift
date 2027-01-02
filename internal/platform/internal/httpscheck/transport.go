@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"net/url"
 
-	"example.com/backend/internal/platform/endpoint"
+	"example.com/backend/internal/platform/service/endpoint"
 )
 
 var ErrURL = errors.New("invalid HTTPS base URL")

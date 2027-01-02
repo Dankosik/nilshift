@@ -16,9 +16,9 @@ import (
 	"github.com/riverqueue/river/rivertype"
 
 	"example.com/backend/internal/platform/jobs"
-	payenqueue "example.com/backend/internal/platform/paymentjob"
-	payments "example.com/backend/internal/platform/paymentschema"
-	payworker "example.com/backend/internal/platform/paymentworker"
+	payenqueue "example.com/backend/internal/platform/payments/job"
+	payments "example.com/backend/internal/platform/payments/schema"
+	payworker "example.com/backend/internal/platform/payments/worker"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/tests/fixtures/pgtest"

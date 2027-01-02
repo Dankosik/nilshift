@@ -14,8 +14,8 @@ import (
 
 	"go.yaml.in/yaml/v4"
 
-	"example.com/backend/internal/platform/regfile"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/service/regfile"
 )
 
 type ownerConfig struct {

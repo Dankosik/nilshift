@@ -7,8 +7,8 @@ import (
 	"time"
 	"uuid"
 
-	"example.com/backend/internal/platform/cursor"
 	"example.com/backend/internal/platform/pagination"
+	"example.com/backend/internal/platform/pagination/cursor"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/integration/booking/internal/api"
 	"example.com/backend/tests/integration/booking/internal/handler"

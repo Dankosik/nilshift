@@ -12,7 +12,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 
-	"example.com/backend/internal/platform/s3store"
+	"example.com/backend/internal/platform/files/s3store"
 	"example.com/backend/tests/fixtures/seaweed"
 )
 

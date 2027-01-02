@@ -5,9 +5,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service/budget"
+	"example.com/backend/internal/platform/web/bearerapi"
 	"example.com/backend/internal/platform/webhook/ingest/schema"
 	"example.com/backend/internal/platform/webhook/resendhook"
 	"example.com/backend/internal/platform/webhook/resendpost"

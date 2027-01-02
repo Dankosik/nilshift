@@ -1,5 +1,8 @@
 package mailmigrate
 
+// VerifySchemaSQL is a PostgreSQL verification query asserting the required
+// columns, types, defaults, NOT NULL constraints, unique indexes, and CHECK
+// invariants of app.mail_deliveries.
 const VerifySchemaSQL = `WITH required(col,typ,mandatory,def) AS (VALUES
     ('delivery_id','uuid',true,NULL),
     ('delivery_key','text',true,NULL),

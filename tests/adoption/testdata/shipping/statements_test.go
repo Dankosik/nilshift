@@ -18,9 +18,9 @@ import (
 	"github.com/cenkalti/backoff/v7"
 	"github.com/jackc/pgx/v5"
 
-	"example.com/backend/internal/platform/exportjob"
-	"example.com/backend/internal/platform/exportjob/migrate"
-	"example.com/backend/internal/platform/exportworker"
+	"example.com/backend/internal/platform/exports/job"
+	"example.com/backend/internal/platform/exports/migrate"
+	"example.com/backend/internal/platform/exports/worker"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/producer"

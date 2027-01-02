@@ -23,10 +23,10 @@ func TestResendDeliveryAdoption(t *testing.T) {
 				"mail/00003_mail.sql":        "mail/enqueue/schema.sql",
 				"mail/00004_sender.sql":      "mail/enqueue/enqueue_app.sql",
 				"mail/00005_status.sql":      "mail/state/acceptance.sql",
-				"tracked/00006_tracking.sql": "resenddelivery/schema/schema.sql",
+				"tracked/00006_tracking.sql": "mail/resenddelivery/schema/schema.sql",
 				"tracked/00007_webhooks.sql": "webhook/ingest/schema.sql",
 				"tracked/00008_recovery.sql": "webhook/ingest/redrive.sql",
-				"tracked/00009_status.sql":   "resenddelivery/schema/status.sql",
+				"tracked/00009_status.sql":   "mail/resenddelivery/schema/status.sql",
 			} {
 				write(t, filepath.Join(dir, "rentals", snapshot), read(t, filepath.Join(platform, source)))
 			}

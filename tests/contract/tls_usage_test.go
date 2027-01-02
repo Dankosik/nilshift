@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"example.com/backend/internal/platform/peer/peertest"
+	"example.com/backend/internal/platform/rpc/peer/peertest"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
 )

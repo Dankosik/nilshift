@@ -10,11 +10,11 @@ import (
 	"github.com/nats-io/nats.go"
 	js "github.com/nats-io/nats.go/jetstream"
 
-	"example.com/backend/internal/platform/event"
-	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/jobs"
-	"example.com/backend/internal/platform/outbox/record"
-	"example.com/backend/internal/platform/outbox/relay"
+	"example.com/backend/internal/platform/messaging/event"
+	"example.com/backend/internal/platform/messaging/jetstream"
+	"example.com/backend/internal/platform/messaging/outbox/record"
+	"example.com/backend/internal/platform/messaging/outbox/relay"
 	"example.com/backend/internal/platform/worker"
 )
 

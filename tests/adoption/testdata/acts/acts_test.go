@@ -18,12 +18,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/internal/platform/filecleanup"
-	"example.com/backend/internal/platform/fileflow"
+	"example.com/backend/internal/platform/files/filecleanup"
+	"example.com/backend/internal/platform/files/fileflow"
+	"example.com/backend/internal/platform/files/s3store"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/s3store"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/budget"
 )

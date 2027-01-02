@@ -20,15 +20,28 @@ import (
 )
 
 var (
-	ErrConfig       = worker.ErrConfig
-	ErrRegistry     = errors.New("job_registry_invalid")
-	ErrUnknownKind  = errors.New("job_kind_unregistered")
+	// ErrConfig identifies invalid worker configuration.
+	ErrConfig = worker.ErrConfig
+	// ErrRegistry identifies invalid or conflicting worker, queue, periodic,
+	// or stop-budget registrations on a [Registry].
+	ErrRegistry = errors.New("job_registry_invalid")
+	// ErrUnknownKind indicates that app.river_job contains rows whose kind or
+	// queue binding does not match any registered or declared kind in the
+	// [Registry].
+	ErrUnknownKind = errors.New("job_kind_unregistered")
+	// ErrDrainTimeout indicates that active jobs or readiness probes did not
+	// drain within the configured total drain window.
 	ErrDrainTimeout = worker.ErrDrainTimeout
-	ErrAccess       = enqueue.ErrAccess
-	ErrStartup      = errors.New("job_startup_failed")
+	// ErrAccess identifies a failed River database privilege or trigger check.
+	ErrAccess = enqueue.ErrAccess
+	// ErrStartup identifies a worker startup failure outside config, registry,
+	// or privilege errors.
+	ErrStartup = errors.New("job_startup_failed")
 )
 
 const (
+	// DefaultJobTimeout is the per-attempt timeout configured on River clients
+	// built from a [Registry].
 	DefaultJobTimeout                = 10 * time.Second
 	retainIndefinitely time.Duration = -1
 )
@@ -39,10 +52,14 @@ func (e databaseError) Error() string    { return e.category.Error() }
 func (e databaseError) GoString() string { return e.Error() }
 func (e databaseError) Unwrap() []error  { return []error{e.category, e.cause} }
 
+// CheckAccess evaluates a boolean SQL privilege check against pool under phase
+// "jobs_access", wrapping access-denied errors with [ErrAccess].
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool, query string, args ...any) error {
 	return CheckAccessFor(ctx, pool, "jobs_access", query, args...)
 }
 
+// RequiredAccessError wraps PostgreSQL required-access failures with
+// [ErrAccess] when not already wrapped.
 func RequiredAccessError(err error) error {
 	if !errors.Is(err, ErrAccess) && postgres.IsRequiredAccessFailure(err) {
 		return databaseError{ErrAccess, err}
@@ -50,6 +67,8 @@ func RequiredAccessError(err error) error {
 	return err
 }
 
+// CheckAccessFor evaluates a boolean SQL privilege check against pool under
+// phase, wrapping access-denied errors with [ErrAccess].
 func CheckAccessFor(ctx context.Context, pool *pgxpool.Pool, phase, query string, args ...any) error {
 	obs := postgres.Observer{Pool: pool, Message: "jobs_database"}
 	err := obs.CheckAccess(ctx, phase, query, args...)
@@ -73,6 +92,9 @@ const workerAccessSQL = `has_table_privilege('app.river_job', 'SELECT')
 		AND has_table_privilege('app.river_leader', 'DELETE')
 		AND has_function_privilege('app.river_job_state_in_bitmask(bit, app.river_job_state)', 'EXECUTE')`
 
+// CheckBaseWorkerAccess verifies that pool is writable and grants the baseline
+// River worker privileges on app.river_job, app.river_queue, app.river_leader,
+// and app.river_job_state_in_bitmask (excluding periodic enqueue grants).
 func CheckBaseWorkerAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	return RequiredAccessError(checkWorkerAccess(ctx, pool, false))
 }
@@ -142,6 +164,8 @@ func (r *Registry) checkJobBindings(ctx context.Context, pool *pgxpool.Pool) err
 	return nil
 }
 
+// Validate freezes and checks all workers, queues, periodic schedules, and
+// stop budgets in r without opening a database connection.
 func (r *Registry) Validate() error {
 	_, err := r.newProcess(context.Background(), new(pgxpool.Pool))
 	return err

@@ -6,7 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"example.com/backend/internal/platform/fileflow"
+	"example.com/backend/internal/platform/files/fileflow"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/postgres"

@@ -14,8 +14,8 @@ import (
 
 	"example.com/backend/internal/platform/jobs/enqueue"
 	jobsmigrate "example.com/backend/internal/platform/jobs/migrate"
-	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/web/pgapi"
 	"example.com/backend/internal/platform/webhook/ingest/schema"
 	"example.com/backend/tests/fixtures/pgtest"
 )

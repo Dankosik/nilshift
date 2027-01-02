@@ -22,8 +22,8 @@ import (
 	"github.com/cenkalti/backoff/v7"
 	natsjs "github.com/nats-io/nats.go/jetstream"
 
-	"example.com/backend/internal/platform/inbox/consume"
-	"example.com/backend/internal/platform/jetstream"
+	"example.com/backend/internal/platform/messaging/inbox/consume"
+	"example.com/backend/internal/platform/messaging/jetstream"
 	"example.com/backend/tests/fixtures/mtls"
 )
 

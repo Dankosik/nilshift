@@ -1,3 +1,5 @@
+// Package resendpost wires verified Resend webhooks into an HTTP POST intake
+// handler backed by webhook/ingest.
 package resendpost
 
 import (
@@ -8,18 +10,22 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/internal/platform/secretfile"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/service/secretfile"
 	"example.com/backend/internal/platform/webhook/ingest"
 	"example.com/backend/internal/platform/webhook/resendhook"
 )
 
 var errAPIConfig = configerr.New("api")
 
+// Subscription holds a prepared Resend webhook Endpoint ready to mount as a
+// signed HTTP POST intake route.
 type Subscription struct {
 	endpoint *resendhook.Endpoint
 }
 
+// Prepare loads recipient-witness keys from source and Svix signing secrets
+// from signingSecretFiles, returning a validated Subscription.
 func Prepare(source resendhook.Source, signingSecretFiles []string) (*Subscription, error) {
 	recipients, err := source.Open()
 	if err != nil {
@@ -39,6 +45,8 @@ func Prepare(source resendhook.Source, signingSecretFiles []string) (*Subscripti
 	return &Subscription{endpoint: endpoint}, nil
 }
 
+// SignedPOST returns a route-builder callback that verifies intake database
+// access on pool and binds pattern to a bounded ingest.New HTTP handler for s.
 func (s *Subscription) SignedPOST(pool *pgxpool.Pool, pattern string, maxBytes int64, commitReserve time.Duration) func(context.Context) (string, http.Handler, error) {
 	return func(ctx context.Context) (string, http.Handler, error) {
 		if s == nil || s.endpoint == nil {

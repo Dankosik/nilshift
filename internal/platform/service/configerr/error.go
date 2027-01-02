@@ -1,3 +1,9 @@
+// Package configerr provides Layer 1 redacted, structured configuration and
+// assembly validation errors.
+//
+// Formatted errors emit only stable component, field, reason, and line tokens
+// rather than raw configuration values or file paths, while preserving the
+// underlying cause and category sentinels for errors.Is and errors.As matching.
 package configerr
 
 import (
@@ -5,16 +11,22 @@ import (
 	"errors"
 	"strconv"
 
-	"example.com/backend/internal/platform/regfile"
+	"example.com/backend/internal/platform/service/regfile"
 )
 
 var (
-	ErrInvalid  = errors.New("configuration_invalid")
+	// ErrInvalid is the sentinel category for invalid operator configuration.
+	ErrInvalid = errors.New("configuration_invalid")
+	// ErrAssembly is the sentinel category for programmer/wiring assembly errors.
 	ErrAssembly = errors.New("assembly_invalid")
 )
 
 type validationError struct{ cause, category error }
 
+// Validation classifies err under ErrAssembly, context.Canceled,
+// context.DeadlineExceeded, or ErrInvalid (in that precedence order) so Error
+// and GoString stay redacted while Unwrap preserves both cause and category.
+// Returns nil when err is nil.
 func Validation(err error) error {
 	if err == nil {
 		return nil
@@ -39,34 +51,53 @@ func (e validationError) GoString() string { return e.Error() }
 func (e validationError) Unwrap() []error  { return []error{e.cause, e.category} }
 
 type (
-	label  string
+	label string
+	// Reason is a stable redacted failure reason token for configuration diagnostics.
 	Reason string
 )
 
 const (
-	Required    Reason = "required"
-	Invalid     Reason = "invalid"
-	OutOfRange  Reason = "out_of_range"
-	Unreadable  Reason = "unreadable"
-	Conflict    Reason = "conflict"
+	// Required indicates a mandatory field or flag was omitted or blank.
+	Required Reason = "required"
+	// Invalid indicates a value failed format, syntax, or semantic validation.
+	Invalid Reason = "invalid"
+	// OutOfRange indicates a numeric or duration value fell outside allowed bounds.
+	OutOfRange Reason = "out_of_range"
+	// Unreadable indicates a referenced file could not be opened or read.
+	Unreadable Reason = "unreadable"
+	// Conflict indicates two settings or repeated flags contradict each other.
+	Conflict Reason = "conflict"
+	// Unsupported indicates an unrecognized format, mode, or file extension.
 	Unsupported Reason = "unsupported"
 )
 
+// ComponentError builds redacted configuration errors scoped to a single
+// component name. Every error it produces unwraps to ErrInvalid.
 type ComponentError struct{ name label }
 
+// New creates a ComponentError for the named configuration component.
 func New(name label) ComponentError { return ComponentError{name: name} }
 
+// Error returns the component-scoped error label ("<name>_config").
 func (c ComponentError) Error() string { return string(c.name) + "_config" }
-func (ComponentError) Unwrap() error   { return ErrInvalid }
 
+// Unwrap returns ErrInvalid so errors.Is(err, ErrInvalid) matches all
+// ComponentError values.
+func (ComponentError) Unwrap() error { return ErrInvalid }
+
+// WithReason returns a redacted configuration error for c with reason.
 func (c ComponentError) WithReason(reason Reason) error {
 	return issue{component: c, reason: reason}
 }
 
+// Field returns a redacted configuration error for the named field on c.
 func (c ComponentError) Field(name label, reason Reason) error {
 	return issue{component: c, field: name, reason: reason}
 }
 
+// File classifies a file read or content-parse failure for field name on c
+// using FileReason, preserving cause via Unwrap while keeping Error redacted.
+// Returns nil when cause is nil.
 func (c ComponentError) File(name label, cause, invalidContent error) error {
 	if cause == nil {
 		return nil
@@ -74,6 +105,9 @@ func (c ComponentError) File(name label, cause, invalidContent error) error {
 	return validationError{cause: cause, category: c.Field(name, FileReason(cause, invalidContent))}
 }
 
+// FileReason maps a file I/O or parsing error to a stable Reason: Invalid when
+// err matches invalidContent, "not_regular" for regfile.ErrNotRegular,
+// "too_large" for regfile.ErrTooLarge, or Unreadable otherwise.
 func FileReason(err, invalidContent error) Reason {
 	switch {
 	case errors.Is(err, invalidContent):
@@ -86,6 +120,8 @@ func FileReason(err, invalidContent error) Reason {
 	return Unreadable
 }
 
+// AtLine returns a redacted configuration error for c annotated with a 1-based
+// source line number.
 func (c ComponentError) AtLine(reason Reason, line int) error {
 	return issue{component: c, reason: reason, line: line}
 }
@@ -104,11 +140,15 @@ func (e issue) detail() Detail {
 	return Detail{Component: string(e.component.name), Field: string(e.field), Reason: string(e.reason), Line: e.line}
 }
 
+// Detail holds the redacted structured fields extracted from a configuration
+// validation error.
 type Detail struct {
 	Component, Field, Reason string
 	Line                     int
 }
 
+// Details extracts structured diagnostic metadata from err. It returns ok=true
+// when err wraps a ComponentError issue, a ComponentError, or ErrInvalid.
 func Details(err error) (Detail, bool) {
 	if e, ok := errors.AsType[issue](err); ok {
 		return e.detail(), true
@@ -119,6 +159,8 @@ func Details(err error) (Detail, bool) {
 	return Detail{}, errors.Is(err, ErrInvalid)
 }
 
+// Diagnostic formats err as a stable redacted diagnostic string when it
+// matches ErrAssembly or ErrInvalid, returning ok=false for unrelated errors.
 func Diagnostic(err error) (string, bool) {
 	if errors.Is(err, ErrAssembly) {
 		return ErrAssembly.Error(), true
@@ -130,6 +172,8 @@ func Diagnostic(err error) (string, bool) {
 	return d.String(), true
 }
 
+// String renders d as "configuration_invalid" followed by any populated
+// component=, field=, reason=, and line= tokens.
 func (d Detail) String() string {
 	s := ErrInvalid.Error()
 	if d.Component != "" {

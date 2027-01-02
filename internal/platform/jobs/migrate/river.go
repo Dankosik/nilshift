@@ -1,3 +1,6 @@
+// Package jobsmigrate applies River's PostgreSQL schema migrations in schema
+// "app" and constructs least-privilege post-migration checks for worker and
+// application producer roles.
 package jobsmigrate
 
 import (
@@ -12,6 +15,9 @@ import (
 	"example.com/backend/internal/platform/postgres/migrate"
 )
 
+// WorkerOnly returns a [migrate.River] specification that applies River
+// migrations and verifies least-privilege grants when only "<db>_worker"
+// accesses River tables.
 func WorkerOnly() migrate.River {
 	return migrate.River{
 		Apply:      Apply,
@@ -19,6 +25,9 @@ func WorkerOnly() migrate.River {
 	}
 }
 
+// AppEnqueue returns a [migrate.River] specification that applies River
+// migrations and verifies least-privilege grants for both "<db>_worker" and an
+// enqueue-capable "<db>_app" role.
 func AppEnqueue() migrate.River {
 	return migrate.River{
 		Apply:      Apply,
@@ -26,6 +35,8 @@ func AppEnqueue() migrate.River {
 	}
 }
 
+// AppProducer returns [migrate.Options] wiring the "app" and "worker" roles
+// with [AppEnqueue] verification on top of base.
 func AppProducer(owner string, base migrate.Input) migrate.Options {
 	return migrate.Options{
 		Owner: owner,
@@ -35,6 +46,9 @@ func AppProducer(owner string, base migrate.Input) migrate.Options {
 	}
 }
 
+// Apply runs River's "main" migration line up to latest in schema "app" and
+// validates the resulting schema state, returning [migrate.ErrPostconditions]
+// if validation reports an incomplete or unexpected schema.
 func Apply(ctx context.Context, pool *pgxpool.Pool) error {
 	if err := ctx.Err(); err != nil {
 		return err

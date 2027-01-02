@@ -16,28 +16,44 @@ import (
 )
 
 var (
+	// ErrReview indicates an invalid review request, unauthorized operator role, disallowed state transition, or mismatched operation replay.
 	ErrReview = errors.New("webhook_review_denied")
+	// ErrActive indicates an active non-terminal River job still owns the receipt.
 	ErrActive = errors.New("webhook_job_active")
 )
 
+// Action names an operator recovery action on a webhook receipt or conflict.
 type Action string
 
 const (
-	Retry  Action = "retry"
+	// Retry retries or replaces an inactive River job on a pending receipt with no open conflicts.
+	Retry Action = "retry"
+	// Resume resolves an optional conflict and returns a blocked receipt to pending with a runnable River job.
 	Resume Action = "resume"
-	Close  Action = "close"
+	// Close resolves an optional conflict and closes a blocked receipt (or resolves a conflict on a completed receipt) as operator_closed.
+	Close Action = "close"
 )
 
+// Review carries an operator's idempotent recovery request for one receipt and
+// optional conflict row. OperationID, ReceiptID, EvidenceID, and any non-empty
+// ConflictID must be valid UUIDs.
 type Review struct {
 	OperationID, ReceiptID, EvidenceID, ConflictID string
 	Action                                         Action
 }
 
+// ReviewResult reports the recorded audit decision and associated River job ID
+// (if any) from Redrive.
 type ReviewResult struct {
 	Decision   string
 	RiverJobID int64
 }
 
+// Redrive executes an audited, idempotent operator recovery action against
+// app.webhook_events, app.webhook_conflicts, and app.webhook_actions for
+// sourceID. The database session_user must be registered in
+// app.webhook_operators for sourceID and equal current_user; replaying the
+// same OperationID with identical parameters returns the recorded result.
 func Redrive(ctx context.Context, pool *pgxpool.Pool, sourceID string, review Review) (ReviewResult, error) {
 	if pool == nil || sourceID == "" || !review.valid() {
 		return ReviewResult{}, ErrReview

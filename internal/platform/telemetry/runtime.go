@@ -47,6 +47,10 @@ var runtimeGauges = [...]struct {
 	},
 }
 
+// ObserveRuntime registers OpenTelemetry observable gauges and counters on
+// provider for Go runtime memory, GC, CPU, goroutine, thread, and configuration
+// metrics. Returns configerr.ErrAssembly if provider is nil. Callers should
+// invoke the returned unregister function during shutdown.
 func ObserveRuntime(provider metric.MeterProvider) (unregister func(), err error) {
 	if provider == nil {
 		return nil, fmt.Errorf("%w: missing meter provider", configerr.ErrAssembly)
@@ -197,6 +201,9 @@ type schedulerLatencyProducer struct {
 	samples   []metrics.Sample
 }
 
+// NewSchedulerLatencyProducer returns a concurrency-safe OpenTelemetry metric
+// SDK Producer that reads /sched/latencies:seconds from runtime/metrics and
+// rebins it into a cumulative go.schedule.duration histogram (0.1 ms to 1 s).
 func NewSchedulerLatencyProducer() sdkmetric.Producer {
 	return &schedulerLatencyProducer{
 		startTime: time.Now(),

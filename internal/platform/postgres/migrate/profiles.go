@@ -11,18 +11,26 @@ import (
 
 var checkName = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$`)
 
+// Receipts returns a postcondition Check verifying app.request_receipt schema,
+// constraints, and least-privilege grants for the app role.
 func Receipts() Check {
 	return Check{Name: "receipts", Requires: "app", SQL: verifyReceiptSQL}
 }
 
+// Sessions returns a postcondition Check verifying app.identity_sessions and
+// app.identity_session_revocations schema, indexes, and grants for the app role.
 func Sessions() Check {
 	return Check{Name: "sessions", Requires: "app", SQL: verifySessionsSQL}
 }
 
+// Inbox returns a postcondition Check verifying app.inbox and
+// app.inbox_quarantine schema, defaults, and grants for the worker role.
 func Inbox() Check {
 	return Check{Name: "inbox", Requires: "worker", SQL: verifyInboxSQL}
 }
 
+// WithChecks returns a copy of o with checks appended, deduplicating identical
+// parameterless checks.
 func (o Options) WithChecks(checks ...Check) Options {
 	o.Roles = slices.Clone(o.Roles)
 	o.Extra = slices.Clone(o.Extra)

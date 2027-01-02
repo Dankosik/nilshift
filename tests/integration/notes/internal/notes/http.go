@@ -49,7 +49,7 @@ func (s *server) RenameNote(w http.ResponseWriter, r *http.Request, raw api.Note
 		web.Problem(w, http.StatusBadRequest)
 		return
 	}
-	httpcommand.RunJSON(s.writes, w, r, s.maxBytes,
+	httpcommand.RunJSON(w, r, s.writes, s.maxBytes,
 		func(ctx context.Context, who Identity, key string, body api.RenameNoteJSONRequestBody) (EditResult, error) {
 			expected, ok := positive(body.Expected)
 			if !ok || expected == math.MaxInt64 || !title.Valid(body.Title) {

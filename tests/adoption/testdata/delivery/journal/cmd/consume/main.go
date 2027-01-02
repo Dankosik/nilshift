@@ -7,9 +7,9 @@ import (
 
 	"example.com/backend/delivery"
 	"example.com/backend/delivery/journal"
-	"example.com/backend/internal/platform/event"
-	"example.com/backend/internal/platform/inbox/consume"
-	"example.com/backend/internal/platform/inbox/runner"
+	"example.com/backend/internal/platform/messaging/event"
+	"example.com/backend/internal/platform/messaging/inbox/consume"
+	"example.com/backend/internal/platform/messaging/inbox/runner"
 )
 
 func appendMove(ctx context.Context, tx pgx.Tx, _ inbox.Delivery, id event.Identity, metres int64) error {

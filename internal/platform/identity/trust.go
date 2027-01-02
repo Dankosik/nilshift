@@ -1,3 +1,6 @@
+// Package identity provides fail-closed OIDC discovery, JWKS caching, and
+// RFC 9068 single-audience JWT verification for bearer access tokens,
+// delegated access tokens, login ID tokens, and backchannel logout tokens.
 package identity
 
 import (
@@ -15,9 +18,9 @@ import (
 
 	jose "github.com/go-jose/go-jose/v4"
 
-	"example.com/backend/internal/platform/httpclient"
 	"example.com/backend/internal/platform/service/configerr"
-	"example.com/backend/internal/platform/tlsroots"
+	"example.com/backend/internal/platform/service/tlsroots"
+	"example.com/backend/internal/platform/web/httpclient"
 )
 
 const (
@@ -32,25 +35,36 @@ const (
 const clockSkewRangeMessage = "identity clock skew must be between 0 and %s: %w"
 
 var (
-	ErrConfig      = configerr.New("identity")
+	// ErrConfig wraps invalid identity trust or profile configuration errors.
+	ErrConfig = configerr.New("identity")
+	// ErrUnavailable reports that OIDC discovery, JWKS, or the Trust instance is closed, uninitialized, expired, or unreachable.
 	ErrUnavailable = errors.New("identity dependency unavailable")
-	ErrInvalid     = errors.New("invalid identity token")
-	ErrExpired     = fmt.Errorf("expired: %w", ErrInvalid)
+	// ErrInvalid reports a syntactically, cryptographically, or semantically invalid token.
+	ErrInvalid = errors.New("invalid identity token")
+	// ErrExpired wraps ErrInvalid when a token's exp claim has passed beyond ClockSkew.
+	ErrExpired = fmt.Errorf("expired: %w", ErrInvalid)
 
 	errSourceTimeout   = fmt.Errorf("timeout: %w", ErrUnavailable)
 	errClockSkew       = fmt.Errorf(clockSkewRangeMessage, maxClockSkew, ErrConfig.Field("ClockSkew", configerr.OutOfRange))
 	errClockSkewMillis = fmt.Errorf(clockSkewRangeMessage, maxClockSkew, ErrConfig.Field("ClockSkewMillis", configerr.OutOfRange))
 )
 
+// TrustSource configures an OIDC issuer trust anchor loaded from configuration files.
 type TrustSource struct {
-	Issuer          string   `json:"Issuer" yaml:"Issuer"`
-	CAFile          string   `json:"CAFile" yaml:"CAFile"`
-	ClockSkewMillis int64    `json:"ClockSkewMillis,omitempty" yaml:"ClockSkewMillis,omitempty"`
-	AllowedAlgs     []string `json:"AllowedAlgs,omitempty" yaml:"AllowedAlgs,omitempty"`
+	// Issuer is the canonical HTTPS OIDC issuer URL (no query, fragment, or uncleaned path).
+	Issuer string `json:"Issuer" yaml:"Issuer"`
+	// CAFile is a PEM certificate bundle path or tlsroots.System.
+	CAFile string `json:"CAFile" yaml:"CAFile"`
+	// ClockSkewMillis bounds acceptable token clock skew in milliseconds (default 30s, max 2m).
+	ClockSkewMillis int64 `json:"ClockSkewMillis,omitempty" yaml:"ClockSkewMillis,omitempty"`
+	// AllowedAlgs restricts accepted asymmetric JWS algorithms (defaults to ["RS256"]).
+	AllowedAlgs []string `json:"AllowedAlgs,omitempty" yaml:"AllowedAlgs,omitempty"`
 }
 
+// LogValue redacts TrustSource from structured logs.
 func (TrustSource) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
+// Validate checks Issuer, CAFile, ClockSkewMillis, and AllowedAlgs.
 func (s TrustSource) Validate() error {
 	if err := validateIssuer(s.Issuer); err != nil {
 		return err
@@ -65,6 +79,9 @@ func (s TrustSource) Validate() error {
 	return err
 }
 
+// OpenTrust validates src, loads its TLS roots, and constructs a Trust with
+// platform defaults (1s fetch timeout, 64 KiB max document size, 1m refresh
+// interval, 1h max key age). Call Close when done.
 func OpenTrust(src TrustSource) (*Trust, error) {
 	if err := src.Validate(); err != nil {
 		return nil, err
@@ -88,18 +105,32 @@ func OpenTrust(src TrustSource) (*Trust, error) {
 	})
 }
 
+// Config configures a Trust instance directly with explicit TLS roots,
+// timeouts, and JWKS cache bounds.
 type Config struct {
-	Issuer          string
-	Roots           *x509.CertPool
-	ClockSkew       time.Duration
-	AllowedAlgs     []string
-	MaxAge          time.Duration
+	// Issuer is the canonical HTTPS OIDC issuer URL.
+	Issuer string
+	// Roots is the non-empty x509.CertPool trusted for discovery, JWKS, and Client calls.
+	Roots *x509.CertPool
+	// ClockSkew bounds acceptable token clock skew (default 30s when zero, max 2m).
+	ClockSkew time.Duration
+	// AllowedAlgs restricts accepted asymmetric JWS algorithms (defaults to ["RS256"]).
+	AllowedAlgs []string
+	// MaxAge bounds how long cached JWKS keys remain usable without a refresh; must be >= RefreshInterval.
+	MaxAge time.Duration
+	// RefreshInterval sets the minimum interval between JWKS refresh attempts.
 	RefreshInterval time.Duration
-	Timeout         time.Duration
-	MaxBytes        int64
-	Now             func() time.Time
+	// Timeout bounds discovery and JWKS HTTP requests.
+	Timeout time.Duration
+	// MaxBytes bounds discovery and JWKS HTTP response bodies.
+	MaxBytes int64
+	// Now optionally overrides the clock used for cache expiry and token time checks.
+	Now func() time.Time
 }
 
+// Trust manages OIDC discovery metadata and a bounded, fail-closed JWKS cache
+// for one issuer over TLS 1.3. It is safe for concurrent use; call Close to
+// stop refreshes and release idle connections.
 type Trust struct {
 	cfg         Config
 	allowedAlgs []jose.SignatureAlgorithm
@@ -116,6 +147,7 @@ type Trust struct {
 	refreshErr     error
 }
 
+// LogValue redacts Trust from structured logs.
 func (*Trust) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 func (t *Trust) initialized() bool {
@@ -134,6 +166,8 @@ func validateIssuer(issuer string) error {
 	return nil
 }
 
+// NewTrust validates cfg and creates an initialized Trust. Discovery and JWKS
+// fetching happen lazily on first Ready, Endpoints, TokenEndpoint, or verify call.
 func NewTrust(cfg Config) (*Trust, error) {
 	if err := validateIssuer(cfg.Issuer); err != nil {
 		return nil, err
@@ -192,6 +226,7 @@ func validHTTPSURL(raw string) bool {
 	return true
 }
 
+// Issuer returns the configured canonical issuer URL, or "" if t is nil.
 func (t *Trust) Issuer() string {
 	if t == nil {
 		return ""
@@ -199,6 +234,7 @@ func (t *Trust) Issuer() string {
 	return t.cfg.Issuer
 }
 
+// ClockSkew returns the configured token clock skew allowance, or 0 if t is nil.
 func (t *Trust) ClockSkew() time.Duration {
 	if t == nil {
 		return 0
@@ -206,6 +242,7 @@ func (t *Trust) ClockSkew() time.Duration {
 	return t.cfg.ClockSkew
 }
 
+// Now returns the current time from t's clock (or time.Now when unset).
 func (t *Trust) Now() time.Time {
 	if t == nil || t.cfg.Now == nil {
 		return time.Now()
@@ -213,6 +250,9 @@ func (t *Trust) Now() time.Time {
 	return t.cfg.Now()
 }
 
+// Close cancels t's background lifecycle, waits for any in-flight JWKS refresh
+// to finish, and closes idle transport connections. Subsequent verifications
+// fail closed with ErrUnavailable.
 func (t *Trust) Close() {
 	if t == nil || t.cancel == nil {
 		return
@@ -227,6 +267,8 @@ func (t *Trust) Close() {
 	t.transport.CloseIdleConnections()
 }
 
+// Ready ensures t holds at least one valid cached signing key, triggering a
+// single-flight refresh when due and returning the refresh error on failure.
 func (t *Trust) Ready(ctx context.Context) error {
 	snap := t.snapshot(ctx)
 	if len(snap.keys) > 0 {

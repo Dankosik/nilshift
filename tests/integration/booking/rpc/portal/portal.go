@@ -6,9 +6,9 @@ import (
 	"time"
 	"uuid"
 
-	delegatedportal "example.com/backend/internal/platform/delegation/portal"
-	"example.com/backend/internal/platform/delegation/unary"
 	"example.com/backend/internal/platform/idempotency/httpcommand"
+	delegatedportal "example.com/backend/internal/platform/rpc/delegation/portal"
+	"example.com/backend/internal/platform/rpc/delegation/unary"
 	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/web"
@@ -46,7 +46,7 @@ func routes(target *unary.Target[bookingv1.BookingServiceClient], maxBytes int64
 }
 
 func (s *server) CreateReservation(w http.ResponseWriter, r *http.Request, _ api.CreateReservationParams) {
-	httpcommand.RunJSON(s.writes, w, r, s.maxBytes, s.create, writeCreated)
+	httpcommand.RunJSON(w, r, s.writes, s.maxBytes, s.create, writeCreated)
 }
 
 func (s *server) create(ctx context.Context, scopes []string, key string, req api.CreateReservationJSONRequestBody) (*bookingv1.CreateReservationResponse, error) {

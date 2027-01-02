@@ -8,7 +8,6 @@ import (
 
 	"example.org/museum/editor/internal/api"
 	"example.org/museum/internal/catalog"
-	"example.org/museum/internal/platform/bearerapi"
 	"example.org/museum/internal/platform/idempotency/command"
 	"example.org/museum/internal/platform/idempotency/httpcommand"
 	"example.org/museum/internal/platform/idempotency/pghttp"
@@ -16,10 +15,11 @@ import (
 	"example.org/museum/internal/platform/identity/bearer"
 	"example.org/museum/internal/platform/mail"
 	"example.org/museum/internal/platform/mail/enqueue"
-	"example.org/museum/internal/platform/mailjob"
+	"example.org/museum/internal/platform/mail/mailjob"
 	"example.org/museum/internal/platform/postgres"
 	"example.org/museum/internal/platform/proc"
 	"example.org/museum/internal/platform/web"
+	"example.org/museum/internal/platform/web/bearerapi"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -95,7 +95,7 @@ func (h *editor) Current(w http.ResponseWriter, r *http.Request, id, locale stri
 }
 
 func (h *editor) Rename(w http.ResponseWriter, r *http.Request, id, locale string, _ api.RenameParams) {
-	httpcommand.RunJSON(h.policy, w, r, h.limit,
+	httpcommand.RunJSON(w, r, h.policy, h.limit,
 		func(ctx context.Context, actor identity.Access, key string, body api.Title) (saved, error) {
 			return h.rename(ctx, actor, key, intent{id, locale, body.Revision, body.Title})
 		}, func(w http.ResponseWriter, s saved) {

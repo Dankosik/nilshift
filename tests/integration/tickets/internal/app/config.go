@@ -1,9 +1,9 @@
 package app
 
 import (
-	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/service/strict"
+	"example.com/backend/internal/platform/web/bearerapi"
 )
 
 type Config struct {

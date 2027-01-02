@@ -1,0 +1,493 @@
+package jetstream
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"errors"
+	"io"
+	"math/big"
+	"net"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	js "github.com/nats-io/nats.go/jetstream"
+
+	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/service/regfile"
+)
+
+func TestConfigRequiresOneTLSAuthorityAndRoleInbox(t *testing.T) {
+	ca, cert, key := writeTestCertFiles(t)
+	good := Config{URL: "tls://localhost:4222", CAFile: ca, CertFile: cert, KeyFile: key, InboxPrefix: "_INBOX.example"}
+	for _, validURL := range []string{
+		"tls://localhost:4222",
+		"tls://broker.test:4222",
+		"tls://127.0.0.1:4222",
+		"tls://[2001:db8::1]:4222",
+	} {
+		cfg := good
+		cfg.URL = validURL
+		if !cfg.validEndpoint() {
+			t.Fatalf("valid URL %q rejected", validURL)
+		}
+	}
+	for _, bad := range []string{
+		"", "nats://localhost:4222", "TLS://localhost:4222",
+		"tls://localhost:4222/path", "tls://localhost:4222,tls://other:4222", "tls://0.0.0.0:4222",
+	} {
+		cfg := good
+		cfg.URL = bad
+		if err := failedOpen(t, t.Context(), cfg); !errors.Is(err, ErrConfig) {
+			t.Fatalf("invalid address %q was accepted: %v", bad, err)
+		}
+	}
+	for _, prefix := range []string{"", "_INBOX", "_INBOX.*", "_INBOX.other.>", "_INBOX.example\r\n"} {
+		cfg := good
+		cfg.InboxPrefix = prefix
+		if err := failedOpen(t, t.Context(), cfg); !errors.Is(err, ErrConfig) {
+			t.Fatal("invalid reply prefix was accepted")
+		}
+	}
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := failedOpen(t, cancelled, good); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if err := failedOpen(t, cancelled, Config{}); !errors.Is(err, context.Canceled) || errors.Is(err, ErrConfig) {
+		t.Fatal("pre-canceled context with invalid config must return context.Canceled")
+	}
+}
+
+func TestOpenRejectsInvalidLocalTrustBeforeDial(t *testing.T) {
+	ca, cert, key := writeTestCertFiles(t)
+	_, server, serverKey := writeClientFiles(t, time.Now().Add(time.Hour), x509.ExtKeyUsageServerAuth)
+	pemBytes, err := os.ReadFile(ca)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oversizedCA := filepath.Join(t.TempDir(), "oversized.pem")
+	if err := os.WriteFile(oversizedCA, append(pemBytes, make([]byte, 4<<20)...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bad := filepath.Join(t.TempDir(), "private-marker.pem")
+	if err := os.WriteFile(bad, []byte("synthetic-secret-marker"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, ca, cert, key, field, reason string
+	}{
+		{"missing_roots", bad + ".missing", cert, key, "CAFile", "unreadable"},
+		{"malformed_roots", bad, cert, key, "CAFile", "invalid"},
+		{"malformed_certificate", ca, bad, key, "CertFile/KeyFile", "invalid"},
+		{"server_only", ca, server, serverKey, "CertFile", "invalid"},
+		{"oversized_roots", oversizedCA, cert, key, "CAFile", "too_large"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := Config{URL: "tls://localhost:4222", CAFile: tc.ca, CertFile: tc.cert, KeyFile: tc.key, InboxPrefix: "_INBOX.example"}
+			tcp := &net.Dialer{ControlContext: func(context.Context, string, string, syscall.RawConn) error {
+				t.Error("attempted dial with invalid local credentials")
+				return syscall.ECONNREFUSED
+			}}
+			c, err := openWithDialer(t.Context(), cfg, tcp, openTimeout)
+			requireNoClient(t, c)
+			if tc.reason == "too_large" && !errors.Is(err, regfile.ErrTooLarge) {
+				t.Errorf("lost size cause: %v", err)
+			}
+			d, ok := configerr.Details(err)
+			if !errors.Is(err, ErrConfig) || !ok || d.Component != "jetstream" || d.Field != tc.field || d.Reason != tc.reason {
+				t.Fatalf("local TLS error = (%v, %+v), want jetstream/%s/%s", err, d, tc.field, tc.reason)
+			}
+		})
+	}
+}
+
+func TestMissingClient(t *testing.T) {
+	var zero Client
+	spec := ConsumerSpec{Stream: "SAMPLE", Durable: "DURABLE", Subject: "sample.created.v1", HandlerBudget: time.Second}
+	for _, c := range []*Client{&zero, nil} {
+		if _, err := c.Bind(t.Context(), spec); !errors.Is(err, ErrUnavailable) {
+			t.Fatalf("Bind = %v, want ErrUnavailable", err)
+		}
+		if _, err := c.Publish(t.Context(), spec.Stream, nats.NewMsg(spec.Subject)); !errors.Is(err, ErrUnavailable) {
+			t.Fatalf("Publish = %v, want ErrUnavailable", err)
+		}
+		if err := c.Drain(t.Context()); !errors.Is(err, ErrDrain) {
+			t.Fatalf("Drain = %v, want ErrDrain", err)
+		}
+	}
+}
+
+type stubJS struct {
+	js.JetStream
+	consumer js.Consumer
+	err      error
+}
+
+func (s *stubJS) Consumer(context.Context, string, string) (js.Consumer, error) {
+	return s.consumer, s.err
+}
+
+type stubConsumer struct {
+	js.Consumer
+	info *js.ConsumerInfo
+}
+
+func (s *stubConsumer) CachedInfo() *js.ConsumerInfo {
+	return s.info
+}
+
+func TestBindValidation(t *testing.T) {
+	baseSpec := func() ConsumerSpec {
+		return ConsumerSpec{
+			Stream:        "ORDERS",
+			Durable:       "AUDIT_ORDER_DRAFTED",
+			Subject:       "orders.drafted.v1",
+			HandlerBudget: time.Second,
+		}
+	}
+	baseCfg := func() js.ConsumerConfig {
+		return js.ConsumerConfig{
+			Durable:            "AUDIT_ORDER_DRAFTED",
+			FilterSubject:      "orders.drafted.v1",
+			AckPolicy:          js.AckExplicitPolicy,
+			DeliverPolicy:      js.DeliverAllPolicy,
+			AckWait:            time.Second,
+			BackOff:            []time.Duration{time.Second, 2 * time.Second},
+			MaxDeliver:         3,
+			MaxRequestBatch:    1,
+			MaxRequestMaxBytes: 128 << 10,
+			MaxRequestExpires:  5 * time.Second,
+			MaxAckPending:      2,
+		}
+	}
+
+	for _, tc := range []struct {
+		name        string
+		cause, want error
+	}{
+		{"missing", js.ErrConsumerNotFound, ErrConsumer},
+		{"push", js.ErrNotPullConsumer, ErrConsumer},
+		{"invalid", js.ErrInvalidConsumerName, ErrConfig},
+		{"timeout", context.DeadlineExceeded, context.DeadlineExceeded},
+		{"canceled", context.Canceled, context.Canceled},
+		{"unavailable", io.ErrUnexpectedEOF, ErrUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &Client{JS: &stubJS{err: tc.cause}}
+			if _, err := c.Bind(t.Context(), baseSpec()); !errors.Is(err, tc.want) {
+				t.Fatalf("Bind lookup error = %v, want %v", err, tc.want)
+			}
+		})
+	}
+
+	t.Run("nil_cached_info", func(t *testing.T) {
+		c := &Client{JS: &stubJS{consumer: &stubConsumer{}}}
+		if _, err := c.Bind(t.Context(), baseSpec()); !errors.Is(err, ErrConsumer) {
+			t.Fatalf("Bind nil cached info = %v, want ErrConsumer", err)
+		}
+	})
+
+	for _, tc := range []struct {
+		name   string
+		modify func(*ConsumerSpec, *js.ConsumerConfig)
+	}{
+		{"valid_with_backoff", func(*ConsumerSpec, *js.ConsumerConfig) {}},
+		{"valid_without_backoff", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.BackOff = nil }},
+		{"valid_backoff_len_equals_max_deliver", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.MaxDeliver = 2 }},
+		{"valid_smaller_max_request_bytes", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.MaxRequestMaxBytes = 64 << 10 }},
+		{"valid_custom_limits", func(spec *ConsumerSpec, cfg *js.ConsumerConfig) {
+			cfg.MaxRequestBatch = 0
+			cfg.MaxAckPending = 16
+			cfg.MaxRequestMaxBytes = 1 << 20
+		}},
+		{"valid_boundary_limits", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) {
+			cfg.MaxDeliver = 1
+			cfg.BackOff = nil
+			cfg.MaxRequestMaxBytes = 0
+			cfg.MaxRequestExpires = PullExpiry
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := baseSpec()
+			cfg := baseCfg()
+			tc.modify(&spec, &cfg)
+			want := &stubConsumer{info: &js.ConsumerInfo{Stream: spec.Stream, Config: cfg}}
+			c := &Client{JS: &stubJS{consumer: want}}
+			got, err := c.Bind(t.Context(), spec)
+			if err != nil || got != want {
+				t.Fatalf("Bind(%s) = (%v, %v), want (%v, nil)", tc.name, got, err, want)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name       string
+		wantField  string
+		wantReason string
+		modify     func(*ConsumerSpec, *js.ConsumerConfig)
+	}{
+		{"durable_mismatch", "Durable", "conflict", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.Durable = "OTHER" }},
+		{"memory_storage", "MemoryStorage", "unsupported", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.MemoryStorage = true }},
+		{"empty_spec_subject", "FilterSubject", "conflict", func(spec *ConsumerSpec, cfg *js.ConsumerConfig) { spec.Subject = ""; cfg.FilterSubject = "" }},
+		{"filter_subject_mismatch", "FilterSubject", "conflict", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.FilterSubject = "orders.other.v1" }},
+		{"filter_subjects_non_empty", "FilterSubject", "conflict", func(spec *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.FilterSubjects = []string{spec.Subject} }},
+		{"ack_policy_none", "AckPolicy", "unsupported", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.AckPolicy = js.AckNonePolicy }},
+		{"ack_policy_all", "AckPolicy", "unsupported", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.AckPolicy = js.AckAllPolicy }},
+		{"deliver_policy_new", "DeliverPolicy", "unsupported", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.DeliverPolicy = js.DeliverNewPolicy }},
+		{"headers_only", "HeadersOnly", "unsupported", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.HeadersOnly = true }},
+		{"inactive_threshold_set", "InactiveThreshold", "unsupported", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.InactiveThreshold = time.Minute }},
+		{"zero_handler_budget", "HandlerBudget", "out_of_range", func(spec *ConsumerSpec, _ *js.ConsumerConfig) { spec.HandlerBudget = 0 }},
+		{"negative_handler_budget", "HandlerBudget", "out_of_range", func(spec *ConsumerSpec, _ *js.ConsumerConfig) { spec.HandlerBudget = -time.Second }},
+		{"max_deliver_zero", "MaxDeliver", "out_of_range", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.MaxDeliver = 0; cfg.BackOff = nil }},
+		{"backoff_exceeds_max_deliver", "BackOff", "conflict", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.MaxDeliver = 1 }},
+		{"max_request_bytes_negative", "MaxRequestMaxBytes", "out_of_range", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.MaxRequestMaxBytes = -1 }},
+		{"max_request_expires_below_1s", "MaxRequestExpires", "out_of_range", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.MaxRequestExpires = 500 * time.Millisecond }},
+		{"ack_wait_differs_from_first_backoff", "BackOff", "conflict", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.AckWait = 2 * time.Second }},
+		{"backoff_entry_below_budget", "BackOff", "out_of_range", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) {
+			cfg.BackOff = []time.Duration{time.Second, time.Second - time.Millisecond}
+		}},
+		{"ack_wait_below_budget_without_backoff", "AckWait", "out_of_range", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) {
+			cfg.BackOff = nil
+			cfg.AckWait = time.Second - time.Millisecond
+		}},
+		{"budget_above_ack_wait_with_backoff", "BackOff", "out_of_range", func(spec *ConsumerSpec, _ *js.ConsumerConfig) {
+			spec.HandlerBudget = time.Second + time.Nanosecond
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := baseSpec()
+			cfg := baseCfg()
+			tc.modify(&spec, &cfg)
+			consumer := &stubConsumer{info: &js.ConsumerInfo{Stream: spec.Stream, Config: cfg}}
+			c := &Client{JS: &stubJS{consumer: consumer}}
+			if _, err := c.Bind(t.Context(), spec); !errors.Is(err, ErrConsumer) {
+				t.Fatalf("Bind(%s) = %v, want ErrConsumer", tc.name, err)
+			} else if detail, ok := configerr.Details(err); !ok || detail.Component != "jetstream" || detail.Field != tc.wantField || detail.Reason != tc.wantReason {
+				t.Fatalf("Bind(%s) diagnostic = (%+v, %t), want jetstream/%s/%s", tc.name, detail, ok, tc.wantField, tc.wantReason)
+			}
+		})
+	}
+}
+
+func writeTestCertFiles(t *testing.T) (caFile, certFile, keyFile string) {
+	t.Helper()
+	return writeClientFiles(t, time.Now().Add(time.Hour), x509.ExtKeyUsageClientAuth)
+}
+
+func writeClientFiles(t *testing.T, expiry time.Time, usage x509.ExtKeyUsage) (caFile, certFile, keyFile string) {
+	t.Helper()
+	dir := t.TempDir()
+	now := time.Now()
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "test-client"},
+		NotBefore:             now.Add(-time.Minute),
+		NotAfter:              expiry,
+		ExtKeyUsage:           []x509.ExtKeyUsage{usage},
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+	}
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkcs8, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caFile = filepath.Join(dir, "ca.pem")
+	certFile = filepath.Join(dir, "client.pem")
+	keyFile = filepath.Join(dir, "client.key")
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8})
+	if err := os.WriteFile(caFile, certPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(certFile, certPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyFile, keyPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return caFile, certFile, keyFile
+}
+
+func startTLSStallStub(t *testing.T) (cfg Config, accepts *atomic.Int32, helloSeen <-chan struct{}) {
+	t.Helper()
+	caFile, certFile, keyFile := writeTestCertFiles(t)
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var count atomic.Int32
+	seen := make(chan struct{}, 1)
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			count.Add(1)
+			wg.Go(func() {
+				defer conn.Close()
+				const info = `INFO {"server_id":"stub","version":"2.15.4","proto":1,"max_payload":131072,"headers":true,"tls_required":true}` + "\r\n"
+				if _, err := io.WriteString(conn, info); err != nil {
+					return
+				}
+				var hdr [5]byte
+				if _, err := io.ReadFull(conn, hdr[:]); err != nil || hdr[0] != 0x16 {
+					return
+				}
+				select {
+				case seen <- struct{}{}:
+				default:
+				}
+				<-stop
+			})
+		}
+	})
+	t.Cleanup(func() {
+		close(stop)
+		_ = ln.Close()
+		wg.Wait()
+	})
+	return Config{
+		URL:         "tls://" + ln.Addr().String(),
+		CAFile:      caFile,
+		CertFile:    certFile,
+		KeyFile:     keyFile,
+		InboxPrefix: "_INBOX.example",
+	}, &count, seen
+}
+
+func failedOpen(t *testing.T, ctx context.Context, cfg Config) error {
+	t.Helper()
+	c, err := Open(ctx, cfg)
+	requireNoClient(t, c)
+	return err
+}
+
+func requireNoClient(t *testing.T, c *Client) {
+	t.Helper()
+	if c != nil {
+		if c.Conn != nil {
+			t.Cleanup(c.Conn.Close)
+		}
+		t.Fatal("failed Open returned a non-nil client")
+	}
+}
+
+type pendingDeadline struct {
+	context.Context
+	deadline time.Time
+}
+
+func (c pendingDeadline) Deadline() (time.Time, bool) { return c.deadline, true }
+
+func TestOpenTCPDialAndTLSCancellation(t *testing.T) {
+	cfg, accepts, helloSeen := startTLSStallStub(t)
+
+	t.Run("cancel_before_connect", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		tcp := &net.Dialer{ControlContext: func(dial context.Context, _, _ string, _ syscall.RawConn) error {
+			cancel()
+			return dial.Err()
+		}}
+		c, err := openWithDialer(ctx, cfg, tcp, openTimeout)
+		requireNoClient(t, c)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("TCP cancellation = %v, want context.Canceled", err)
+		}
+	})
+
+	for _, tc := range []struct {
+		name  string
+		cause error
+		want  error
+	}{
+		{"socket_deadline_before_parent_timer", os.ErrDeadlineExceeded, context.DeadlineExceeded},
+		{"refused_before_parent_timer", syscall.ECONNREFUSED, ErrUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := pendingDeadline{t.Context(), time.Now().Add(100 * time.Millisecond)}
+			tcp := &net.Dialer{ControlContext: func(dial context.Context, _, _ string, _ syscall.RawConn) error {
+				deadline, ok := dial.Deadline()
+				if !ok || !deadline.Equal(ctx.deadline) {
+					t.Errorf("dial deadline = %v, want %v", deadline, ctx.deadline)
+				}
+				time.Sleep(time.Until(ctx.deadline))
+				return tc.cause
+			}}
+			c, err := openWithDialer(ctx, cfg, tcp, openTimeout)
+			requireNoClient(t, c)
+			if ctx.Err() != nil || !errors.Is(err, tc.want) {
+				t.Fatalf("TCP dial = %v with parent %v, want %v", err, ctx.Err(), tc.want)
+			}
+		})
+	}
+	if got := accepts.Load(); got != 0 {
+		t.Fatalf("accepted %d connections during failed TCP dials", got)
+	}
+
+	t.Run("tls_handshake_canceled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		var client *Client
+		go func() {
+			c, err := Open(ctx, cfg)
+			client = c
+			done <- err
+		}()
+		select {
+		case <-helloSeen:
+		case <-time.After(2 * time.Second):
+			t.Fatal("Open did not reach TLS ClientHello")
+		}
+		start := time.Now()
+		cancel()
+		err := <-done
+		requireNoClient(t, client)
+		if !errors.Is(err, context.Canceled) || errors.Is(err, ErrUnavailable) {
+			t.Fatalf("TLS cancel = %v, want context.Canceled", err)
+		}
+		if elapsed := time.Since(start); elapsed >= time.Second {
+			t.Fatalf("TLS cancel took %v", elapsed)
+		}
+	})
+
+	t.Run("tls_handshake_internal_timeout_with_live_parent", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		start := time.Now()
+		c, err := openWithDialer(ctx, cfg, &net.Dialer{}, 150*time.Millisecond)
+		requireNoClient(t, c)
+		if ctx.Err() != nil {
+			t.Fatalf("parent ended unexpectedly: %v", ctx.Err())
+		}
+		if !errors.Is(err, ErrUnavailable) || errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("internal timeout = %v, want ErrUnavailable", err)
+		}
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
+			t.Fatalf("internal timeout elapsed = %v", elapsed)
+		}
+	})
+}

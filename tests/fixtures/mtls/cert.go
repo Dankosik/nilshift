@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"example.com/backend/internal/platform/peer/peertest"
+	"example.com/backend/internal/platform/rpc/peer/peertest"
 )
 
 func Write(dir string, roles ...string) error {

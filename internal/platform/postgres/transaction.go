@@ -14,15 +14,26 @@ import (
 )
 
 var (
+	// ErrCommitAborted reports that a commit definitively did not take effect
+	// (canceled before COMMIT, rolled back by PostgreSQL, safe-to-retry transport
+	// failure, serialization failure, deadlock, or constraint violation).
 	ErrCommitAborted = errors.New("postgres commit aborted")
+	// ErrCommitUnknown reports that the COMMIT reply was lost or ambiguous after
+	// transmission. Callers must not assume rollback and must recover against
+	// authoritative database state.
 	ErrCommitUnknown = errors.New("postgres commit outcome unknown")
-	ErrDecision      = errors.New("invalid postgres transaction decision")
+	// ErrDecision reports that an Operation.Write callback returned an invalid Decision.
+	ErrDecision = errors.New("invalid postgres transaction decision")
 )
 
+// Decision tells Operation.Write whether to commit the transaction or roll it
+// back and return an existing value.
 type Decision uint8
 
 const (
+	// CommitChanges commits the transaction and returns the callback's value.
 	CommitChanges Decision = iota + 1
+	// ReturnExisting rolls back the transaction and returns the callback's value.
 	ReturnExisting
 )
 
@@ -35,6 +46,8 @@ func (e commitError) Error() string        { return e.outcome.Error() }
 func (e commitError) Is(target error) bool { return target == e.outcome }
 func (e commitError) Unwrap() error        { return e.cause }
 
+// WorkContext derives a child context whose deadline is commitReserve earlier
+// than op's deadline so transaction work stops with time left to commit.
 func WorkContext(op context.Context, commitReserve time.Duration) (context.Context, context.CancelFunc) {
 	deadline, ok := op.Deadline()
 	if !ok || commitReserve <= 0 {
@@ -48,11 +61,15 @@ type writeConn interface {
 	Release()
 }
 
+// Operation executes bounded, instrumented PostgreSQL reads and transactions
+// against a pool with an Observer and WriteBudget.
 type Operation struct {
 	Observer
 	WriteBudget
 }
 
+// Read acquires a connection under db.AcquireTimeout and executes query under
+// limit, observing duration and outcome under phase.
 func (db Operation) Read[T any](parent context.Context, phase string, limit time.Duration,
 	query func(context.Context, *pgx.Conn) (T, error),
 ) (T, error) {
@@ -78,6 +95,8 @@ func (db Operation) Read[T any](parent context.Context, phase string, limit time
 	return value, nil
 }
 
+// Update derives a bounded operation context from db.Timeout and runs save
+// inside a write transaction that commits on nil error.
 func (db Operation) Update[T any](parent context.Context, save func(context.Context, pgx.Tx) (T, error)) (T, error) {
 	op, cancel := db.OperationContext(parent)
 	defer cancel()
@@ -87,6 +106,13 @@ func (db Operation) Update[T any](parent context.Context, save func(context.Cont
 	})
 }
 
+// Write runs an optional non-transactional lookup followed by a READ COMMITTED
+// transaction configured with the pool's write lock and statement timeouts.
+// Work stops db.CommitReserve before op's deadline so Commit runs under op.
+// If lookup reports found, Write returns early without starting a transaction.
+// If save returns ReturnExisting, the transaction is rolled back and value is
+// returned; if CommitChanges, Commit distinguishes ErrCommitAborted from
+// ErrCommitUnknown.
 func (db Operation) Write[T any](op context.Context,
 	lookup func(ctx context.Context, conn *pgx.Conn) (value T, found bool, err error),
 	save func(ctx context.Context, tx pgx.Tx) (value T, decision Decision, err error),
@@ -205,6 +231,8 @@ func releaseWrite(ctx context.Context, conn writeConn, tx pgx.Tx) (time.Duration
 	return time.Since(start), err
 }
 
+// Transact runs work in a transaction on pool, rolling back with a detached
+// cleanup timeout on failure and committing via Commit.
 func Transact(ctx context.Context, pool *pgxpool.Pool, work func(pgx.Tx) error) error {
 	if pool == nil {
 		return ErrTarget
@@ -214,6 +242,8 @@ func Transact(ctx context.Context, pool *pgxpool.Pool, work func(pgx.Tx) error) 
 	})
 }
 
+// TransactWithWriteTimeouts behaves like Transact and applies the pool's
+// READ COMMITTED write lock and statement timeouts via SET LOCAL.
 func TransactWithWriteTimeouts(ctx context.Context, pool *pgxpool.Pool, work func(pgx.Tx) error) error {
 	if pool == nil {
 		return ErrTarget
@@ -241,6 +271,9 @@ func transact(ctx context.Context, conn *pgxpool.Conn, opts pgx.TxOptions, work 
 	return Commit(ctx, tx)
 }
 
+// Commit commits tx, records commit outcome metrics, and classifies errors as
+// either ErrCommitAborted (definitely rolled back) or ErrCommitUnknown (commit
+// reply lost or ambiguous). Both sentinels wrap the underlying cause.
 func Commit(ctx context.Context, tx pgx.Tx) error {
 	err := commit(ctx, tx)
 	recordCommit(context.WithoutCancel(ctx), err)
@@ -270,6 +303,8 @@ func commitAborted(err error) bool {
 		pg.Code == pgerrcode.DeadlockDetected || pgerrcode.IsIntegrityConstraintViolation(pg.Code))
 }
 
+// Rollback aborts tx using a detached 100ms cleanup timeout so rollback still
+// executes after parent cancellation.
 func Rollback(parent context.Context, tx pgx.Tx) error {
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(parent), 100*time.Millisecond)
 	defer cancel()

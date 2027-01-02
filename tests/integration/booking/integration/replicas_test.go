@@ -19,7 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"example.com/backend/internal/platform/cursor"
+	"example.com/backend/internal/platform/pagination/cursor"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/telemetry/correlation"
 	"example.com/backend/internal/platform/telemetry/oteltest"

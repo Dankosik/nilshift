@@ -17,8 +17,8 @@ func TestStripeRentalAdoption(t *testing.T) {
 		src:   "testdata/striperental",
 		dst:   "rental",
 	})
-	deps := strings.Fields(run(t, dir, "go", "list", "-mod=readonly", "-deps", "./internal/platform/stripepay/receiver"))
-	adoptiontest.Paths(deps).Reject(t, "github.com/nats-io/", "example.org/acme/internal/platform/stripeclient", "example.org/acme/internal/platform/paymentworker", "example.org/acme/internal/platform/paymentschema")
+	deps := strings.Fields(run(t, dir, "go", "list", "-mod=readonly", "-deps", "./internal/platform/payments/stripe/receiver"))
+	adoptiontest.Paths(deps).Reject(t, "github.com/nats-io/", "example.org/acme/internal/platform/payments/stripe/client", "example.org/acme/internal/platform/payments/worker", "example.org/acme/internal/platform/payments/schema")
 	for _, mode := range []string{"local", "events"} {
 		cluster := pgtest.StartFrom(t, dir)
 		cluster.Prepare(t, "paystripe", "app,worker,webhook")

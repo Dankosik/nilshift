@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"example.com/backend/internal/platform/jobs"
-	"example.com/backend/internal/platform/resenddelivery"
+	"example.com/backend/internal/platform/mail/resenddelivery"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/tests/integration/invitations/jobs/prepare"
 )

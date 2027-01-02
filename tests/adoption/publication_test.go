@@ -15,7 +15,7 @@ import (
 	"github.com/cenkalti/backoff/v7"
 	"github.com/jackc/pgx/v5"
 
-	"example.com/backend/internal/platform/jetstream"
+	"example.com/backend/internal/platform/messaging/jetstream"
 	"example.com/backend/tests/fixtures/adoptiontest"
 	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/pgtest"

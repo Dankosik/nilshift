@@ -15,6 +15,9 @@ import (
 	"example.com/backend/internal/platform/postgres"
 )
 
+// ConcurrentHTTPWrites warms count connections in pool and dispatches requests
+// concurrently through handler, holding them at a table SHARE lock barrier on
+// control until all writers block before releasing them simultaneously.
 func ConcurrentHTTPWrites(ctx context.Context, pool *pgxpool.Pool, control *pgx.Conn, table pgx.Identifier, handler http.Handler, requests ...*http.Request) ([]*httptest.ResponseRecorder, error) {
 	if err := PrepareWriters(ctx, pool, len(requests)); err != nil {
 		return nil, err
@@ -31,6 +34,8 @@ func ConcurrentHTTPWrites(ctx context.Context, pool *pgxpool.Pool, control *pgx.
 	return replies, nil
 }
 
+// PrepareWriters pre-warms count concurrent connections in pool so barrier
+// races are not skewed by cold connection handshakes.
 func PrepareWriters(ctx context.Context, pool *pgxpool.Pool, count int) error {
 	if limit := pool.Stat().MaxConns(); count > int(limit) {
 		return fmt.Errorf("need %d writer connections, pool allows %d", count, limit)
@@ -51,10 +56,16 @@ func PrepareWriters(ctx context.Context, pool *pgxpool.Pool, count int) error {
 	return nil
 }
 
+// ConcurrentWrites runs count concurrent write callbacks synchronized at a
+// SHARE table lock on control so all writers collide on RowExclusiveLock before
+// the barrier rolls back.
 func ConcurrentWrites(parent context.Context, control *pgx.Conn, table pgx.Identifier, count int, write func(context.Context, int) error) error {
 	return concurrentWrites(parent, control, table, "SHARE", "RowExclusiveLock", count, write)
 }
 
+// ConcurrentLockingReads runs count concurrent locking-read callbacks
+// synchronized at an EXCLUSIVE table lock on control so all readers collide on
+// RowShareLock before the barrier rolls back.
 func ConcurrentLockingReads(ctx context.Context, control *pgx.Conn, table pgx.Identifier, count int, read func(context.Context, int) error) error {
 	return concurrentWrites(ctx, control, table, "EXCLUSIVE", "RowShareLock", count, read)
 }

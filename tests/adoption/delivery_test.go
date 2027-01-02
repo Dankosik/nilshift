@@ -12,8 +12,8 @@ import (
 	"github.com/cenkalti/backoff/v7"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
-	"example.com/backend/internal/platform/event"
-	"example.com/backend/internal/platform/jetstream"
+	"example.com/backend/internal/platform/messaging/event"
+	"example.com/backend/internal/platform/messaging/jetstream"
 	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"

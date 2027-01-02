@@ -9,9 +9,9 @@ import (
 
 	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/mail/enqueue"
+	"example.com/backend/internal/platform/mail/resenddelivery"
 	"example.com/backend/internal/platform/mail/template"
 	"example.com/backend/internal/platform/mail/worker"
-	"example.com/backend/internal/platform/resenddelivery"
 )
 
 const recipient = "desk@example.test"

@@ -3,13 +3,20 @@ package service
 import "errors"
 
 var (
+	// ErrListen categorizes a failure binding or opening a server listener.
 	ErrListen = errors.New("listen_failed")
-	ErrServe  = errors.New("serve_failed")
-	ErrTrust  = errors.New("trust_unavailable")
+	// ErrServe categorizes an unexpected transport serving error after startup.
+	ErrServe = errors.New("serve_failed")
+	// ErrTrust categorizes a failure initializing required authentication or TLS
+	// trust material.
+	ErrTrust = errors.New("trust_unavailable")
 )
 
 type listenerError struct{ category, cause error }
 
+// ListenerFailure wraps cause under category so Error and GoString expose only
+// category.Error() (redacting low-level socket or path details) while Unwrap
+// keeps both category and cause matchable with errors.Is and errors.As.
 func ListenerFailure(category, cause error) error {
 	return listenerError{category: category, cause: cause}
 }

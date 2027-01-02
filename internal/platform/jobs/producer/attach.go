@@ -1,3 +1,5 @@
+// Package producer attaches an insert-only River job client to a [*proc.Scope]
+// with startup and readiness PostgreSQL privilege verification.
 package producer
 
 import (
@@ -13,10 +15,16 @@ import (
 	"example.com/backend/internal/platform/proc"
 )
 
+// Attach creates a transactional River inserter via [enqueue.NewInserter] and
+// registers a required startup and readiness check on life verifying that pool
+// is writable and holds [enqueue.InsertAccess].
 func Attach(life *proc.Scope, pool *pgxpool.Pool) (*river.Client[pgx.Tx], error) {
 	return AttachWithAccess(life, postgres.Observer{Pool: pool, Message: "job producer"}, "enqueue", "")
 }
 
+// AttachWithAccess behaves like [Attach] while using custom observer db,
+// telemetry phase, and an optional additionalSQL boolean predicate combined
+// via SQL AND with [postgres.WritableSQL] and [enqueue.InsertAccess].
 func AttachWithAccess(life *proc.Scope, db postgres.Observer, phase, additionalSQL string) (*river.Client[pgx.Tx], error) {
 	if db.Pool == nil || phase == "" {
 		return nil, proc.ErrRegistration

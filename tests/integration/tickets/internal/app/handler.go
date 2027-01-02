@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/idempotency/httpcommand"
 	"example.com/backend/internal/platform/idempotency/pghttp"
 	"example.com/backend/internal/platform/identity"
@@ -16,6 +15,7 @@ import (
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/web"
+	"example.com/backend/internal/platform/web/bearerapi"
 	"example.com/backend/tests/integration/tickets/internal/api"
 	"example.com/backend/tests/integration/tickets/internal/svc"
 )
@@ -64,7 +64,7 @@ func Mount(pool *pgxpool.Pool, cfg Config, life *proc.Scope) (bearerapi.API, err
 }
 
 func (s *server) StartTicketExport(w http.ResponseWriter, r *http.Request, _ api.StartTicketExportParams) {
-	httpcommand.RunJSON(s.start, w, r, s.maxBytes,
+	httpcommand.RunJSON(w, r, s.start, s.maxBytes,
 		func(ctx context.Context, c caller, key string, body api.StartTicketExportRequest) (api.AcceptedTicketExport, error) {
 			receipt, _, err := s.service.StartExport(ctx, c.actor, key, body)
 			return receipt, err

@@ -1,3 +1,4 @@
+// Package svixtest constructs valid Svix webhook signature headers for tests.
 package svixtest
 
 import (
@@ -9,6 +10,8 @@ import (
 	"time"
 )
 
+// Headers computes Svix-Id, Svix-Timestamp, and v1 HMAC-SHA256 Svix-Signature
+// headers for body signed with secret at timestamp.
 func Headers(secret []byte, id string, timestamp time.Time, body []byte) http.Header {
 	seconds := strconv.FormatInt(timestamp.Unix(), 10)
 	mac := hmac.New(sha256.New, secret)

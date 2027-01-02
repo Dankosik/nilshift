@@ -22,20 +22,29 @@ import (
 
 const dbScopeName = "example.com/backend/internal/platform/postgres"
 
+// Kind classifies a PostgreSQL failure into a coarse operational category.
 type Kind uint8
 
 const (
+	// Other covers nil errors and errors outside the recognized categories.
 	Other Kind = iota
+	// Unavailable covers transient pool, transport, lock, auth, or shutdown failures.
 	Unavailable
+	// Timeout covers deadline expiration and PostgreSQL query cancellation (57014).
 	Timeout
+	// Canceled covers caller context cancellation.
 	Canceled
+	// Target covers ErrTarget verification and access failures.
 	Target
+	// UniqueViolation covers PostgreSQL unique constraint violations (23505).
 	UniqueViolation
 )
 
 const (
+	// CauseConnection identifies low-level network or closed-connection causes.
 	CauseConnection = "connection"
-	CauseTrust      = "trust"
+	// CauseTrust identifies TLS certificate verification causes.
+	CauseTrust = "trust"
 )
 
 type sourceFailureError struct {
@@ -51,6 +60,10 @@ func (e sourceFailureError) Is(target error) bool {
 	return e.deadline && target == context.DeadlineExceeded
 }
 
+// SourceFailure maps a PostgreSQL error to context.Canceled, timedOut, or
+// unavailable while preserving its Kind and cause for Classify. Timeout errors
+// derived from context.DeadlineExceeded still match context.DeadlineExceeded.
+// Returns ErrTarget if timedOut or unavailable is nil.
 func SourceFailure(ctx context.Context, err, timedOut, unavailable error) error {
 	if err == nil {
 		return nil
@@ -71,6 +84,9 @@ func SourceFailure(ctx context.Context, err, timedOut, unavailable error) error 
 	}
 }
 
+// Classify returns the operational Kind and machine-readable cause (SQLSTATE or
+// category label) for err, preferring ctx.Err() when err is non-nil and ctx has
+// expired.
 func Classify(ctx context.Context, err error) (kind Kind, cause string) {
 	if interrupted := ctx.Err(); err != nil && interrupted != nil {
 		err = interrupted
@@ -85,6 +101,8 @@ func Classify(ctx context.Context, err error) (kind Kind, cause string) {
 	return kind, cause
 }
 
+// IsConnectionTimeout reports whether err timed out while opening or verifying
+// a PostgreSQL session.
 func IsConnectionTimeout(err error) bool {
 	if errors.Is(err, errSessionTimeout) {
 		return true
@@ -93,6 +111,7 @@ func IsConnectionTimeout(err error) bool {
 	return connect != nil && pgconn.Timeout(connect)
 }
 
+// StartupCause returns a redacted machine-readable startup failure label for err.
 func StartupCause(err error) string {
 	kind, cause := Classify(context.Background(), err)
 	switch kind {
@@ -157,18 +176,29 @@ func classifyError(err error) (Kind, string) {
 	return Other, "failed"
 }
 
+// Result describes the mapped telemetry outcome, cause, and returned error from
+// Observer.MapError.
 type Result struct {
+	// Outcome is the db.outcome metric and log attribute value.
 	Outcome string
-	Cause   string
-	Err     error
+	// Cause is the db.cause metric and log attribute value.
+	Cause string
+	// Err replaces the observed error when non-nil.
+	Err error
 }
 
+// Observer records PostgreSQL operation metrics and structured pool logs.
 type Observer struct {
-	Pool     *pgxpool.Pool
-	Message  string
+	// Pool is the pgxpool.Pool used for acquisitions, access checks, and pool stats.
+	Pool *pgxpool.Pool
+	// Message is the slog event message; when empty, metrics still record without logging.
+	Message string
+	// MapError optionally maps non-nil errors to domain outcomes and replacement errors.
 	MapError func(ctx context.Context, err error) Result
 }
 
+// TechnicalOutcome classifies err into a Kind, db.outcome label (ok,
+// outcome_unknown, aborted, canceled, timeout, unavailable, failed), and cause.
 func TechnicalOutcome(ctx context.Context, err error) (kind Kind, outcome, cause string) {
 	if err == nil {
 		return Other, "ok", "none"
@@ -194,6 +224,8 @@ func TechnicalOutcome(ctx context.Context, err error) (kind Kind, outcome, cause
 	}
 }
 
+// Acquire obtains a pooled connection within maxWait, recording an acquire
+// observation on failure or whenever acquisition lasts at least slowThreshold.
 func (o Observer) Acquire(ctx context.Context, maxWait, slowThreshold time.Duration) (*pgxpool.Conn, error) {
 	start := time.Now()
 	conn, err := acquire(ctx, o.Pool, maxWait)
@@ -214,12 +246,15 @@ func (o Observer) Acquire(ctx context.Context, maxWait, slowThreshold time.Durat
 	return conn, nil
 }
 
+// CheckAccess runs CheckAccess against o.Pool and observes the result under phase.
 func (o Observer) CheckAccess(ctx context.Context, phase, query string, args ...any) error {
 	start := time.Now()
 	err := CheckAccess(ctx, o.Pool, query, args...)
 	return o.Observe(ctx, phase, start, err)
 }
 
+// Observe records duration and outcome metrics for phase starting at start,
+// applying o.MapError when configured and err is non-nil.
 func (o Observer) Observe(ctx context.Context, phase string, start time.Time, err error) error {
 	return o.observe(ctx, phase, time.Since(start), err)
 }
@@ -290,6 +325,9 @@ func (o Observer) emit(ctx context.Context, phase string, elapsed time.Duration,
 	)
 }
 
+// ObservePool registers OpenTelemetry observable gauges and counters for pool
+// stats tagged with db.pool.role=role, returning an unregister function. If
+// pool is nil or role is empty, ObservePool returns a no-op unregister function.
 func ObservePool(pool *pgxpool.Pool, role string) (unregister func()) {
 	if pool == nil || role == "" {
 		return func() {}

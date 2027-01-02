@@ -12,8 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"example.com/backend/internal/platform/event"
-	"example.com/backend/internal/platform/inbox/consume"
+	"example.com/backend/internal/platform/messaging/event"
+	"example.com/backend/internal/platform/messaging/inbox/consume"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/integration/inventory/events/subscriber"
@@ -37,7 +37,7 @@ func TestRedriveVerifiesExistingEffect(t *testing.T) {
 	pool, err := postgres.NewWorkerPool(ctx, "inventory", cluster.Config("inventory_worker"))
 	check(err)
 	defer pool.Close()
-	reader := pgtest.DiagnosticReader(t, admin, "inventory_saga.sql", "inbox_diagnostics.sql")
+	reader := pgtest.DiagnosticReader(t, admin, "tests/diagnostics/sql/inventory_saga.sql", "inbox_diagnostics.sql")
 	var allowed bool
 	check(pool.QueryRow(ctx, `SELECT has_column_privilege('app.stock_reservation','principal_id','SELECT')
 		OR has_column_privilege('app.stock_reservation','request_key','SELECT')`).Scan(&allowed))

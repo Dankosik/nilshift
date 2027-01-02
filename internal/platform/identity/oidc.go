@@ -15,24 +15,35 @@ import (
 
 const backchannelLogoutEvent = "http://schemas.openid.net/event/backchannel-logout"
 
+// Principal identifies an authenticated OIDC user session across issuer,
+// subject, and provider session ID.
 type Principal struct {
 	Issuer  string
 	Subject string
 	SID     string
 }
 
+// LogValue redacts Principal from structured logs.
 func (Principal) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
+// IDBinding supplies the expected OIDC client, nonce, and optional access token
+// bound to a login ID token passed to Trust.VerifyLoginID.
 type IDBinding struct {
 	ClientID    string
 	Nonce       string
 	AccessToken string
 }
 
-func (IDBinding) String() string       { return "[redacted]" }
-func (IDBinding) GoString() string     { return "identity.IDBinding{[redacted]}" }
+// String redacts IDBinding.
+func (IDBinding) String() string { return "[redacted]" }
+
+// GoString redacts IDBinding.
+func (IDBinding) GoString() string { return "identity.IDBinding{[redacted]}" }
+
+// LogValue redacts IDBinding from structured logs.
 func (IDBinding) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
+// MarshalText refuses serialization so IDBinding secrets cannot leak into text formats.
 func (IDBinding) MarshalText() ([]byte, error) {
 	return nil, errors.New("ID binding cannot be marshaled")
 }
@@ -43,6 +54,10 @@ func (p verifiedPayloadKeySet) VerifySignature(context.Context, string) ([]byte,
 	return p, nil
 }
 
+// VerifyLoginID validates an OIDC login ID token (typ empty or JWT) for
+// want.ClientID, checking single audience, optional azp, time bounds, required
+// sub and sid, constant-time nonce match, and at_hash against want.AccessToken
+// whenever at_hash is present.
 func (t *Trust) VerifyLoginID(ctx context.Context, raw string, want IDBinding) (Principal, error) {
 	if !t.initialized() {
 		return Principal{}, ErrUnavailable
@@ -74,6 +89,9 @@ func (t *Trust) VerifyLoginID(ctx context.Context, raw string, want IDBinding) (
 	return Principal{Issuer: t.cfg.Issuer, Subject: sub, SID: sid}, nil
 }
 
+// VerifyLogout validates an OIDC backchannel logout token (typ logout+jwt) for
+// clientID, rejecting any nonce claim and requiring jti, sid, and the
+// backchannel-logout event object. Subject may be omitted if clean when present.
 func (t *Trust) VerifyLogout(ctx context.Context, raw, clientID string) (Principal, error) {
 	if !t.initialized() {
 		return Principal{}, ErrUnavailable

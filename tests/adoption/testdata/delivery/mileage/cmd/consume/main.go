@@ -7,9 +7,9 @@ import (
 
 	"example.com/backend/delivery"
 	"example.com/backend/delivery/mileage"
-	"example.com/backend/internal/platform/event"
-	"example.com/backend/internal/platform/inbox/consume"
-	"example.com/backend/internal/platform/inbox/runner"
+	"example.com/backend/internal/platform/messaging/event"
+	"example.com/backend/internal/platform/messaging/inbox/consume"
+	"example.com/backend/internal/platform/messaging/inbox/runner"
 )
 
 func accumulate(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, metres int64) error {

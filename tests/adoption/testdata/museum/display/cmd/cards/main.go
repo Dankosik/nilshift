@@ -4,9 +4,9 @@ import (
 	"net/http"
 
 	"example.org/museum/display"
-	"example.org/museum/internal/platform/pgapi"
 	"example.org/museum/internal/platform/postgres"
 	"example.org/museum/internal/platform/proc"
+	"example.org/museum/internal/platform/web/pgapi"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 

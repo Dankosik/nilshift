@@ -8,7 +8,7 @@ modules:
   - path: tests/integration/booking/rpc/api/proto
   - path: tests/integration/payments/events/api/events
   - path: tests/integration/shipments/api/proto
-  - path: internal/platform/event/api
+  - path: internal/platform/messaging/event/api
 lint:
   use:
     - STANDARD

@@ -21,23 +21,23 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
 
-	"example.com/backend/internal/platform/event"
-	"example.com/backend/internal/platform/inbox/consume"
-	"example.com/backend/internal/platform/inboxmail"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/mail/enqueue"
+	"example.com/backend/internal/platform/mail/mailjob"
 	"example.com/backend/internal/platform/mail/migrate"
 	"example.com/backend/internal/platform/mail/resend"
+	"example.com/backend/internal/platform/mail/resendremote"
 	"example.com/backend/internal/platform/mail/resendworker"
 	mailtemplate "example.com/backend/internal/platform/mail/template"
 	mailworker "example.com/backend/internal/platform/mail/worker"
-	"example.com/backend/internal/platform/mailjob"
-	"example.com/backend/internal/platform/peer/peertest"
+	"example.com/backend/internal/platform/messaging/event"
+	"example.com/backend/internal/platform/messaging/inbox/consume"
+	"example.com/backend/internal/platform/messaging/inbox/mail"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/resendremote"
+	"example.com/backend/internal/platform/rpc/peer/peertest"
 	"example.com/backend/tests/fixtures/pgtest"
 	pb "example.com/backend/tests/integration/shipments/gen/shipmentsv1"
 )
@@ -128,7 +128,7 @@ func TestParcelMailOwnership(t *testing.T) {
 	t.Run("split_accepts_matching_delivery", func(t *testing.T) {
 		cluster.Prepare(t, "dispatch", "worker")
 		files := base()
-		files["00003_inbox.sql"] = snapshot("inbox/consume/schema.sql")
+		files["00003_inbox.sql"] = snapshot("messaging/inbox/consume/schema.sql")
 		files["00004_mail_worker.sql"] = snapshot("mail/enqueue/enqueue_worker.sql")
 		plan := mailmigrate.WorkerProducer("dispatch", migrate.Input{FS: files}).WithChecks(migrate.Inbox())
 		plan.Config = cluster.Config("dispatch_migrator")

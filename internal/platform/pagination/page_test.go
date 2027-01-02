@@ -10,8 +10,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"example.com/backend/internal/platform/cursor"
 	"example.com/backend/internal/platform/pagination"
+	"example.com/backend/internal/platform/pagination/cursor"
 )
 
 func list(t *testing.T, maxLength int) pagination.List[int, int, string] {

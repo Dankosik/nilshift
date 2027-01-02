@@ -21,12 +21,12 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 
-	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
-	payenqueue "example.com/backend/internal/platform/paymentjob"
-	payments "example.com/backend/internal/platform/paymentschema"
-	payworker "example.com/backend/internal/platform/paymentworker"
+	"example.com/backend/internal/platform/messaging/event"
+	payenqueue "example.com/backend/internal/platform/payments/job"
+	payments "example.com/backend/internal/platform/payments/schema"
+	payworker "example.com/backend/internal/platform/payments/worker"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/service"
@@ -198,7 +198,7 @@ func TestProcessingSnoozesUntilReview(t *testing.T) {
 		AND NOT EXISTS (SELECT FROM app.payment_facts) AND NOT EXISTS (SELECT FROM app.river_job WHERE kind='publish_event')
 		FROM app.payments WHERE payment_id=$1`, id, expired, jobID)
 	check(t, stop())
-	diagnostics := pgtest.DiagnosticReader(t, db, "payments_saga.sql")
+	diagnostics := pgtest.DiagnosticReader(t, db, "tests/diagnostics/sql/payments_saga.sql")
 	var overdue bool
 	check(t, diagnostics.QueryRow(ctx, `SELECT pay_by > now() AND poll_until=$2 AND overdue_for IS NOT NULL AND needs_review
 		FROM diagnostics.payments_saga WHERE payment_id=$1`, id, expired).Scan(&overdue))
@@ -361,7 +361,7 @@ func TestPaymentsReconciliation(t *testing.T) {
 	check(t, err)
 	var owner svc.Actor
 	check(t, db.QueryRow(ctx, "SELECT tenant_id::text, principal_id::text FROM app.payments WHERE payment_id=$1", overdue).Scan(&owner.TenantID, &owner.PrincipalID))
-	reader := pgtest.DiagnosticReader(t, db, "payments_saga.sql")
+	reader := pgtest.DiagnosticReader(t, db, "tests/diagnostics/sql/payments_saga.sql")
 	check(t, paymentSvc.CheckAccess(ctx))
 	handler, err := app.Mount(service.LocalConfig{
 		Profile: "local", ListenOn: freePort(t), TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 16,

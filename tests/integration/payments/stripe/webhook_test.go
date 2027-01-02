@@ -3,7 +3,7 @@ package stripe_test
 import (
 	"testing"
 
-	"example.com/backend/internal/platform/stripepay/receiver"
+	"example.com/backend/internal/platform/payments/stripe/receiver"
 	"example.com/backend/tests/integration/payments/stripe/internal/api"
 )
 

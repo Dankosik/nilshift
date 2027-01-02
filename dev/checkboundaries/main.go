@@ -266,15 +266,16 @@ func checkOptionalDeps(modulePrefix, name, from, dep string) error {
 		return fmt.Errorf("%s links %s: telemetry helpers cannot require export", name, dep)
 	}
 	switch from {
-	case "internal/platform/identity", "internal/platform/internal/trustassembly", "internal/platform/delegation", "internal/platform/delegatedrpc":
-		if matchesPrefix(dep, modulePrefix+"internal/platform/web", modulePrefix+"internal/platform/identity/bearer", "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp") {
+	case "internal/platform/identity", "internal/platform/internal/trustassembly", "internal/platform/rpc/delegation", "internal/platform/rpc/delegatedrpc":
+		if (dep != modulePrefix+"internal/platform/web/httpclient" && matchesPrefix(dep, modulePrefix+"internal/platform/web")) ||
+			matchesPrefix(dep, modulePrefix+"internal/platform/identity/bearer", "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp") {
 			return fmt.Errorf("%s links %s: identity verification and delegated RPC cannot require the HTTP server", name, dep)
 		}
 	case "internal/platform/idempotency/httpcommand":
 		if matchesPrefix(dep, "github.com/jackc/pgx") {
 			return fmt.Errorf("%s links %s: HTTP commands must work without PostgreSQL", name, dep)
 		}
-	case "internal/platform/sharedread":
+	case "internal/platform/cache/shared":
 		if matchesPrefix(dep, "github.com/redis/go-redis", "github.com/jackc/pgx") {
 			return fmt.Errorf("%s links %s: shared reads cannot require storage drivers", name, dep)
 		}
@@ -290,7 +291,7 @@ func checkOptionalDeps(modulePrefix, name, from, dep string) error {
 		if matchesPrefix(dep, sdk) {
 			return fmt.Errorf("%s links %s: only the OpenTelemetry API is allowed", name, dep)
 		}
-	case "internal/platform/web", "internal/platform/peer":
+	case "internal/platform/web", "internal/platform/rpc/peer":
 		if matchesPrefix(dep, sdk+"/metric") {
 			return fmt.Errorf("%s links %s: transport instrumentation cannot require the metrics SDK", name, dep)
 		}
@@ -304,15 +305,16 @@ func isBrick(rel string) bool {
 		return false
 	}
 	switch pkg {
-	case "delegation", "idempotency", "idempotency/schema", "jobs/privileges", "mail", "mail/enqueue", "postgres", "stripeclient", "webhook/resendhook":
+	case "idempotency", "jobs/privileges", "mail", "mail/enqueue", "payments/stripe/client", "postgres", "rpc/delegation", "web", "web/httpclient", "web/webtest", "webhook/resendhook":
 		return true
 	}
 	return matchesPrefix(pkg,
-		"cursor", "endpoint", "event", "httpclient", "identity", "jetstream", "jobs/enqueue",
+		"cache/redis", "files/s3store", "identity",
 		"internal/drain", "internal/httpscheck", "internal/runtimemetrics", "internal/tablecheck",
-		"mail/internal", "mail/resend", "mail/smtp", "mail/template", "outbox/record",
-		"peer", "redis", "regfile", "s3store", "secretfile", "service", "telemetry",
-		"tlsroots", "web", "webhook/stripe", "webhook/svix")
+		"jobs/enqueue", "mail/internal", "mail/resend", "mail/smtp", "mail/template",
+		"messaging/event", "messaging/jetstream", "messaging/outbox/record",
+		"pagination/cursor", "rpc/peer", "service", "telemetry",
+		"webhook/stripe", "webhook/svix")
 }
 
 func isPlatformTestHelper(rel string) bool {
@@ -403,10 +405,18 @@ func checkGoComments(p string, data []byte) error {
 	if ast.IsGenerated(f) {
 		return nil
 	}
+	allowedDocs := map[*ast.CommentGroup]bool{}
+	if !strings.HasSuffix(p, "_test.go") {
+		collectExportedDocs(f, allowedDocs)
+	}
 	var errs []error
 	for _, group := range f.Comments {
+		isDoc := allowedDocs[group]
 		for _, comment := range group.List {
 			if allowedGoComment(comment.Text) {
+				continue
+			}
+			if isDoc && allowedDocLine(comment.Text) {
 				continue
 			}
 			pos := fset.Position(comment.Pos())
@@ -418,6 +428,116 @@ func checkGoComments(p string, data []byte) error {
 
 func allowedGoComment(text string) bool {
 	return strings.HasPrefix(text, "//go:") || strings.HasPrefix(text, "//nolint:")
+}
+
+func allowedDocLine(text string) bool {
+	if !strings.HasPrefix(text, "//") {
+		return false
+	}
+	if strings.HasPrefix(text, "//line ") || strings.HasPrefix(text, "//extern ") || strings.HasPrefix(text, "//export ") {
+		return false
+	}
+	if strings.HasPrefix(text, "// nolint:") || strings.HasPrefix(text, "// Code generated ") {
+		return false
+	}
+	return true
+}
+
+func collectExportedDocs(f *ast.File, allowed map[*ast.CommentGroup]bool) {
+	mark := func(doc *ast.CommentGroup) {
+		if doc != nil {
+			allowed[doc] = true
+		}
+	}
+	mark(f.Doc)
+	for _, decl := range f.Decls {
+		switch d := decl.(type) {
+		case *ast.FuncDecl:
+			if d.Name.IsExported() && exportedReceiver(d.Recv) {
+				mark(d.Doc)
+			}
+		case *ast.GenDecl:
+			hasExported := false
+			for _, spec := range d.Specs {
+				switch s := spec.(type) {
+				case *ast.TypeSpec:
+					if !s.Name.IsExported() {
+						continue
+					}
+					hasExported = true
+					mark(s.Doc)
+					collectExportedTypeFields(s.Type, mark)
+				case *ast.ValueSpec:
+					if slices.ContainsFunc(s.Names, (*ast.Ident).IsExported) {
+						hasExported = true
+						mark(s.Doc)
+					}
+				}
+			}
+			if hasExported {
+				mark(d.Doc)
+			}
+		}
+	}
+}
+
+func exportedReceiver(recv *ast.FieldList) bool {
+	if recv == nil || len(recv.List) == 0 {
+		return true
+	}
+	return exportedTypeExpr(recv.List[0].Type)
+}
+
+func exportedTypeExpr(expr ast.Expr) bool {
+	switch t := expr.(type) {
+	case *ast.Ident:
+		return t.IsExported()
+	case *ast.StarExpr:
+		return exportedTypeExpr(t.X)
+	case *ast.IndexExpr:
+		return exportedTypeExpr(t.X)
+	case *ast.IndexListExpr:
+		return exportedTypeExpr(t.X)
+	case *ast.SelectorExpr:
+		return t.Sel.IsExported()
+	default:
+		return false
+	}
+}
+
+func collectExportedTypeFields(expr ast.Expr, mark func(*ast.CommentGroup)) {
+	switch t := expr.(type) {
+	case *ast.StructType:
+		if t.Fields == nil {
+			return
+		}
+		for _, field := range t.Fields.List {
+			if len(field.Names) == 0 {
+				if exportedTypeExpr(field.Type) {
+					mark(field.Doc)
+				}
+				continue
+			}
+			if slices.ContainsFunc(field.Names, (*ast.Ident).IsExported) {
+				mark(field.Doc)
+			}
+		}
+	case *ast.InterfaceType:
+		if t.Methods == nil {
+			return
+		}
+		for _, m := range t.Methods.List {
+			if len(m.Names) == 0 {
+				if exportedTypeExpr(m.Type) {
+					mark(m.Doc)
+				}
+				continue
+			}
+			if slices.ContainsFunc(m.Names, (*ast.Ident).IsExported) {
+				mark(m.Doc)
+			}
+		}
+	}
 }
 
 func checkTestFileBuildTags(p string, data []byte) error {

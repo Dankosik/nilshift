@@ -1,3 +1,6 @@
+// Package ctxerr provides Layer 1 predicates for distinguishing pure context
+// cancellation or expiration from mixed or application errors across joined
+// error trees.
 package ctxerr
 
 import (
@@ -5,16 +8,23 @@ import (
 	"errors"
 )
 
+// Canceled reports whether ctx was canceled (ctx.Err() == context.Canceled)
+// and every leaf error in err is attributable solely to ctx.
 func Canceled(ctx context.Context, err error) bool {
 	return ctx.Err() == context.Canceled && Only(ctx, err)
 }
 
+// Only reports whether ctx is done and every leaf error in err matches either
+// ctx.Err() or context.Cause(ctx).
 func Only(ctx context.Context, err error) bool {
 	return ctx.Err() != nil && All(err, func(cause error) bool {
 		return errors.Is(cause, ctx.Err()) || errors.Is(cause, context.Cause(ctx))
 	})
 }
 
+// All recursively traverses err through multi-error Unwrap() []error chains
+// and reports whether err is non-nil, contains at least one leaf error, and
+// every leaf satisfies matches.
 func All(err error, matches func(error) bool) bool {
 	if err == nil {
 		return false

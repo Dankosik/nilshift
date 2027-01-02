@@ -1,3 +1,5 @@
+// Package mailmigrate provides PostgreSQL migration options and least-privilege
+// verification queries for app.mail_deliveries and River queues.
 package mailmigrate
 
 import (
@@ -5,6 +7,8 @@ import (
 	"example.com/backend/internal/platform/postgres/migrate"
 )
 
+// AppProducer returns migration options for services where the app role
+// enqueues mail deliveries and the worker role processes them.
 func AppProducer(owner string, base migrate.Input, extra ...migrate.Input) migrate.Options {
 	opts := jobsmigrate.AppProducer(owner, base)
 	opts.Extra = extra
@@ -14,6 +18,8 @@ func AppProducer(owner string, base migrate.Input, extra ...migrate.Input) migra
 	)
 }
 
+// WorkerProducer returns migration options for worker-only databases where only
+// the worker role both enqueues and processes mail deliveries.
 func WorkerProducer(owner string, base migrate.Input) migrate.Options {
 	return migrate.Options{
 		Owner: owner,

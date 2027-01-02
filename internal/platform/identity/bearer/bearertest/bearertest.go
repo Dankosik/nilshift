@@ -1,3 +1,5 @@
+// Package bearertest provides in-process TLS OIDC/JWKS test issuers, signing
+// keys, bearer request builders, and route-scope verification helpers.
 package bearertest
 
 import (
@@ -27,6 +29,7 @@ import (
 	"example.com/backend/internal/platform/identity/bearer"
 )
 
+// Key holds an asymmetric test signing key pair and its JWS algorithm.
 type Key struct {
 	Private any
 	Public  jose.JSONWebKey
@@ -46,6 +49,7 @@ func signingKey(priv crypto.Signer, kid string, alg jose.SignatureAlgorithm) Key
 	}
 }
 
+// NewRSAKey generates a 2048-bit RS256 signing Key with key ID kid.
 func NewRSAKey(t testing.TB, kid string) Key {
 	t.Helper()
 	priv, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -55,6 +59,7 @@ func NewRSAKey(t testing.TB, kid string) Key {
 	return signingKey(priv, kid, jose.RS256)
 }
 
+// NewECDSAKey generates a P-256 ES256 signing Key with key ID kid.
 func NewECDSAKey(t testing.TB, kid string) Key {
 	t.Helper()
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -64,6 +69,7 @@ func NewECDSAKey(t testing.TB, kid string) Key {
 	return signingKey(priv, kid, jose.ES256)
 }
 
+// NewEdDSAKey generates an Ed25519 EdDSA signing Key with key ID kid.
 func NewEdDSAKey(t testing.TB, kid string) Key {
 	t.Helper()
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
@@ -73,6 +79,7 @@ func NewEdDSAKey(t testing.TB, kid string) Key {
 	return signingKey(priv, kid, jose.EdDSA)
 }
 
+// SignRaw signs claims as a compact JWS using explicit alg, optional kid, and headers.
 func (k Key) SignRaw(alg jose.SignatureAlgorithm, kid string, headers map[jose.HeaderKey]any, claims map[string]any) (string, error) {
 	key := k.Private
 	if kid != "" {
@@ -97,6 +104,7 @@ func (k Key) SignRaw(alg jose.SignatureAlgorithm, kid string, headers map[jose.H
 	return jws.CompactSerialize()
 }
 
+// SignToken signs claims with k's algorithm, key ID, and optional typ header.
 func (k Key) SignToken(typ string, claims map[string]any) (string, error) {
 	headers := map[jose.HeaderKey]any{}
 	if typ != "" {
@@ -105,6 +113,7 @@ func (k Key) SignToken(typ string, claims map[string]any) (string, error) {
 	return k.SignRaw(k.Alg, k.Public.KeyID, headers, claims)
 }
 
+// Sign calls SignToken and fails t on error.
 func (k Key) Sign(t testing.TB, typ string, claims map[string]any) string {
 	t.Helper()
 	raw, err := k.SignToken(typ, claims)
@@ -114,6 +123,7 @@ func (k Key) Sign(t testing.TB, typ string, claims map[string]any) string {
 	return raw
 }
 
+// SignWithHeaders signs claims with k and custom JWS headers, failing t on error.
 func (k Key) SignWithHeaders(t testing.TB, headers map[jose.HeaderKey]any, claims map[string]any) string {
 	t.Helper()
 	raw, err := k.SignRaw(k.Alg, k.Public.KeyID, headers, claims)
@@ -123,6 +133,8 @@ func (k Key) SignWithHeaders(t testing.TB, headers map[jose.HeaderKey]any, claim
 	return raw
 }
 
+// Issuer runs an in-process HTTPS OIDC discovery and JWKS test server with
+// controllable signing keys, clock, and handler overrides.
 type Issuer struct {
 	URL           string
 	JWKSURL       string
@@ -144,11 +156,13 @@ type Issuer struct {
 	tokenHandler     http.HandlerFunc
 }
 
+// NewIssuer starts a TLS test Issuer mounted at /oidc.
 func NewIssuer(t testing.TB) *Issuer {
 	t.Helper()
 	return NewIssuerAt(t, "/oidc")
 }
 
+// NewIssuerAt starts a TLS test Issuer mounted at basePath and closes it on t.Cleanup.
 func NewIssuerAt(t testing.TB, basePath string) *Issuer {
 	t.Helper()
 	key := NewRSAKey(t, "k1")
@@ -231,9 +245,13 @@ func NewIssuerAt(t testing.TB, basePath string) *Issuer {
 	return iss
 }
 
+// Certificate returns the TLS server certificate of i.
 func (i *Issuer) Certificate() *x509.Certificate { return i.server.Certificate() }
-func (i *Issuer) Roots() *x509.CertPool          { return i.roots.Clone() }
 
+// Roots returns a cloned *x509.CertPool trusting i's TLS certificate.
+func (i *Issuer) Roots() *x509.CertPool { return i.roots.Clone() }
+
+// PublishKeys replaces the served JWKS document with keys and clears any custom certs handler.
 func (i *Issuer) PublishKeys(keys ...jose.JSONWebKey) {
 	body, err := json.Marshal(jose.JSONWebKeySet{Keys: keys})
 	if err != nil {
@@ -242,6 +260,7 @@ func (i *Issuer) PublishKeys(keys ...jose.JSONWebKey) {
 	i.PublishRawJWKS(body)
 }
 
+// PublishRawJWKS replaces the served JWKS body with raw bytes and clears any custom certs handler.
 func (i *Issuer) PublishRawJWKS(body []byte) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -249,24 +268,29 @@ func (i *Issuer) PublishRawJWKS(body []byte) {
 	i.jwksJSON = append([]byte(nil), body...)
 }
 
+// SetDiscoveryHandler overrides the discovery endpoint handler (nil restores default).
 func (i *Issuer) SetDiscoveryHandler(h http.HandlerFunc) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.discoveryHandler = h
 }
 
+// SetCertsHandler overrides the JWKS endpoint handler (nil restores default).
 func (i *Issuer) SetCertsHandler(h http.HandlerFunc) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.certsHandler = h
 }
 
+// SetTokenHandler overrides the token endpoint handler (nil restores default 500).
 func (i *Issuer) SetTokenHandler(h http.HandlerFunc) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.tokenHandler = h
 }
 
+// TrustSource writes i's TLS certificate to a temporary PEM file and returns an
+// identity.TrustSource pointing at i.URL.
 func (i *Issuer) TrustSource(t testing.TB) identity.TrustSource {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), "issuer.pem")
@@ -277,6 +301,7 @@ func (i *Issuer) TrustSource(t testing.TB) identity.TrustSource {
 	return identity.TrustSource{Issuer: i.URL, CAFile: file}
 }
 
+// AccessToken mints a signed at+jwt access token for profile, subject, and optional scopes.
 func (i *Issuer) AccessToken(t testing.TB, profile identity.Profile, subject string, scopes ...string) string {
 	t.Helper()
 	claims := i.Claims("at+jwt")
@@ -289,6 +314,8 @@ func (i *Issuer) AccessToken(t testing.TB, profile identity.Profile, subject str
 	return i.Sign(t, claims)
 }
 
+// Claims returns default baseline claims anchored at i.Clock for token type typ
+// ("at+jwt", "JWT", or "logout+jwt").
 func (i *Issuer) Claims(typ string) map[string]any {
 	now := i.Clock.Load()
 	c := map[string]any{
@@ -314,19 +341,23 @@ func (i *Issuer) Claims(typ string) map[string]any {
 	return c
 }
 
+// SignToken signs claims as an at+jwt token using i.Key.
 func (i *Issuer) SignToken(claims map[string]any) (string, error) {
 	return i.SignTokenWithKID(i.Key.Public.KeyID, claims)
 }
 
+// SignTokenWithKID signs claims as an at+jwt token with an explicit kid header.
 func (i *Issuer) SignTokenWithKID(kid string, claims map[string]any) (string, error) {
 	return i.Key.SignRaw(i.Key.Alg, kid, map[jose.HeaderKey]any{jose.HeaderType: "at+jwt"}, claims)
 }
 
+// Sign calls SignToken and fails t on error.
 func (i *Issuer) Sign(t testing.TB, claims map[string]any) string {
 	t.Helper()
 	return i.SignWithKID(t, i.Key.Public.KeyID, claims)
 }
 
+// SignWithKID calls SignTokenWithKID and fails t on error.
 func (i *Issuer) SignWithKID(t testing.TB, kid string, claims map[string]any) string {
 	t.Helper()
 	raw, err := i.SignTokenWithKID(kid, claims)
@@ -336,6 +367,8 @@ func (i *Issuer) SignWithKID(t testing.TB, kid string, claims map[string]any) st
 	return raw
 }
 
+// Trust builds an *identity.Trust wired to i's URL, TLS roots, and Clock,
+// registering tr.Close on t.Cleanup.
 func (i *Issuer) Trust(t testing.TB, overrides ...func(*identity.Config)) *identity.Trust {
 	t.Helper()
 	cfg := identity.Config{
@@ -358,6 +391,8 @@ func (i *Issuer) Trust(t testing.TB, overrides ...func(*identity.Config)) *ident
 	return tr
 }
 
+// NewTrustServer starts a custom TLS httptest server and returns an
+// *identity.Trust pointing at srv.URL+"/oidc", closed on t.Cleanup.
 func NewTrustServer(t testing.TB, handler http.HandlerFunc, overrides ...func(*identity.Config)) *identity.Trust {
 	t.Helper()
 	srv := httptest.NewTestServer(t, handler)
@@ -383,6 +418,8 @@ func NewTrustServer(t testing.TB, handler http.HandlerFunc, overrides ...func(*i
 	return tr
 }
 
+// AuthenticatedContext runs rawToken through bearer.Bearer and returns the
+// resulting authenticated request context carrying identity.SubjectToken.
 func AuthenticatedContext(t testing.TB, trust *identity.Trust, profile identity.Profile, scope, rawToken string) context.Context {
 	t.Helper()
 	middleware, err := bearer.Bearer(trust, profile, scope)

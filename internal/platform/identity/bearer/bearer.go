@@ -1,3 +1,5 @@
+// Package bearer provides fail-closed HTTP bearer authentication middleware,
+// route-scope protection, and actor policy constructors backed by identity.Trust.
 package bearer
 
 import (
@@ -16,6 +18,8 @@ import (
 	"example.com/backend/internal/platform/web"
 )
 
+// Handler builds a complete bearer-authenticated API http.Handler combining
+// BearerForRoutes, Protect(routes...), and web.APIHandler.
 func Handler(trust *identity.Trust, profile identity.Profile, routes ...web.Routes) (http.Handler, error) {
 	authenticate, err := BearerForRoutes(trust, profile)
 	if err != nil {
@@ -28,10 +32,15 @@ func Handler(trust *identity.Trust, profile identity.Profile, routes ...web.Rout
 	return web.APIHandler(authenticate(mux))
 }
 
+// Protect registers routes onto a protected *http.ServeMux that checks each
+// route's declared scopes against identity.Caller before invoking its handler.
 func Protect(routes ...web.Routes) (*http.ServeMux, error) {
 	return ProtectWithReservedPath("", routes...)
 }
 
+// ProtectWithReservedPath behaves like Protect while reserving reserved (if
+// non-empty) from route registration. Every declared non-empty scope is
+// validated with identity.ValidScope before registration.
 func ProtectWithReservedPath(reserved string, routes ...web.Routes) (*http.ServeMux, error) {
 	for _, group := range routes {
 		for _, policy := range group.Policies {
@@ -59,12 +68,26 @@ func scopedCaller(ctx context.Context, required []string) (identity.Access, erro
 	return caller, nil
 }
 
+// AccessPolicy constructs a *web.ActorPolicy that requires scopes on
+// identity.Caller and yields the verified identity.Access directly as the actor.
+//
+// Callers must reuse the exact same returned *web.ActorPolicy pointer between
+// route registration (Route) and handler execution (RequireActor); creating a
+// separate policy causes RequireActor to fail closed with HTTP 500.
 func AccessPolicy(problem func(context.Context, http.ResponseWriter, error), scopes ...string) *web.ActorPolicy[identity.Access] {
 	return ActorPolicy(scopes, func(_ context.Context, caller identity.Access) (identity.Access, error) {
 		return caller, nil
 	}, problem)
 }
 
+// ActorPolicy constructs a *web.ActorPolicy that checks scopes on
+// identity.Caller and then resolves a product actor A via authorize. Returns
+// nil if authorize is nil.
+//
+// Callers must share the exact same returned *web.ActorPolicy pointer between
+// route registration (Route) and handler execution (RequireActor); copying the
+// struct or constructing a second policy causes RequireActor to fail closed
+// with HTTP 500 so one policy's grant cannot satisfy another.
 func ActorPolicy[A any](scopes []string, authorize func(context.Context, identity.Access) (A, error), problem func(context.Context, http.ResponseWriter, error)) *web.ActorPolicy[A] {
 	if authorize == nil {
 		return nil
@@ -84,6 +107,10 @@ func ActorPolicy[A any](scopes []string, authorize func(context.Context, identit
 	}
 }
 
+// Bearer returns middleware that verifies an RFC 9068 bearer token against
+// trust and profile, requires scope, sets Cache-Control: no-store, and attaches
+// identity.SubjectToken to the request context. Rejects ambiguous requests
+// carrying both Authorization and __Host-session cookies with 401.
 func Bearer(trust *identity.Trust, profile identity.Profile, scope string) (func(http.Handler) http.Handler, error) {
 	if !identity.ValidScope(scope) {
 		return nil, identity.ErrConfig.Field("Scope", configerr.Invalid)
@@ -91,6 +118,10 @@ func Bearer(trust *identity.Trust, profile identity.Profile, scope string) (func
 	return bearer(trust, profile, scope)
 }
 
+// BearerForRoutes returns middleware that verifies an RFC 9068 bearer token
+// against trust and profile, sets Cache-Control: no-store, and attaches
+// identity.SubjectToken to the request context, leaving per-route scope checks
+// to Protect or ProtectWithReservedPath.
 func BearerForRoutes(trust *identity.Trust, profile identity.Profile) (func(http.Handler) http.Handler, error) {
 	return bearer(trust, profile, "")
 }
@@ -122,6 +153,9 @@ func bearer(trust *identity.Trust, profile identity.Profile, scope string) (func
 	}, nil
 }
 
+// RequestBearer extracts a bearer token from r's Authorization header via
+// identity.ParseBearer, returning identity.BearerAmbiguous if r also carries
+// an identity.SessionCookie so mixed credential requests fail closed.
 func RequestBearer(r *http.Request) (string, identity.BearerStatus) {
 	if r == nil {
 		return "", identity.BearerMissing

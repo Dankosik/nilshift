@@ -18,10 +18,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	sdk "github.com/stripe/stripe-go/v87"
 
-	payments "example.com/backend/internal/platform/paymentschema"
+	payments "example.com/backend/internal/platform/payments/schema"
+	"example.com/backend/internal/platform/payments/stripe/receiver"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
-	"example.com/backend/internal/platform/stripepay/receiver"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/internal/platform/webhook/ingest/schema"
 	"example.com/backend/internal/platform/webhook/stripe"

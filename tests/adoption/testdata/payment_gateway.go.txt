@@ -6,7 +6,7 @@ import (
 	"os"
 	"strings"
 
-	payworker "example.org/acme/internal/platform/paymentworker"
+	payworker "example.org/acme/internal/platform/payments/worker"
 	"example.org/acme/internal/platform/proc"
 )
 

@@ -12,6 +12,8 @@ import (
 	"example.com/backend/internal/platform/service/configerr"
 )
 
+// ResolveWorkerCount validates configured concurrency against River limits,
+// defaulting 0 to 2 workers.
 func ResolveWorkerCount(configured int) (int, error) {
 	if configured < 0 || configured > river.QueueNumWorkersMax {
 		return 0, jobs.ErrConfig.Field("MaxWorkers", configerr.OutOfRange)
@@ -19,6 +21,8 @@ func ResolveWorkerCount(configured int) (int, error) {
 	return cmp.Or(configured, 2), nil
 }
 
+// Run assembles and runs w on w.Pool using a default jobs.Runner until ctx is
+// canceled.
 func Run(ctx context.Context, w *Worker, maxWorkers int, checkSource func(context.Context, *pgxpool.Pool) error, register func(context.Context, *jobs.Registry, int) error) error {
 	if w == nil {
 		return jobs.ErrRegistry
@@ -28,6 +32,8 @@ func Run(ctx context.Context, w *Worker, maxWorkers int, checkSource func(contex
 	})
 }
 
+// Assemble creates a jobs.Registry with w registered and optionally invokes
+// register to attach additional workers on the same registry.
 func Assemble(ctx context.Context, w *Worker, maxWorkers int, checkSource func(context.Context, *pgxpool.Pool) error, register func(context.Context, *jobs.Registry, int) error) (*jobs.Registry, error) {
 	r := jobs.NewRegistry()
 	count, err := w.register(r, maxWorkers, checkSource)
@@ -45,6 +51,8 @@ func Assemble(ctx context.Context, w *Worker, maxWorkers int, checkSource func(c
 	return r, nil
 }
 
+// Register validates w and registers it on r with access checks, attempt
+// guarding, and a drain reserve for detached outcome persistence.
 func (w *Worker) Register(r *jobs.Registry, maxWorkers int, checkSource func(context.Context, *pgxpool.Pool) error) error {
 	_, err := w.register(r, maxWorkers, checkSource)
 	return err

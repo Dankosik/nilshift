@@ -3,7 +3,7 @@ package contract
 import (
 	"time"
 
-	"example.com/backend/internal/platform/event"
+	"example.com/backend/internal/platform/messaging/event"
 	"example.com/backend/internal/platform/service/strict"
 	v1 "example.com/backend/tests/integration/invitations/events/internal/gen/events/invitations/v1"
 )

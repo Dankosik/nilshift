@@ -21,12 +21,13 @@ func TestDelegationAdoption(t *testing.T) {
 		write(t, dir+"/"+file, read(t, root+"/"+file))
 	}
 	for _, pkg := range []string{
-		"endpoint", "regfile", "service", "secretfile", "tlsroots", "web", "peer", "postgres", "proc", "idempotency", "httpclient", "delegation", "delegatedrpc",
-		"telemetry", "internal/httpassembly", "internal/pgrun", "internal/trustassembly", "managedhttp", "bearerhttp", "peerapi", "peerclient", "pgpeer", "pgrpc",
+		"service", "rpc", "postgres", "proc", "idempotency",
+		"telemetry", "internal/httpassembly", "internal/pgrun", "internal/trustassembly",
 		"internal/bearerassembly", "internal/drain", "internal/httpscheck", "internal/tablecheck", "internal/runtimemetrics",
 	} {
 		check(t, os.CopyFS(dir+"/internal/platform/"+pkg, os.DirFS(root+"/internal/platform/"+pkg)))
 	}
+	adoptiontest.CopyTreeSkip(t, root+"/internal/platform/web", dir+"/internal/platform/web", map[string]bool{"browserapi": true})
 	adoptiontest.CopyTreeSkip(t, root+"/internal/platform/identity", dir+"/internal/platform/identity", map[string]bool{"browser": true, "identitytest": true})
 	for _, tree := range []string{
 		"booking/api",
@@ -47,17 +48,17 @@ func TestDelegationAdoption(t *testing.T) {
 	adoptiontest.Product(t, dir, "github.com/riverqueue/", "github.com/nats-io/")
 	run(t, dir, "go", "mod", "verify")
 
-	adoptiontest.RunGoTest(t, dir, []string{"-mod=readonly", "-race", "-count=1", "./internal/platform/delegation/...", "./internal/platform/peer/...", "./services/booking/rpc/..."},
+	adoptiontest.RunGoTest(t, dir, []string{"-mod=readonly", "-race", "-count=1", "./internal/platform/rpc/delegation/...", "./internal/platform/rpc/peer/...", "./services/booking/rpc/..."},
 		adoptiontest.RequiredTest{Package: "example.org/acme/services/booking/rpc", Test: "TestBookingRPCValidation"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/delegation/unary", Test: "TestReplyValidation"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/delegation/unary", Test: "TestRefusalsBeforeClient"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/delegation/unary", Test: "TestWriteRPCProblems"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/delegation", Test: "TestNewServerAndExchangerValidation"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/delegation", Test: "TestDelegationEndToEndOverMTLS"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/delegation", Test: "TestDelegationOnHost"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/delegation/unary", Test: "TestPortalCommand"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/peer", Test: "TestServerDrainPreservesInFlightAndRefusesNew"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/peer/rpcclient", Test: "TestClientExpiredStageBeforeDispatch"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/rpc/delegation/unary", Test: "TestReplyValidation"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/rpc/delegation/unary", Test: "TestRefusalsBeforeClient"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/rpc/delegation/unary", Test: "TestWriteRPCProblems"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/rpc/delegation", Test: "TestNewServerAndExchangerValidation"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/rpc/delegation", Test: "TestDelegationEndToEndOverMTLS"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/rpc/delegation", Test: "TestDelegationOnHost"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/rpc/delegation/unary", Test: "TestPortalCommand"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/rpc/peer", Test: "TestServerDrainPreservesInFlightAndRefusesNew"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/rpc/peer/rpcclient", Test: "TestClientExpiredStageBeforeDispatch"},
 	)
 
 	run(t, dir, "go", "build", "-mod=readonly", "./...")
@@ -68,11 +69,11 @@ func TestDelegationAdoption(t *testing.T) {
 	}
 	const platform = "example.org/acme/internal/platform/"
 	const browser = platform + "identity/browser"
-	dependencies("./internal/platform/delegation/unary").Reject(t,
-		platform+"delegation/portal", platform+"bearerhttp", platform+"managedhttp", platform+"telemetry", "go.opentelemetry.io/otel/exporters/")
+	dependencies("./internal/platform/rpc/delegation/unary").Reject(t,
+		platform+"rpc/delegation/portal", platform+"web/bearerhttp", platform+"web/managed", platform+"telemetry", "go.opentelemetry.io/otel/exporters/")
 	dependencies("./internal/platform/identity/bearer").Reject(t,
-		browser, browser+"/", platform+"delegation", platform+"delegation/", platform+"peer", platform+"peer/")
-	dependencies("./internal/platform/peer", "./internal/platform/delegation", "./services/booking/rpc/...").Reject(t,
+		browser, browser+"/", platform+"rpc/delegation", platform+"rpc/delegation/", platform+"rpc/peer", platform+"rpc/peer/")
+	dependencies("./internal/platform/rpc/peer", "./internal/platform/rpc/delegation", "./services/booking/rpc/...").Reject(t,
 		browser, browser+"/", "github.com/riverqueue/",
 		"github.com/nats-io/", "github.com/pressly/goose/", "example.org/acme/tests/fixtures", "example.org/acme/tests/fixtures/")
 	const booking = "example.org/acme/services/booking/"

@@ -36,7 +36,7 @@ type intent struct {
 }
 
 func (s *server) CreateUpload(w http.ResponseWriter, r *http.Request, ticket api.Identifier, _ api.CreateUploadParams) {
-	caller, key, ok := httpcommand.Begin(s.writes, w, r)
+	caller, key, ok := httpcommand.Begin(w, r, s.writes)
 	if !ok {
 		return
 	}

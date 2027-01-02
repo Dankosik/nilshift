@@ -57,7 +57,7 @@ func adoptInvitations(t *testing.T, profile string) *invitations {
 		}
 		group, _, _ := strings.Cut(pkg, "/")
 		switch group {
-		case "jobs", "mail", "mailjob":
+		case "jobs", "mail":
 			producers = append(producers, pkg)
 		}
 	}
@@ -65,13 +65,13 @@ func adoptInvitations(t *testing.T, profile string) *invitations {
 		want = append(want, "jobs/enqueue", "jobs/privileges", "jobs/producer")
 	}
 	if profile == "jobs" {
-		want = append(want, "mail", "mail/enqueue", "mail/internal/privileges", "mail/internal/reason", "mailjob")
+		want = append(want, "mail", "mail/enqueue", "mail/internal/privileges", "mail/internal/reason", "mail/mailjob")
 	}
 	slices.Sort(producers)
 	if !slices.Equal(producers, want) {
 		t.Fatalf("producer dependencies = %v, want %v", producers, want)
 	}
-	deps.Reject(t, platform+"delegation", platform+"delegation/", platform+"peer", platform+"peer/")
+	deps.Reject(t, platform+"rpc/delegation", platform+"rpc/delegation/", platform+"rpc/peer", platform+"rpc/peer/")
 	for _, binary := range []string{"api", "migrate"} {
 		path := l.scratch + "/" + binary
 		l.compile(t, dir, path, "build", commands+"/"+binary)
@@ -90,9 +90,9 @@ func adoptInvitations(t *testing.T, profile string) *invitations {
 
 func invitationPlatform() []string {
 	return []string{
-		"endpoint", "regfile", "service", "secretfile", "tlsroots", "telemetry", "web",
-		"bearerapi", "bearerhttp", "proc", "pgapi", "postgres", "idempotency", "httpclient",
-		"internal/bearerassembly", "internal/httpassembly", "internal/pgrun", "internal/trustassembly", "managedhttp", "peer",
+		"service", "telemetry",
+		"proc", "postgres", "idempotency",
+		"internal/bearerassembly", "internal/httpassembly", "internal/pgrun", "internal/trustassembly", "rpc/peer",
 		"internal/drain", "internal/httpscheck", "internal/tablecheck", "internal/runtimemetrics",
 	}
 }
@@ -107,10 +107,10 @@ func (l *lab) copyInvitations(t *testing.T, profile string) {
 		product = append(product, "jobs/api", "jobs/cmd", "jobs/intent", "jobs/internal", "jobs/mailapi",
 			"jobs/migrations", "jobs/prepare", "jobs/producer")
 		files = append(files, "jobs/migrations.go", "jobs/verify.sql")
-		platform = append(platform, "jobs", "mail", "mailjob", "worker", "workerhttp")
+		platform = append(platform, "jobs", "mail", "worker")
 	case "events":
 		product = append(product, "events/cmd/api", "events/cmd/migrate", "events/api", "events/contract", "events/producer", "events/migrations")
-		platform = append(platform, "event", "outbox/record", "outbox/outboxjob", "jobs/enqueue", "jobs/producer", "jobs/migrate", "jobs/privileges")
+		platform = append(platform, "messaging/event", "messaging/outbox/record", "messaging/outbox/job", "jobs/enqueue", "jobs/producer", "jobs/migrate", "jobs/privileges")
 		files = append(files, "events/buf.gen.yaml", "events/migrations.go", "events/verify.sql")
 	}
 	copyInvitationSources(t, l.root, l.checkout, platform, product, files)
@@ -126,8 +126,17 @@ func copyInvitationSources(t *testing.T, root, dst string, platform, product, fi
 		write(t, filepath.Join(dst, productService, file), read(t, filepath.Join(root, source, file)))
 	}
 	copyBearerSources(t, root, dst)
+	adoptiontest.CopyTreeSkipTests(t, root+"/internal/platform/web", dst+"/internal/platform/web", map[string]bool{"browserapi": true, "testdata": true})
+	hasRPCClient := slices.Contains(platform, "rpc/peerclient")
 	for _, dir := range platform {
-		adoptiontest.CopyTreeSkipTests(t, root+"/internal/platform/"+dir, dst+"/internal/platform/"+dir, map[string]bool{"testdata": true})
+		skip := map[string]bool{"testdata": true}
+		if dir == "mail" {
+			skip["resenddelivery"] = true
+			if !hasRPCClient {
+				skip["resendremote"] = true
+			}
+		}
+		adoptiontest.CopyTreeSkipTests(t, root+"/internal/platform/"+dir, dst+"/internal/platform/"+dir, skip)
 	}
 	for _, dir := range product {
 		check(t, os.CopyFS(filepath.Join(dst, productService, dir), os.DirFS(filepath.Join(root, source, dir))))

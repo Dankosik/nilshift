@@ -1,3 +1,12 @@
+// Package telemetry provides Layer 1 OpenTelemetry OTLP/HTTPS trace and metric
+// export setup, Go runtime metric observers, and bounded shutdown.
+//
+// The zero value of Config leaves export disabled, installing a NeverSample
+// tracer provider with TraceparentOnly propagation and no network export.
+// Enabled export requires HTTPS with TLS 1.3 and an explicit PEM CA file
+// (system trust roots are rejected), rejects ambient OTEL_EXPORTER_OTLP_*
+// environment variables, disables exporter retries and span panic recording,
+// and bounds collector response sizes.
 package telemetry
 
 import (
@@ -25,12 +34,12 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 
-	"example.com/backend/internal/platform/endpoint"
-	"example.com/backend/internal/platform/httpclient"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/service/endpoint"
+	"example.com/backend/internal/platform/service/tlsroots"
 	"example.com/backend/internal/platform/telemetry/oteltrace"
 	"example.com/backend/internal/platform/telemetry/otelviews"
-	"example.com/backend/internal/platform/tlsroots"
+	"example.com/backend/internal/platform/web/httpclient"
 )
 
 const (
@@ -42,21 +51,37 @@ const (
 	maxExportBatchSize    = 512
 )
 
+// ErrConfig is the component configuration error root for telemetry settings.
 var ErrConfig = configerr.New("telemetry")
 
+// Config configures optional OTLP/HTTPS telemetry export.
+// The zero value is valid and disables network export.
 type Config struct {
-	Enabled              bool    `yaml:"Enabled"`
-	Endpoint             string  `yaml:"Endpoint"`
-	CAFile               string  `yaml:"CAFile"`
-	SampleRatio          float64 `yaml:"SampleRatio"`
-	ExportIntervalMillis int64   `yaml:"ExportIntervalMillis"`
+	// Enabled turns on OTLP/HTTPS trace and metric export. When false, all
+	// remaining fields are ignored.
+	Enabled bool `yaml:"Enabled"`
+	// Endpoint is the canonical host:port HTTPS collector target.
+	Endpoint string `yaml:"Endpoint"`
+	// CAFile is the path to an explicit PEM CA bundle file. tlsroots.System is
+	// rejected.
+	CAFile string `yaml:"CAFile"`
+	// SampleRatio is the parent-based trace ID sampling ratio in (0, 1].
+	SampleRatio float64 `yaml:"SampleRatio"`
+	// ExportIntervalMillis is the periodic metric export interval in
+	// milliseconds. Zero selects the 15 s default; non-zero values must be in
+	// [100, 60000].
+	ExportIntervalMillis int64 `yaml:"ExportIntervalMillis"`
 }
 
+// Validate checks c's settings and, when Enabled, reads and parses CAFile.
+// Returned errors match configerr.ErrInvalid.
 func (c Config) Validate() error {
 	_, err := c.validateAndLoadRoots()
 	return err
 }
 
+// ValidateSettings checks c's field syntax and bounds without reading CAFile
+// from disk. Returns nil when Enabled is false.
 func (c Config) ValidateSettings() error {
 	if !c.Enabled {
 		return nil
@@ -90,6 +115,9 @@ func (c Config) validateAndLoadRoots() (*x509.CertPool, error) {
 	return roots, nil
 }
 
+// Handle owns the active OpenTelemetry providers, exporters, runtime metric
+// observers, and collector HTTP client created by Start or Prepare. Callers
+// must call Shutdown during process teardown.
 type Handle struct {
 	shutdownOnce               sync.Once
 	shutdownErr                error
@@ -100,6 +128,10 @@ type Handle struct {
 	client                     *http.Client
 }
 
+// Start validates serviceName and cfg, initializes telemetry providers and
+// optional OTLP/HTTPS exporters, and installs them as the global OpenTelemetry
+// providers along with oteltrace.Configure. On success, callers own calling
+// Handle.Shutdown.
 func Start(ctx context.Context, serviceName string, cfg Config) (*Handle, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -111,6 +143,11 @@ func Start(ctx context.Context, serviceName string, cfg Config) (*Handle, error)
 	return start(ctx)
 }
 
+// Prepare validates serviceName and cfg (including reading CAFile when
+// Enabled) and returns a starter function that activates telemetry without
+// re-reading trust files. When Enabled, invoking the starter fails with
+// ErrConfig.Field("ExporterEnvironment", configerr.Conflict) if any non-empty
+// OTEL_EXPORTER_OTLP_* environment variable is set.
 func Prepare(serviceName string, cfg Config) (func(context.Context) (*Handle, error), error) {
 	if !ValidServiceName(serviceName) {
 		return nil, ErrConfig.Field("ServiceName", configerr.Invalid)
@@ -246,6 +283,14 @@ func (shutdownError) Error() string      { return "telemetry shutdown failed" }
 func (e shutdownError) GoString() string { return e.Error() }
 func (e shutdownError) Unwrap() error    { return e.cause }
 
+// Shutdown flushes and shuts down the meter and tracer providers, unregisters
+// runtime observers, and closes idle collector connections within timeout
+// (defaulting non-positive timeouts to 500 ms).
+//
+// Shutdown is safe on a nil receiver, safe for concurrent calls, and
+// idempotent (returning the cached error on subsequent calls). Returned errors
+// expose a redacted Error string while preserving the underlying cause via
+// Unwrap.
 func (h *Handle) Shutdown(ctx context.Context, timeout time.Duration) error {
 	if h == nil {
 		return nil
@@ -290,6 +335,8 @@ func (h *Handle) shutdown(parent context.Context, timeout time.Duration) error {
 
 var serviceName = regexp.MustCompile(`^[a-z0-9_-]+$`)
 
+// ValidServiceName reports whether name is 1 to 64 ASCII characters matching
+// ^[a-z0-9_-]+$.
 func ValidServiceName(name string) bool {
 	return len(name) <= 64 && serviceName.MatchString(name)
 }

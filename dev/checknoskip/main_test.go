@@ -243,11 +243,11 @@ func TestResolveShard(t *testing.T) {
 func TestRequiredPackagesForArgs(t *testing.T) {
 	const mod = "example.com/backend"
 	base := map[string]listedPkg{
-		mod + "/internal/platform/web":           {ImportPath: mod + "/internal/platform/web", TestGoFiles: []string{"web_test.go"}},
-		mod + "/internal/platform/peer/peertest": {ImportPath: mod + "/internal/platform/peer/peertest"},
-		mod + "/internal/platform/jobs/jobstest": {ImportPath: mod + "/internal/platform/jobs/jobstest", XTestGoFiles: []string{"jobstest_test.go"}},
-		mod + "/dev/checkboundaries":             {ImportPath: mod + "/dev/checkboundaries", TestGoFiles: []string{"main_test.go"}},
-		mod + "/dev/checknoskip":                 {ImportPath: mod + "/dev/checknoskip", TestGoFiles: []string{"main_test.go"}},
+		mod + "/internal/platform/web":               {ImportPath: mod + "/internal/platform/web", TestGoFiles: []string{"web_test.go"}},
+		mod + "/internal/platform/rpc/peer/peertest": {ImportPath: mod + "/internal/platform/rpc/peer/peertest"},
+		mod + "/internal/platform/jobs/jobstest":     {ImportPath: mod + "/internal/platform/jobs/jobstest", XTestGoFiles: []string{"jobstest_test.go"}},
+		mod + "/dev/checkboundaries":                 {ImportPath: mod + "/dev/checkboundaries", TestGoFiles: []string{"main_test.go"}},
+		mod + "/dev/checknoskip":                     {ImportPath: mod + "/dev/checknoskip", TestGoFiles: []string{"main_test.go"}},
 	}
 
 	unit := requiredPackagesForArgs([]string{"-race", "-count=1", "./..."}, mod, base)

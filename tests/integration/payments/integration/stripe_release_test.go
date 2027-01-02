@@ -20,20 +20,20 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 
-	"example.com/backend/internal/platform/inbox/runner"
-	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
-	"example.com/backend/internal/platform/outbox/relay"
-	payenqueue "example.com/backend/internal/platform/paymentjob"
-	payments "example.com/backend/internal/platform/paymentschema"
-	payworker "example.com/backend/internal/platform/paymentworker"
+	"example.com/backend/internal/platform/messaging/inbox/runner"
+	"example.com/backend/internal/platform/messaging/jetstream"
+	"example.com/backend/internal/platform/messaging/outbox/relay"
+	payenqueue "example.com/backend/internal/platform/payments/job"
+	payments "example.com/backend/internal/platform/payments/schema"
+	"example.com/backend/internal/platform/payments/stripe/notice"
+	"example.com/backend/internal/platform/payments/stripe/pay"
+	"example.com/backend/internal/platform/payments/stripe/receiver"
+	"example.com/backend/internal/platform/payments/stripe/relay"
+	payworker "example.com/backend/internal/platform/payments/worker"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
-	"example.com/backend/internal/platform/stripenotice"
-	"example.com/backend/internal/platform/stripepay"
-	"example.com/backend/internal/platform/stripepay/receiver"
-	"example.com/backend/internal/platform/striperelay"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/internal/platform/webhook/ingest"
 	"example.com/backend/internal/platform/webhook/ingest/schema"
@@ -70,7 +70,7 @@ func exerciseStripeRelease(t *testing.T, events bool) {
 	f := stripeBeforeRecovery(t, events)
 	plan.Config = f.cluster.Config("paystripe_migrator")
 	remaining := 3
-	diagnostics := pgtest.DiagnosticReader(t, f.db, "payments_saga.sql")
+	diagnostics := pgtest.DiagnosticReader(t, f.db, "tests/diagnostics/sql/payments_saga.sql")
 	spec := payenqueue.Spec{
 		PaymentID: uuid.NewV7().String(), TenantID: uuid.NewV7().String(), PrincipalID: uuid.NewV7().String(),
 		ReservationID: uuid.NewV7().String(), OrderID: uuid.NewV7().String(), AmountMinor: 1200, Currency: "USD",

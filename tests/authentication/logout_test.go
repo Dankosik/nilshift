@@ -22,10 +22,10 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/internal/platform/browserapi"
 	"example.com/backend/internal/platform/identity/browser"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
+	"example.com/backend/internal/platform/web/browserapi"
 )
 
 func (s authSuite) testAccountPreparationDoesNotGrantSession(t *testing.T) {
@@ -105,7 +105,7 @@ func (s authSuite) testSiteBodyLimits(t *testing.T) {
 		},
 	}
 	c := service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 2000, MaxBytes: 256, MaxConcurrent: 8}
-	api, err := site.Local(c, f.cfg, f.trust(t), f.pool)
+	api, err := browserapi.Local(c, f.cfg, f.trust(t), f.pool, site)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func (s authSuite) testSiteBodyLimits(t *testing.T) {
 		t.Fatal("server cannot clean up the authenticated upload")
 	}
 	c.MaxBytes = 128 << 10
-	large, err := site.Local(c, f.cfg, f.trust(t), f.pool)
+	large, err := browserapi.Local(c, f.cfg, f.trust(t), f.pool, site)
 	if err != nil {
 		t.Fatal(err)
 	}

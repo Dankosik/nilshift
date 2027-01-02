@@ -1,3 +1,6 @@
+// Package mailworker executes River mail_send_v1 jobs with transactional or
+// remote content preparation, bounded send deadlines, rate-limit and quota
+// snoozing, and detached persistence of delivery outcomes.
 package mailworker
 
 import (
@@ -12,7 +15,7 @@ import (
 	"github.com/riverqueue/river/rivertype"
 
 	"example.com/backend/internal/platform/jobs"
-	"example.com/backend/internal/platform/jobs/attempt"
+	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/mail"
 	mailenqueue "example.com/backend/internal/platform/mail/enqueue"
 	"example.com/backend/internal/platform/mail/internal/reason"
@@ -22,17 +25,25 @@ import (
 )
 
 const (
-	DefaultPrepareTimeout    = 1500 * time.Millisecond
-	MaxPrepareTimeout        = 3 * time.Second
-	persistTimeout           = 1500 * time.Millisecond
+	// DefaultPrepareTimeout is the default timeout for Source preparation when Worker.PrepareTimeout is zero.
+	DefaultPrepareTimeout = 1500 * time.Millisecond
+	// MaxPrepareTimeout caps Worker.PrepareTimeout.
+	MaxPrepareTimeout = 3 * time.Second
+	persistTimeout    = 1500 * time.Millisecond
+	// MaxPrepareAndSendTimeout caps the sum of PrepareTimeout and SendTimeout to preserve persistTimeout within jobs.DefaultJobTimeout.
 	MaxPrepareAndSendTimeout = jobs.DefaultJobTimeout - persistTimeout
 	expiredReason            = "expired"
 )
 
+// Sender transmits a rendered outbound mail.Message to a provider and returns
+// its acceptance Receipt.
 type Sender interface {
 	Send(ctx context.Context, msg mail.Message) (mail.Receipt, error)
 }
 
+// ValidateTimeouts checks that prepare and send are non-negative, within their
+// respective maxima, and leave at least persistTimeout inside
+// jobs.DefaultJobTimeout. Zero values represent defaults.
 func ValidateTimeouts(prepare, send time.Duration) error {
 	if prepare < 0 || prepare > MaxPrepareTimeout || send < 0 || send > mail.MaxSendTimeout ||
 		cmp.Or(prepare, DefaultPrepareTimeout)+cmp.Or(send, mail.DefaultSendTimeout) > MaxPrepareAndSendTimeout {
@@ -41,30 +52,45 @@ func ValidateTimeouts(prepare, send time.Duration) error {
 	return nil
 }
 
+// Source prepares email content for a pending Delivery, either inside a
+// PostgreSQL transaction (TxSource) or out-of-band over RPC (RemoteSource).
 type Source struct {
 	prepareTx     func(context.Context, pgx.Tx, Delivery) (Prepared, error)
 	prepareRemote func(context.Context, Delivery) (Prepared, error)
 }
 
+// TxSource wraps a preparation callback executed inside the worker's FOR UPDATE
+// transaction on app.mail_deliveries.
 func TxSource(prepare func(context.Context, pgx.Tx, Delivery) (Prepared, error)) Source {
 	return Source{prepareTx: prepare}
 }
 
+// RemoteSource wraps a preparation callback executed outside any PostgreSQL
+// transaction, such as a remote mTLS gRPC call.
 func RemoteSource(prepare func(context.Context, Delivery) (Prepared, error)) Source {
 	return Source{prepareRemote: prepare}
 }
 
+// Worker processes mailenqueue.Args River jobs, coordinating preparation,
+// deadline enforcement, provider sending, retry/snooze scheduling, and atomic
+// completion in app.mail_deliveries.
 type Worker struct {
 	river.WorkerDefaults[mailenqueue.Args]
-	Pool           *pgxpool.Pool
-	Sender         Sender
-	Source         Source
-	RecordSentTx   func(ctx context.Context, tx pgx.Tx, deliveryID string, jobID int64, receipt mail.Receipt) error
+	Pool   *pgxpool.Pool
+	Sender Sender
+	Source Source
+	// RecordSentTx optionally overrides how provider acceptance is recorded inside the completion transaction.
+	RecordSentTx func(ctx context.Context, tx pgx.Tx, deliveryID string, jobID int64, receipt mail.Receipt) error
+	// PrepareTimeout bounds Source preparation; zero defaults to DefaultPrepareTimeout.
 	PrepareTimeout time.Duration
-	SendTimeout    time.Duration
+	// SendTimeout bounds Sender.Send; zero defaults to mail.DefaultSendTimeout.
+	SendTimeout time.Duration
+	// MaxDeliveryAge optionally tightens send_by to created_at + MaxDeliveryAge (e.g. provider idempotency window).
 	MaxDeliveryAge time.Duration
 }
 
+// ValidateWorker checks that Pool, Sender, Source, MaxDeliveryAge, and timeouts
+// are valid.
 func (w *Worker) ValidateWorker() error {
 	if w == nil || w.Pool == nil || w.Sender == nil || w.MaxDeliveryAge < 0 || (w.Source.prepareTx == nil && w.Source.prepareRemote == nil) {
 		return jobs.ErrRegistry
@@ -72,6 +98,9 @@ func (w *Worker) ValidateWorker() error {
 	return ValidateTimeouts(w.PrepareTimeout, w.SendTimeout)
 }
 
+// Work executes one mail delivery job: validates the UUID, prepares content
+// before the effective deadline, invokes Sender.Send, and persists sent,
+// cancelled, failed, or retryable outcomes detached from shutdown cancellation.
 func (w *Worker) Work(ctx context.Context, job *river.Job[mailenqueue.Args]) error {
 	if err := w.ValidateWorker(); err != nil {
 		return err
@@ -252,7 +281,7 @@ func (w *Worker) markSent(ctx context.Context, job *river.Job[mailenqueue.Args],
 			}
 			return err
 		}
-		return attempt.CompleteTx(persistCtx, tx, job)
+		return enqueue.CompleteTx(persistCtx, tx, job)
 	})
 }
 

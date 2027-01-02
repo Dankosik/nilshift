@@ -24,7 +24,7 @@ import (
 	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/strict"
-	"example.com/backend/internal/platform/tlsroots"
+	"example.com/backend/internal/platform/service/tlsroots"
 	"example.com/backend/tests/fixtures/mtls"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"

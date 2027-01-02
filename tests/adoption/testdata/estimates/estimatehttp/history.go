@@ -23,7 +23,7 @@ func (s *server) routes(review web.Routes) []web.Routes {
 }
 
 func (h *approvalHistory) ApprovalByKey(w http.ResponseWriter, r *http.Request, _ history.ApprovalByKeyParams) {
-	httpcommand.RunNoBody(h.read, w, r, h.service.ApprovalByKey, func(w http.ResponseWriter, saved estimates.SavedApproval) {
+	httpcommand.RunNoBody(w, r, h.read, h.service.ApprovalByKey, func(w http.ResponseWriter, saved estimates.SavedApproval) {
 		web.JSON(w, http.StatusOK, saved)
 	})
 }

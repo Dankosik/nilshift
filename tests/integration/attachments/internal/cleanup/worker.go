@@ -6,7 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/internal/platform/filecleanup"
+	"example.com/backend/internal/platform/files/filecleanup"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/proc"
 )

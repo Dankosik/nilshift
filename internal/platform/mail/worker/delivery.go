@@ -10,7 +10,7 @@ import (
 	"github.com/riverqueue/river/rivertype"
 
 	"example.com/backend/internal/platform/jobs"
-	"example.com/backend/internal/platform/jobs/attempt"
+	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/mail/enqueue"
 	"example.com/backend/internal/platform/mail/internal/privileges"
@@ -22,6 +22,7 @@ const readDelivery = `SELECT delivery_key, source_kind, source_id, template_name
 	created_at, send_by, status, statement_timestamp()
 	FROM app.mail_deliveries WHERE delivery_id = $1`
 
+// CheckAccess verifies worker SELECT and UPDATE privileges on app.mail_deliveries.
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	return jobs.CheckAccessFor(ctx, pool, "mail_delivery", `SELECT has_table_privilege('app.mail_deliveries', 'SELECT')
 		AND NOT EXISTS (`+readDelivery+` LIMIT 0)
@@ -44,7 +45,7 @@ func (row deliveryRow) finishTx(ctx context.Context, tx pgx.Tx, job *river.Job[m
 	if row.status == "pending" {
 		return cancelTx(ctx, tx, job, expiredReason)
 	}
-	return attempt.CompleteTx(ctx, tx, job)
+	return enqueue.CompleteTx(ctx, tx, job)
 }
 
 type rowQuerier interface {
@@ -103,7 +104,7 @@ func cancelTx(ctx context.Context, tx pgx.Tx, job *river.Job[mailenqueue.Args], 
 	if err := jobs.LockAttempt(ctx, tx, job.JobRow, rivertype.JobStateRunning); err != nil {
 		return err
 	}
-	return attempt.CompleteTx(ctx, tx, job)
+	return enqueue.CompleteTx(ctx, tx, job)
 }
 
 func failTx(ctx context.Context, tx pgx.Tx, job *river.Job[mailenqueue.Args], code reason.Error) error {

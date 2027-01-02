@@ -1,3 +1,10 @@
+// Package correlation provides Layer 1 W3C traceparent propagation, operation
+// reference context attachment, async attempt spans, and correlated JSON slog
+// logging.
+//
+// It imports only the OpenTelemetry API (never the SDK or OTLP exporters) so
+// lightweight services and Layer 1 packages can correlate logs and spans
+// without linking telemetry export machinery.
 package correlation
 
 import (
@@ -14,6 +21,9 @@ const traceparentV0Len = 55
 
 type operationRefKey struct{}
 
+// WithOperationRef attaches a 16-character lowercase hexadecimal operation
+// reference (logged as "op_ref") to ctx. Invalid values are ignored and ctx is
+// returned unchanged.
 func WithOperationRef(ctx context.Context, ref string) context.Context {
 	if len(ref) != 16 || strings.Trim(ref, "0123456789abcdef") != "" {
 		return ctx
@@ -21,24 +31,33 @@ func WithOperationRef(ctx context.Context, ref string) context.Context {
 	return context.WithValue(ctx, operationRefKey{}, ref)
 }
 
+// OperationRef returns the operation reference stored in ctx by
+// WithOperationRef, or "" if none is present.
 func OperationRef(ctx context.Context) string {
 	ref, _ := ctx.Value(operationRefKey{}).(string)
 	return ref
 }
 
+// TraceparentOnly is a propagation.TextMapPropagator that injects and extracts
+// only the W3C "traceparent" header, ignoring tracestate and baggage.
 type TraceparentOnly struct{}
 
+// Inject writes the active valid span context from ctx to carrier's
+// "traceparent" header.
 func (TraceparentOnly) Inject(ctx context.Context, carrier propagation.TextMapCarrier) {
 	if parent := Traceparent(ctx); parent != "" {
 		carrier.Set("traceparent", parent)
 	}
 }
 
+// Extract reads only the "traceparent" header from carrier and attaches any
+// valid remote span context to ctx.
 func (TraceparentOnly) Extract(ctx context.Context, carrier propagation.TextMapCarrier) context.Context {
 	parent := traceparentCarrier{parent: carrier.Get("traceparent")}
 	return propagation.TraceContext{}.Extract(ctx, &parent)
 }
 
+// Fields returns the sole propagated header name ("traceparent").
 func (TraceparentOnly) Fields() []string {
 	return []string{"traceparent"}
 }
@@ -67,6 +86,8 @@ func (c *traceparentCarrier) Keys() []string {
 	return []string{"traceparent"}
 }
 
+// Traceparent formats the active valid span context in ctx as a W3C
+// traceparent header value, or returns "" if ctx has no valid span context.
 func Traceparent(ctx context.Context) string {
 	if !trace.SpanContextFromContext(ctx).IsValid() {
 		return ""
@@ -76,6 +97,8 @@ func Traceparent(ctx context.Context) string {
 	return carrier.parent
 }
 
+// ParseTraceparent strictly parses a 55-byte W3C traceparent version 00 string
+// into a trace.SpanContext. Malformed inputs return an invalid SpanContext.
 func ParseTraceparent(s string) trace.SpanContext {
 	if len(s) != traceparentV0Len || !strings.HasPrefix(s, "00-") {
 		return trace.SpanContext{}
@@ -85,13 +108,25 @@ func ParseTraceparent(s string) trace.SpanContext {
 	)
 }
 
+// Attempt describes a traced background or asynchronous execution attempt
+// started by StartAttempt.
 type Attempt struct {
-	Scope      string
-	Name       string
-	Parent     string
+	// Scope is the OpenTelemetry instrumentation scope passed to otel.Tracer.
+	Scope string
+	// Name is the span name.
+	Name string
+	// Parent is an optional W3C traceparent string from the originating request.
+	Parent string
+	// LinkParent starts a new root trace linked to Parent instead of parenting
+	// the span directly under Parent.
 	LinkParent bool
 }
 
+// StartAttempt starts a span for a using otel.Tracer(a.Scope). When a.Parent is
+// empty or invalid it starts a new root trace; when a.LinkParent is true it
+// starts a new root trace with a span link to a.Parent; otherwise it parents
+// the span under the remote span context. Callers must call End on the returned
+// span.
 func StartAttempt(ctx context.Context, a Attempt, opts ...trace.SpanStartOption) (context.Context, trace.Span) {
 	var extra []trace.SpanStartOption
 	remote := ParseTraceparent(a.Parent)

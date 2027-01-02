@@ -7,7 +7,7 @@ import (
 	"example.com/backend/internal/platform/mail/resendworker"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
-	"example.com/backend/internal/platform/workerhttp"
+	"example.com/backend/internal/platform/worker/workerhttp"
 	"example.com/backend/tests/integration/invitations/jobs/prepare"
 )
 

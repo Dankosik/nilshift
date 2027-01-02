@@ -8,14 +8,14 @@ import (
 
 	"example.org/museum/display/internal/api"
 	"example.org/museum/internal/catalog"
-	"example.org/museum/internal/platform/pgapi"
-	"example.org/museum/internal/platform/pgview"
+	"example.org/museum/internal/platform/cache/pgview"
+	"example.org/museum/internal/platform/cache/shared"
 	"example.org/museum/internal/platform/postgres"
 	"example.org/museum/internal/platform/proc"
 	"example.org/museum/internal/platform/service/configerr"
 	"example.org/museum/internal/platform/service/strict"
-	"example.org/museum/internal/platform/sharedread"
 	"example.org/museum/internal/platform/web"
+	"example.org/museum/internal/platform/web/pgapi"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )

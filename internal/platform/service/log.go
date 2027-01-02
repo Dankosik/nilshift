@@ -9,6 +9,10 @@ import (
 	"example.com/backend/internal/platform/internal/runtimemetrics"
 )
 
+// LogRuntime samples Go runtime settings (version, GOMAXPROCS, GOGC, and
+// configured GOMEMLIMIT) and logs a single structured "process_runtime" event
+// to the default slog.Logger. When role is non-empty, it is included as the
+// "role" attribute.
 func LogRuntime(ctx context.Context, role string) {
 	const (
 		procs = iota

@@ -1,3 +1,10 @@
+// Package proc provides Layer 2 process resource assembly, readiness checking,
+// bounded drain, and reverse-order cleanup.
+//
+// Resources are registered on a Scope during Assemble or Open and become sealed
+// once assembly returns. Closing Resources signals stopping, runs drain hooks in
+// registration order, and releases cleanup hooks in reverse order only when all
+// drains succeed.
 package proc
 
 import (
@@ -12,20 +19,35 @@ import (
 )
 
 var (
-	ErrRegistration    = errors.New("invalid resource registration")
-	ErrAssembly        = errors.New("assembly_failed")
-	ErrDrain           = drain.ErrDrain
-	ErrCleanup         = errors.New("cleanup_failed")
+	// ErrRegistration reports an invalid registration call (nil scope or hook)
+	// or a registration attempted after Assemble has sealed the scope.
+	ErrRegistration = errors.New("invalid resource registration")
+	// ErrAssembly reports an assembly failure, including a recovered panic during
+	// assembly or startup access checks, a pre-seal CheckAccess call, or invalid
+	// arguments passed to Open.
+	ErrAssembly = errors.New("assembly_failed")
+	// ErrDrain is joined into Resources.Close errors when any drain hook fails,
+	// indicating that cleanup hooks were skipped to keep dependencies available.
+	ErrDrain = drain.ErrDrain
+	// ErrCleanup is joined into Resources.Close errors when a cleanup hook fails.
+	ErrCleanup = errors.New("cleanup_failed")
+	// ErrCleanupTimeout reports that a drain or cleanup step reached its context
+	// deadline before finishing.
 	ErrCleanupTimeout  = errors.New("cleanup_timeout")
 	errCleanupCanceled = errors.New("cleanup_canceled")
 )
 
+// Scope collects readiness checks, drain waits, and cleanup hooks during
+// Assemble or Open. Registration methods are safe for concurrent use until
+// assembly completes and seals the scope.
 type Scope struct {
 	resources *Resources
 }
 
 type steps []func(context.Context) error
 
+// Resources manages the lifecycle of resources registered on a Scope.
+// Stop, CheckAccess, and Close are safe for concurrent use.
 type Resources struct {
 	mu      sync.Mutex
 	sealed  bool
@@ -39,6 +61,10 @@ type Resources struct {
 	closeErr error
 }
 
+// Assemble runs build with a fresh Scope and seals it before returning.
+// Panics in build are recovered and returned as ErrAssembly. Assemble always
+// returns a non-nil Resources (signaling Stop on failure); callers remain
+// responsible for calling Resources.Close to unwind partial registrations.
 func Assemble(build func(*Scope) error) (resources *Resources, err error) {
 	resources = &Resources{stopping: make(chan struct{})}
 	defer func() {
@@ -70,18 +96,29 @@ func (s *Scope) register(step func(context.Context) error, list func(*Resources)
 	return nil
 }
 
+// Require registers a readiness check executed sequentially by CheckAccess in
+// registration order. Returns ErrRegistration if s or check is nil or sealed.
 func (s *Scope) Require(check func(context.Context) error) error {
 	return s.register(check, func(r *Resources) *steps { return &r.checks })
 }
 
+// OnDrain registers a drain hook executed sequentially by Resources.Close in
+// registration order before any cleanup hook runs. Returns ErrRegistration if
+// s or wait is nil or sealed.
 func (s *Scope) OnDrain(wait func(context.Context) error) error {
 	return s.register(wait, func(r *Resources) *steps { return &r.drains })
 }
 
+// OnClose registers a cleanup hook executed by Resources.Close in reverse
+// registration order after all drains succeed. Returns ErrRegistration if s or
+// release is nil or sealed.
 func (s *Scope) OnClose(release func(context.Context) error) error {
 	return s.register(release, func(r *Resources) *steps { return &r.cleanup })
 }
 
+// OwnClose transfers ownership of release to s by registering it with OnClose.
+// If registration fails, release is invoked immediately so the caller does not
+// leak the resource.
 func (s *Scope) OwnClose(release func()) error {
 	if release == nil {
 		return ErrRegistration
@@ -96,6 +133,9 @@ func (s *Scope) OwnClose(release func()) error {
 	return err
 }
 
+// OwnCloser transfers ownership of c to s by registering c.Close with OnClose.
+// If registration fails, c.Close is called immediately and joined with the
+// registration error.
 func (s *Scope) OwnCloser(c io.Closer) error {
 	if c == nil {
 		return ErrRegistration
@@ -106,10 +146,14 @@ func (s *Scope) OwnCloser(c io.Closer) error {
 	return nil
 }
 
+// Stopping returns a channel that is closed when Resources.Stop or
+// Resources.Close is called.
 func (s *Scope) Stopping() <-chan struct{} {
 	return s.resources.stopping
 }
 
+// CheckAccess runs all registered readiness checks after Assemble has sealed s.
+// Returns ErrAssembly if called before assembly finishes.
 func (s *Scope) CheckAccess(ctx context.Context) error {
 	r := s.resources
 	r.mu.Lock()
@@ -121,10 +165,14 @@ func (s *Scope) CheckAccess(ctx context.Context) error {
 	return r.CheckAccess(ctx)
 }
 
+// Stop closes the Stopping channel at most once to signal that shutdown has
+// begun.
 func (r *Resources) Stop() {
 	r.stop.Do(func() { close(r.stopping) })
 }
 
+// CheckStartupAccess runs CheckAccess during startup and converts any panic
+// from a check into ErrAssembly.
 func (r *Resources) CheckStartupAccess(ctx context.Context) (err error) {
 	defer func() {
 		if recover() != nil {
@@ -134,6 +182,9 @@ func (r *Resources) CheckStartupAccess(ctx context.Context) (err error) {
 	return r.CheckAccess(ctx)
 }
 
+// CheckAccess runs registered readiness checks in registration order.
+// It stops early and returns context.Canceled once Stop has been called, or
+// ctx.Err() if ctx expires.
 func (r *Resources) CheckAccess(ctx context.Context) error {
 	for _, check := range r.checks {
 		if err := r.accessErr(ctx); err != nil {
@@ -155,6 +206,10 @@ func (r *Resources) accessErr(ctx context.Context) error {
 	}
 }
 
+// Close signals Stop, drains hooks in registration order, and — only if all
+// drains succeed — runs cleanup hooks in reverse order under ctx. If a cleanup
+// step times out or is canceled, remaining dependencies are left open. Close
+// executes shutdown at most once and returns the cached error on repeat calls.
 func (r *Resources) Close(ctx context.Context) error {
 	r.Stop()
 	r.close.Do(func() {
@@ -163,6 +218,9 @@ func (r *Resources) Close(ctx context.Context) error {
 	return r.closeErr
 }
 
+// CleanupContext derives an uncancelable context from parent bounded by maxWait
+// and clamped to shutdownDeadline when non-zero. Callers must call the returned
+// CancelFunc.
 func CleanupContext(parent context.Context, shutdownDeadline time.Time, maxWait time.Duration) (context.Context, context.CancelFunc) {
 	deadline := time.Now().Add(maxWait)
 	if !shutdownDeadline.IsZero() && shutdownDeadline.Before(deadline) {
@@ -171,6 +229,9 @@ func CleanupContext(parent context.Context, shutdownDeadline time.Time, maxWait 
 	return context.WithDeadline(context.WithoutCancel(parent), deadline)
 }
 
+// CanReleaseDependencies reports whether err permits releasing downstream
+// dependencies. It returns false when err matches drainTimeout, ErrDrain,
+// ErrCleanupTimeout, or cleanup cancellation.
 func CanReleaseDependencies(err, drainTimeout error) bool {
 	return (drainTimeout == nil || !errors.Is(err, drainTimeout)) &&
 		!errors.Is(err, ErrDrain) &&

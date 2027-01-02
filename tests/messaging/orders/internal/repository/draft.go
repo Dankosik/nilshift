@@ -12,8 +12,8 @@ import (
 	"github.com/riverqueue/river"
 
 	ordersv1 "example.com/backend/examples/audit/gen/events/orders/v1"
-	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/idempotency"
+	"example.com/backend/internal/platform/messaging/event"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/tests/messaging/orders/internal/expiry"

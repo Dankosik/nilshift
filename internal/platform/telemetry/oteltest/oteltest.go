@@ -1,3 +1,9 @@
+// Package oteltest provides test-only helpers for isolating OpenTelemetry
+// globals, capturing spans and metrics in memory, and recording correlated JSON
+// logs.
+//
+// This package links testing and may only be imported by test suites and test
+// support packages.
 package oteltest
 
 import (
@@ -16,6 +22,9 @@ import (
 
 const shutdownTimeout = 5 * time.Second
 
+// IsolateGlobals snapshots the global OpenTelemetry tracer provider, meter
+// provider, text map propagator, and error handler and restores them in
+// t.Cleanup.
 func IsolateGlobals(t testing.TB) {
 	t.Helper()
 	prevTP := otel.GetTracerProvider()
@@ -30,6 +39,8 @@ func IsolateGlobals(t testing.TB) {
 	})
 }
 
+// RecordSpans installs a TracerProvider backed by an in-memory SpanRecorder as
+// the global tracer provider and restores and shuts it down in t.Cleanup.
 func RecordSpans(t testing.TB, opts ...sdktrace.TracerProviderOption) *tracetest.SpanRecorder {
 	t.Helper()
 	recorder := tracetest.NewSpanRecorder()
@@ -50,6 +61,9 @@ func RecordSpans(t testing.TB, opts ...sdktrace.TracerProviderOption) *tracetest
 	return recorder
 }
 
+// RecordMetrics installs a MeterProvider with otelviews.Default() and a
+// ManualReader as the global meter provider, restoring and shutting it down in
+// t.Cleanup.
 func RecordMetrics(t testing.TB, opts ...sdkmetric.ManualReaderOption) *sdkmetric.ManualReader {
 	t.Helper()
 	reader := sdkmetric.NewManualReader(opts...)
@@ -70,6 +84,8 @@ func RecordMetrics(t testing.TB, opts ...sdkmetric.ManualReaderOption) *sdkmetri
 	return reader
 }
 
+// CollectMetrics reads all recorded metrics from reader into a map keyed by
+// metric name, failing t on collection errors or duplicate names across scopes.
 func CollectMetrics(t testing.TB, reader *sdkmetric.ManualReader) map[string]metricdata.Metrics {
 	t.Helper()
 	var rm metricdata.ResourceMetrics
@@ -88,6 +104,8 @@ func CollectMetrics(t testing.TB, reader *sdkmetric.ManualReader) map[string]met
 	return byName
 }
 
+// IntSumPoints returns the int64 sum data points for metric name, failing t if
+// the metric is missing or has a different aggregation type.
 func IntSumPoints(t testing.TB, metrics map[string]metricdata.Metrics, name string) []metricdata.DataPoint[int64] {
 	t.Helper()
 	m, ok := metrics[name]
@@ -101,6 +119,8 @@ func IntSumPoints(t testing.TB, metrics map[string]metricdata.Metrics, name stri
 	return sum.DataPoints
 }
 
+// HistogramPoints returns the float64 histogram data points for metric name,
+// failing t if the metric is missing or has a different aggregation type.
 func HistogramPoints(t testing.TB, metrics map[string]metricdata.Metrics, name string) []metricdata.HistogramDataPoint[float64] {
 	t.Helper()
 	m, ok := metrics[name]

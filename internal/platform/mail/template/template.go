@@ -1,3 +1,5 @@
+// Package mailtemplate manages versioned email subject, plain-text, and HTML
+// templates with strict missing-key checking and output normalization bounds.
 package mailtemplate
 
 import (
@@ -14,23 +16,30 @@ import (
 )
 
 const (
+	// MaxSubjectBytes caps normalized email subject length.
 	MaxSubjectBytes = 256
-	MaxBodyBytes    = 256 << 10
+	// MaxBodyBytes caps combined normalized Text and HTML body byte length (256 KiB).
+	MaxBodyBytes = 256 << 10
 )
 
 var (
+	// ErrUnknown indicates the requested mail.TemplateRef is not registered in Set.
 	ErrUnknown = errors.New("mail_template_unknown")
+	// ErrInvalid indicates invalid template registration, execution failure, or out-of-bounds rendered output.
 	ErrInvalid = errors.New("mail_template_invalid")
 )
 
+// Parts holds raw template sources for an email's subject, plain-text, and HTML parts.
 type Parts struct {
 	Subject string
 	Text    string
 	HTML    string
 }
 
+// Files holds filesystem paths to the subject, plain-text, and HTML template files.
 type Files Parts
 
+// Rendered holds normalized subject, plain-text, and HTML email content.
 type Rendered Parts
 
 type entry struct {
@@ -39,10 +48,16 @@ type entry struct {
 	html    *htmltmpl.Template
 }
 
+// Set holds parsed, versioned email templates keyed by mail.TemplateRef.
+// Populate Set at startup via Add or AddFS; once populated, Render is safe for
+// concurrent use.
 type Set struct {
 	entries map[mail.TemplateRef]entry
 }
 
+// Add parses and registers src under ref using missingkey=error (text/template
+// for Subject and Text, html/template for HTML). Duplicate or invalid refs
+// return ErrInvalid.
 func (s *Set) Add(ref mail.TemplateRef, src Parts) error {
 	if s == nil {
 		return fmt.Errorf("nil template set: %w", ErrInvalid)
@@ -72,6 +87,7 @@ func (s *Set) Add(ref mail.TemplateRef, src Parts) error {
 	return nil
 }
 
+// AddFS reads template files at paths from fsys and registers them under ref.
 func (s *Set) AddFS(fsys fs.FS, ref mail.TemplateRef, paths Files) error {
 	if fsys == nil {
 		return fmt.Errorf("nil filesystem: %w", ErrInvalid)
@@ -91,6 +107,9 @@ func (s *Set) AddFS(fsys fs.FS, ref mail.TemplateRef, paths Files) error {
 	return s.Add(ref, Parts{Subject: string(subject), Text: string(text), HTML: string(html)})
 }
 
+// Render executes the templates registered under ref with data and normalizes
+// the output. Unknown refs return ErrUnknown; missing keys, execution errors,
+// or invalid/oversized output wrap ErrInvalid.
 func (s *Set) Render(ref mail.TemplateRef, data any) (Rendered, error) {
 	if s == nil {
 		return Rendered{}, ErrUnknown
@@ -116,6 +135,9 @@ func (s *Set) Render(ref mail.TemplateRef, data any) (Rendered, error) {
 	}.Normalize()
 }
 
+// Normalize trims surrounding whitespace and enforces clean single-line Subject
+// within MaxSubjectBytes, non-empty valid UTF-8 Text and HTML, and combined
+// body size within MaxBodyBytes.
 func (r Rendered) Normalize() (Rendered, error) {
 	r.Subject = strings.TrimSpace(r.Subject)
 	r.Text = strings.TrimSpace(r.Text)

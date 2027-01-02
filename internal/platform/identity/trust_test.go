@@ -28,9 +28,9 @@ import (
 
 	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
-	"example.com/backend/internal/platform/regfile"
 	"example.com/backend/internal/platform/service/configerr"
-	"example.com/backend/internal/platform/tlsroots"
+	"example.com/backend/internal/platform/service/regfile"
+	"example.com/backend/internal/platform/service/tlsroots"
 )
 
 func TestTrustRejectsIncompleteSettings(t *testing.T) {

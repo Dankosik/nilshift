@@ -21,6 +21,7 @@ import (
 )
 
 const (
+	// BackchannelMaxBytes caps the form-encoded POST body accepted on /auth/backchannel-logout (64 KiB).
 	BackchannelMaxBytes = 64 << 10
 	callbackPath        = "/auth/callback"
 	signedOutPath       = "/auth/signed-out"
@@ -44,11 +45,19 @@ var authRoutes = []authRoute{
 
 type accountKey struct{}
 
+// AccountID extracts the authenticated nonzero account UUID stored in ctx by Server.Handler.
 func AccountID(ctx context.Context) (uuid.UUID, bool) {
 	id, ok := ctx.Value(accountKey{}).(uuid.UUID)
 	return id, ok && id != uuid.Nil()
 }
 
+// Handler wraps protected with BFF session authentication and mounts the auth
+// endpoints (/auth/login, /auth/callback, /auth/session, /auth/logout,
+// /auth/logout/sso, /auth/signed-out, /auth/backchannel-logout). Every response
+// sets Cache-Control: no-store and Referrer-Policy: no-referrer. Protected
+// requests validate the __Host-session cookie, enforce Origin/Sec-Fetch-Site
+// CSRF checks on non-safe methods, extend idle_until up to absolute_until,
+// recheck Accounts.Lookup, and attach the account UUID for AccountID.
 func (s *Server) Handler(protected http.Handler) http.Handler {
 	if protected == nil {
 		protected = http.NotFoundHandler()

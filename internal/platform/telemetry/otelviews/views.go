@@ -1,3 +1,5 @@
+// Package otelviews provides Layer 1 OpenTelemetry metric SDK views for
+// standard HTTP and RPC latency histograms without linking OTLP exporters.
 package otelviews
 
 import (
@@ -6,6 +8,9 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 )
 
+// Default returns explicit-bucket histogram views (5 ms to 10 s) with strict
+// attribute allowlists for http.server.request.duration,
+// rpc.server.call.duration, and rpc.client.call.duration to bound cardinality.
 func Default() []sdkmetric.View {
 	duration := func(name string, keys ...attribute.Key) sdkmetric.View {
 		return sdkmetric.NewView(sdkmetric.Instrument{Name: name}, sdkmetric.Stream{

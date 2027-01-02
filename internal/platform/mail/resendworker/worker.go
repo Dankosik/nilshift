@@ -1,3 +1,6 @@
+// Package resendworker assembles River mail workers backed by local PostgreSQL
+// preparation and the Resend API client, capping delivery age to Resend's
+// idempotency window.
 package resendworker
 
 import (
@@ -15,20 +18,26 @@ import (
 	"example.com/backend/internal/platform/worker"
 )
 
+// Config holds River worker, Resend client, and concurrency settings.
 type Config struct {
 	jobs.Config `yaml:",inline"`
 	Mail        resend.Config `yaml:"Mail"`
-	MaxWorkers  int           `yaml:"MaxWorkers"`
+	// MaxWorkers sets River worker concurrency; zero uses mailworker's default (2).
+	MaxWorkers int `yaml:"MaxWorkers"`
 }
 
+// Prepared holds the opened Resend client and validated worker concurrency
+// produced by Config.Prepare.
 type Prepared struct {
 	Sender      *resend.Client
 	WorkerCount int
 }
 
+// Local binds local transactional mail preparation to a Resend mail worker.
 type Local struct {
-	CheckAccess  func(context.Context, *pgxpool.Pool) error
-	PrepareTx    func(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error)
+	CheckAccess func(context.Context, *pgxpool.Pool) error
+	PrepareTx   func(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error)
+	// Register optionally adds extra River workers or checks to the assembled registry.
 	Register     func(context.Context, *jobs.Registry, int) error
 	BeforeIntake worker.BeforeIntake
 }
@@ -37,6 +46,7 @@ func (l Local) valid() bool {
 	return l.CheckAccess != nil && l.PrepareTx != nil
 }
 
+// Command returns a managed jobs.Command that runs the Resend mail worker.
 func (l Local) Command(owner, configFile string) jobs.Command[Config] {
 	cmd := jobs.Command[Config]{
 		Owner: owner, ConfigFile: configFile,
@@ -48,6 +58,8 @@ func (l Local) Command(owner, configFile string) jobs.Command[Config] {
 	return cmd
 }
 
+// Prepare resolves worker concurrency, opens the Resend client, and registers
+// idle-connection cleanup on life.
 func (c Config) Prepare(life *proc.Scope) (Prepared, error) {
 	count, err := mailworker.ResolveWorkerCount(c.MaxWorkers)
 	if err != nil {
@@ -63,6 +75,9 @@ func (c Config) Prepare(life *proc.Scope) (Prepared, error) {
 	return Prepared{Sender: sender, WorkerCount: count}, nil
 }
 
+// Prepare validates l and cfg, opens the Resend sender owned by life, and
+// returns a jobs.Assemble function capping MaxDeliveryAge to
+// resend.IdempotencyWindow.
 func (l Local) Prepare(_ context.Context, cfg Config, life *proc.Scope) (jobs.Assemble, error) {
 	if !l.valid() {
 		return nil, jobs.ErrRegistry
@@ -74,6 +89,7 @@ func (l Local) Prepare(_ context.Context, cfg Config, life *proc.Scope) (jobs.As
 	return l.assemble(prepared.Sender, prepared.WorkerCount, prepared.Sender.Timeout()), nil
 }
 
+// RunWithConfig runs the Resend mail worker directly against pool using cfg.
 func (l Local) RunWithConfig(ctx context.Context, pool *pgxpool.Pool, cfg Config) error {
 	if !l.valid() {
 		return jobs.ErrRegistry
@@ -84,6 +100,8 @@ func (l Local) RunWithConfig(ctx context.Context, pool *pgxpool.Pool, cfg Config
 	}))
 }
 
+// Run runs the mail worker against pool with a caller-supplied Sender, worker
+// count, and sendTimeout, capping MaxDeliveryAge to resend.IdempotencyWindow.
 func (l Local) Run(ctx context.Context, pool *pgxpool.Pool, sender mailworker.Sender, maxWorkers int, sendTimeout time.Duration) error {
 	runner := jobs.Runner{BeforeIntake: l.BeforeIntake}
 	return runner.RunWithPool(ctx, pool, l.assemble(sender, maxWorkers, sendTimeout))

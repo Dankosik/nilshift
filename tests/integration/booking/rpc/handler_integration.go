@@ -8,10 +8,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc"
 
-	"example.com/backend/internal/platform/delegation"
 	"example.com/backend/internal/platform/identity"
-	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/rpc/delegation"
+	"example.com/backend/internal/platform/rpc/peer"
 	"example.com/backend/tests/integration/booking/internal/svc"
 	"example.com/backend/tests/integration/booking/rpc/gen/bookingv1"
 )

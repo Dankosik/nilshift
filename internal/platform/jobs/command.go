@@ -14,34 +14,55 @@ import (
 	"example.com/backend/internal/platform/worker"
 )
 
+// Config is the base strict YAML configuration for a managed River worker
+// executable.
 type Config struct {
 	Postgres  postgres.Config   `yaml:"Postgres"`
 	Telemetry *telemetry.Config `yaml:"Telemetry"`
 }
 
+// JobConfig implements [Settings] by returning c.
 func (c Config) JobConfig() Config { return c }
 
+// Settings is implemented by worker configuration structs that embed or supply
+// base River worker [Config].
 type Settings interface {
 	JobConfig() Config
 }
 
+// Command configures a managed River worker CLI executable. Exactly one of
+// Prepare or Assemble must be set, and BeforeIntake cannot be combined with
+// RunWithDiagnostics.
 type Command[C Settings] struct {
-	Owner              string
-	ServiceName        string
-	ConfigFile         string
-	FailureReason      func(error) string
-	StartupTimeout     time.Duration
-	Prepare            func(context.Context, C, *proc.Scope) (Assemble, error)
-	CheckAccess        func(context.Context, *pgxpool.Pool) error
-	BeforeIntake       worker.BeforeIntake
+	Owner string
+	// ServiceName defaults to "<Owner>-jobs" when empty.
+	ServiceName string
+	ConfigFile  string
+	// FailureReason formats startup and shutdown errors; defaults to
+	// [StartupReason].
+	FailureReason  func(error) string
+	StartupTimeout time.Duration
+	// Prepare runs before the worker pool opens and returns the [Assemble] step.
+	// Mutually exclusive with Assemble.
+	Prepare     func(context.Context, C, *proc.Scope) (Assemble, error)
+	CheckAccess func(context.Context, *pgxpool.Pool) error
+	// BeforeIntake runs immediately before River intake starts. Mutually
+	// exclusive with RunWithDiagnostics.
+	BeforeIntake worker.BeforeIntake
+	// RunWithDiagnostics wraps execution with a diagnostics provider (such as
+	// workerhttp.Local) that supplies [worker.BeforeIntake].
 	RunWithDiagnostics func(context.Context, C, func(context.Context, worker.BeforeIntake) error) error
-	Assemble           func(context.Context, *pgxpool.Pool, C, *proc.Scope) (*Registry, error)
+	// Assemble builds the [Registry] using the opened worker pool. Mutually
+	// exclusive with Prepare.
+	Assemble func(context.Context, *pgxpool.Pool, C, *proc.Scope) (*Registry, error)
 }
 
 func (c Command[C]) valid() bool {
 	return (c.Prepare == nil) != (c.Assemble == nil) && worker.ValidIdentity(c.Owner, c.serviceName())
 }
 
+// Main loads strict YAML configuration and runs the worker through
+// [service.Main], printing redacted startup diagnostics on failure.
 func (c Command[C]) Main() {
 	service.Main(c.execute)
 }
@@ -80,6 +101,7 @@ func (c Command[C]) serve(ctx context.Context, args []string) error {
 	return c.runValidated(ctx, cfg)
 }
 
+// Run validates cfg and runs the managed River worker until ctx is canceled.
 func (c Command[C]) Run(ctx context.Context, cfg C) error {
 	if !c.valid() {
 		return ErrRegistry

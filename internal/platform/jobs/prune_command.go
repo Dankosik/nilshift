@@ -14,6 +14,9 @@ import (
 	"example.com/backend/internal/platform/worker"
 )
 
+// PruneCommand implements an operator CLI for previewing and executing bounded
+// batch deletion of retained completed jobs in one [CompletedScope] using a
+// dedicated job-cleanup database pool.
 type PruneCommand struct {
 	Owner string
 	Scope CompletedScope
@@ -34,6 +37,8 @@ func (cfg pruneConfig) approvedCutoff() (time.Time, error) {
 	return pruneCutoff(cutoff)
 }
 
+// Main runs [PruneCommand.Run] via [service.Main], logging redacted failure
+// reasons and exiting non-zero on error.
 func (c PruneCommand) Main() {
 	service.Main(func(ctx context.Context, args []string, _ io.Writer) int {
 		return c.execute(ctx, args)
@@ -67,6 +72,10 @@ func pruneReason(err error) string {
 	}
 }
 
+// Run parses the subcommand ("preview" or "execute") and strict YAML cleanup
+// configuration from args, opens a job-cleanup pool, runs [PreviewCompleted]
+// or [PruneCompleted] within TimeoutMillis, logs structured counts, and closes
+// the pool on exit.
 func (c PruneCommand) Run(ctx context.Context, args []string) (err error) {
 	name := c.Owner + "-cleanup"
 	if len(args) == 0 || !worker.ValidIdentity(c.Owner, name) {

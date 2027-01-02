@@ -1,3 +1,11 @@
+// Package service provides Layer 1 service configuration loading, server and
+// peer bounds validation, CLI signal entry points, redacted listener error
+// categories, and runtime startup logging.
+//
+// Configuration files are decoded strictly from regular YAML mappings without
+// unknown, duplicate, merge, or non-string keys, and all validation errors
+// classify cleanly via configerr. This package uses only the OpenTelemetry API
+// indirectly through correlation logging and never imports the OTel SDK.
 package service
 
 import (
@@ -5,9 +13,9 @@ import (
 	"net/netip"
 	"time"
 
-	"example.com/backend/internal/platform/endpoint"
 	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/service/endpoint"
 )
 
 const (
@@ -22,22 +30,41 @@ var (
 	errPeer   = configerr.New("peer")
 )
 
+// LocalConfig configures a loopback-only local HTTP or RPC server.
+// All fields are required; the zero value fails Validate.
 type LocalConfig struct {
-	Profile       string `yaml:"Profile"`
-	ListenOn      string `yaml:"ListenOn"`
-	TimeoutMillis int64  `yaml:"TimeoutMillis"`
-	MaxBytes      int64  `yaml:"MaxBytes"`
-	MaxConcurrent int    `yaml:"MaxConcurrent"`
+	// Profile must be "local".
+	Profile string `yaml:"Profile"`
+	// ListenOn must be a canonical 127.0.0.1:<port> address with a nonzero port.
+	ListenOn string `yaml:"ListenOn"`
+	// TimeoutMillis is the per-request timeout in milliseconds, in [100, 2000].
+	TimeoutMillis int64 `yaml:"TimeoutMillis"`
+	// MaxBytes is the maximum request payload size in bytes, in [256, 1<<20].
+	MaxBytes int64 `yaml:"MaxBytes"`
+	// MaxConcurrent is the maximum number of in-flight requests, in [1, 1024].
+	MaxConcurrent int `yaml:"MaxConcurrent"`
 }
 
+// Server configures a server listener, request bounds, concurrency admission,
+// and graceful shutdown wait. All fields are required; the zero value fails
+// Validate.
 type Server struct {
-	ListenOn           string `yaml:"ListenOn"`
-	TimeoutMillis      int64  `yaml:"TimeoutMillis"`
-	MaxBytes           int64  `yaml:"MaxBytes"`
-	MaxConcurrent      int    `yaml:"MaxConcurrent"`
-	ShutdownWaitMillis int64  `yaml:"ShutdownWaitMillis"`
+	// ListenOn is a canonical explicit IP and nonzero port (validated by endpoint.Listener).
+	ListenOn string `yaml:"ListenOn"`
+	// TimeoutMillis is the per-request timeout in milliseconds; must be at least
+	// 100 and leave at least 2000 ms below ShutdownWaitMillis.
+	TimeoutMillis int64 `yaml:"TimeoutMillis"`
+	// MaxBytes is the maximum request payload size in bytes, in [256, 1<<20].
+	MaxBytes int64 `yaml:"MaxBytes"`
+	// MaxConcurrent is the maximum number of in-flight requests, in [1, 1024].
+	MaxConcurrent int `yaml:"MaxConcurrent"`
+	// ShutdownWaitMillis is the graceful drain budget in milliseconds; must be
+	// at least 2000 and representable as time.Duration.
+	ShutdownWaitMillis int64 `yaml:"ShutdownWaitMillis"`
 }
 
+// Server converts c into a Server with ShutdownWaitMillis fixed at 4000 ms
+// (the 2000 ms local request cap plus a 2000 ms shutdown reserve).
 func (c LocalConfig) Server() Server {
 	return Server{
 		ListenOn:           c.ListenOn,
@@ -48,15 +75,23 @@ func (c LocalConfig) Server() Server {
 	}
 }
 
+// Caller projects the listener, timeout, and payload limit of c for validating
+// outbound Peer configurations.
 func (c Server) Caller() Caller {
 	return Caller{ListenOn: c.ListenOn, TimeoutMillis: c.TimeoutMillis, MaxBytes: c.MaxBytes}
 }
 
+// Peer configures an outbound peer target and its per-call timeout.
 type Peer struct {
-	Target        string `yaml:"Target"`
-	TimeoutMillis int64  `yaml:"TimeoutMillis"`
+	// Target is the peer host:port address.
+	Target string `yaml:"Target"`
+	// TimeoutMillis is the outbound call timeout in milliseconds; must be at
+	// least 25 and leave at least budget.CallerReserve below the caller timeout.
+	TimeoutMillis int64 `yaml:"TimeoutMillis"`
 }
 
+// Caller carries the calling server's listener address, request timeout (in
+// milliseconds), and payload limit (in bytes) when validating Peer configs.
 type Caller struct {
 	ListenOn      string
 	TimeoutMillis int64
@@ -65,6 +100,9 @@ type Caller struct {
 
 var localAddress = netip.AddrFrom4([4]byte{127, 0, 0, 1})
 
+// Validate checks that c uses Profile "local", binds exclusively to 127.0.0.1,
+// and satisfies all local timeout, payload, and concurrency bounds. Returned
+// errors wrap configerr.ErrInvalid.
 func (c LocalConfig) Validate() error {
 	if c.TimeoutMillis > maxLocalTimeoutMillis {
 		return errServer.Field("TimeoutMillis", configerr.OutOfRange)
@@ -82,6 +120,9 @@ func (c LocalConfig) Validate() error {
 	return nil
 }
 
+// Validate checks that c has a valid explicit IP listener, concurrency limit,
+// payload bound, and a ShutdownWaitMillis at least 2000 ms above TimeoutMillis.
+// Returned errors wrap configerr.ErrInvalid.
 func (c Server) Validate() error {
 	_, err := c.validate()
 	return err
@@ -101,6 +142,8 @@ func (c Server) validate() (netip.AddrPort, error) {
 	return listen, nil
 }
 
+// ValidateMaxBytes validates that maxBytes is within [256, 1<<20], returning a
+// configerr.ErrInvalid-wrapped field error otherwise.
 func ValidateMaxBytes(maxBytes int64) error {
 	if maxBytes < 256 || maxBytes > 1<<20 {
 		return errServer.Field("MaxBytes", configerr.OutOfRange)
@@ -119,6 +162,9 @@ func (c Caller) validate(maxTimeoutMillis int64, timeoutReason configerr.Reason)
 	return listen, ValidateMaxBytes(c.MaxBytes)
 }
 
+// Validate checks c and verifies that p targets a distinct 127.0.0.1:<port>
+// listener with TimeoutMillis leaving at least budget.CallerReserve inside
+// c.TimeoutMillis.
 func (p Peer) Validate(c LocalConfig) error {
 	if err := c.Validate(); err != nil {
 		return err
@@ -126,6 +172,9 @@ func (p Peer) Validate(c LocalConfig) error {
 	return p.validateLocalTarget(c.ListenOn, c.TimeoutMillis)
 }
 
+// ValidateLocalCaller validates c as a loopback-only caller (timeout up to
+// 2000 ms) and verifies that p targets a distinct 127.0.0.1:<port> listener
+// within c's timeout budget.
 func (p Peer) ValidateLocalCaller(c Caller) error {
 	listen, err := c.validate(maxLocalTimeoutMillis, configerr.OutOfRange)
 	if err != nil {
@@ -145,6 +194,10 @@ func (p Peer) validateLocalTarget(listenOn string, timeoutMillis int64) error {
 	return p.validateTimeout(timeoutMillis)
 }
 
+// ValidateCaller validates c and checks that p.Target is a valid non-wildcard
+// target host:port that does not alias c.ListenOn (including localhost and
+// unspecified-address collisions on the same port) and leaves at least
+// budget.CallerReserve inside c.TimeoutMillis.
 func (p Peer) ValidateCaller(c Caller) error {
 	listen, err := c.validate(maxDurationMillis-shutdownReserveMillis, configerr.OutOfRange)
 	if err != nil {

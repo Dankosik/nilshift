@@ -141,7 +141,7 @@ func (s *server) getReservation(w http.ResponseWriter, r *http.Request, member s
 }
 
 func (s *server) CreateReservation(w http.ResponseWriter, r *http.Request, _ api.CreateReservationParams) {
-	httpcommand.RunJSON(s.writes, w, r, s.svc.MaxBytes, s.createReservation, writeCreated)
+	httpcommand.RunJSON(w, r, s.writes, s.svc.MaxBytes, s.createReservation, writeCreated)
 }
 
 func (s *server) createReservation(ctx context.Context, member svc.Staff, key string, req api.CreateReservationJSONRequestBody) (string, error) {

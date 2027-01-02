@@ -1,3 +1,5 @@
+// Package postgres provides fail-closed PostgreSQL pools, role verification,
+// bounded transactions, access checks, and operation diagnostics.
 package postgres
 
 import (
@@ -17,26 +19,43 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/internal/platform/endpoint"
 	"example.com/backend/internal/platform/internal/tablecheck"
-	"example.com/backend/internal/platform/secretfile"
 	"example.com/backend/internal/platform/service/configerr"
-	"example.com/backend/internal/platform/tlsroots"
+	"example.com/backend/internal/platform/service/endpoint"
+	"example.com/backend/internal/platform/service/secretfile"
+	"example.com/backend/internal/platform/service/tlsroots"
 )
 
+// Config configures a fail-closed PostgreSQL connection pool for a single
+// database owner and role. Connections require TLS verify-full with CAFile,
+// SCRAM-SHA-256 authentication using PasswordFile, and no PG* environment
+// variables. Zero timeout fields use safe defaults; negative values or values
+// above platform caps fail validation.
 type Config struct {
-	Address                     string `json:"Address" yaml:"Address"`
-	Database                    string `json:"Database" yaml:"Database"`
-	User                        string `json:"User" yaml:"User"`
-	PasswordFile                string `json:"PasswordFile" yaml:"PasswordFile"`
-	CAFile                      string `json:"CAFile" yaml:"CAFile"`
-	MaxConns                    int32  `json:"MaxConns" yaml:"MaxConns"`
-	ConnectTimeoutMillis        int    `json:"ConnectTimeoutMillis,omitzero" yaml:"ConnectTimeoutMillis,omitempty"`
-	LockTimeoutMillis           int    `json:"LockTimeoutMillis,omitzero" yaml:"LockTimeoutMillis,omitempty"`
-	StatementTimeoutMillis      int    `json:"StatementTimeoutMillis,omitzero" yaml:"StatementTimeoutMillis,omitempty"`
-	IdleInTxTimeoutMillis       int    `json:"IdleInTxTimeoutMillis,omitzero" yaml:"IdleInTxTimeoutMillis,omitempty"`
-	WriteLockTimeoutMillis      int    `json:"WriteLockTimeoutMillis,omitzero" yaml:"WriteLockTimeoutMillis,omitempty"`
-	WriteStatementTimeoutMillis int    `json:"WriteStatementTimeoutMillis,omitzero" yaml:"WriteStatementTimeoutMillis,omitempty"`
+	// Address is the host:port target of the PostgreSQL primary.
+	Address string `json:"Address" yaml:"Address"`
+	// Database must match the owner passed to the pool constructor.
+	Database string `json:"Database" yaml:"Database"`
+	// User must match the role expected by the pool constructor (for example owner_app).
+	User string `json:"User" yaml:"User"`
+	// PasswordFile points to a secret file containing the role password.
+	PasswordFile string `json:"PasswordFile" yaml:"PasswordFile"`
+	// CAFile points to a PEM certificate bundle; tlsroots.System is rejected.
+	CAFile string `json:"CAFile" yaml:"CAFile"`
+	// MaxConns bounds the pool size; migrations require MaxConns == 1.
+	MaxConns int32 `json:"MaxConns" yaml:"MaxConns"`
+	// ConnectTimeoutMillis bounds TCP/TLS/auth connect time (default 500ms, max 60s).
+	ConnectTimeoutMillis int `json:"ConnectTimeoutMillis,omitzero" yaml:"ConnectTimeoutMillis,omitempty"`
+	// LockTimeoutMillis sets session lock_timeout (default 75ms, 25ms for migrations; max 60s).
+	LockTimeoutMillis int `json:"LockTimeoutMillis,omitzero" yaml:"LockTimeoutMillis,omitempty"`
+	// StatementTimeoutMillis sets session statement_timeout (default 250ms, 5s for migrations; max 300s).
+	StatementTimeoutMillis int `json:"StatementTimeoutMillis,omitzero" yaml:"StatementTimeoutMillis,omitempty"`
+	// IdleInTxTimeoutMillis sets idle_in_transaction_session_timeout (default 2s, max 300s; omitted on migrations when zero).
+	IdleInTxTimeoutMillis int `json:"IdleInTxTimeoutMillis,omitzero" yaml:"IdleInTxTimeoutMillis,omitempty"`
+	// WriteLockTimeoutMillis sets SET LOCAL lock_timeout for write transactions (default 650ms, max 60s).
+	WriteLockTimeoutMillis int `json:"WriteLockTimeoutMillis,omitzero" yaml:"WriteLockTimeoutMillis,omitempty"`
+	// WriteStatementTimeoutMillis sets SET LOCAL statement_timeout for write transactions (default 750ms, max 300s).
+	WriteStatementTimeoutMillis int `json:"WriteStatementTimeoutMillis,omitzero" yaml:"WriteStatementTimeoutMillis,omitempty"`
 }
 
 const (
@@ -64,8 +83,11 @@ type poolTimeouts struct {
 }
 
 var (
-	ErrConfig         = configerr.New("postgres")
-	ErrTarget         = errors.New("postgres_target")
+	// ErrConfig wraps invalid or conflicting PostgreSQL pool configuration errors.
+	ErrConfig = configerr.New("postgres")
+	// ErrTarget reports a wrong database, role, schema, writability state, nil pool, or failed access check.
+	ErrTarget = errors.New("postgres_target")
+	// ErrAcquireTimeout reports that acquiring a pool connection exceeded the caller's acquire limit while the parent context remained active.
 	ErrAcquireTimeout = errors.New("postgres acquire wait exceeded")
 	errSessionTimeout = fmt.Errorf("postgres session check: %w", context.DeadlineExceeded)
 	ownerName         = regexp.MustCompile("^[a-z][a-z0-9]{0,30}$")
@@ -137,30 +159,43 @@ const (
 	migratePrimary
 )
 
+// NewPool opens a writable primary pool for the owner_app role. The context
+// must carry a deadline. Each new connection verifies the database, role,
+// search_path (app, pg_temp), primary writability, and least-privilege role scope.
 func NewPool(ctx context.Context, owner string, cfg Config) (*pgxpool.Pool, error) {
 	return openPrepared(PreparePool(ctx, owner, cfg))
 }
 
+// PreparePool validates cfg and returns a deferred opener for an owner_app
+// writable primary pool without opening network connections yet.
 func PreparePool(ctx context.Context, owner string, cfg Config) (func() (*pgxpool.Pool, error), error) {
 	return prepareRuntimePool(ctx, owner, owner+"_app", writePrimary, cfg)
 }
 
+// NewWebhookPool opens a writable primary pool for the owner_webhook role.
 func NewWebhookPool(ctx context.Context, owner string, cfg Config) (*pgxpool.Pool, error) {
 	return openPrepared(PrepareWebhookPool(ctx, owner, cfg))
 }
 
+// PrepareWebhookPool validates cfg and returns a deferred opener for an
+// owner_webhook writable primary pool.
 func PrepareWebhookPool(ctx context.Context, owner string, cfg Config) (func() (*pgxpool.Pool, error), error) {
 	return prepareRuntimePool(ctx, owner, owner+"_webhook", writePrimary, cfg)
 }
 
+// NewPrimaryReadPool opens a primary pool for the owner_app role that allows
+// read-only sessions without requiring transaction_read_only to be off.
 func NewPrimaryReadPool(ctx context.Context, owner string, cfg Config) (*pgxpool.Pool, error) {
 	return openPrepared(prepareRuntimePool(ctx, owner, owner+"_app", readPrimary, cfg))
 }
 
+// NewWorkerPool opens a writable primary pool for the owner_worker role.
 func NewWorkerPool(ctx context.Context, owner string, cfg Config) (*pgxpool.Pool, error) {
 	return openPrepared(prepareRuntimePool(ctx, owner, owner+"_worker", writePrimary, cfg))
 }
 
+// ClosePool closes pool and waits until closing finishes or ctx expires. A nil
+// pool is a no-op.
 func ClosePool(ctx context.Context, pool *pgxpool.Pool) error {
 	if pool == nil {
 		return nil
@@ -250,6 +285,10 @@ func prepareRuntimePool(ctx context.Context, owner, login string, profile sessio
 	}, nil
 }
 
+// NewMigrationPool opens a single-connection writable primary pool for the
+// owner_migrator role. cfg.MaxConns must be 1, and the pool rejects any
+// reconnect after its initial verified session so session-scoped migration
+// locks cannot silently drop and re-acquire on a fresh backend.
 func NewMigrationPool(ctx context.Context, owner string, cfg Config) (*pgxpool.Pool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -291,10 +330,14 @@ func NewMigrationPool(ctx context.Context, owner string, cfg Config) (*pgxpool.P
 	return pgxpool.NewWithConfig(ctx, pool)
 }
 
+// ValidOwner reports whether owner is a valid lowercase database owner name
+// (1-31 ASCII lowercase letters or digits starting with a letter).
 func ValidOwner(owner string) bool {
 	return ownerName.MatchString(owner)
 }
 
+// CheckAppSession verifies that an idle conn is connected to owner's writable
+// primary as owner_app with search_path = app, pg_temp and least-privilege role scope.
 func CheckAppSession(ctx context.Context, conn *pgx.Conn, owner string) error {
 	if err := ctx.Err(); err != nil {
 		return err

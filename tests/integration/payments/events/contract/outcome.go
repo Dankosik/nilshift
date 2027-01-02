@@ -1,7 +1,7 @@
 package contract
 
 import (
-	"example.com/backend/internal/platform/event"
+	"example.com/backend/internal/platform/messaging/event"
 	v1 "example.com/backend/tests/integration/payments/events/gen/events/payments/v1"
 )
 

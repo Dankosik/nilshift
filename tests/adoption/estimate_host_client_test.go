@@ -13,8 +13,8 @@ import (
 
 	"go.yaml.in/yaml/v4"
 
-	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres/postgrestest"
+	"example.com/backend/internal/platform/web/pgapi"
 	"example.com/backend/tests/fixtures/probe"
 )
 

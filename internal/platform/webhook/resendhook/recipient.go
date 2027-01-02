@@ -12,23 +12,41 @@ import (
 	"example.com/backend/internal/platform/service/strict"
 )
 
+// ErrRecipients indicates an invalid source ID, short/empty HMAC key, or invalid email address.
 var ErrRecipients = errors.New("invalid Resend recipient configuration or address")
 
+// Witness maps key version names to HMAC-SHA256 digests used to compare
+// recipients and requests without persisting raw email addresses. Its formatted
+// and logged forms are redacted.
 type Witness map[string][]byte
 
-func (Witness) String() string       { return "[redacted]" }
-func (Witness) GoString() string     { return "resendhook.Witness{[redacted]}" }
+// String redacts Witness when formatted.
+func (Witness) String() string { return "[redacted]" }
+
+// GoString redacts Witness in %#v formatting.
+func (Witness) GoString() string { return "resendhook.Witness{[redacted]}" }
+
+// LogValue redacts Witness in structured logs.
 func (Witness) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
+// Recipients computes and matches versioned HMAC-SHA256 witnesses for one
+// webhook source. Its formatted and logged representations are redacted.
 type Recipients struct {
 	sourceID string
 	keys     map[string][]byte
 }
 
-func (Recipients) String() string        { return "[redacted]" }
-func (Recipients) GoString() string      { return "resendhook.Recipients{[redacted]}" }
+// String redacts Recipients when formatted.
+func (Recipients) String() string { return "[redacted]" }
+
+// GoString redacts Recipients in %#v formatting.
+func (Recipients) GoString() string { return "resendhook.Recipients{[redacted]}" }
+
+// LogValue redacts Recipients in structured logs.
 func (*Recipients) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
+// NewRecipients validates sourceID and keys (requiring non-empty map and at
+// least 32 bytes per key), cloning key material defensively.
 func NewRecipients(sourceID string, keys map[string][]byte) (*Recipients, error) {
 	if !strict.CleanTrimmed(sourceID) || len(keys) == 0 {
 		return nil, ErrRecipients
@@ -43,8 +61,10 @@ func NewRecipients(sourceID string, keys map[string][]byte) (*Recipients, error)
 	return r, nil
 }
 
+// SourceID returns the configured source identifier.
 func (r *Recipients) SourceID() string { return r.sourceID }
 
+// Witness computes a versioned HMAC-SHA256 witness for bare email address.
 func (r *Recipients) Witness(address string) (Witness, error) {
 	if r == nil || len(r.keys) == 0 || !strict.ValidBareEmail(address) {
 		return nil, ErrRecipients
@@ -64,6 +84,8 @@ type requestV1 struct {
 	TemplateVersion int64  `json:"TemplateVersion"`
 }
 
+// RequestWitness computes a versioned HMAC-SHA256 witness over the canonical
+// JSON encoding of msg to detect request mutations across retry attempts.
 func (r *Recipients) RequestWitness(msg mail.Message) (Witness, error) {
 	data, err := json.Marshal(requestV1(msg))
 	if err != nil {
@@ -82,6 +104,9 @@ func (r *Recipients) witness(value string) Witness {
 	return w
 }
 
+// Match performs constant-time comparison across every configured key version
+// present in both a and b. It returns true only when at least one common
+// version exists and every common version matches.
 func (r *Recipients) Match(a, b Witness) bool {
 	if r == nil {
 		return false

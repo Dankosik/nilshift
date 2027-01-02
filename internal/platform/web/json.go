@@ -9,6 +9,9 @@ import (
 	"strings"
 )
 
+// JSON marshals value with encoding/json/v2 and writes status with
+// Content-Type: application/json; charset=utf-8 and Cache-Control: no-store.
+// On marshal failure it resets headers and writes a 500 problem response.
 func JSON(w http.ResponseWriter, status int, value any) {
 	body, err := json.Marshal(value)
 	if err != nil {
@@ -21,6 +24,12 @@ func JSON(w http.ResponseWriter, status int, value any) {
 	_, _ = w.Write(body)
 }
 
+// Decode strictly reads and unmarshals a JSON object body up to limit bytes
+// into struct T, rejecting unknown members and non-object top-level JSON values.
+// Non-struct T responds with 500; unsupported/encoded Content-Type responds
+// with 415; oversized bodies respond with 413; malformed JSON or unknown fields
+// respond with 400. On any failure it writes the problem response and returns
+// the zero value and false.
 func Decode[T any](w http.ResponseWriter, r *http.Request, limit int64) (T, bool) {
 	var zero T
 	if reflect.TypeFor[T]().Kind() != reflect.Struct {
@@ -39,6 +48,10 @@ func Decode[T any](w http.ResponseWriter, r *http.Request, limit int64) (T, bool
 	return fresh, true
 }
 
+// ReadJSONBody requires a single unencoded Content-Type of application/json
+// (optionally with charset=utf-8, no extra or extended parameters, and no
+// Content-Encoding) and reads at most limit bytes. Writes a problem response
+// and returns nil, false on failure.
 func ReadJSONBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {
 	return readBody(w, r, limit, jsonMediaType(r.Header))
 }

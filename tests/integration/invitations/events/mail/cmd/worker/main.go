@@ -1,7 +1,7 @@
 package main
 
 import (
-	"example.com/backend/internal/platform/resendremote"
+	"example.com/backend/internal/platform/mail/resendremote"
 	"example.com/backend/tests/integration/invitations/events/mail/source"
 	invmailv1 "example.com/backend/tests/integration/invitations/rpc/gen/invitationsmailv1"
 )

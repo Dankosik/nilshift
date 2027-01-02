@@ -7,12 +7,12 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/internal/platform/bearerapi"
-	"example.com/backend/internal/platform/cursor"
 	"example.com/backend/internal/platform/identity"
+	"example.com/backend/internal/platform/pagination/cursor"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/regfile"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/service/regfile"
+	"example.com/backend/internal/platform/web/bearerapi"
 	"example.com/backend/tests/integration/booking/internal/handler"
 	"example.com/backend/tests/integration/booking/internal/pages"
 	"example.com/backend/tests/integration/booking/internal/svc"

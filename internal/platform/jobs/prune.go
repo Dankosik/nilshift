@@ -17,25 +17,41 @@ import (
 )
 
 var (
+	// ErrPruneConfig identifies invalid scope, cutoff, deadline, or batch-size
+	// arguments passed to completed-job cleanup.
 	ErrPruneConfig = errors.New("job_prune_invalid")
-	ErrPrune       = errors.New("job_prune_failed")
+	// ErrPrune identifies a database failure while previewing or deleting
+	// retained completed jobs.
+	ErrPrune = errors.New("job_prune_failed")
 )
 
+// CompletedScope identifies the single (Queue, Kind) pair targeted by
+// [PreviewCompleted] and [PruneCompleted].
 type CompletedScope struct {
 	Queue string
 	Kind  string
 }
 
+// CompletedScopeFor derives a [CompletedScope] from a routed job argument type.
 func CompletedScopeFor[T RoutedArgs]() CompletedScope {
 	var args T
 	return CompletedScope{Queue: args.InsertOpts().Queue, Kind: args.Kind()}
 }
 
+// PrunePreview summarizes the rows in one [CompletedScope] relative to a
+// finalization cutoff without deleting any data.
 type PrunePreview struct {
-	EligibleCount         int64
+	// EligibleCount is the number of completed rows finalized before the cutoff.
+	EligibleCount int64
+	// OldestEligibleSeconds is the age in seconds of the oldest eligible row
+	// before the cutoff, or nil when EligibleCount is zero.
 	OldestEligibleSeconds *float64
-	NonCompletedCount     int64
-	NotDueCount           int64
+	// NonCompletedCount is the number of rows in any non-completed state (never
+	// deleted by completed-job cleanup).
+	NonCompletedCount int64
+	// NotDueCount is the number of completed rows finalized at or after the
+	// cutoff.
+	NotDueCount int64
 }
 
 const maxPruneBatchSize = 10_000
@@ -92,6 +108,9 @@ func pruneError(ctx context.Context, err error) error {
 	}
 }
 
+// PreviewCompleted counts eligible, non-completed, and not-due rows for scope
+// against a past finalization cutoff (truncated to microseconds). Callers must
+// supply a bounded ctx deadline and non-nil pool.
 func PreviewCompleted(ctx context.Context, pool *pgxpool.Pool, scope CompletedScope, cutoff time.Time) (PrunePreview, error) {
 	cutoff, err := scope.checkedCutoff(ctx, pool, cutoff)
 	if err != nil {
@@ -111,6 +130,11 @@ func PreviewCompleted(ctx context.Context, pool *pgxpool.Pool, scope CompletedSc
 	return data, nil
 }
 
+// PruneCompleted deletes up to batchSize (1..10000) completed rows matching
+// scope with finalized_at strictly before cutoff inside a single transaction
+// and returns the deleted count. Callers must supply a bounded ctx deadline,
+// non-nil pool, and past cutoff; [postgres.ErrCommitUnknown] and [ErrAccess]
+// are preserved on failure.
 func PruneCompleted(ctx context.Context, pool *pgxpool.Pool, scope CompletedScope, cutoff time.Time, batchSize int) (int, error) {
 	cutoff, err := scope.checkedCutoff(ctx, pool, cutoff)
 	if err != nil {

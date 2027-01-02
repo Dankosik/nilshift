@@ -18,6 +18,8 @@ const (
 	expiredSession = sessionExpiry + ` <= statement_timestamp()`
 )
 
+// SessionCleanupResult reports the mode, outcome, timing, and counts produced
+// by RunSessionCleanup.
 type SessionCleanupResult struct {
 	Mode                  string    `json:"mode"`
 	Outcome               string    `json:"outcome"`
@@ -28,6 +30,12 @@ type SessionCleanupResult struct {
 	LastSuccessAt         time.Time `json:"last_success_at,omitzero"`
 }
 
+// RunSessionCleanup previews or deletes expired identity_sessions and
+// identity_session_revocations rows within budget. Supported modes are ""/"off"
+// (no-op, outcome "skipped"), "preview" (counts expired sessions on primary),
+// and "execute" (deletes expired rows in 1000-row FOR UPDATE SKIP LOCKED
+// transactions). ConfirmedDeletedCount counts only rows from transactions whose
+// commit confirmed; ErrCommitUnknown sets Outcome to "unknown".
 func RunSessionCleanup(ctx context.Context, pool *pgxpool.Pool, mode string, budget time.Duration) (result SessionCleanupResult, err error) {
 	started := time.Now()
 	defer func() { result.DurationSeconds = time.Since(started).Seconds() }()

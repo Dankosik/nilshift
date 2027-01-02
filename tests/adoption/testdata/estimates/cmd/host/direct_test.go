@@ -8,9 +8,9 @@ import (
 	"time"
 
 	"example.com/backend/estimates"
-	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/web/pgapi"
 )
 
 func directService(t *testing.T) estimates.Service {

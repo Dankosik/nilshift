@@ -22,9 +22,9 @@ import (
 
 	"example.com/backend/internal/platform/jobs"
 	jobenqueue "example.com/backend/internal/platform/jobs/enqueue"
-	payenqueue "example.com/backend/internal/platform/paymentjob"
-	payments "example.com/backend/internal/platform/paymentschema"
-	payworker "example.com/backend/internal/platform/paymentworker"
+	payenqueue "example.com/backend/internal/platform/payments/job"
+	payments "example.com/backend/internal/platform/payments/schema"
+	payworker "example.com/backend/internal/platform/payments/worker"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/service"
@@ -175,7 +175,7 @@ func TestPaymentsInquiryBeforeRetryAndIdempotency(t *testing.T) {
 		t.Fatalf("replay changed the accepted payment or its settlement job (HTTP %d)", st)
 	}
 	assertPayment(t, baseURL+location, "pending", "1")
-	reader := pgtest.DiagnosticReader(t, admin, "payments_saga.sql")
+	reader := pgtest.DiagnosticReader(t, admin, "tests/diagnostics/sql/payments_saga.sql")
 	t.Run("queued_before_worker_startup", func(t *testing.T) {
 		ctx := t.Context()
 		_, err := admin.Exec(ctx, `INSERT INTO app.river_job (kind,queue,args,max_attempts,metadata) VALUES

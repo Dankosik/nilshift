@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"testing/fstest"
 
+	"example.com/backend/internal/platform/mail/resenddelivery/schema"
 	"example.com/backend/internal/platform/postgres/migrate"
-	"example.com/backend/internal/platform/resenddelivery/schema"
 	"example.com/backend/tests/integration/invitations"
 	"example.com/backend/tests/integration/invitations/jobs"
 )

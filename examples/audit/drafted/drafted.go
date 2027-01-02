@@ -4,7 +4,7 @@ import (
 	"time"
 
 	v1 "example.com/backend/examples/audit/gen/events/orders/v1"
-	"example.com/backend/internal/platform/event"
+	"example.com/backend/internal/platform/messaging/event"
 	"example.com/backend/internal/platform/service/strict"
 )
 

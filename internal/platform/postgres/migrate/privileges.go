@@ -1,10 +1,12 @@
 package migrate
 
 import (
-	"example.com/backend/internal/platform/idempotency/schema"
+	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/internal/tablecheck"
 )
 
+// RuntimeRolesSQL is a SQL CTE prefix defining the rights relation for the
+// current database's _app and _worker roles and their schema-scoping status.
 const RuntimeRolesSQL = `WITH roles AS (
     SELECT to_regrole(current_database() || '_app') AS login, false AS worker
     UNION ALL SELECT to_regrole(current_database() || '_worker'), true
@@ -23,8 +25,8 @@ const appOnlyTable = tablecheck.OwnedSQL + `
         WHERE attrelid = c.oid AND (grantee <> (current_database() || '_app')::regrole OR is_grantable))`
 
 const verifyReceiptSQL = RuntimeRolesSQL + `
-SELECT ` + schema.ReceiptShapeSQL + `
-AND ` + schema.ReceiptConstraintsSQL + `
+SELECT ` + idempotency.ReceiptShapeSQL + `
+AND ` + idempotency.ReceiptConstraintsSQL + `
 AND EXISTS (
     SELECT FROM pg_catalog.pg_class c
     WHERE c.oid = 'app.request_receipt'::regclass AND ` + appOnlyTable + `)
@@ -36,6 +38,8 @@ AND bool_or(NOT worker) AND bool_and(scoped
          AND has_table_privilege(login, 'app.request_receipt', 'INSERT') END)
 FROM rights`
 
+// ValidatedNotNullSQL is a SQL predicate verifying that the current
+// pg_attribute column has a validated, enforced NOT NULL constraint.
 const ValidatedNotNullSQL = `EXISTS (
     SELECT FROM pg_catalog.pg_constraint
     WHERE conrelid = attrelid AND conkey = ARRAY[attnum]

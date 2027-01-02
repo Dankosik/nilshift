@@ -13,10 +13,12 @@ import (
 
 	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/service"
-	"example.com/backend/internal/platform/tlsroots"
+	"example.com/backend/internal/platform/service/tlsroots"
 	"example.com/backend/internal/platform/web"
 )
 
+// LoopbackAddress reserves and immediately releases an ephemeral 127.0.0.1 TCP
+// address for configuring test servers.
 func LoopbackAddress(t testing.TB) string {
 	t.Helper()
 	lis, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", "127.0.0.1:0")
@@ -30,12 +32,16 @@ func LoopbackAddress(t testing.TB) string {
 	return addr
 }
 
+// RouteFixture holds the server, bearer identity config, and protected route
+// group passed to CheckRouteScopes runners.
 type RouteFixture struct {
 	Server   service.Server
 	Identity identity.BearerConfig
 	Routes   []web.Routes
 }
 
+// CheckRouteScopes starts run with a multi-scope protected route and verifies
+// missing token (401), partial scope (403), and full scopes (204).
 func CheckRouteScopes(t *testing.T, caFile string, run func(context.Context, RouteFixture) error) {
 	t.Helper()
 	issuer := NewIssuer(t)
@@ -104,6 +110,9 @@ func CheckRouteScopes(t *testing.T, caFile string, run func(context.Context, Rou
 	}
 }
 
+// ReadyClient starts run in a background goroutine, polls baseURL+"/readyz"
+// over TLS 1.3 trusting caFile (SNI "server.test") until 200 OK, and asserts
+// clean shutdown on t.Cleanup.
 func ReadyClient(t *testing.T, caFile, baseURL string, run func(context.Context) error) *http.Client {
 	t.Helper()
 	roots, err := tlsroots.LoadFile(caFile)

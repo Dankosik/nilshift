@@ -16,9 +16,12 @@ import (
 )
 
 const (
-	PostgresImage      = "postgres:18.7-bookworm@sha256:d010eedf02d9fddccef1645e12d6ea4154b2b412606e130bc2149740613fcbc0"
+	// PostgresImage is the pinned PostgreSQL container image used by local test clusters.
+	PostgresImage = "postgres:18.7-bookworm@sha256:d010eedf02d9fddccef1645e12d6ea4154b2b412606e130bc2149740613fcbc0"
+	// HostAuthentication is the pg_hba.conf policy enforcing TLS and SCRAM-SHA-256 on TCP connections.
 	HostAuthentication = "local all postgres trust\nhostssl all all 127.0.0.0/8 scram-sha-256\n"
-	PostgresStartup    = `cp /server/server.key /tmp/key
+	// PostgresStartup is the container entrypoint command enabling TLS and terse error logging.
+	PostgresStartup = `cp /server/server.key /tmp/key
 chmod 0600 /tmp/key
 exec docker-entrypoint.sh postgres -c listen_addresses=127.0.0.1,127.0.0.2 -c hba_file=/server/pg_hba.conf -c ssl=on -c ssl_cert_file=/server/server.crt -c ssl_key_file=/tmp/key -c shared_preload_libraries=pg_stat_statements -c log_min_error_statement=panic -c log_error_verbosity=terse`
 )
@@ -82,6 +85,8 @@ func startServer(t *testing.T, password []byte) (id, address, caFile string) {
 	return id, address, caFile
 }
 
+// PSQL executes sql inside container id as superuser postgres against database
+// and returns trimmed output, failing t on error.
 func PSQL(t *testing.T, id, database, sql string, opts ...string) string {
 	t.Helper()
 	args := []string{"exec", "-i", id, "psql", "-X", "-qAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", database}
@@ -96,6 +101,8 @@ func PSQL(t *testing.T, id, database, sql string, opts ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
+// WaitPostgres waits until container id accepts PostgreSQL 18.7 connections
+// with hostssl + scram-sha-256 rules active, failing t on timeout or mismatch.
 func WaitPostgres(t *testing.T, id string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
