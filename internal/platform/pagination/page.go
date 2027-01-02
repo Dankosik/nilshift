@@ -46,6 +46,29 @@ type List[T, P, C any] struct {
 	Position func(T) P
 }
 
+func (l List[T, P, C]) valid() bool {
+	return l.DefaultSize >= 1 &&
+		l.DefaultSize <= l.MaxSize &&
+		l.MaxSize < math.MaxInt &&
+		l.Lifetime > 0 &&
+		l.Codec.Valid() &&
+		l.Position != nil
+}
+
+func (l List[T, P, C]) validateRequest(req Request) (int, error) {
+	size := l.DefaultSize
+	if req.Size != nil {
+		size = *req.Size
+	}
+	if size < 1 || size > l.MaxSize {
+		return 0, ErrRequest
+	}
+	if req.Token != nil && (strings.TrimSpace(*req.Token) == "" || strings.Contains(*req.Token, ",")) {
+		return 0, ErrRequest
+	}
+	return size, nil
+}
+
 // Reader validates l and returns a paginated reader function. For each call,
 // it validates req, opens req.Token (if set) against binding(query), invokes
 // load(ctx, query, after, size+1), and issues NextToken from the size-th item
@@ -54,20 +77,13 @@ func (l List[T, P, C]) Reader[Q any](
 	binding func(Q) C,
 	load func(context.Context, Q, *P, int) ([]T, error),
 ) (func(context.Context, Q, Request) (Page[T], error), error) {
-	if l.DefaultSize < 1 || l.DefaultSize > l.MaxSize || l.MaxSize == math.MaxInt ||
-		l.Lifetime <= 0 || !l.Codec.Valid() || l.Position == nil || binding == nil || load == nil {
+	if !l.valid() || binding == nil || load == nil {
 		return nil, cursor.ErrConfig
 	}
 	return func(ctx context.Context, query Q, req Request) (Page[T], error) {
-		size := l.DefaultSize
-		if req.Size != nil {
-			size = *req.Size
-		}
-		if size < 1 || size > l.MaxSize {
-			return Page[T]{}, ErrRequest
-		}
-		if req.Token != nil && (strings.TrimSpace(*req.Token) == "" || strings.Contains(*req.Token, ",")) {
-			return Page[T]{}, ErrRequest
+		size, err := l.validateRequest(req)
+		if err != nil {
+			return Page[T]{}, err
 		}
 		scope := binding(query)
 		var after *P

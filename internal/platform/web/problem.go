@@ -9,23 +9,50 @@ import (
 	"example.com/backend/internal/platform/service/strict"
 )
 
-var problemCodes = map[int]string{
-	http.StatusBadRequest:            "invalid_request",
-	http.StatusUnauthorized:          "unauthorized",
-	http.StatusForbidden:             "forbidden",
-	http.StatusNotFound:              "not_found",
-	http.StatusMethodNotAllowed:      "method_not_allowed",
-	http.StatusRequestTimeout:        "request_timeout",
-	http.StatusConflict:              "conflict",
-	http.StatusGone:                  "gone",
-	http.StatusRequestEntityTooLarge: "too_large",
-	http.StatusUnsupportedMediaType:  "unsupported_media_type",
-	http.StatusUnprocessableEntity:   "unprocessable_entity",
-	http.StatusTooManyRequests:       "rate_limited",
-	http.StatusInternalServerError:   "internal",
-	http.StatusBadGateway:            "invalid_reply",
-	http.StatusServiceUnavailable:    "unavailable",
-	http.StatusGatewayTimeout:        "timeout",
+const (
+	minProblemStatus    = http.StatusBadRequest
+	maxProblemStatus    = 599
+	statusClientClosed  = 499
+	internalProblemJSON = `{"status":500,"code":"internal","title":"Internal Server Error"}`
+)
+
+func problemCode(status int) string {
+	switch status {
+	case http.StatusBadRequest:
+		return "invalid_request"
+	case http.StatusUnauthorized:
+		return "unauthorized"
+	case http.StatusForbidden:
+		return "forbidden"
+	case http.StatusNotFound:
+		return "not_found"
+	case http.StatusMethodNotAllowed:
+		return "method_not_allowed"
+	case http.StatusRequestTimeout:
+		return "request_timeout"
+	case http.StatusConflict:
+		return "conflict"
+	case http.StatusGone:
+		return "gone"
+	case http.StatusRequestEntityTooLarge:
+		return "too_large"
+	case http.StatusUnsupportedMediaType:
+		return "unsupported_media_type"
+	case http.StatusUnprocessableEntity:
+		return "unprocessable_entity"
+	case http.StatusTooManyRequests:
+		return "rate_limited"
+	case http.StatusInternalServerError:
+		return "internal"
+	case http.StatusBadGateway:
+		return "invalid_reply"
+	case http.StatusServiceUnavailable:
+		return "unavailable"
+	case http.StatusGatewayTimeout:
+		return "timeout"
+	default:
+		return ""
+	}
 }
 
 // ErrInvalidCursor is translated by Error into a 400 Bad Request problem with
@@ -47,18 +74,22 @@ func ErrorWith(w http.ResponseWriter, err error, handle func(http.ResponseWriter
 		Error(w, err)
 		return
 	}
+	if w, handled := tryErrorHandle(w, err, handle); !handled {
+		resetHeaders(w)
+		Error(w, err)
+	}
+}
+
+func tryErrorHandle(w http.ResponseWriter, err error, handle func(http.ResponseWriter, error)) (http.ResponseWriter, bool) {
 	rw := observedResponse(w)
 	if rw == nil {
 		rw = newResponse(w, nil)
 		w = rw
 	} else if rw.status != 0 {
-		return
+		return w, true
 	}
 	handle(w, err)
-	if rw.status == 0 {
-		resetHeaders(w)
-		Error(w, err)
-	}
+	return w, rw.status != 0
 }
 
 // Error writes a redacted problem response for err: ErrInvalidCursor maps to
@@ -80,7 +111,7 @@ func Error(w http.ResponseWriter, err error) {
 // status using the built-in status code token and http.StatusText. Unmapped or
 // non-4xx/5xx status codes fall back to 500 Internal Server Error.
 func Problem(w http.ResponseWriter, status int) {
-	WriteProblem(w, status, problemCodes[status], http.StatusText(status))
+	WriteProblem(w, status, problemCode(status), http.StatusText(status))
 }
 
 // OutcomeUnknown writes a 500 problem response with code "outcome_unknown"
@@ -117,7 +148,7 @@ func DependencyUnavailable(w http.ResponseWriter) {
 
 // RequestCanceled writes a 499 problem response with code "request_canceled".
 func RequestCanceled(w http.ResponseWriter) {
-	WriteProblem(w, 499, "request_canceled", "Request canceled")
+	WriteProblem(w, statusClientClosed, "request_canceled", "Request canceled")
 }
 
 func internalProblem(w http.ResponseWriter) {
@@ -166,6 +197,13 @@ type FieldError struct {
 	Code string `json:"code"`
 }
 
+type problemDocument struct {
+	Status int          `json:"status"`
+	Code   string       `json:"code"`
+	Title  string       `json:"title"`
+	Errors []FieldError `json:"errors,omitempty"`
+}
+
 // WriteProblem writes a JSON problem document ({"status", "code", "title"})
 // with Content-Type: application/problem+json, removing Location,
 // Content-Length, and Transfer-Encoding headers. It is a no-op if a status was
@@ -176,22 +214,11 @@ func WriteProblem(w http.ResponseWriter, status int, code, title string) {
 	if rw != nil && rw.status != 0 {
 		return
 	}
-	if status < 400 || status > 599 || code == "" || title == "" {
-		resetProblemHeaders(w.Header())
-		status = http.StatusInternalServerError
-		code, title = problemCodes[status], http.StatusText(status)
-	}
-	body, err := json.Marshal(struct {
-		Status int    `json:"status"`
-		Code   string `json:"code"`
-		Title  string `json:"title"`
-	}{Status: status, Code: code, Title: title})
-	if err != nil {
-		resetProblemHeaders(w.Header())
-		Problem(w, http.StatusInternalServerError)
+	if status < minProblemStatus || status > maxProblemStatus || code == "" || title == "" {
+		writeInternalFallback(w, rw)
 		return
 	}
-	writeProblemBody(w, rw, status, code, body)
+	writeProblemDocument(w, rw, problemDocument{Status: status, Code: code, Title: title})
 }
 
 // WriteValidationProblem writes an RFC 9457 application/problem+json response
@@ -209,22 +236,10 @@ func WriteValidationProblem(w http.ResponseWriter, status int, code, title strin
 		return
 	}
 	if !validValidationProblem(status, code, title, fields) {
-		resetProblemHeaders(w.Header())
-		Problem(w, http.StatusInternalServerError)
+		writeInternalFallback(w, rw)
 		return
 	}
-	body, err := json.Marshal(struct {
-		Status int          `json:"status"`
-		Code   string       `json:"code"`
-		Title  string       `json:"title"`
-		Errors []FieldError `json:"errors"`
-	}{Status: status, Code: code, Title: title, Errors: fields})
-	if err != nil {
-		resetProblemHeaders(w.Header())
-		Problem(w, http.StatusInternalServerError)
-		return
-	}
-	writeProblemBody(w, rw, status, code, body)
+	writeProblemDocument(w, rw, problemDocument{Status: status, Code: code, Title: title, Errors: fields})
 }
 
 func validValidationProblem(status int, code, title string, fields []FieldError) bool {
@@ -238,6 +253,20 @@ func validValidationProblem(status int, code, title string, fields []FieldError)
 		}
 	}
 	return true
+}
+
+func writeProblemDocument(w http.ResponseWriter, rw *response, doc problemDocument) {
+	body, err := json.Marshal(doc)
+	if err != nil {
+		writeInternalFallback(w, rw)
+		return
+	}
+	writeProblemBody(w, rw, doc.Status, doc.Code, body)
+}
+
+func writeInternalFallback(w http.ResponseWriter, rw *response) {
+	resetProblemHeaders(w.Header())
+	writeProblemBody(w, rw, http.StatusInternalServerError, "internal", []byte(internalProblemJSON))
 }
 
 func writeProblemBody(w http.ResponseWriter, rw *response, status int, code string, body []byte) {

@@ -2,7 +2,9 @@ package web
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"slices"
 )
 
 // ActorPolicy authenticates and authorizes requests for an HTTP operation and
@@ -55,18 +57,28 @@ func (p *ActorPolicy[A]) Route() RoutePolicy {
 	if p == nil || p.Authorize == nil || p.Problem == nil {
 		return RoutePolicy{}
 	}
-	return RoutePolicy{Scopes: p.Scopes, Protect: p.protect}
+	return RoutePolicy{Scopes: slices.Clone(p.Scopes), Protect: p.protect}
 }
 
 func (p *ActorPolicy[A]) protect(next http.Handler) http.Handler {
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		actor, err := p.Authorize(r.Context())
+		ctx := r.Context()
+		actor, err := p.Authorize(ctx)
 		if err != nil {
-			p.Problem(r.Context(), w, err)
+			if w, handled := tryErrorHandle(w, err, func(w http.ResponseWriter, err error) {
+				p.Problem(ctx, w, err)
+			}); !handled {
+				resetHeaders(w)
+				if errors.Is(ctx.Err(), context.Canceled) {
+					RequestCanceled(w)
+				} else {
+					Error(w, err)
+				}
+			}
 			return
 		}
-		ctx := context.WithValue(r.Context(), grantKey{}, grant[A]{policy: p, actor: actor})
-		ServeWithContext(ctx, next, w, r)
+		granted := context.WithValue(ctx, grantKey{}, grant[A]{policy: p, actor: actor})
+		ServeWithContext(granted, next, w, r)
 	})
 	if p.Authenticate != nil {
 		return p.Authenticate(h)

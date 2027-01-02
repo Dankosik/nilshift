@@ -118,6 +118,9 @@ func TestProductProblem(t *testing.T) {
 	if w.Result().Header.Get("Location") != "" || !strings.Contains(w.Body.String(), "Choose another seat") {
 		t.Fatalf("unexpected product problem %v %s", w.Header(), w.Body)
 	}
+	w599 := httptest.NewRecorder()
+	web.WriteProblem(w599, 599, "network_timeout", "Network connect timeout")
+	checkProblem(t, w599, 599, "network_timeout")
 }
 
 func TestValidationProblem(t *testing.T) {
@@ -244,25 +247,42 @@ func TestDecodeRequiresOneStrictObject(t *testing.T) {
 		}
 		checkProblem(t, w, 400, "invalid_request")
 	}
+	nilBody := request("")
+	nilBody.Body = nil
+	w = httptest.NewRecorder()
+	if dst, ok := web.Decode[input](w, nilBody, 256); ok || dst != (input{}) {
+		t.Fatal("accepted nil body")
+	}
+	checkProblem(t, w, 400, "invalid_request")
+	binReq := httptest.NewRequest(http.MethodPut, "/", http.NoBody)
+	binReq.Header.Set("Content-Type", "application/octet-stream")
+	binReq.Body = nil
+	w = httptest.NewRecorder()
+	if body, ok := web.ReadBinary(w, binReq, 256); !ok || len(body) != 0 {
+		t.Fatalf("ReadBinary(nil body) = (%q, %t), want empty ok", body, ok)
+	}
 }
 
 func TestDecodeCountsActualBytesIncludingWhitespace(t *testing.T) {
 	const body = " \n{\"count\":0}\t"
-	for _, length := range []int64{-1, int64(len(body))} {
-		r := request(body)
-		r.ContentLength = length
-		r.Header.Set("Content-Type", "application/json; charset=UTF-8")
-		w := httptest.NewRecorder()
-		dst, ok := web.Decode[input](w, r, int64(len(body)))
-		if !ok || dst.Label != nil || dst.Count == nil || *dst.Count != 0 {
-			t.Fatalf("expected a fresh object at the exact limit, got %+v %s", dst, w.Body)
+	for _, contentType := range []string{"Application/JSON", "application/json; charset=UTF-8"} {
+		for _, length := range []int64{-1, int64(len(body))} {
+			r := request(body)
+			r.ContentLength = length
+			r.Header.Set("Content-Type", contentType)
+			w := httptest.NewRecorder()
+			dst, ok := web.Decode[input](w, r, int64(len(body)))
+			if !ok || dst.Label != nil || dst.Count == nil || *dst.Count != 0 {
+				t.Fatalf("%q: expected a fresh object at the exact limit, got %+v %s", contentType, dst, w.Body)
+			}
+			r = request(body)
+			r.ContentLength = length
+			r.Header.Set("Content-Type", contentType)
+			if dst, ok := web.Decode[input](w, r, int64(len(body)-1)); ok || dst != (input{}) {
+				t.Fatalf("%q: accepted oversized body", contentType)
+			}
+			checkProblem(t, w, 413, "too_large")
 		}
-		r = request(body)
-		r.ContentLength = length
-		if dst, ok := web.Decode[input](w, r, int64(len(body)-1)); ok || dst != (input{}) {
-			t.Fatal("accepted oversized body")
-		}
-		checkProblem(t, w, 413, "too_large")
 	}
 }
 
@@ -271,6 +291,7 @@ func TestDecodeRejectsUnsupportedRepresentation(t *testing.T) {
 		{},
 		{"Content-Type": {"text/plain"}},
 		{"Content-Type": {"application/json; charset=iso-8859-1"}},
+		{"Content-Type": {"application/json; charset=utf-8; version=1"}},
 		{"Content-Type": {"application/json; charset*=bad"}},
 		{"Content-Type": {"application/json; charset*0=utf-; charset*1=8"}},
 		{"Content-Type": {"application/json; charset=iso-8859-1; charset*=utf-8''utf-8"}},

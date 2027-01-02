@@ -102,15 +102,33 @@ func ProtectWithReservedPaths(check func(context.Context, []string) error, reser
 	return mux, nil
 }
 
-func (route stagedRoute) register(mux *http.ServeMux, reserved []string) (err error) {
+func (route stagedRoute) register(mux *http.ServeMux, reserved []string) error {
+	if err := registerRoutePattern(mux, route.pattern, route.handler); err != nil {
+		return err
+	}
+	conflict, err := conflictsWithReserved(route.pattern, reserved)
+	if err != nil {
+		return err
+	}
+	if conflict {
+		return errRoutes.WithReason("reserved_path")
+	}
+	return nil
+}
+
+func registerRoutePattern(mux *http.ServeMux, pattern string, handler http.Handler) (err error) {
 	defer func() {
 		if recover() != nil {
 			err = errRoutes.WithReason("invalid_pattern")
 		}
 	}()
-	mux.Handle(route.pattern, route.handler)
+	mux.Handle(pattern, handler)
+	return nil
+}
+
+func conflictsWithReserved(pattern string, reserved []string) (bool, error) {
 	if len(reserved) == 0 {
-		return nil
+		return false, nil
 	}
 	var paths *http.ServeMux
 	for _, target := range reserved {
@@ -119,14 +137,16 @@ func (route stagedRoute) register(mux *http.ServeMux, reserved []string) (err er
 		}
 		if paths == nil {
 			paths = http.NewServeMux()
-			paths.Handle(route.pattern[strings.IndexByte(route.pattern, '/'):], http.NotFoundHandler())
+			if err := registerRoutePattern(paths, pattern[strings.IndexByte(pattern, '/'):], http.NotFoundHandler()); err != nil {
+				return false, err
+			}
 		}
 		check := &http.Request{Method: http.MethodGet, URL: &url.URL{Path: target}}
 		if _, match := paths.Handler(check); match != "" {
-			return errRoutes.WithReason("reserved_path")
+			return true, nil
 		}
 	}
-	return nil
+	return false, nil
 }
 
 func (plan *routePlan) add(group Routes) error {
@@ -171,17 +191,21 @@ func (plan *routePlan) add(group Routes) error {
 	return nil
 }
 
+func scopesMatch(a, b []string) bool {
+	return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
+}
+
 func (p RoutePolicy) wrap(next http.HandlerFunc, scopes []string, check func(context.Context, []string) error) (http.Handler, error) {
 	switch {
 	case p.Protect == nil:
 		return nil, errRoutes.WithReason("missing_policy")
 	case len(scopes) == 0 || slices.Contains(scopes, ""):
 		return nil, errRoutes.WithReason("missing_scopes")
-	case !slices.Equal(slices.Sorted(slices.Values(scopes)), slices.Sorted(slices.Values(p.Scopes))):
+	case !scopesMatch(scopes, p.Scopes):
 		return nil, errRoutes.WithReason("scope_mismatch")
 	}
 	protected := p.Protect(next)
-	if missingHandler(protected) {
+	if MissingHandler(protected) {
 		return nil, errRoutes.WithReason("missing_policy")
 	}
 	if check == nil {

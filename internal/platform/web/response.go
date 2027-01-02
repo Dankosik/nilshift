@@ -66,27 +66,42 @@ func (w *response) restoreEncoding() {
 	}
 }
 
+func isInterimStatus(status int) bool {
+	return status < http.StatusOK && status != http.StatusSwitchingProtocols
+}
+
+func (w *response) rewritePlainHTTPError(status int) {
+	w.restoreEncoding()
+	w.Header().Del("X-Content-Type-Options")
+	Problem(w, status)
+	w.discardBody = true
+}
+
+func sanitizeErrorHeaders(h http.Header, status int) {
+	if status < http.StatusBadRequest {
+		return
+	}
+	if status != http.StatusMethodNotAllowed {
+		h.Del("Allow")
+	}
+	if status != http.StatusUnauthorized {
+		h.Del("WWW-Authenticate")
+	}
+}
+
 func (w *response) WriteHeader(status int) {
 	if w.status != 0 {
 		return
 	}
-	if status < http.StatusOK && status != http.StatusSwitchingProtocols {
+	if isInterimStatus(status) {
 		w.ResponseWriter.WriteHeader(status)
 		return
 	}
 	if isPlainHTTPError(status, w.Header()) {
-		w.restoreEncoding()
-		w.Header().Del("X-Content-Type-Options")
-		Problem(w, status)
-		w.discardBody = true
+		w.rewritePlainHTTPError(status)
 		return
 	}
-	if status >= 400 && status != http.StatusMethodNotAllowed {
-		w.Header().Del("Allow")
-	}
-	if status >= 400 && status != http.StatusUnauthorized {
-		w.Header().Del("WWW-Authenticate")
-	}
+	sanitizeErrorHeaders(w.Header(), status)
 	w.prepareFinal()
 	w.ResponseWriter.WriteHeader(status)
 	w.status = status
@@ -148,17 +163,25 @@ func (w *response) finalize(interrupted error, panicked bool) (abort bool) {
 	return false
 }
 
+func isConnectSlashRedirect(method string, status int, pattern string) bool {
+	return method == http.MethodConnect && status == http.StatusTemporaryRedirect &&
+		strings.HasPrefix(pattern, "/") && strings.HasSuffix(pattern, "/")
+}
+
+func observedRoute(pattern string) string {
+	if idx := strings.IndexByte(pattern, '/'); idx >= 0 {
+		return pattern[idx:]
+	}
+	return "unmatched"
+}
+
 func (w *response) recordObservation(obsReq *http.Request, elapsed time.Duration, interrupted error, panicked, abort bool) {
 	ctx := obsReq.Context()
 	span := trace.SpanFromContext(ctx)
-	if obsReq.Method == http.MethodConnect && w.status == http.StatusTemporaryRedirect &&
-		strings.HasPrefix(obsReq.Pattern, "/") && strings.HasSuffix(obsReq.Pattern, "/") {
+	if isConnectSlashRedirect(obsReq.Method, w.status, obsReq.Pattern) {
 		obsReq.Pattern = ""
 	}
-	route := "unmatched"
-	if idx := strings.IndexByte(obsReq.Pattern, '/'); idx >= 0 {
-		route = obsReq.Pattern[idx:]
-	}
+	route := observedRoute(obsReq.Pattern)
 	errorType := w.code
 	if abort && panicked {
 		span.SetStatus(codes.Error, "panic")

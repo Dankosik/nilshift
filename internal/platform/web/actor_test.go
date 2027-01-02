@@ -62,6 +62,9 @@ func TestActorPolicyAndServeWithContext(t *testing.T) {
 		if _, ok := other.RequireActor(httptest.NewRecorder(), r); ok {
 			t.Error("RequireActor accepted grant from another policy")
 		}
+		if _, ok := nilPolicy.RequireActor(httptest.NewRecorder(), r); ok {
+			t.Error("nil policy RequireActor accepted grant from another policy")
+		}
 		r.MultipartForm = form
 		r.Pattern = "POST /items"
 		w.WriteHeader(http.StatusNoContent)
@@ -93,4 +96,80 @@ func TestActorPolicyAndServeWithContext(t *testing.T) {
 		t.Fatal("RequireActor accepted request without grant")
 	}
 	checkProblem(t, missingRec, http.StatusInternalServerError, "internal")
+
+	nilRec := httptest.NewRecorder()
+	if _, ok := nilPolicy.RequireActor(nilRec, httptest.NewRequest(http.MethodGet, "/items", http.NoBody)); ok {
+		t.Fatal("nil policy RequireActor accepted request")
+	}
+	checkProblem(t, nilRec, http.StatusInternalServerError, "internal")
+}
+
+func TestActorPolicyFailsClosedOnSilentProblemAndClonesScopes(t *testing.T) {
+	type errModeKey struct{}
+	policy := &web.ActorPolicy[string]{
+		Scopes: []string{"items.write"},
+		Authorize: func(ctx context.Context) (string, error) {
+			if ctx.Value(errModeKey{}) != nil {
+				return "", web.StatusError(http.StatusForbidden)
+			}
+			return "", errors.New("private-marker")
+		},
+		Problem: func(_ context.Context, w http.ResponseWriter, _ error) {
+			w.Header().Set("X-Private", "secret")
+		},
+	}
+
+	route := policy.Route()
+	policy.Scopes[0] = "tampered"
+	if len(route.Scopes) != 1 || route.Scopes[0] != "items.write" {
+		t.Fatalf("Route shared caller Scopes backing array: %v", route.Scopes)
+	}
+
+	protected := route.Protect(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("handler ran after authorization failure")
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	api, err := web.APIHandler(protected)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	for _, tc := range []struct {
+		name    string
+		handler http.Handler
+		ctx     context.Context
+		status  int
+		code    string
+	}{
+		{"api_opaque_error", api, t.Context(), http.StatusInternalServerError, "internal"},
+		{"api_status_error", api, context.WithValue(t.Context(), errModeKey{}, true), http.StatusForbidden, "forbidden"},
+		{"api_canceled_silent_problem", api, canceledCtx, 499, "request_canceled"},
+		{"plain_opaque_error", protected, t.Context(), http.StatusInternalServerError, "internal"},
+		{"plain_canceled_silent_problem", protected, canceledCtx, 499, "request_canceled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			tc.handler.ServeHTTP(w, httptest.NewRequestWithContext(tc.ctx, http.MethodPost, "/items", http.NoBody))
+			checkProblem(t, w, tc.status, tc.code)
+			if w.Header().Get("X-Private") != "" {
+				t.Errorf("silent problem retained pending header X-Private=%q", w.Header().Get("X-Private"))
+			}
+		})
+	}
+
+	explicitOnCancel := &web.ActorPolicy[string]{
+		Scopes:    []string{"items.write"},
+		Authorize: func(context.Context) (string, error) { return "", errors.New("denied") },
+		Problem:   func(_ context.Context, w http.ResponseWriter, _ error) { web.Problem(w, http.StatusForbidden) },
+	}
+	explicitAPI, err := web.APIHandler(explicitOnCancel.Route().Protect(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	explicitAPI.ServeHTTP(w, httptest.NewRequestWithContext(canceledCtx, http.MethodPost, "/items", http.NoBody))
+	checkProblem(t, w, http.StatusForbidden, "forbidden")
 }

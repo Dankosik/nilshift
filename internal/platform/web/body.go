@@ -55,7 +55,11 @@ func readBody(w http.ResponseWriter, r *http.Request, limit int64, supported boo
 		interruptedRequest(w, err)
 		return nil, false
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	src := r.Body
+	if src == nil {
+		src = http.NoBody
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, src, limit))
 	if err != nil {
 		bodyReadError(w, r, int64(len(body)), err)
 		return nil, false
@@ -70,6 +74,14 @@ func readBody(w http.ResponseWriter, r *http.Request, limit int64, supported boo
 	return body, true
 }
 
+func isClientTruncatedUpload(r *http.Request, read int64, err, interrupted error) bool {
+	if !errors.Is(interrupted, context.Canceled) || read >= r.ContentLength || !errors.Is(err, io.ErrUnexpectedEOF) {
+		return false
+	}
+	transport, ok := r.Context().Value(transportContextKey{}).(context.Context)
+	return ok && errors.Is(transport.Err(), context.Canceled)
+}
+
 func bodyReadError(w http.ResponseWriter, r *http.Request, read int64, err error) {
 	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 		Problem(w, http.StatusRequestEntityTooLarge)
@@ -80,10 +92,7 @@ func bodyReadError(w http.ResponseWriter, r *http.Request, read int64, err error
 		return
 	}
 	if interrupted := r.Context().Err(); interrupted != nil {
-		transport, _ := r.Context().Value(transportContextKey{}).(context.Context)
-		truncated := read < r.ContentLength && errors.Is(err, io.ErrUnexpectedEOF)
-		disconnected := interrupted == context.Canceled && transport != nil && transport.Err() == context.Canceled
-		if !truncated || !disconnected {
+		if !isClientTruncatedUpload(r, read, err, interrupted) {
 			interruptedRequest(w, interrupted)
 			return
 		}

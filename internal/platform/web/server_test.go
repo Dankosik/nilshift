@@ -120,6 +120,19 @@ func TestUninitializedServer(t *testing.T) {
 	if err := s.Serve(ctx); err == nil || ctx.Err() != nil {
 		t.Fatalf("Serve returned %v with context %v", err, ctx.Err())
 	}
+	var nilServer *web.Server
+	nilServer.AddReadinessCheck(func(context.Context) error { return nil })
+}
+
+func TestAddReadinessCheckIgnoresNil(t *testing.T) {
+	srv := mounted(t, nil, nil)
+	srv.AddReadinessCheck(nil)
+	srv.AddReadinessCheck(func(context.Context) error { return nil })
+	if got := get(srv, "/readyz").Code; got != http.StatusOK {
+		t.Fatalf("readiness check returned %d, want 200", got)
+	}
+	srv.AddReadinessCheck(func(context.Context) error { return errors.New("down") })
+	checkProblem(t, get(srv, "/readyz"), http.StatusServiceUnavailable, "unavailable")
 }
 
 func TestWithoutProbesExposesOnlyApplicationRoutes(t *testing.T) {
@@ -1006,10 +1019,31 @@ func TestConnectApplicationRedirectKeepsRoute(t *testing.T) {
 		mux.HandleFunc("/connect/{tenant}", func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/next", http.StatusTemporaryRedirect)
 		})
+		mux.HandleFunc("/slash/{tenant}/", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet {
+				http.Redirect(w, r, "/next", http.StatusTemporaryRedirect)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		})
+		mux.HandleFunc("CONNECT /method-slash/{tenant}/", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "/next", http.StatusTemporaryRedirect)
+		})
 	})
-	w := httptest.NewRecorder()
-	serve.ServeHTTP(w, httptest.NewRequest(http.MethodConnect, "/connect/private-tenant", http.NoBody))
-	checkCompletion(t, logs.Bytes(), "CONNECT", "/connect/{tenant}", 307, "", false)
+	for _, tc := range []struct {
+		method, path, route string
+		status              int
+	}{
+		{http.MethodConnect, "/connect/private-tenant", "/connect/{tenant}", http.StatusTemporaryRedirect},
+		{http.MethodGet, "/slash/private-tenant/", "/slash/{tenant}/", http.StatusTemporaryRedirect},
+		{http.MethodConnect, "/slash/private-tenant/", "/slash/{tenant}/", http.StatusNoContent},
+		{http.MethodConnect, "/method-slash/private-tenant/", "/method-slash/{tenant}/", http.StatusTemporaryRedirect},
+	} {
+		logs.Reset()
+		w := httptest.NewRecorder()
+		serve.ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, http.NoBody))
+		checkCompletion(t, logs.Bytes(), tc.method, tc.route, tc.status, "", false)
+	}
 }
 
 func TestConnectSlashRedirectRedactsRoute(t *testing.T) {
@@ -1446,6 +1480,10 @@ func TestAllowAndMethodNotAllowedContracts(t *testing.T) {
 		mux.HandleFunc("GET /items/{id}", func(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.WriteString(w, r.PathValue("id"))
 		})
+		mux.HandleFunc("OPTIONS /items/{id}", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Allow", "GET, HEAD, PATCH")
+			w.WriteHeader(http.StatusNoContent)
+		})
 		mux.HandleFunc("PATCH /items/{id}", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Allow", "GET")
 			if r.PathValue("id") == "custom" {
@@ -1464,7 +1502,13 @@ func TestAllowAndMethodNotAllowedContracts(t *testing.T) {
 	rejected := httptest.NewRecorder()
 	serve.ServeHTTP(rejected, httptest.NewRequest(http.MethodDelete, "/items/42", http.NoBody))
 	checkProblem(t, rejected, 405, "method_not_allowed")
-	checkAllow(t, rejected.Header(), "GET", "HEAD", "PATCH")
+	checkAllow(t, rejected.Header(), "GET", "HEAD", "OPTIONS", "PATCH")
+	options := httptest.NewRecorder()
+	serve.ServeHTTP(options, httptest.NewRequest(http.MethodOptions, "/items/42", http.NoBody))
+	if options.Code != http.StatusNoContent {
+		t.Fatalf("OPTIONS returned %d, want 204", options.Code)
+	}
+	checkAllow(t, options.Header(), "GET", "HEAD", "PATCH")
 	custom := httptest.NewRecorder()
 	serve.ServeHTTP(custom, httptest.NewRequest(http.MethodPatch, "/items/custom", http.NoBody))
 	if custom.Code != http.StatusMethodNotAllowed || custom.Body.String() != `{"reason":"locked"}` {
@@ -1481,7 +1525,7 @@ func TestAllowAndMethodNotAllowedContracts(t *testing.T) {
 		method, body string
 		allow        []string
 	}{
-		{"DELETE", rejected.Body.String(), []string{"GET", "HEAD", "PATCH"}},
+		{"DELETE", rejected.Body.String(), []string{"GET", "HEAD", "OPTIONS", "PATCH"}},
 		{"PATCH", "handler rejection", []string{"GET"}},
 	} {
 		req, err := http.NewRequestWithContext(t.Context(), tc.method, server.URL+"/items/42", http.NoBody)
@@ -1989,6 +2033,12 @@ func TestErrorHeaderBoundaries(t *testing.T) {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			web.Problem(w, http.StatusForbidden)
 		})
+		mux.HandleFunc("POST /bad", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Location", "/secret")
+			w.Header().Set("Allow", "GET")
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			web.Problem(w, http.StatusBadRequest)
+		})
 		mux.HandleFunc("POST /marshal", func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Encoding", "gzip")
 			w.Header().Set("X-Private", "secret")
@@ -2011,6 +2061,7 @@ func TestErrorHeaderBoundaries(t *testing.T) {
 	}{
 		{"/panic", http.StatusInternalServerError, "internal"},
 		{"/problem", http.StatusForbidden, "forbidden"},
+		{"/bad", http.StatusBadRequest, "invalid_request"},
 		{"/marshal", http.StatusInternalServerError, "internal"},
 		{"/timeout", http.StatusRequestTimeout, "request_timeout"},
 	} {

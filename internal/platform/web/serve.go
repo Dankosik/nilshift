@@ -30,10 +30,14 @@ var (
 )
 
 const (
-	headerLimit   = time.Second
-	writeReserve  = 500 * time.Millisecond
-	shutdownDelay = time.Second
-	drainReserve  = 550 * time.Millisecond
+	headerLimit         = time.Second
+	writeReserve        = 500 * time.Millisecond
+	shutdownDelay       = time.Second
+	drainReserve        = 550 * time.Millisecond
+	readinessTimeout    = 250 * time.Millisecond
+	idleTimeout         = 30 * time.Second
+	maxHeaderBytes      = 16 << 10
+	maxHeaderValueCount = 100
 	// CleanupTimeout is the time reserved at the end of ShutdownWaitMillis for
 	// closing downstream dependencies after HTTP draining completes.
 	CleanupTimeout = time.Second
@@ -106,11 +110,17 @@ func transportServer(c service.Server, next http.Handler) *http.Server {
 		ReadHeaderTimeout:            t.readHeader,
 		ReadTimeout:                  t.request,
 		WriteTimeout:                 t.write,
-		IdleTimeout:                  30 * time.Second,
-		MaxHeaderBytes:               16 << 10,
-		MaxHeaderValueCount:          100,
+		IdleTimeout:                  idleTimeout,
+		MaxHeaderBytes:               maxHeaderBytes,
+		MaxHeaderValueCount:          maxHeaderValueCount,
 		DisableGeneralOptionsHandler: true,
 	}
+}
+
+func stripUntrustedTraceHeaders(h http.Header) {
+	h.Del("Traceparent")
+	h.Del("Tracestate")
+	h.Del("Baggage")
 }
 
 func transportHandler(next http.Handler, timeout time.Duration) http.Handler {
@@ -122,9 +132,7 @@ func transportHandler(next http.Handler, timeout time.Duration) http.Handler {
 			deadline, _ := ctx.Deadline()
 			_ = http.NewResponseController(w).SetReadDeadline(deadline)
 		}
-		r.Header.Del("Traceparent")
-		r.Header.Del("Tracestate")
-		r.Header.Del("Baggage")
+		stripUntrustedTraceHeaders(r.Header)
 		req := r.WithContext(ctx)
 		next.ServeHTTP(w, req)
 		r.MultipartForm = req.MultipartForm
@@ -167,12 +175,19 @@ func (s *Server) ServeManaged(ctx context.Context, stopping func(shutdownDeadlin
 	return s.serveBound(ctx, s.httpServer(), listener, shutdownBudget(s.config), stopping)
 }
 
-func (s *Server) listen(ctx context.Context) (net.Listener, error) {
+func (s *Server) validateListen(ctx context.Context) error {
 	if s == nil || s.otel == nil {
-		return nil, errors.New("HTTP server is not initialized")
+		return errors.New("HTTP server is not initialized")
 	}
 	if ctx == nil {
-		return nil, errors.New("HTTP server requires a context")
+		return errors.New("HTTP server requires a context")
+	}
+	return nil
+}
+
+func (s *Server) listen(ctx context.Context) (net.Listener, error) {
+	if err := s.validateListen(ctx); err != nil {
+		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -196,6 +211,12 @@ func (s *Server) listen(ctx context.Context) (net.Listener, error) {
 func (s *Server) Start(lifetime, startup context.Context, cancelLifetime context.CancelCauseFunc) (listener net.Listener, serveDone <-chan error, err error) {
 	if lifetime == nil || cancelLifetime == nil {
 		return nil, nil, ErrServe
+	}
+	if err := s.validateListen(startup); err != nil {
+		return nil, nil, err
+	}
+	if err := lifetime.Err(); err != nil {
+		return nil, nil, err
 	}
 	bound, err := s.listen(startup)
 	if err != nil {
@@ -273,13 +294,14 @@ func (s *Server) serveBound(ctx context.Context, server *http.Server, listener n
 	}
 	cancel()
 	deadline := time.Now().Add(time.Duration(s.config.ShutdownWaitMillis) * time.Millisecond)
-	withdrawn := time.After(s.shutdownDelay)
+	withdraw := time.NewTimer(s.shutdownDelay)
+	defer withdraw.Stop()
 	if stopping != nil {
 		stopping(deadline)
 	}
 	select {
 	case <-done:
-	case <-withdrawn:
+	case <-withdraw.C:
 	}
 	stopErr := shutdownServer(ctx, server, min(budget, time.Until(deadline.Add(-CleanupTimeout))))
 	<-done
