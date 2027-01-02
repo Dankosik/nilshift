@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
-	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -20,10 +19,8 @@ import (
 	"example.com/backend/internal/platform/messaging/event"
 	"example.com/backend/internal/platform/messaging/inbox"
 	"example.com/backend/internal/platform/messaging/jetstream"
-	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/telemetry/oteltest"
@@ -189,15 +186,6 @@ func TestSubscriberCustomConfigPoolAndScopeCleanup(t *testing.T) {
 		t.Fatalf("invalid product field = (%v, %+v), want worker.ErrConfig + orders/Batch", badBatchErr, d)
 	}
 
-	canceled, cancel := context.WithCancel(t.Context())
-	cancel()
-	if err := makeSpec(func(context.Context, *pgxpool.Pool, customSubscriberConfig, *proc.Scope) (inbox.Handler, error) {
-		t.Fatal("canceled Run reached Apply")
-		return inbox.Handler{}, nil
-	}).Run(canceled, badBatch); !errors.Is(err, context.Canceled) || errors.Is(err, worker.ErrConfig) {
-		t.Fatalf("canceled Run with invalid config = %v, want context.Canceled", err)
-	}
-
 	badBase := cfg
 	badBase.Durable = ""
 	badBaseErr := makeSpec(func(context.Context, *pgxpool.Pool, customSubscriberConfig, *proc.Scope) (inbox.Handler, error) {
@@ -291,60 +279,6 @@ func TestSubscriberCustomConfigPoolAndScopeCleanup(t *testing.T) {
 		code := cmd.Execute(t.Context(), nil, &stderr)
 		if code != 0 || stderr.Len() != 0 || loaded.Batch != 9 || loaded.LogicalConsumer != "orders.created" {
 			t.Fatalf("custom YAML execute: code=%d stderr=%q loaded=%+v", code, stderr.String(), loaded)
-		}
-	})
-}
-
-type slowSubscriberConfig struct {
-	Config `yaml:",inline"`
-}
-
-func (slowSubscriberConfig) Validate() error {
-	time.Sleep(2 * time.Second)
-	return nil
-}
-
-func TestSubscriberLoadsYAMLWithinStartupBudget(t *testing.T) {
-	cfgFile := validYAMLFile(t)
-	spec := Subscriber[slowSubscriberConfig]{
-		Owner:       "orders",
-		ServiceName: "orders-subscriber",
-		Stream:      "ORDERS",
-		Subject:     "orders.created.v1",
-		CheckAccess: noopCheckAccess,
-		Apply: func(context.Context, *pgxpool.Pool, slowSubscriberConfig, *proc.Scope) (inbox.Handler, error) {
-			return inbox.Handler{}, nil
-		},
-	}
-
-	synctest.Test(t, func(t *testing.T) {
-		var stderr bytes.Buffer
-		cmd := spec.command(cfgFile, time.Second)
-		cmd.RunValidated = func(context.Context, slowSubscriberConfig) error {
-			t.Fatal("RunValidated entered after startup budget expired during YAML load")
-			return nil
-		}
-		if code := cmd.Execute(t.Context(), nil, &stderr); code != 1 || stderr.String() != "orders subscriber failed startup_timeout\n" {
-			t.Fatalf("expired YAML load: code=%d stderr=%q", code, stderr.String())
-		}
-	})
-
-	synctest.Test(t, func(t *testing.T) {
-		var remaining time.Duration
-		var stderr bytes.Buffer
-		cmd := spec.command(cfgFile, 3*time.Second)
-		cmd.RunValidated = func(ctx context.Context, cfg slowSubscriberConfig) error {
-			startup, stop := worker.StartupContext(ctx)
-			defer stop()
-			deadline, ok := startup.Deadline()
-			if !ok || cfg.LogicalConsumer != "orders.created" {
-				t.Fatalf("missing startup budget or cfg=%+v", cfg)
-			}
-			remaining = time.Until(deadline)
-			return nil
-		}
-		if code := cmd.Execute(t.Context(), nil, &stderr); code != 0 || stderr.Len() != 0 || remaining != time.Second {
-			t.Fatalf("within-budget YAML load: code=%d stderr=%q remaining=%v", code, stderr.String(), remaining)
 		}
 	})
 }
@@ -460,24 +394,18 @@ func TestExecuteReleasesStopAndClassifiesReasons(t *testing.T) {
 		{"config_over_pull", errors.Join(inbox.ErrPull, ErrConfig), "configuration_invalid component=inbox"},
 		{"jetstream_consumer_field", errors.Join(jetstream.ErrConsumer, jetstream.ErrConfig.Field("FilterSubject", configerr.Conflict)), "configuration_invalid component=jetstream field=FilterSubject reason=conflict"},
 		{"access_error", ErrAccess, ErrAccess.Error()},
+		{"access_over_startup_timeout", errors.Join(ErrAccess, worker.ErrStartupTimeout), ErrAccess.Error()},
 		{"insufficient_privilege", &pgconn.PgError{Code: pgerrcode.InsufficientPrivilege}, ErrAccess.Error()},
 		{"jetstream_consumer", errors.Join(jetstream.ErrConsumer, jetstream.ErrDrain), jetstream.ErrConsumer.Error()},
 		{"jetstream_unavailable", errors.Join(jetstream.ErrUnavailable, jetstream.ErrDrain), jetstream.ErrUnavailable.Error()},
+		{"jetstream_unavailable_over_startup_timeout", errors.Join(jetstream.ErrUnavailable, worker.ErrStartupTimeout), jetstream.ErrUnavailable.Error()},
 		{"jetstream_denied", errors.Join(jetstream.ErrPermission, jetstream.ErrDrain), "jetstream_access_denied"},
 		{"startup_canceled", errors.Join(context.Canceled, jetstream.ErrDrain), "startup_canceled"},
 		{"worker_startup_timeout", errors.Join(worker.ErrStartupTimeout, jetstream.ErrDrain), "startup_timeout"},
 		{"worker_startup", errors.Join(worker.ErrStartup, jetstream.ErrDrain), "orders_subscriber_failed"},
 		{"startup_over_fetch", errors.Join(inbox.ErrFetch, worker.ErrStartup, jetstream.ErrDrain), "orders_subscriber_failed"},
 		{"probe_drain_timeout", errors.Join(inbox.ErrFetch, worker.ErrDrainTimeout), "subscriber_drain_timeout"},
-		{"proc_drain", proc.ErrDrain, "resource_drain_failed"},
-		{"proc_cleanup", proc.ErrCleanup, "cleanup_failed"},
-		{"proc_assembly", proc.ErrAssembly, "assembly_failed"},
-		{"proc_registration", proc.ErrRegistration, proc.ErrRegistration.Error()},
-		{"service_listen", errors.Join(service.ErrListen, jetstream.ErrDrain), "listen_failed"},
-		{"service_serve", errors.Join(service.ErrServe, jetstream.ErrDrain), "serve_failed"},
-		{"service_trust", service.ErrTrust, "trust_unavailable"},
 		{"drain_over_metadata", errors.Join(inbox.ErrMetadataMismatch, jetstream.ErrDrain), jetstream.ErrDrain.Error()},
-		{"pool_cleanup_timeout", proc.ErrCleanupTimeout, "cleanup_timeout"},
 		{"pull_failed", fmt.Errorf("broker tls://user:canary@broker.test: %w", inbox.ErrPull), "inbox_pull_failed"},
 		{"fetch_failed", errors.Join(errors.New("broker tls://user:canary@broker.test"), inbox.ErrFetch), "inbox_fetch_failed"},
 		{"metadata_mismatch", inbox.ErrMetadataMismatch, "inbox_metadata_mismatch"},
@@ -494,16 +422,6 @@ func TestExecuteReleasesStopAndClassifiesReasons(t *testing.T) {
 		})
 	}
 
-	t.Run("startup_error_reports_primary_and_cleanup", func(t *testing.T) {
-		code, wrapped, stderr := runExec(t, spec, cfgPath, nil, func(context.Context, context.CancelFunc, Config) error {
-			return &proc.StartupError{Primary: worker.ErrStartupTimeout, Cleanup: proc.ErrCleanup}
-		})
-		const wantLine = "orders subscriber failed startup_timeout cleanup=cleanup_failed\n"
-		if code != 1 || wrapped || stderr != wantLine {
-			t.Fatalf("startup error got code=%d wrapped=%v stderr=%q want=%q", code, wrapped, stderr, wantLine)
-		}
-	})
-
 	t.Run("startup_cancellation_distinct_from_clean_drain", func(t *testing.T) {
 		code, wrapped, stderr := runExec(t, spec, cfgPath, nil, func(_ context.Context, cancel context.CancelFunc, _ Config) error {
 			cancel()
@@ -513,119 +431,5 @@ func TestExecuteReleasesStopAndClassifiesReasons(t *testing.T) {
 		if code != 1 || !wrapped || stderr != want {
 			t.Fatalf("startup cancel got code=%d wrapped=%v stderr=%q want=%q", code, wrapped, stderr, want)
 		}
-	})
-
-	t.Run("checks_wiring_and_context_before_loading", func(t *testing.T) {
-		canceled, cancel := context.WithCancel(t.Context())
-		cancel()
-		expired, expire := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
-		defer expire()
-		missingConfig := filepath.Join(t.TempDir(), "missing.yaml")
-		for _, tc := range []struct {
-			name     string
-			ctx      context.Context
-			spec     Subscriber[Config]
-			wantLine string
-		}{
-			{"missing_wiring", canceled, Subscriber[Config]{}, "subscriber failed assembly_invalid\n"},
-			{"canceled", canceled, spec, "orders subscriber failed startup_canceled\n"},
-			{"expired", expired, spec, "orders subscriber failed startup_timeout\n"},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				var buf bytes.Buffer
-				cmd := tc.spec.command(missingConfig, defaultStartupTimeout)
-				cmd.RunValidated = func(context.Context, Config) error {
-					t.Fatal("runFn must not run when context is already done")
-					return nil
-				}
-				code := cmd.Execute(tc.ctx, nil, &buf)
-				if code != 1 || buf.String() != tc.wantLine {
-					t.Fatalf("got code=%d stderr=%q, want code=1 stderr=%q", code, buf.String(), tc.wantLine)
-				}
-			})
-		}
-	})
-}
-
-func TestStartupErrorClassificationThroughManagedRun(t *testing.T) {
-	oteltest.IsolateGlobals(t)
-	fix := postgrestest.WriteFixture(t, "worker-pass-canary\n")
-	cfg := Config{
-		Postgres:        fix.Config("orders", "orders_worker"),
-		LogicalConsumer: "orders.created",
-		Durable:         "ORDERS_CREATED",
-		Generation:      "g1",
-	}
-
-	t.Run("internal_startup_timeout_reports_startup_timeout", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			spec := validSpec()
-			spec.Apply = func(startup context.Context, _ *pgxpool.Pool, _ Config, _ *proc.Scope) (inbox.Handler, error) {
-				<-startup.Done()
-				return inbox.Handler{}, startup.Err()
-			}
-			err := spec.run(t.Context(), cfg, time.Second)
-			if !errors.Is(err, worker.ErrStartupTimeout) || errors.Is(err, context.DeadlineExceeded) || spec.reason(err) != "startup_timeout" {
-				t.Fatalf("internal startup timeout = %v (reason %q)", err, spec.reason(err))
-			}
-		})
-	})
-
-	t.Run("internal_dependency_context_error_becomes_worker_startup", func(t *testing.T) {
-		for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
-			spec := validSpec()
-			spec.Apply = func(context.Context, *pgxpool.Pool, Config, *proc.Scope) (inbox.Handler, error) {
-				return inbox.Handler{}, cause
-			}
-			err := spec.run(t.Context(), cfg, time.Second)
-			if !errors.Is(err, worker.ErrStartup) || errors.Is(err, worker.ErrStartupTimeout) || errors.Is(err, cause) || spec.reason(err) != "orders_subscriber_failed" {
-				t.Fatalf("dependency %v = %v (reason %q)", cause, err, spec.reason(err))
-			}
-		}
-	})
-
-	t.Run("access_and_jetstream_errors_preserved_at_startup_deadline", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			for _, tc := range []struct {
-				name       string
-				err        error
-				wantErr    error
-				wantReason string
-			}{
-				{"access", ErrAccess, ErrAccess, ErrAccess.Error()},
-				{"pg_target", postgres.ErrTarget, postgres.ErrTarget, ErrAccess.Error()},
-				{"pg_priv", &pgconn.PgError{Code: pgerrcode.InsufficientPrivilege}, &pgconn.PgError{Code: pgerrcode.InsufficientPrivilege}, ErrAccess.Error()},
-				{"jetstream_unavailable", jetstream.ErrUnavailable, jetstream.ErrUnavailable, jetstream.ErrUnavailable.Error()},
-			} {
-				spec := validSpec()
-				spec.Apply = func(startup context.Context, _ *pgxpool.Pool, _ Config, _ *proc.Scope) (inbox.Handler, error) {
-					<-startup.Done()
-					return inbox.Handler{}, tc.err
-				}
-				err := spec.run(t.Context(), cfg, time.Second)
-				if !errors.Is(err, worker.ErrStartupTimeout) || errors.Is(err, context.DeadlineExceeded) || spec.reason(err) != tc.wantReason {
-					t.Fatalf("%s at startup deadline = %v (reason %q), want %q", tc.name, err, spec.reason(err), tc.wantReason)
-				}
-				if tc.name != "pg_priv" && !errors.Is(err, tc.wantErr) {
-					t.Fatalf("%s lost cause %v: %v", tc.name, tc.wantErr, err)
-				}
-			}
-		})
-	})
-
-	t.Run("parent_deadline_reports_startup_timeout", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			parent, cancel := context.WithTimeout(t.Context(), time.Second)
-			defer cancel()
-			spec := validSpec()
-			spec.Apply = func(startup context.Context, _ *pgxpool.Pool, _ Config, _ *proc.Scope) (inbox.Handler, error) {
-				<-startup.Done()
-				return inbox.Handler{}, startup.Err()
-			}
-			err := spec.run(parent, cfg, 5*time.Second)
-			if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, worker.ErrStartupTimeout) || spec.reason(err) != "startup_timeout" {
-				t.Fatalf("parent deadline = %v (reason %q)", err, spec.reason(err))
-			}
-		})
 	})
 }

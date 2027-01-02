@@ -221,6 +221,25 @@ func TestProtectRoutesAndMountPOSTs(t *testing.T) {
 		t.Fatalf("nil fail callback = %v, want ErrAssembly", err)
 	}
 
+	firstCalled := false
+	err = bearerassembly.MountPOSTs(t.Context(), &protected, []builder{
+		func(context.Context) (string, http.Handler, error) {
+			firstCalled = true
+			return "POST /notice", postOK, nil
+		},
+		nil,
+	}, fail)
+	if !errors.Is(err, errTest) || firstCalled {
+		t.Fatalf("nil builder entry: err=%v firstCalled=%t", err, firstCalled)
+	}
+
+	if err := bearerassembly.MountPOSTs(t.Context(), &protected, []builder{
+		func(context.Context) (string, http.Handler, error) { return "POST /notice", postOK, nil },
+		func(context.Context) (string, http.Handler, error) { return "POST /notice", postOK, nil },
+	}, fail); !errors.Is(err, errTest) {
+		t.Fatalf("within-batch duplicate POST = %v, want conflict", err)
+	}
+
 	secondCalled := false
 	err = bearerassembly.MountPOSTs(t.Context(), &protected, []builder{
 		func(context.Context) (string, http.Handler, error) { return "GET /bad", postOK, nil },

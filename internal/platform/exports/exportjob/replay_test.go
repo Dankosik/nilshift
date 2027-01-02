@@ -143,6 +143,7 @@ func TestSubmissionReplayOrderingAndInvariants(t *testing.T) {
 		sub := makeSub(sampleFilter{Warehouse: "north"}, func(context.Context, idempotency.RowQuerier, Actor, sampleFilter) error {
 			return nil
 		})
+		sub.command.Equal = func(sampleFilter, sampleFilter) bool { return true }
 		got, err := sub.replay(t.Context(), storedQuerier(storedRaw), invalidSaved)
 		if !errors.Is(err, idempotency.ErrUnresolved) || got != (acceptance{}) {
 			t.Fatalf("replay(invalid saved intent) = (%+v, %v), want ErrUnresolved", got, err)
