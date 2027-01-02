@@ -42,89 +42,230 @@ func (s *settings) Validate() error {
 	return nil
 }
 
-func TestProfileValidationAndPartialStartup(t *testing.T) {
-	c := settings{
-		Limit:   1,
-		Profile: "local", ListenOn: "0.0.0.0:1234", TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 2,
+type httpsProductConfig struct {
+	managedhttp.HTTPSConfig
+	Path string
+}
+
+func (c httpsProductConfig) Validate() error {
+	if !strings.HasPrefix(c.Path, "/") {
+		return configerr.New("catalog").Field("Path", configerr.Invalid)
 	}
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	mounted, closed := false, false
-	rejected := errors.New("route conflict")
-	mount := func(_ *http.ServeMux, _ settings, life *proc.Scope) error {
-		mounted = true
-		if err := life.OnClose(func(ctx context.Context) error {
-			closed = true
-			return errors.Join(ctx.Err(), errors.New("release"))
-		}); err != nil {
-			return err
-		}
-		cancel()
-		return rejected
+	return nil
+}
+
+func newTLSClient(t *testing.T, caFile string) *http.Client {
+	t.Helper()
+	roots, err := tlsroots.LoadFile(caFile)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := managedhttp.RunLocal(t.Context(), "schedule", c, mount); !errors.Is(err, configerr.ErrInvalid) || mounted {
-		t.Fatalf("public bind: err=%v mounted=%v", err, mounted)
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
+		RootCAs: roots, ServerName: "server.test", MinVersion: tls.VersionTLS13,
+	}}}
+	t.Cleanup(client.CloseIdleConnections)
+	return client
+}
+
+func freeLoopbackAddr(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
 	}
-	c.ListenOn = "127.0.0.1:1234"
-	invalid := c
-	invalid.Limit = 0
-	if err := managedhttp.RunLocal(t.Context(), "schedule", invalid, mount); !errors.Is(err, configerr.ErrInvalid) || mounted {
-		t.Fatalf("invalid product settings: err=%v mounted=%v", err, mounted)
+	addr := listener.Addr().String()
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
 	}
-	badTel := c
-	badTel.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "bad"}
-	if err := managedhttp.RunLocal(t.Context(), "schedule", badTel, mount); !errors.Is(err, telemetry.ErrConfig) || mounted {
-		t.Fatalf("invalid telemetry in embedded managedhttp.Config: err=%v mounted=%v", err, mounted)
+	return addr
+}
+
+func TestConfigValidation(t *testing.T) {
+	t.Parallel()
+
+	validLocal := managedhttp.Config{
+		Profile: "local", ListenOn: "127.0.0.1:1234", TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 2,
+		Telemetry: &telemetry.Config{Enabled: true, Endpoint: "127.0.0.1:4318", CAFile: "collector.pem", SampleRatio: 1},
 	}
-	httpsCfg := managedhttp.HTTPSConfig{
+	if err := validLocal.Validate(); err != nil {
+		t.Fatalf("valid Config rejected: %v", err)
+	}
+	badLocalBind := validLocal
+	badLocalBind.ListenOn = "0.0.0.0:1234"
+	if d, ok := configerr.Details(badLocalBind.Validate()); !ok || d.Field != "ListenOn" {
+		t.Fatalf("invalid Config bind: %+v", d)
+	}
+	badLocalTel := validLocal
+	badLocalTel.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "bad"}
+	if err := badLocalTel.Validate(); !errors.Is(err, telemetry.ErrConfig) {
+		t.Fatalf("invalid Config telemetry = %v, want telemetry.ErrConfig", err)
+	}
+
+	validHTTPS := managedhttp.HTTPSConfig{
 		ListenOn: "127.0.0.1:8443", TimeoutMillis: 1000, ShutdownWaitMillis: 5000, MaxBytes: 4096, MaxConcurrent: 2,
 	}
-	if err := httpsCfg.Validate(); err != nil {
+	if err := validHTTPS.Validate(); err != nil {
 		t.Fatalf("valid HTTPSConfig rejected: %v", err)
 	}
-	badHTTPS := httpsCfg
-	badHTTPS.ShutdownWaitMillis = 4500
-	if d, ok := configerr.Details(badHTTPS.Validate()); !ok || d.Field != "ShutdownWaitMillis" {
+
+	badShutdown := validHTTPS
+	badShutdown.ShutdownWaitMillis = 4500
+	if d, ok := configerr.Details(badShutdown.Validate()); !ok || d.Field != "ShutdownWaitMillis" {
 		t.Fatalf("invalid HTTPSConfig shutdown: %+v", d)
 	}
-	badHTTPSTel := httpsCfg
-	badHTTPSTel.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "bad"}
-	if err := badHTTPSTel.Validate(); !errors.Is(err, telemetry.ErrConfig) {
+
+	badTel := validHTTPS
+	badTel.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "bad"}
+	if err := badTel.Validate(); !errors.Is(err, telemetry.ErrConfig) {
 		t.Fatalf("invalid HTTPSConfig telemetry = %v, want telemetry.ErrConfig", err)
 	}
-	if err := managedhttp.RunPublicHTTPS[managedhttp.HTTPSConfig](t.Context(), "schedule", time.Second, httpsCfg, nil); !errors.Is(err, configerr.ErrAssembly) {
-		t.Fatalf("RunPublicHTTPS nil mount = %v, want ErrAssembly", err)
+}
+
+func TestRunLocalValidationAndPartialStartup(t *testing.T) {
+	t.Parallel()
+
+	valid := settings{
+		Limit:   1,
+		Profile: "local", ListenOn: "127.0.0.1:1234", TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 2,
 	}
-	if err := managedhttp.RunPublicHTTPS(t.Context(), "schedule", time.Second, badHTTPSTel, func(*http.ServeMux, managedhttp.HTTPSConfig, *proc.Scope) error {
-		t.Fatal("RunPublicHTTPS mounted with invalid telemetry")
-		return nil
-	}); !errors.Is(err, telemetry.ErrConfig) {
-		t.Fatalf("RunPublicHTTPS invalid telemetry = %v, want telemetry.ErrConfig", err)
+
+	t.Run("nil_mount_before_config_validation", func(t *testing.T) {
+		t.Parallel()
+		if err := managedhttp.RunLocal[settings](t.Context(), "schedule", settings{}, nil); !errors.Is(err, configerr.ErrAssembly) {
+			t.Fatalf("RunLocal nil mount = %v, want ErrAssembly", err)
+		}
+	})
+
+	t.Run("rejects_invalid_configs_before_mount", func(t *testing.T) {
+		t.Parallel()
+		noMount := func(*http.ServeMux, settings, *proc.Scope) error {
+			t.Fatal("invalid config reached mount")
+			return nil
+		}
+
+		publicBind := valid
+		publicBind.ListenOn = "0.0.0.0:1234"
+		if err := managedhttp.RunLocal(t.Context(), "schedule", publicBind, noMount); !errors.Is(err, configerr.ErrInvalid) {
+			t.Fatalf("public bind: err=%v", err)
+		}
+
+		badLimit := valid
+		badLimit.Limit = 0
+		if err := managedhttp.RunLocal(t.Context(), "schedule", badLimit, noMount); !errors.Is(err, configerr.ErrInvalid) {
+			t.Fatalf("invalid product settings: err=%v", err)
+		}
+
+		badTel := valid
+		badTel.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "bad"}
+		if err := managedhttp.RunLocal(t.Context(), "schedule", badTel, noMount); !errors.Is(err, telemetry.ErrConfig) {
+			t.Fatalf("invalid telemetry: err=%v", err)
+		}
+	})
+
+	t.Run("canceled_before_startup", func(t *testing.T) {
+		t.Parallel()
+		stopped, stop := context.WithCancel(t.Context())
+		stop()
+		mounted := false
+		err := managedhttp.RunLocal(stopped, "schedule", valid, func(*http.ServeMux, settings, *proc.Scope) error {
+			mounted = true
+			return nil
+		})
+		if !errors.Is(err, context.Canceled) || mounted {
+			t.Fatalf("canceled before startup: err=%v mounted=%v", err, mounted)
+		}
+	})
+
+	t.Run("partial_startup_unwinds_and_preserves_causes", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		closed := false
+		rejected := errors.New("route conflict")
+		err := managedhttp.RunLocal(ctx, "schedule", valid, func(_ *http.ServeMux, _ settings, life *proc.Scope) error {
+			if err := life.OnClose(func(ctx context.Context) error {
+				closed = true
+				return errors.Join(ctx.Err(), errors.New("release"))
+			}); err != nil {
+				return err
+			}
+			cancel()
+			return rejected
+		})
+		failure, ok := errors.AsType[*proc.StartupError](err)
+		if !ok || !errors.Is(failure.Primary, rejected) || !errors.Is(failure.Primary, context.Canceled) {
+			t.Fatalf("startup = %v, want route conflict and cancellation", err)
+		}
+		if !errors.Is(failure.Cleanup, proc.ErrCleanup) || !closed {
+			t.Fatalf("startup: err=%v closed=%v", err, closed)
+		}
+	})
+}
+
+func TestRunLocalDefersAccessChecksToReadyz(t *testing.T) {
+	t.Parallel()
+
+	addr := freeLoopbackAddr(t)
+	cfg := managedhttp.Config{
+		Profile: "local", ListenOn: addr, TimeoutMillis: 500, MaxBytes: 4096, MaxConcurrent: 2,
 	}
-	type httpsProduct struct {
-		managedhttp.HTTPSConfig
-		Limit int
+	serveCtx, stopServe := context.WithCancel(t.Context())
+	defer stopServe()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- managedhttp.RunLocal(serveCtx, "schedule", cfg, func(_ *http.ServeMux, _ managedhttp.Config, life *proc.Scope) error {
+			return life.Require(func(context.Context) error { return errors.New("peer unavailable") })
+		})
+	}()
+
+	client := &http.Client{Timeout: time.Second}
+	defer client.CloseIdleConnections()
+	reqCtx, cancelReq := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancelReq()
+
+	var serveErr error
+	var exited bool
+	for _, tc := range []struct {
+		path   string
+		status int
+	}{
+		{"/livez", http.StatusOK},
+		{"/readyz", http.StatusServiceUnavailable},
+	} {
+		status, err := backoff.Retry(reqCtx, func() (int, error) {
+			select {
+			case serveErr = <-done:
+				exited = true
+				return 0, backoff.Permanent(fmt.Errorf("server exited early: %w", serveErr))
+			default:
+			}
+			req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, "http://"+addr+tc.path, http.NoBody)
+			if err != nil {
+				return 0, err
+			}
+			resp, err := client.Do(req)
+			if err != nil {
+				return 0, err
+			}
+			defer resp.Body.Close()
+			return resp.StatusCode, nil
+		}, backoff.WithBackOff(backoff.NewConstantBackOff(20*time.Millisecond)))
+		if err != nil || status != tc.status {
+			stopServe()
+			if !exited {
+				serveErr = <-done
+			}
+			t.Fatalf("%s: status=%d err=%v serveErr=%v, want %d", tc.path, status, err, serveErr, tc.status)
+		}
 	}
-	badProduct := httpsProduct{HTTPSConfig: httpsCfg}
-	badProduct.ShutdownWaitMillis = 4500
-	if d, ok := configerr.Details(managedhttp.RunPublicHTTPS(t.Context(), "schedule", time.Second, badProduct, func(*http.ServeMux, httpsProduct, *proc.Scope) error {
-		t.Fatal("RunPublicHTTPS mounted with invalid shutdown")
-		return nil
-	})); !ok || d.Field != "ShutdownWaitMillis" {
-		t.Fatalf("RunPublicHTTPS invalid shutdown = %+v", d)
+
+	stopServe()
+	if !exited {
+		serveErr = <-done
 	}
-	stopped, stop := context.WithCancel(t.Context())
-	stop()
-	if err := managedhttp.RunLocal(stopped, "schedule", c, mount); !errors.Is(err, context.Canceled) || mounted {
-		t.Fatalf("canceled before startup: err=%v mounted=%v", err, mounted)
-	}
-	err := managedhttp.RunLocal(ctx, "schedule", c, mount)
-	failure, ok := errors.AsType[*proc.StartupError](err)
-	if !ok || !errors.Is(failure.Primary, rejected) || !errors.Is(failure.Primary, context.Canceled) {
-		t.Fatalf("startup = %v, want route conflict and cancellation", err)
-	}
-	if !errors.Is(failure.Cleanup, proc.ErrCleanup) || !closed {
-		t.Fatalf("startup: err=%v closed=%v", err, closed)
+	if serveErr != nil {
+		t.Fatalf("RunLocal shutdown = %v", serveErr)
 	}
 }
 
@@ -194,22 +335,8 @@ func TestPublicHTTPS(t *testing.T) {
 		return
 	}
 	dir := peertest.WriteStandardPKI(t, time.Now())
-	roots, err := tlsroots.LoadFile(filepath.Join(dir, "ca.pem"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
-		RootCAs: roots, ServerName: "server.test", MinVersion: tls.VersionTLS13,
-	}}}
-	defer client.CloseIdleConnections()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := listener.Addr().String()
-	if err := listener.Close(); err != nil {
-		t.Fatal(err)
-	}
+	client := newTLSClient(t, filepath.Join(dir, "ca.pem"))
+	addr := freeLoopbackAddr(t)
 	file := filepath.Join(dir, "catalog.yaml")
 	cfg := fmt.Sprintf("ListenOn: %s\nTimeoutMillis: 1000\nShutdownWaitMillis: 5000\nMaxBytes: 4096\nMaxConcurrent: 2\nTLS: {CertFile: server.pem, KeyFile: server.key}\nPath: /catalog\n", addr)
 	if err := os.WriteFile(file, []byte(cfg), 0o600); err != nil {
@@ -253,36 +380,39 @@ func TestPublicHTTPS(t *testing.T) {
 	}
 }
 
-type httpsProductConfig struct {
-	managedhttp.HTTPSConfig
-	Path string
-}
+func TestRunPublicHTTPSValidationAndServing(t *testing.T) {
+	t.Parallel()
 
-func (c httpsProductConfig) Validate() error {
-	if !strings.HasPrefix(c.Path, "/") {
-		return configerr.New("catalog").Field("Path", configerr.Invalid)
+	httpsCfg := managedhttp.HTTPSConfig{
+		ListenOn: "127.0.0.1:8443", TimeoutMillis: 1000, ShutdownWaitMillis: 5000, MaxBytes: 4096, MaxConcurrent: 2,
 	}
-	return nil
-}
+	if err := managedhttp.RunPublicHTTPS[managedhttp.HTTPSConfig](t.Context(), "schedule", time.Second, managedhttp.HTTPSConfig{}, nil); !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("RunPublicHTTPS nil mount = %v, want ErrAssembly", err)
+	}
+	badTel := httpsCfg
+	badTel.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "bad"}
+	if err := managedhttp.RunPublicHTTPS(t.Context(), "schedule", time.Second, badTel, func(*http.ServeMux, managedhttp.HTTPSConfig, *proc.Scope) error {
+		t.Fatal("RunPublicHTTPS mounted with invalid telemetry")
+		return nil
+	}); !errors.Is(err, telemetry.ErrConfig) {
+		t.Fatalf("RunPublicHTTPS invalid telemetry = %v, want telemetry.ErrConfig", err)
+	}
+	type httpsProduct struct {
+		managedhttp.HTTPSConfig
+		Limit int
+	}
+	badProduct := httpsProduct{HTTPSConfig: httpsCfg}
+	badProduct.ShutdownWaitMillis = 4500
+	if d, ok := configerr.Details(managedhttp.RunPublicHTTPS(t.Context(), "schedule", time.Second, badProduct, func(*http.ServeMux, httpsProduct, *proc.Scope) error {
+		t.Fatal("RunPublicHTTPS mounted with invalid shutdown")
+		return nil
+	})); !ok || d.Field != "ShutdownWaitMillis" {
+		t.Fatalf("RunPublicHTTPS invalid shutdown = %+v", d)
+	}
 
-func TestRunPublicHTTPSServesValidatedProductConfig(t *testing.T) {
 	dir := peertest.WriteStandardPKI(t, time.Now())
-	roots, err := tlsroots.LoadFile(filepath.Join(dir, "ca.pem"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
-		RootCAs: roots, ServerName: "server.test", MinVersion: tls.VersionTLS13,
-	}}}
-	defer client.CloseIdleConnections()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := listener.Addr().String()
-	if err := listener.Close(); err != nil {
-		t.Fatal(err)
-	}
+	client := newTLSClient(t, filepath.Join(dir, "ca.pem"))
+	addr := freeLoopbackAddr(t)
 	cfg := httpsProductConfig{
 		ListenOn: addr, TimeoutMillis: 1000, ShutdownWaitMillis: 5000, MaxBytes: 4096, MaxConcurrent: 2,
 		TLS:  web.TLS{CertFile: filepath.Join(dir, "server.pem"), KeyFile: filepath.Join(dir, "server.key")},
@@ -337,9 +467,14 @@ func TestRunPublicHTTPSServesValidatedProductConfig(t *testing.T) {
 }
 
 func TestHTTPSRequiresLocalMaterialBeforeMount(t *testing.T) {
+	t.Parallel()
+
 	opts := managedhttp.Options{
 		ServiceName: "schedule",
 		ListenOn:    "127.0.0.1:1234", TimeoutMillis: 500, MaxBytes: 4096, MaxConcurrent: 2, ShutdownWaitMillis: 5000,
+	}
+	if err := managedhttp.RunProtectedHTTPS(t.Context(), opts, nil); !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("nil mount: %v, want ErrAssembly", err)
 	}
 	err := managedhttp.RunProtectedHTTPS(t.Context(), opts, func(context.Context, *proc.Scope) (managedhttp.Protected, error) {
 		t.Error("mounted with zero startup timeout")
@@ -349,6 +484,14 @@ func TestHTTPSRequiresLocalMaterialBeforeMount(t *testing.T) {
 		t.Fatalf("zero startup timeout: %v (%q)", err, diagnostic)
 	}
 	opts.StartupTimeout = time.Second
+	badTel := opts
+	badTel.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "bad"}
+	if err := managedhttp.RunProtectedHTTPS(t.Context(), badTel, func(context.Context, *proc.Scope) (managedhttp.Protected, error) {
+		t.Error("mounted with invalid telemetry before TLS")
+		return managedhttp.Protected{}, nil
+	}); !errors.Is(err, telemetry.ErrConfig) {
+		t.Fatalf("invalid telemetry before TLS: %v, want telemetry.ErrConfig", err)
+	}
 	err = managedhttp.RunProtectedHTTPS(t.Context(), opts, func(context.Context, *proc.Scope) (managedhttp.Protected, error) {
 		t.Error("mounted before TLS")
 		return managedhttp.Protected{}, nil

@@ -23,6 +23,42 @@ import (
 	"example.com/backend/internal/platform/web/pgapi"
 )
 
+func TestConfigValidation(t *testing.T) {
+	t.Parallel()
+
+	fix := postgrestest.WriteFixture(t, "app-pass-canary\n")
+	validLocal := pgapi.LocalConfig{
+		Profile: "local", ListenOn: "127.0.0.1:1234", TimeoutMillis: 500, MaxBytes: 4096, MaxConcurrent: 2,
+		Postgres:  fix.Config("orders", "orders_app"),
+		Telemetry: &telemetry.Config{Enabled: true, Endpoint: "127.0.0.1:4318", SampleRatio: 1, CAFile: fix.CAFile},
+	}
+	if err := validLocal.Validate(); err != nil {
+		t.Fatalf("valid LocalConfig rejected: %v", err)
+	}
+	badLocalTel := validLocal
+	badLocalTel.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "bad"}
+	if err := badLocalTel.Validate(); !errors.Is(err, telemetry.ErrConfig) || !errors.Is(err, configerr.ErrInvalid) {
+		t.Fatalf("invalid LocalConfig telemetry: %v", err)
+	}
+
+	validHTTPS := pgapi.Config{
+		ListenOn: "127.0.0.1:8443", TimeoutMillis: 1000, ShutdownWaitMillis: 5000, MaxBytes: 4096, MaxConcurrent: 2,
+	}
+	if err := validHTTPS.Validate(); err != nil {
+		t.Fatalf("valid Config rejected: %v", err)
+	}
+	badShutdown := validHTTPS
+	badShutdown.ShutdownWaitMillis = 4500
+	if d, ok := configerr.Details(badShutdown.Validate()); !ok || d.Field != "ShutdownWaitMillis" {
+		t.Fatalf("invalid Config shutdown: %+v", d)
+	}
+	badHTTPSTel := validHTTPS
+	badHTTPSTel.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "bad"}
+	if err := badHTTPSTel.Validate(); !errors.Is(err, telemetry.ErrConfig) {
+		t.Fatalf("invalid Config telemetry = %v, want telemetry.ErrConfig", err)
+	}
+}
+
 func TestRunPreparedValidatesOptions(t *testing.T) {
 	oteltest.IsolateGlobals(t)
 	fix := postgrestest.WriteFixture(t, "app-pass-canary\n")
@@ -49,9 +85,17 @@ func TestRunPreparedValidatesOptions(t *testing.T) {
 	reader := opts
 	reader.Role = pgapi.Reader
 	reader.Postgres = fix.Config("orders", "orders_reader")
+	if err := pgapi.RunPrepared(t.Context(), reader, nil); !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("nil prepare with reader role = %v, want ErrAssembly", err)
+	}
 	err := pgapi.RunPrepared(t.Context(), reader, unexpected)
 	if _, cause := pgapi.Failure(err); cause != "configuration_invalid component=api field=Role reason=unsupported" {
 		t.Fatalf("reader without projection: %s", cause)
+	}
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+	if err := pgapi.RunPrepared(stopped, opts, unexpected); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled before startup = %v, want context.Canceled", err)
 	}
 	bad := opts
 	bad.Postgres.PasswordFile = ""
@@ -219,9 +263,14 @@ func (c *localSettings) Validate() error {
 }
 
 func TestLocalProfileValidationBeforePool(t *testing.T) {
+	t.Parallel()
+
 	profile := pgapi.Profile{Owner: "orders", ServiceName: "orders-api", StartupTimeout: time.Second, Role: pgapi.App}
 	cfg := ordersConfig{
 		Profile: "local", ListenOn: "127.0.0.1:1234", TimeoutMillis: 600, MaxBytes: 4096, MaxConcurrent: 2,
+	}
+	if err := pgapi.RunLocal[ordersConfig](t.Context(), profile, ordersConfig{}, nil); !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("RunLocal nil mount with invalid config = %v, want ErrAssembly", err)
 	}
 	run := func() error {
 		return pgapi.RunLocal(t.Context(), profile, cfg, func(*http.ServeMux, *pgxpool.Pool, ordersConfig, *proc.Scope) (postgres.Checks, error) {
@@ -271,32 +320,8 @@ func TestLocalProfileRequiresAccessBeforeServing(t *testing.T) {
 		Postgres: postgrestest.WriteFixture(t, "app-pass-canary\n").Config("orders", "orders_app"),
 	}
 	denied := errors.New("access denied")
-	base := cfg.LocalConfig
-	base.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "127.0.0.1:4318", SampleRatio: 1, CAFile: cfg.Postgres.CAFile}
-	if err := base.Validate(); err != nil {
-		t.Fatalf("valid local telemetry: %v", err)
-	}
 	badTelemetry := cfg
 	badTelemetry.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "bad"}
-	if err := badTelemetry.LocalConfig.Validate(); !errors.Is(err, telemetry.ErrConfig) || !errors.Is(err, configerr.ErrInvalid) {
-		t.Fatalf("invalid local telemetry: %v", err)
-	}
-	httpsCfg := pgapi.Config{
-		ListenOn: "127.0.0.1:8443", TimeoutMillis: 1000, ShutdownWaitMillis: 5000, MaxBytes: 4096, MaxConcurrent: 2,
-	}
-	if err := httpsCfg.Validate(); err != nil {
-		t.Fatalf("valid pgapi.Config rejected: %v", err)
-	}
-	badHTTPS := httpsCfg
-	badHTTPS.ShutdownWaitMillis = 4500
-	if d, ok := configerr.Details(badHTTPS.Validate()); !ok || d.Field != "ShutdownWaitMillis" {
-		t.Fatalf("invalid pgapi.Config shutdown: %+v", d)
-	}
-	badHTTPSTel := httpsCfg
-	badHTTPSTel.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "bad"}
-	if err := badHTTPSTel.Validate(); !errors.Is(err, telemetry.ErrConfig) {
-		t.Fatalf("invalid pgapi.Config telemetry = %v, want telemetry.ErrConfig", err)
-	}
 	if err := pgapi.RunLocal(t.Context(), profile, badTelemetry, func(*http.ServeMux, *pgxpool.Pool, localSettings, *proc.Scope) (postgres.Checks, error) {
 		t.Fatal("mounted with invalid telemetry")
 		return postgres.Checks{}, nil
@@ -306,25 +331,28 @@ func TestLocalProfileRequiresAccessBeforeServing(t *testing.T) {
 	allow := func(context.Context) error { return nil }
 	refuse := func(context.Context) error { return denied }
 	for _, tc := range []struct {
+		name   string
 		checks postgres.Checks
 		want   error
 	}{
-		{postgres.Checks{Schema: allow}, configerr.ErrAssembly},
-		{postgres.Checks{Access: allow}, configerr.ErrAssembly},
-		{postgres.Checks{Schema: refuse, Access: allow}, denied},
-		{postgres.Checks{Schema: allow, Access: refuse}, denied},
+		{"missing_access", postgres.Checks{Schema: allow}, configerr.ErrAssembly},
+		{"missing_schema", postgres.Checks{Access: allow}, configerr.ErrAssembly},
+		{"schema_refused", postgres.Checks{Schema: refuse, Access: allow}, denied},
+		{"access_refused", postgres.Checks{Schema: allow, Access: refuse}, denied},
 	} {
-		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-		err := pgapi.RunLocal(ctx, profile, cfg, func(_ *http.ServeMux, _ *pgxpool.Pool, got localSettings, _ *proc.Scope) (postgres.Checks, error) {
-			if got.Limit != cfg.Limit {
-				t.Fatalf("mount received limit %d", got.Limit)
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			err := pgapi.RunLocal(ctx, profile, cfg, func(_ *http.ServeMux, _ *pgxpool.Pool, got localSettings, _ *proc.Scope) (postgres.Checks, error) {
+				if got.Limit != cfg.Limit {
+					t.Fatalf("mount received limit %d", got.Limit)
+				}
+				return tc.checks, nil
+			})
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("access check = %v, want %v", err, tc.want)
 			}
-			return tc.checks, nil
 		})
-		cancel()
-		if !errors.Is(err, tc.want) {
-			t.Fatalf("access check = %v, want %v", err, tc.want)
-		}
 	}
 }
 
@@ -384,6 +412,8 @@ func (c httpsOrdersConfig) Validate() error {
 }
 
 func TestRunPublicHTTPSValidationBeforePool(t *testing.T) {
+	t.Parallel()
+
 	profile := pgapi.Profile{Owner: "orders", ServiceName: "orders-api", StartupTimeout: time.Second, Role: pgapi.App}
 	cfg := httpsOrdersConfig{
 		ListenOn: "127.0.0.1:8443", TimeoutMillis: 1000, ShutdownWaitMillis: 5000, MaxBytes: 4096, MaxConcurrent: 2,
@@ -408,11 +438,21 @@ func TestRunPublicHTTPSValidationBeforePool(t *testing.T) {
 	if err := pgapi.RunPublicHTTPS(t.Context(), profile, badTel, mount); !errors.Is(err, telemetry.ErrConfig) {
 		t.Fatalf("invalid telemetry = %v, want telemetry.ErrConfig", err)
 	}
-	if err := pgapi.RunPublicHTTPS[httpsOrdersConfig](t.Context(), profile, cfg, nil); !errors.Is(err, configerr.ErrAssembly) {
+	if err := pgapi.RunPublicHTTPS[httpsOrdersConfig](t.Context(), profile, httpsOrdersConfig{}, nil); !errors.Is(err, configerr.ErrAssembly) {
 		t.Fatalf("RunPublicHTTPS nil mount = %v, want ErrAssembly", err)
 	}
-	if err := pgapi.RunPublicHTTPSPrepared[httpsOrdersConfig](t.Context(), profile, cfg, nil); !errors.Is(err, configerr.ErrAssembly) {
+	if err := pgapi.RunPublicHTTPSPrepared[httpsOrdersConfig](t.Context(), profile, httpsOrdersConfig{}, nil); !errors.Is(err, configerr.ErrAssembly) {
 		t.Fatalf("RunPublicHTTPSPrepared nil prepare = %v, want ErrAssembly", err)
+	}
+	zeroTimeout := profile
+	zeroTimeout.StartupTimeout = 0
+	if err := pgapi.RunPublicHTTPS(t.Context(), zeroTimeout, cfg, mount); !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("zero startup timeout before TLS = %v, want ErrAssembly", err)
+	}
+	badRole := profile
+	badRole.Role = ""
+	if d, ok := configerr.Details(pgapi.RunPublicHTTPS(t.Context(), badRole, cfg, mount)); !ok || d.Component != "postgres" || d.Field != "Role" {
+		t.Fatalf("invalid role before TLS = %+v", d)
 	}
 	badReader := profile
 	badReader.Role = pgapi.Reader
