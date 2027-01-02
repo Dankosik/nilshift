@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -20,31 +19,18 @@ import (
 )
 
 const (
-	// HandlerBudget is the per-message budget for processing plus broker ACK/Term; JetStream AckWait must be at least this duration.
+	// HandlerBudget is the per-message budget for processing plus broker
+	// ACK/Term; JetStream AckWait must be at least this duration.
 	HandlerBudget = 2 * time.Second
 	ackReserve    = 500 * time.Millisecond
 )
-
-var (
-	// ErrPull indicates opening the JetStream pull iterator failed.
-	ErrPull = errors.New("inbox pull failed")
-	// ErrFetch indicates fetching the next message from JetStream failed.
-	ErrFetch = errors.New("inbox fetch failed")
-	// ErrMetadataMismatch indicates a delivered JetStream message lacked valid or matching stream/consumer metadata.
-	ErrMetadataMismatch = errors.New("inbox metadata mismatch")
-)
-
-// ValidSubscriptionName reports whether name is non-empty and has no leading or
-// trailing whitespace.
-func ValidSubscriptionName(name string) bool {
-	return name != "" && strings.TrimSpace(name) == name
-}
 
 // Subscriber pulls messages one at a time from a JetStream pull consumer and
 // executes them through Process with commit-before-ACK semantics.
 type Subscriber struct {
 	pool *pgxpool.Pool
-	// OnIteratorOpen runs once after the pull iterator opens and before fetching messages; its returned stop func runs on exit.
+	// OnIteratorOpen runs once after the pull iterator opens and before fetching
+	// messages; its returned stop func runs before the iterator stops on exit.
 	OnIteratorOpen func() (stop func(), err error)
 }
 
@@ -54,20 +40,6 @@ func NewSubscriber(ctx context.Context, pool *pgxpool.Pool) (*Subscriber, error)
 		return nil, err
 	}
 	return &Subscriber{pool: pool}, nil
-}
-
-func checkSubscription(consumer js.Consumer, generation string) (*js.ConsumerInfo, uint64, error) {
-	if consumer == nil {
-		return nil, 0, configerr.ErrAssembly
-	}
-	info, maxDeliver := jetstream.CheckedPullInfo(consumer, HandlerBudget)
-	if info == nil {
-		return nil, 0, ErrConfig.Field("Consumer", configerr.Invalid)
-	}
-	if !ValidSubscriptionName(generation) {
-		return nil, 0, ErrConfig.Field("Generation", configerr.Invalid)
-	}
-	return info, maxDeliver, nil
 }
 
 // Run pulls messages sequentially from consumer until ctx is canceled or a
@@ -116,43 +88,70 @@ func (s *Subscriber) Run(ctx context.Context, consumer js.Consumer, logicalConsu
 			}
 			return ErrFetch
 		}
-		md, mdErr := msg.Metadata()
-		if mdErr != nil || md.Stream != info.Stream || md.Consumer != info.Name || md.Sequence.Stream == 0 || md.NumDelivered == 0 {
-			return ErrMetadataMismatch
+		delivery, attempt, err := buildDelivery(msg, info, maxDeliver, logicalConsumer, generation)
+		if err != nil {
+			return err
 		}
-		d := Delivery{
-			LogicalConsumer: logicalConsumer, Stream: md.Stream, Generation: generation, Sequence: md.Sequence.Stream,
-			Message: event.Message{Subject: msg.Subject(), Data: msg.Data()},
-			Final:   md.NumDelivered >= maxDeliver,
-		}
-		if err := s.consume(ctx, msg, d, md.NumDelivered, apply); err != nil {
+		if err := s.consume(ctx, msg, delivery, attempt, apply); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+func checkSubscription(consumer js.Consumer, generation string) (*js.ConsumerInfo, uint64, error) {
+	if isNilHandle(consumer) {
+		return nil, 0, configerr.ErrAssembly
+	}
+	info, maxDeliver := jetstream.CheckedPullInfo(consumer, HandlerBudget)
+	if info == nil {
+		return nil, 0, ErrConfig.Field("Consumer", configerr.Invalid)
+	}
+	if !ValidSubscriptionName(generation) {
+		return nil, 0, ErrConfig.Field("Generation", configerr.Invalid)
+	}
+	return info, maxDeliver, nil
+}
+
+func buildDelivery(msg js.Msg, info *js.ConsumerInfo, maxDeliver uint64, logicalConsumer, generation string) (Delivery, uint64, error) {
+	md, err := msg.Metadata()
+	if err != nil || md == nil || md.Stream != info.Stream || md.Consumer != info.Name || md.Sequence.Stream == 0 || md.NumDelivered == 0 {
+		return Delivery{}, 0, ErrMetadataMismatch
+	}
+	return Delivery{
+		LogicalConsumer: logicalConsumer,
+		Stream:          md.Stream,
+		Generation:      generation,
+		Sequence:        md.Sequence.Stream,
+		Message:         event.Message{Subject: msg.Subject(), Data: msg.Data()},
+		Final:           md.NumDelivered >= maxDeliver,
+	}, md.NumDelivered, nil
+}
+
 func (s *Subscriber) consume(parent context.Context, msg js.Msg, d Delivery, attempt uint64, apply Handler) (failure error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), HandlerBudget)
 	defer cancel()
 	retry := attempt > 1
-	ctx, span := correlation.StartAttempt(ctx, correlation.Attempt{Scope: "messaging", Name: "inbox.receive", Parent: msg.Headers().Get("traceparent"), LinkParent: retry})
+	ctx, span := correlation.StartAttempt(ctx, correlation.Attempt{
+		Scope:      "messaging",
+		Name:       "inbox.receive",
+		Parent:     msg.Headers().Get("traceparent"),
+		LinkParent: retry,
+	})
 	defer span.End()
 	log := deliveryLogger(d).With(slog.Uint64("attempt", attempt))
 	defer func() {
 		if recover() != nil {
 			span.SetStatus(codes.Error, "inbox_panic")
 			log.ErrorContext(ctx, "inbox_panic")
-			failure = errors.New("inbox delivery interrupted")
+			failure = errDeliveryInterrupted
 		}
 	}()
 	log.InfoContext(ctx, "inbox_received")
 	if retry {
 		log.InfoContext(ctx, "inbox_redelivery")
 	}
-	work, stop := context.WithTimeout(ctx, HandlerBudget-ackReserve)
-	defer stop()
-	err := process(ctx, work, s.pool, d, apply)
+	err := processDelivery(ctx, HandlerBudget-ackReserve, s.pool, d, apply)
 	switch {
 	case err == nil:
 		if ackErr := msg.DoubleAck(ctx); ackErr != nil {
