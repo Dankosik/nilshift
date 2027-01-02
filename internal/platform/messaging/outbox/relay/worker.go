@@ -16,6 +16,13 @@ import (
 	"example.com/backend/internal/platform/telemetry/correlation"
 )
 
+const (
+	publishTimeout         = 3 * time.Second
+	publishSpanScope       = "messaging"
+	publishSpanName        = "outbox.publish"
+	publicationMetadataKey = "publication"
+)
+
 var errConfiguration = errors.New("publication_worker_incomplete")
 
 // Verify validates an opened outbox.Publication before relay. Returning
@@ -56,8 +63,11 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[outbox.PublishEvent]) 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if job.Queue != outbox.Queue {
+		return river.JobCancel(ErrMismatch)
+	}
 	pub, err := job.Args.Open(job.ID)
-	if job.Queue != outbox.Queue || err != nil {
+	if err != nil {
 		return river.JobCancel(ErrMismatch)
 	}
 	if err := w.Verify(ctx, w.Pool, pub); err != nil {
@@ -70,28 +80,28 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[outbox.PublishEvent]) 
 	if err != nil {
 		return err
 	}
-	return river.MetadataSet(ctx, "publication", confirmation{
+	return river.MetadataSet(ctx, publicationMetadataKey, confirmation{
 		Stream:    ack.Stream,
 		Sequence:  ack.Sequence,
 		Duplicate: ack.Duplicate,
 	})
 }
 
-func (w *Worker) send(ctx context.Context, subject string, event outbox.PublishEvent) (*js.PubAck, error) {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+func (w *Worker) send(ctx context.Context, subject string, args outbox.PublishEvent) (*js.PubAck, error) {
+	ctx, cancel := context.WithTimeout(ctx, publishTimeout)
 	defer cancel()
-	ctx, span := otel.Tracer("messaging").Start(ctx, "outbox.publish")
+	ctx, span := otel.Tracer(publishSpanScope).Start(ctx, publishSpanName)
 	defer span.End()
 
 	msg := nats.NewMsg(subject)
-	msg.Data = event.Data
-	msg.Header.Set(js.MsgIDHeader, event.EventID)
+	msg.Data = args.Data
+	msg.Header.Set(js.MsgIDHeader, args.EventID)
 	if parent := correlation.Traceparent(ctx); parent != "" {
 		msg.Header.Set("traceparent", parent)
 	}
 
-	ack, err := w.Publish(ctx, event.Stream, msg)
-	if err != nil || ack == nil || ack.Stream != event.Stream || ack.Sequence == 0 {
+	ack, err := w.Publish(ctx, args.Stream, msg)
+	if err != nil || ack == nil || ack.Stream != args.Stream || ack.Sequence == 0 {
 		reason := publishError(err)
 		span.SetStatus(codes.Error, reason.JobReason())
 		return nil, reason

@@ -47,15 +47,32 @@ func TestConfigRequiresOneTLSAuthorityAndRoleInbox(t *testing.T) {
 	} {
 		cfg := good
 		cfg.URL = bad
-		if err := failedOpen(t, t.Context(), cfg); !errors.Is(err, ErrConfig) {
-			t.Fatalf("invalid address %q was accepted: %v", bad, err)
+		err := failedOpen(t, t.Context(), cfg)
+		d, ok := configerr.Details(err)
+		if !errors.Is(err, ErrConfig) || !ok || d.Component != "jetstream" || d.Field != "URL" || d.Reason != "invalid" {
+			t.Fatalf("invalid address %q = (%v, %+v), want jetstream/URL/invalid", bad, err, d)
 		}
 	}
-	for _, prefix := range []string{"", "_INBOX", "_INBOX.*", "_INBOX.other.>", "_INBOX.example\r\n"} {
+	for _, prefix := range []string{
+		"", "_INBOX", "_INBOX.", "OTHER.example",
+		"_INBOX.*", "_INBOX.other.>", "_INBOX.example\r\n", "_INBOX.\xff",
+		"_INBOX./", "_INBOX.:", "_INBOX.@", "_INBOX.[", "_INBOX.`", "_INBOX.{",
+	} {
 		cfg := good
 		cfg.InboxPrefix = prefix
-		if err := failedOpen(t, t.Context(), cfg); !errors.Is(err, ErrConfig) {
-			t.Fatal("invalid reply prefix was accepted")
+		err := failedOpen(t, t.Context(), cfg)
+		d, ok := configerr.Details(err)
+		if !errors.Is(err, ErrConfig) || !ok || d.Component != "jetstream" || d.Field != "InboxPrefix" || d.Reason != "invalid" {
+			t.Fatalf("invalid reply prefix %q = (%v, %+v), want jetstream/InboxPrefix/invalid", prefix, err, d)
+		}
+	}
+	for _, prefix := range []string{"_INBOX.a", "_INBOX.z", "_INBOX.A", "_INBOX.Z", "_INBOX.0", "_INBOX.9", "_INBOX._", "_INBOX.-", "_INBOX.azAZ09_-"} {
+		cfg := good
+		cfg.InboxPrefix = prefix
+		err := failedOpen(t, t.Context(), cfg)
+		d, ok := configerr.Details(err)
+		if !errors.Is(err, ErrConfig) || !ok || d.Field == "InboxPrefix" || d.Field == "URL" {
+			t.Fatalf("valid reply prefix %q failed prefix/URL check: (%v, %+v)", prefix, err, d)
 		}
 	}
 	cancelled, cancel := context.WithCancel(t.Context())
@@ -173,7 +190,11 @@ func TestReason(t *testing.T) {
 func TestMissingClient(t *testing.T) {
 	var zero Client
 	spec := ConsumerSpec{Stream: "SAMPLE", Durable: "DURABLE", Subject: "sample.created.v1", HandlerBudget: time.Second}
-	for _, c := range []*Client{&zero, nil} {
+	runErr := errors.New("run failed")
+	for _, c := range []*Client{&zero, nil, {Conn: &nats.Conn{}}, {closed: make(chan struct{})}} {
+		if c.Ready() {
+			t.Fatal("missing client reported ready")
+		}
 		if _, err := c.Bind(t.Context(), spec); !errors.Is(err, ErrUnavailable) {
 			t.Fatalf("Bind = %v, want ErrUnavailable", err)
 		}
@@ -183,17 +204,117 @@ func TestMissingClient(t *testing.T) {
 		if err := c.Drain(t.Context()); !errors.Is(err, ErrDrain) {
 			t.Fatalf("Drain = %v, want ErrDrain", err)
 		}
+		if err := c.DrainBounded(t.Context()); !errors.Is(err, ErrDrain) {
+			t.Fatalf("DrainBounded = %v, want ErrDrain", err)
+		}
+		if err := c.DrainAfterRun(t.Context(), runErr); !errors.Is(err, runErr) || !errors.Is(err, ErrDrain) {
+			t.Fatalf("DrainAfterRun = %v, want joined runErr and ErrDrain", err)
+		}
 	}
 }
 
 type stubJS struct {
 	js.JetStream
-	consumer js.Consumer
-	err      error
+	consumer   js.Consumer
+	err        error
+	publishMsg func(context.Context, *nats.Msg, ...js.PublishOpt) (*js.PubAck, error)
 }
 
 func (s *stubJS) Consumer(context.Context, string, string) (js.Consumer, error) {
 	return s.consumer, s.err
+}
+
+func (s *stubJS) PublishMsg(ctx context.Context, msg *nats.Msg, opts ...js.PublishOpt) (*js.PubAck, error) {
+	if s.publishMsg != nil {
+		return s.publishMsg(ctx, msg, opts...)
+	}
+	return nil, s.err
+}
+
+func TestPublishGuardsAndHeaderIsolation(t *testing.T) {
+	called := 0
+	var gotSubject, gotMsgID, gotBody string
+	c := &Client{JS: &stubJS{publishMsg: func(_ context.Context, msg *nats.Msg, _ ...js.PublishOpt) (*js.PubAck, error) {
+		called++
+		gotSubject = msg.Subject
+		gotMsgID = msg.Header.Get(js.MsgIDHeader)
+		gotBody = string(msg.Data)
+		if msg.Header == nil {
+			msg.Header = nats.Header{}
+		}
+		msg.Header.Set(js.ExpectedStreamHeader, "ORDERS")
+		return &js.PubAck{Stream: "ORDERS", Sequence: 1}, nil
+	}}}
+
+	if _, err := c.Publish(t.Context(), "", nats.NewMsg("orders.drafted.v1")); !errors.Is(err, ErrStream) || called != 0 {
+		t.Fatalf("empty stream Publish = %v (called=%d), want ErrStream", err, called)
+	}
+	if _, err := c.Publish(t.Context(), "ORDERS", nil); !errors.Is(err, nats.ErrInvalidMsg) || called != 0 {
+		t.Fatalf("nil msg Publish = %v (called=%d), want ErrInvalidMsg", err, called)
+	}
+
+	withHeaders := nats.NewMsg("orders.drafted.v1")
+	withHeaders.Header.Set(js.MsgIDHeader, "id-1")
+	withHeaders.Data = []byte("payload-1")
+	ack, err := c.Publish(t.Context(), "ORDERS", withHeaders)
+	if err != nil || ack == nil || ack.Sequence != 1 || called != 1 {
+		t.Fatalf("Publish = (%v, %v) called=%d", ack, err, called)
+	}
+	if gotSubject != "orders.drafted.v1" || gotMsgID != "id-1" || gotBody != "payload-1" {
+		t.Fatalf("forwarded message = (%q, %q, %q), want (orders.drafted.v1, id-1, payload-1)", gotSubject, gotMsgID, gotBody)
+	}
+	if got := withHeaders.Header.Get(js.ExpectedStreamHeader); got != "" {
+		t.Fatalf("Publish mutated caller header: %q", got)
+	}
+	if got := withHeaders.Header.Get(js.MsgIDHeader); got != "id-1" {
+		t.Fatalf("Publish altered caller MsgIDHeader: %q", got)
+	}
+
+	withoutHeaders := &nats.Msg{Subject: "orders.drafted.v1", Data: []byte("body")}
+	if _, err := c.Publish(t.Context(), "ORDERS", withoutHeaders); err != nil {
+		t.Fatalf("Publish(nil header) = %v", err)
+	}
+	if gotSubject != "orders.drafted.v1" || gotMsgID != "" || gotBody != "body" {
+		t.Fatalf("forwarded nil-header message = (%q, %q, %q)", gotSubject, gotMsgID, gotBody)
+	}
+	if withoutHeaders.Header != nil {
+		t.Fatalf("Publish allocated caller nil Header: %v", withoutHeaders.Header)
+	}
+}
+
+func TestCheckedPullInfo(t *testing.T) {
+	if info, maxDeliver := CheckedPullInfo(nil, time.Second); info != nil || maxDeliver != 0 {
+		t.Fatalf("CheckedPullInfo(nil) = (%v, %d), want (nil, 0)", info, maxDeliver)
+	}
+	if info, maxDeliver := CheckedPullInfo(&stubConsumer{}, time.Second); info != nil || maxDeliver != 0 {
+		t.Fatalf("CheckedPullInfo(nil info) = (%v, %d), want (nil, 0)", info, maxDeliver)
+	}
+	bad := &stubConsumer{info: &js.ConsumerInfo{Stream: "ORDERS", Config: js.ConsumerConfig{Durable: "D"}}}
+	if info, maxDeliver := CheckedPullInfo(bad, time.Second); info != nil || maxDeliver != 0 {
+		t.Fatalf("CheckedPullInfo(invalid) = (%v, %d), want (nil, 0)", info, maxDeliver)
+	}
+	wantInfo := &js.ConsumerInfo{
+		Stream: "ORDERS",
+		Config: js.ConsumerConfig{
+			Durable:           "AUDIT",
+			FilterSubject:     "orders.drafted.v1",
+			AckPolicy:         js.AckExplicitPolicy,
+			DeliverPolicy:     js.DeliverAllPolicy,
+			AckWait:           time.Second,
+			MaxDeliver:        4,
+			MaxRequestExpires: PullExpiry,
+		},
+	}
+	gotInfo, maxDeliver := CheckedPullInfo(&stubConsumer{info: wantInfo}, time.Second)
+	if gotInfo != wantInfo || maxDeliver != 4 {
+		t.Fatalf("CheckedPullInfo(valid) = (%v, %d), want (%v, 4)", gotInfo, maxDeliver, wantInfo)
+	}
+}
+
+func TestOpenErrorWithoutStartupDeadline(t *testing.T) {
+	if err := openError(t.Context(), t.Context(), nil); err != nil {
+		t.Fatalf("openError(no deadline, nil cause) = %v, want nil", err)
+	}
 }
 
 type stubConsumer struct {
@@ -233,16 +354,24 @@ func TestBindValidation(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		cause, want error
+		denied      bool
 	}{
-		{"missing", js.ErrConsumerNotFound, ErrConsumer},
-		{"push", js.ErrNotPullConsumer, ErrConsumer},
-		{"invalid", js.ErrInvalidConsumerName, ErrConfig},
-		{"timeout", context.DeadlineExceeded, context.DeadlineExceeded},
-		{"canceled", context.Canceled, context.Canceled},
-		{"unavailable", io.ErrUnexpectedEOF, ErrUnavailable},
+		{name: "missing_consumer", cause: js.ErrConsumerNotFound, want: ErrConsumer},
+		{name: "missing_stream", cause: js.ErrStreamNotFound, want: ErrConsumer},
+		{name: "push", cause: js.ErrNotPullConsumer, want: ErrConsumer},
+		{name: "invalid_consumer", cause: js.ErrInvalidConsumerName, want: ErrConfig},
+		{name: "invalid_stream", cause: js.ErrInvalidStreamName, want: ErrConfig},
+		{name: "required_stream", cause: js.ErrStreamNameRequired, want: ErrConfig},
+		{name: "permission_denied", cause: context.DeadlineExceeded, want: ErrPermission, denied: true},
+		{name: "timeout", cause: context.DeadlineExceeded, want: context.DeadlineExceeded},
+		{name: "canceled", cause: context.Canceled, want: context.Canceled},
+		{name: "unavailable", cause: io.ErrUnexpectedEOF, want: ErrUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &Client{JS: &stubJS{err: tc.cause}}
+			if tc.denied {
+				c.denied.Store(true)
+			}
 			if _, err := c.Bind(t.Context(), baseSpec()); !errors.Is(err, tc.want) {
 				t.Fatalf("Bind lookup error = %v, want %v", err, tc.want)
 			}

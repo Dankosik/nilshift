@@ -59,8 +59,11 @@ func (s Setup) Registry(pool *pgxpool.Pool, publish func(context.Context, string
 // gates readiness on client.Ready, and drains JetStream on shutdown.
 func (s Setup) Command(file string) jobs.Command[Config] {
 	return jobs.Command[Config]{
-		Owner: s.Owner, ServiceName: s.ServiceName, ConfigFile: file,
-		Assemble: s.attach, FailureReason: reason,
+		Owner:         s.Owner,
+		ServiceName:   s.ServiceName,
+		ConfigFile:    file,
+		Assemble:      s.attach,
+		FailureReason: reason,
 	}
 }
 
@@ -101,7 +104,9 @@ func (s Setup) attach(_ context.Context, pool *pgxpool.Pool, c Config, life *pro
 		client, err = jetstream.Open(ctx, c.JetStream)
 		return err
 	}
-	ready := r.Ready
-	r.Ready = func(ctx context.Context) bool { return client.Ready() && (ready == nil || ready(ctx)) }
+	existingReady := r.Ready
+	r.Ready = func(ctx context.Context) bool {
+		return client.Ready() && (existingReady == nil || existingReady(ctx))
+	}
 	return r, nil
 }

@@ -40,22 +40,25 @@ func verificationError(ctx context.Context, err error) error {
 		return river.JobCancel(ErrMismatch)
 	case errors.Is(err, pgx.ErrNoRows):
 		return river.JobCancel(ErrMissing)
-	}
-	if ctxerr.Only(ctx, err) {
+	case ctxerr.Only(ctx, err):
 		return ctx.Err()
+	default:
+		return ErrRead
 	}
-	return ErrRead
 }
 
 func publishError(err error) reasonError {
-	if errors.Is(err, nats.ErrReconnectBufExceeded) || errors.Is(err, js.ErrNoStreamResponse) {
+	switch {
+	case errors.Is(err, nats.ErrReconnectBufExceeded), errors.Is(err, js.ErrNoStreamResponse):
 		return ErrUnavailable
-	}
-	if errors.Is(err, nats.ErrMaxPayload) {
+	case errors.Is(err, nats.ErrMaxPayload), isBrokerClientRejection(err):
 		return ErrRejected
+	default:
+		return ErrUnconfirmed
 	}
-	if api, ok := errors.AsType[*js.APIError](err); ok && api.Code >= 400 && api.Code < 500 && api.ErrorCode != 0 {
-		return ErrRejected
-	}
-	return ErrUnconfirmed
+}
+
+func isBrokerClientRejection(err error) bool {
+	api, ok := errors.AsType[*js.APIError](err)
+	return ok && api.Code >= 400 && api.Code < 500 && api.ErrorCode != 0
 }

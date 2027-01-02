@@ -3,6 +3,7 @@ package jetstream
 import (
 	"context"
 	"errors"
+	"maps"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -11,8 +12,15 @@ import (
 	"example.com/backend/internal/platform/service/configerr"
 )
 
-// PullExpiry is the maximum server-side wait duration per JetStream pull batch.
-const PullExpiry = time.Second
+const (
+	// PullExpiry is the maximum server-side wait duration per JetStream pull batch.
+	PullExpiry = time.Second
+
+	maxPullBytes     = 128 << 10
+	ackSubjectPrefix = "$JS.ACK.."
+	ackCounterFields = 5
+	maxUint64Digits  = 20
+)
 
 var (
 	// ErrConsumer indicates a missing, incompatible, or deleted pull consumer.
@@ -22,7 +30,8 @@ var (
 )
 
 // Publish publishes msg to stream with expected-stream validation and zero
-// client-side retries so the caller owns retry policy.
+// client-side retries so the caller owns retry policy. It never mutates msg or
+// msg.Header.
 func (c *Client) Publish(ctx context.Context, stream string, msg *nats.Msg) (*js.PubAck, error) {
 	if c == nil || c.JS == nil {
 		return nil, ErrUnavailable
@@ -30,7 +39,12 @@ func (c *Client) Publish(ctx context.Context, stream string, msg *nats.Msg) (*js
 	if stream == "" {
 		return nil, ErrStream
 	}
-	return c.JS.PublishMsg(ctx, msg, js.WithExpectStream(stream), js.WithRetryAttempts(0))
+	if msg == nil {
+		return nil, nats.ErrInvalidMsg
+	}
+	outgoing := *msg
+	outgoing.Header = maps.Clone(msg.Header)
+	return c.JS.PublishMsg(ctx, &outgoing, js.WithExpectStream(stream), js.WithRetryAttempts(0))
 }
 
 // ConsumerSpec describes the expected durable pull consumer and handler time
@@ -80,51 +94,65 @@ func (c *Client) bindError(err error) error {
 
 // PullBytes returns the per-pull byte cap for cfg, bounded at 128 KiB.
 func PullBytes(cfg js.ConsumerConfig) int {
-	const limit = 128 << 10
 	if cfg.MaxRequestMaxBytes > 0 {
-		return min(limit, cfg.MaxRequestMaxBytes)
+		return min(maxPullBytes, cfg.MaxRequestMaxBytes)
 	}
-	return limit
+	return maxPullBytes
 }
 
 // CheckDelivery validates that stream (file storage, limits retention, ack
 // enabled, unsealed, bounded MaxMsgSize, no subject transform) and consumer
 // satisfy spec and fit maximum message plus ACK overhead within PullBytes.
 func (spec ConsumerSpec) CheckDelivery(stream js.StreamConfig, consumer *js.ConsumerInfo) error {
-	if spec.Stream == "" || stream.Name != spec.Stream || stream.Storage != js.FileStorage ||
-		stream.Retention != js.LimitsPolicy || stream.NoAck || stream.Sealed || stream.MaxMsgSize <= 0 || stream.SubjectTransform != nil {
+	if !validStreamConfig(spec.Stream, stream) {
 		return ErrStream
 	}
 	if err := spec.checkConsumer(consumer); err != nil {
 		return err
 	}
-	const maxUint64Digits = 20
-	const ackFields = 5
-	ackBytes := len("$JS.ACK..") + len(spec.Stream) + len(spec.Durable) + ackFields*(1+maxUint64Digits)
-	if int(stream.MaxMsgSize) > PullBytes(consumer.Config)-len(spec.Subject)-ackBytes {
+	overhead := deliveryOverheadBytes(spec.Stream, spec.Durable, spec.Subject)
+	if int(stream.MaxMsgSize) > PullBytes(consumer.Config)-overhead {
 		return ErrConsumer
 	}
 	return nil
+}
+
+func validStreamConfig(expected string, cfg js.StreamConfig) bool {
+	return expected != "" &&
+		cfg.Name == expected &&
+		cfg.Storage == js.FileStorage &&
+		cfg.Retention == js.LimitsPolicy &&
+		!cfg.NoAck &&
+		!cfg.Sealed &&
+		cfg.MaxMsgSize > 0 &&
+		cfg.SubjectTransform == nil
+}
+
+func deliveryOverheadBytes(stream, durable, subject string) int {
+	ackReplyBytes := len(ackSubjectPrefix) + len(stream) + len(durable) + ackCounterFields*(1+maxUint64Digits)
+	return len(subject) + ackReplyBytes
 }
 
 func (spec ConsumerSpec) checkConsumer(info *js.ConsumerInfo) error {
 	if info == nil || info.Stream != spec.Stream {
 		return ErrConsumer
 	}
-	cfg := info.Config
-	var err error
-	switch {
-	case spec.Durable == "" || cfg.Durable != spec.Durable:
-		err = ErrConfig.Field("Durable", configerr.Conflict)
-	case spec.Subject == "" || cfg.FilterSubject != spec.Subject:
-		err = ErrConfig.Field("FilterSubject", configerr.Conflict)
-	default:
-		_, err = checkPullProfile(cfg, spec.HandlerBudget)
-	}
-	if err != nil {
+	if err := spec.checkConsumerConfig(info.Config); err != nil {
 		return errors.Join(ErrConsumer, err)
 	}
 	return nil
+}
+
+func (spec ConsumerSpec) checkConsumerConfig(cfg js.ConsumerConfig) error {
+	switch {
+	case spec.Durable == "" || cfg.Durable != spec.Durable:
+		return ErrConfig.Field("Durable", configerr.Conflict)
+	case spec.Subject == "" || cfg.FilterSubject != spec.Subject:
+		return ErrConfig.Field("FilterSubject", configerr.Conflict)
+	default:
+		_, err := checkPullProfile(cfg, spec.HandlerBudget)
+		return err
+	}
 }
 
 // CheckedPullInfo validates consumer's cached configuration against
@@ -176,7 +204,7 @@ func checkPullProfile(cfg js.ConsumerConfig, handlerBudget time.Duration) (uint6
 		return 0, ErrConfig.Field("MaxRequestExpires", configerr.OutOfRange)
 	case handlerBudget <= 0:
 		return 0, ErrConfig.Field("HandlerBudget", configerr.OutOfRange)
-	case len(cfg.BackOff) > limit || len(cfg.BackOff) != 0 && cfg.AckWait != cfg.BackOff[0]:
+	case len(cfg.BackOff) > limit || (len(cfg.BackOff) != 0 && cfg.AckWait != cfg.BackOff[0]):
 		return 0, ErrConfig.Field("BackOff", configerr.Conflict)
 	}
 	for _, interval := range cfg.BackOff {

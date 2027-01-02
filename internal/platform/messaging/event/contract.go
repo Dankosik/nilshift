@@ -10,11 +10,6 @@ type Contract[P proto.Message] struct {
 	validate   func(Occurrence, P) bool
 }
 
-type messagePointer[T any] interface {
-	*T
-	proto.Message
-}
-
 // Proto constructs a Contract for subject and payload type P. validate is
 // called with OccurredAt normalized to UTC on both Encode and Decode. Invalid
 // subjects or nil validators return a zero Contract where Valid is false.
@@ -39,17 +34,22 @@ func (c Contract[P]) accepts(o Occurrence, payload P) bool {
 	return c.validate(o, payload)
 }
 
-// Encode validates payload and o against c and serializes them into a Message
-// for c's subject.
+// Encode validates id, o, and payload against c and serializes them into a
+// Message for c's subject.
 func (c Contract[P]) Encode(id string, o Occurrence, payload P) (Message, error) {
-	if !c.Valid() {
+	if !c.Valid() || !isValidMessage(payload) {
+		return Message{}, ErrInvalid
+	}
+	e, ok := newEnvelope(c.subject, id, o)
+	if !ok || !c.accepts(o, payload) {
 		return Message{}, ErrInvalid
 	}
 	data, err := marshalPayload(payload)
-	if err != nil || !c.accepts(o, payload) {
-		return Message{}, ErrInvalid
+	if err != nil {
+		return Message{}, err
 	}
-	return c.subject.Encode(id, o, data)
+	e.Payload = data
+	return marshalEnvelope(e)
 }
 
 // Decode decodes m's envelope, verifies subject membership (ErrUnsupported on

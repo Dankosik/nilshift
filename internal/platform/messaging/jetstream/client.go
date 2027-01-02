@@ -10,9 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
-	"regexp"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -23,6 +21,14 @@ import (
 	"example.com/backend/internal/platform/service/endpoint"
 	"example.com/backend/internal/platform/service/tlskeypair"
 	"example.com/backend/internal/platform/service/tlsroots"
+)
+
+const (
+	openTimeout            = 3 * time.Second
+	drainTimeout           = time.Second
+	unlimitedReconnects    = -1
+	disableReconnectBuffer = -1
+	inboxPrefixHead        = "_INBOX."
 )
 
 // Config holds mTLS endpoint, certificate, and custom inbox settings for a
@@ -50,8 +56,6 @@ type Client struct {
 	failed   atomic.Bool
 }
 
-const openTimeout = 3 * time.Second
-
 var (
 	// ErrConfig categorizes invalid JetStream configuration fields and TLS files.
 	ErrConfig = configerr.New("jetstream")
@@ -61,7 +65,6 @@ var (
 	ErrUnavailable = errors.New("jetstream_unavailable")
 	// ErrDrain indicates the connection failed to drain cleanly before closing.
 	ErrDrain = errors.New("jetstream_drain")
-	inbox    = regexp.MustCompile(`^_INBOX\.[a-zA-Z0-9_-]+$`)
 )
 
 // Reason maps known JetStream operational sentinels (ErrConsumer,
@@ -83,7 +86,7 @@ func (c *Client) Ready() bool {
 }
 
 func (c *Client) permissionDenied() bool {
-	return c.denied.Load() || errors.Is(c.Conn.LastError(), nats.ErrPermissionViolation)
+	return c.denied.Load() || (c.Conn != nil && errors.Is(c.Conn.LastError(), nats.ErrPermissionViolation))
 }
 
 // Open dials the configured mTLS NATS endpoint within 3 seconds (or parent's
@@ -97,39 +100,20 @@ func openWithDialer(parent context.Context, cfg Config, tcp *net.Dialer, timeout
 	if err := parent.Err(); err != nil {
 		return nil, err
 	}
-	if !cfg.validEndpoint() {
-		return nil, ErrConfig.Field("URL", configerr.Invalid)
+	if err := cfg.validate(); err != nil {
+		return nil, err
 	}
-	if !inbox.MatchString(cfg.InboxPrefix) {
-		return nil, ErrConfig.Field("InboxPrefix", configerr.Invalid)
-	}
+
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	flushCtx, cancelFlush := context.WithCancel(ctx)
 	defer cancelFlush()
+
 	dialer := newStartupDialer(ctx, tcp)
 	defer dialer.disarmConnect()
+
 	client := &Client{closed: make(chan struct{})}
-	nc, err := nats.Connect(cfg.URL,
-		nats.ClientTLSConfig(cfg.clientCertificate, cfg.rootCAs),
-		nats.CustomInboxPrefix(cfg.InboxPrefix), nats.IgnoreDiscoveredServers(),
-		nats.SkipHostLookup(), nats.SetCustomDialer(dialer),
-		nats.Timeout(timeout), nats.MaxReconnects(-1),
-		nats.IgnoreAuthErrorAbort(),
-		nats.ReconnectBufSize(-1), nats.DrainTimeout(timeout),
-		nats.DisconnectErrHandler(func(*nats.Conn, error) { cancelFlush() }),
-		nats.ReconnectHandler(func(*nats.Conn) { client.denied.Store(false) }),
-		nats.ClosedHandler(func(*nats.Conn) { close(client.closed) }),
-		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
-			if errors.Is(err, nats.ErrPermissionViolation) {
-				if !client.denied.Swap(true) {
-					slog.Error(ErrPermission.Error())
-				}
-			} else if client.draining.Load() {
-				client.failed.Store(true)
-			}
-		}),
-	)
+	nc, err := nats.Connect(cfg.URL, client.connectOptions(cfg, dialer, timeout, cancelFlush)...)
 	if err != nil {
 		return nil, openError(parent, ctx, err)
 	}
@@ -138,24 +122,59 @@ func openWithDialer(parent context.Context, cfg Config, tcp *net.Dialer, timeout
 		<-client.closed
 		return nil, err
 	}
+
 	if flushCtx.Err() != nil || !nc.IsConnected() {
 		return fail(openError(parent, ctx, ErrUnavailable))
 	}
 	if err := verifyInboxPermission(flushCtx, nc); err != nil {
 		return fail(openError(parent, ctx, err))
 	}
+
 	client.Conn = nc
 	client.JS, err = js.New(nc)
 	nc.SetDisconnectErrHandler(nil)
 	if err != nil || !nc.IsConnected() {
 		return fail(openError(parent, ctx, ErrUnavailable))
 	}
+
 	dialer.disarmConnect()
 	if err := openError(parent, flushCtx, nil); err != nil {
 		return fail(err)
 	}
 	dialer.enableReconnect()
 	return client, nil
+}
+
+func (c *Client) connectOptions(cfg Config, dialer *startupDialer, timeout time.Duration, onDisconnect func()) []nats.Option {
+	return []nats.Option{
+		nats.ClientTLSConfig(cfg.clientCertificate, cfg.rootCAs),
+		nats.CustomInboxPrefix(cfg.InboxPrefix),
+		nats.IgnoreDiscoveredServers(),
+		nats.SkipHostLookup(),
+		nats.SetCustomDialer(dialer),
+		nats.Timeout(timeout),
+		nats.MaxReconnects(unlimitedReconnects),
+		nats.IgnoreAuthErrorAbort(),
+		nats.ReconnectBufSize(disableReconnectBuffer),
+		nats.DrainTimeout(timeout),
+		nats.DisconnectErrHandler(func(*nats.Conn, error) { onDisconnect() }),
+		nats.ReconnectHandler(func(*nats.Conn) { c.denied.Store(false) }),
+		nats.ClosedHandler(func(*nats.Conn) { close(c.closed) }),
+		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
+			c.handleAsyncError(err)
+		}),
+	}
+}
+
+func (c *Client) handleAsyncError(err error) {
+	switch {
+	case errors.Is(err, nats.ErrPermissionViolation):
+		if !c.denied.Swap(true) {
+			slog.Error(ErrPermission.Error())
+		}
+	case c.draining.Load():
+		c.failed.Store(true)
+	}
 }
 
 func verifyInboxPermission(ctx context.Context, nc *nats.Conn) error {
@@ -182,15 +201,14 @@ func openError(parent, startup context.Context, cause error) error {
 	if err := parent.Err(); err != nil {
 		return err
 	}
-	if errors.Is(cause, nats.ErrPermissionViolation) {
+	switch {
+	case errors.Is(cause, nats.ErrPermissionViolation):
 		return ErrPermission
-	}
-	if errors.Is(cause, ErrConfig) {
+	case errors.Is(cause, ErrConfig):
 		return cause
 	}
-	deadline, _ := startup.Deadline()
-	if !time.Now().Before(deadline) {
-		if caller, ok := parent.Deadline(); ok && caller.Equal(deadline) &&
+	if deadline, ok := startup.Deadline(); ok && !time.Now().Before(deadline) {
+		if caller, hasCaller := parent.Deadline(); hasCaller && caller.Equal(deadline) &&
 			(cause == nil || errors.Is(cause, os.ErrDeadlineExceeded) || errors.Is(cause, context.DeadlineExceeded)) {
 			return context.DeadlineExceeded
 		}
@@ -202,67 +220,28 @@ func openError(parent, startup context.Context, cause error) error {
 	return nil
 }
 
-type startupDialer struct {
-	mu        sync.Mutex
-	reconnect bool
-	dial      func(network, address string) (net.Conn, error)
-	stop      func()
+func (cfg Config) validate() error {
+	if !cfg.validEndpoint() {
+		return ErrConfig.Field("URL", configerr.Invalid)
+	}
+	if !validInboxPrefix(cfg.InboxPrefix) {
+		return ErrConfig.Field("InboxPrefix", configerr.Invalid)
+	}
+	return nil
 }
 
-func newStartupDialer(ctx context.Context, tcp *net.Dialer) *startupDialer {
-	d := &startupDialer{}
-	d.dial = func(network, address string) (net.Conn, error) {
-		conn, err := tcp.DialContext(ctx, network, address)
-		if err != nil {
-			return nil, err
-		}
-		done := make(chan struct{})
-		stop := context.AfterFunc(ctx, func() {
-			defer close(done)
-			_ = conn.Close()
-		})
-		stopFn := func() {
-			if !stop() {
-				<-done
-			}
-		}
-		d.mu.Lock()
-		d.stop = stopFn
-		d.mu.Unlock()
-		return conn, nil
-	}
-	return d
+func validInboxPrefix(prefix string) bool {
+	suffix, ok := strings.CutPrefix(prefix, inboxPrefixHead)
+	return ok && suffix != "" && !strings.ContainsFunc(suffix, func(r rune) bool {
+		return !isInboxRune(r)
+	})
 }
 
-func (d *startupDialer) Dial(network, address string) (net.Conn, error) {
-	d.mu.Lock()
-	dial, reconnect := d.dial, d.reconnect
-	d.dial = nil
-	d.mu.Unlock()
-	if reconnect {
-		dialer := net.Dialer{Timeout: openTimeout}
-		return dialer.DialContext(context.Background(), network, address)
-	}
-	if dial == nil {
-		return nil, ErrUnavailable
-	}
-	return dial(network, address)
-}
-
-func (d *startupDialer) disarmConnect() {
-	d.mu.Lock()
-	stop := d.stop
-	d.stop = nil
-	d.mu.Unlock()
-	if stop != nil {
-		stop()
-	}
-}
-
-func (d *startupDialer) enableReconnect() {
-	d.mu.Lock()
-	d.reconnect = true
-	d.mu.Unlock()
+func isInboxRune(r rune) bool {
+	return (r >= 'a' && r <= 'z') ||
+		(r >= 'A' && r <= 'Z') ||
+		(r >= '0' && r <= '9') ||
+		r == '_' || r == '-'
 }
 
 func (cfg Config) validEndpoint() bool {
@@ -296,6 +275,10 @@ func (c *Client) Drain(ctx context.Context) error {
 	if c == nil || c.Conn == nil || c.closed == nil {
 		return ErrDrain
 	}
+	if err := ctx.Err(); err != nil {
+		c.Conn.Close()
+		return err
+	}
 	c.draining.Store(true)
 	disconnected := c.Conn.StatusChanged(nats.DISCONNECTED)
 	defer c.Conn.RemoveStatusListener(disconnected)
@@ -318,7 +301,7 @@ func (c *Client) Drain(ctx context.Context) error {
 // DrainBounded drains c under a 1-second timeout and normalizes failures to
 // ErrDrain.
 func (c *Client) DrainBounded(ctx context.Context) error {
-	drain, cancel := context.WithTimeout(ctx, time.Second)
+	drain, cancel := context.WithTimeout(ctx, drainTimeout)
 	defer cancel()
 	if c.Drain(drain) != nil {
 		return ErrDrain
