@@ -48,6 +48,8 @@ func newClient(t *testing.T, base url.URL, roots *x509.CertPool, l httpclient.Li
 }
 
 func TestParseBaseURL(t *testing.T) {
+	t.Parallel()
+
 	const base = "https://rates.test:8443/gateway/a%2Fb"
 	u, err := httpclient.ParseBaseURL(base)
 	if err != nil || u.String() != base {
@@ -72,6 +74,8 @@ func (emptyResponseTransport) RoundTrip(*http.Request) (*http.Response, error) {
 }
 
 func TestRestrictAcceptsEmptyResponse(t *testing.T) {
+	t.Parallel()
+
 	base := parseURL(t, "https://rates.test")
 	if c, err := httpclient.Restrict(base, nil, limits()); c != nil || err == nil {
 		t.Fatalf("Restrict(nil transport) = (%v, %v), want error", c, err)
@@ -92,7 +96,82 @@ func TestRestrictAcceptsEmptyResponse(t *testing.T) {
 	}
 }
 
+func TestRestrict(t *testing.T) {
+	t.Parallel()
+
+	var calls atomic.Int32
+	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		switch r.URL.Path {
+		case "/redirect":
+			http.Redirect(w, r, "/next", http.StatusFound)
+		case "/overflow":
+			_, _ = io.WriteString(w, "123456789")
+		default:
+			t.Errorf("unexpected path %q", r.URL.Path)
+		}
+	}))
+	server.StartTLS()
+
+	base := parseURL(t, server.URL)
+	rt := server.Client().Transport
+	l := limits()
+
+	for _, tc := range []struct {
+		name   string
+		u      url.URL
+		base   http.RoundTripper
+		limits httpclient.Limits
+	}{
+		{"invalid_url", parseURL(t, "http://private-canary.test"), rt, l},
+		{"nil_transport", base, nil, l},
+		{"zero_limits", parseURL(t, "https://private-canary.test"), rt, httpclient.Limits{}},
+		{"zero_timeout", parseURL(t, "https://private-canary.test"), rt, httpclient.Limits{Timeout: 0, MaxResponseBytes: l.MaxResponseBytes}},
+		{"negative_timeout", parseURL(t, "https://private-canary.test"), rt, httpclient.Limits{Timeout: -time.Second, MaxResponseBytes: l.MaxResponseBytes}},
+		{"zero_max_bytes", parseURL(t, "https://private-canary.test"), rt, httpclient.Limits{Timeout: l.Timeout, MaxResponseBytes: 0}},
+		{"negative_max_bytes", parseURL(t, "https://private-canary.test"), rt, httpclient.Limits{Timeout: l.Timeout, MaxResponseBytes: -1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c, err := httpclient.Restrict(tc.u, tc.base, tc.limits)
+			if c != nil || err == nil || strings.Contains(err.Error(), "private-canary") {
+				t.Fatalf("Restrict(%s) = (%v, %v), want redacted error", tc.name, c, err)
+			}
+		})
+	}
+
+	c, err := httpclient.Restrict(base, rt, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.CloseIdleConnections)
+	if c.Timeout != l.Timeout {
+		t.Fatalf("Restrict client timeout = %v, want %v", c.Timeout, l.Timeout)
+	}
+
+	resp, err := c.Get(server.URL + "/redirect")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusFound || calls.Load() != 1 {
+		t.Fatalf("Restrict followed redirect: status %d, calls %d", resp.StatusCode, calls.Load())
+	}
+
+	resp, err = c.Get(server.URL + "/overflow")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, readErr := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if over, ok := errors.AsType[*http.MaxBytesError](readErr); !ok || over.Limit != l.MaxResponseBytes || string(got) != "12345678" {
+		t.Fatalf("Restrict response cap: body %q, err %v, want limit %d", got, readErr, l.MaxResponseBytes)
+	}
+}
+
 func TestConfiguration(t *testing.T) {
+	t.Parallel()
+
 	server := httptest.NewTestServer(t, nil)
 	server.StartTLS()
 	roots := trust(server)
@@ -132,6 +211,8 @@ func TestConfiguration(t *testing.T) {
 }
 
 func TestRequestDestination(t *testing.T) {
+	t.Parallel()
+
 	var calls atomic.Int32
 	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -159,18 +240,35 @@ func TestRequestDestination(t *testing.T) {
 		t.Fatalf("allowed request: status %d, calls %d", resp.StatusCode, calls.Load())
 	}
 
-	for name, change := range map[string]func(*http.Request){
-		"scheme":        func(r *http.Request) { r.URL.Scheme = "http" },
-		"host":          func(r *http.Request) { r.URL.Host = "localhost:" + r.URL.Port() },
-		"port":          func(r *http.Request) { r.URL.Host = other.Listener.Addr().String() },
-		"userinfo":      func(r *http.Request) { r.URL.User = url.User("someone") },
-		"opaque":        func(r *http.Request) { r.URL.Opaque = "//another.test" },
-		"host override": func(r *http.Request) { r.Host = "another.test:" + r.URL.Port() },
-		"host port":     func(r *http.Request) { r.Host = r.URL.Hostname() },
-		"host suffix":   func(r *http.Request) { r.Host = r.URL.Host + ":443" },
-		"fragment":      func(r *http.Request) { r.URL.Fragment = "fragment" },
+	if resp, err := c.Transport.RoundTrip(nil); err == nil {
+		resp.Body.Close()
+		t.Fatal("accepted nil request")
+	}
+	nilURLBody := &requestBody{Reader: strings.NewReader("payload")}
+	if resp, err := c.Transport.RoundTrip(&http.Request{Body: nilURLBody}); err == nil {
+		resp.Body.Close()
+		t.Fatal("accepted nil URL request")
+	}
+	if !nilURLBody.closed.Load() {
+		t.Fatal("nil URL request did not close body")
+	}
+
+	for _, tc := range []struct {
+		name   string
+		change func(*http.Request)
+	}{
+		{"scheme", func(r *http.Request) { r.URL.Scheme = "http" }},
+		{"host", func(r *http.Request) { r.URL.Host = "localhost:" + r.URL.Port() }},
+		{"port", func(r *http.Request) { r.URL.Host = other.Listener.Addr().String() }},
+		{"userinfo", func(r *http.Request) { r.URL.User = url.User("someone") }},
+		{"opaque", func(r *http.Request) { r.URL.Opaque = "//another.test" }},
+		{"host_override", func(r *http.Request) { r.Host = "another.test:" + r.URL.Port() }},
+		{"host_port", func(r *http.Request) { r.Host = r.URL.Hostname() }},
+		{"host_suffix", func(r *http.Request) { r.Host = r.URL.Host + ":443" }},
+		{"fragment", func(r *http.Request) { r.URL.Fragment = "fragment" }},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var connections atomic.Int32
 			ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{
 				GetConn: func(string) { connections.Add(1) },
@@ -181,7 +279,7 @@ func TestRequestDestination(t *testing.T) {
 				t.Fatal(err)
 			}
 			r.Host = ""
-			change(r)
+			tc.change(r)
 			if resp, err := c.Do(r); err == nil {
 				resp.Body.Close()
 				t.Fatal("sent invalid request")
@@ -204,6 +302,8 @@ func (b *requestBody) Close() error {
 }
 
 func TestResponseLimit(t *testing.T) {
+	t.Parallel()
+
 	const maxBytes = 128
 	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		size := maxBytes + 1
@@ -240,6 +340,7 @@ func TestResponseLimit(t *testing.T) {
 		{"head", http.MethodHead, maxBytes + 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			req, err := http.NewRequestWithContext(t.Context(), tc.method, server.URL+"/"+tc.name, http.NoBody)
 			if err != nil {
 				t.Fatal(err)
@@ -272,5 +373,103 @@ func TestResponseLimit(t *testing.T) {
 				t.Fatalf("missing overflow error: %v", err)
 			}
 		})
+	}
+}
+
+type closeTrackingTransport struct {
+	base   http.RoundTripper
+	closed atomic.Bool
+}
+
+func (t *closeTrackingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return t.base.RoundTrip(req)
+}
+
+func (t *closeTrackingTransport) CloseIdleConnections() {
+	t.closed.Store(true)
+	if closer, ok := t.base.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
+}
+
+func TestStreamingTransport(t *testing.T) {
+	t.Parallel()
+
+	payload := strings.Repeat("s", 4096)
+	var calls atomic.Int32
+	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Path == "/upgrade" {
+			w.Header().Set("Connection", "Upgrade")
+			w.Header().Set("Upgrade", "websocket")
+			w.WriteHeader(http.StatusSwitchingProtocols)
+			return
+		}
+		_, _ = io.WriteString(w, payload)
+	}))
+	server.StartTLS()
+
+	baseURL := parseURL(t, server.URL)
+	if rt, err := httpclient.StreamingTransport(baseURL, nil); rt != nil || err == nil {
+		t.Fatalf("StreamingTransport(nil) = (%v, %v), want error", rt, err)
+	}
+	if rt, err := httpclient.StreamingTransport(parseURL(t, "http://canary.test"), server.Client().Transport); rt != nil || err == nil || strings.Contains(err.Error(), "canary") {
+		t.Fatalf("StreamingTransport(http) = (%v, %v), want redacted error", rt, err)
+	}
+
+	tracked := &closeTrackingTransport{base: server.Client().Transport}
+	rt, err := httpclient.StreamingTransport(baseURL, tracked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{
+		Transport:     rt,
+		Timeout:       limits().Timeout,
+		CheckRedirect: httpclient.NoRedirect,
+	}
+	defer client.CloseIdleConnections()
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/stream", strings.NewReader("body"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(resp.Body)
+	if closeErr := resp.Body.Close(); err != nil || closeErr != nil || string(got) != payload {
+		t.Fatalf("stream response: bytes=%d err=%v close=%v", len(got), err, closeErr)
+	}
+	if req.GetBody == nil {
+		t.Fatal("caller lost GetBody")
+	}
+
+	foreignBody := &requestBody{Reader: strings.NewReader("payload")}
+	foreign, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://other.test/stream", foreignBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp, err := rt.RoundTrip(foreign); err == nil {
+		resp.Body.Close()
+		t.Fatal("streaming transport accepted foreign host")
+	}
+	if !foreignBody.closed.Load() || calls.Load() != 1 {
+		t.Fatalf("foreign request: closed=%t calls=%d", foreignBody.closed.Load(), calls.Load())
+	}
+
+	if resp, err := rt.RoundTrip(nil); err == nil {
+		resp.Body.Close()
+		t.Fatal("streaming transport accepted nil request")
+	}
+
+	if resp, err := client.Get(server.URL + "/upgrade"); err == nil {
+		resp.Body.Close()
+		t.Fatal("streaming transport accepted 101 upgrade")
+	}
+
+	client.CloseIdleConnections()
+	if !tracked.closed.Load() {
+		t.Fatal("CloseIdleConnections did not reach underlying transport")
 	}
 }

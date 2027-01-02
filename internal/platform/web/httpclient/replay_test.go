@@ -27,6 +27,8 @@ func (zeroReader) Read(p []byte) (int, error) {
 }
 
 func TestHTTP2StalledUploadReleasesWriter(t *testing.T) {
+	t.Parallel()
+
 	release := make(chan struct{})
 	defer close(release)
 	server := httptest.NewTestServer(t, nil)
@@ -77,6 +79,8 @@ func TestHTTP2StalledUploadReleasesWriter(t *testing.T) {
 }
 
 func TestHTTP1LostResponse(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
 		name    string
 		body    string
@@ -87,6 +91,7 @@ func TestHTTP1LostResponse(t *testing.T) {
 		{"provider", "payload", false, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var posts, writes atomic.Int32
 			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.ProtoMajor != 1 || r.ProtoMinor != 1 {

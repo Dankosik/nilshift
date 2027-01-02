@@ -21,6 +21,8 @@ import (
 )
 
 func TestLoadFileRejectsPartiallyDamagedBundle(t *testing.T) {
+	t.Parallel()
+
 	cert, valid := testCertPEM(t, 1, true)
 	damaged := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte{0x30, 4, 2}})
 	padded := pem.EncodeToMemory(&pem.Block{Type: " CERTIFICATE", Bytes: cert.Raw})
@@ -29,19 +31,25 @@ func TestLoadFileRejectsPartiallyDamagedBundle(t *testing.T) {
 		Headers: map[string]string{"Label": "next"},
 		Bytes:   cert.Raw,
 	})
-	file := filepath.Join(t.TempDir(), "roots.pem")
-	for name, bundle := range map[string][]byte{
-		"damaged last":  slices.Concat(valid, damaged),
-		"damaged first": slices.Concat(damaged, valid),
-		"padded label":  slices.Concat(valid, padded),
-		"PEM header":    slices.Concat(valid, withHeader),
+	for _, tc := range []struct {
+		name   string
+		bundle []byte
+	}{
+		{"damaged_last", slices.Concat(valid, damaged)},
+		{"damaged_first", slices.Concat(damaged, valid)},
+		{"padded_label", slices.Concat(valid, padded)},
+		{"pem_header", slices.Concat(valid, withHeader)},
 	} {
-		if err := os.WriteFile(file, bundle, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if roots, err := tlsroots.LoadFile(file); roots != nil || !errors.Is(err, tlsroots.ErrInvalid) {
-			t.Errorf("%s: returned roots %t, error %v, want no roots and ErrInvalid", name, roots != nil, err)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			file := filepath.Join(t.TempDir(), "roots.pem")
+			if err := os.WriteFile(file, tc.bundle, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if roots, err := tlsroots.LoadFile(file); roots != nil || !errors.Is(err, tlsroots.ErrInvalid) {
+				t.Errorf("LoadFile(%s) = (roots:%t, %v), want (false, ErrInvalid)", tc.name, roots != nil, err)
+			}
+		})
 	}
 }
 
@@ -70,6 +78,8 @@ func testCertPEM(t *testing.T, serial int64, isCA bool) (*x509.Certificate, []by
 }
 
 func TestLoadFileAcceptsPEMBundles(t *testing.T) {
+	t.Parallel()
+
 	ca1, pem1 := testCertPEM(t, 1, true)
 	ca2, pem2 := testCertPEM(t, 2, true)
 	leaf, leafPEM := testCertPEM(t, 3, false)
@@ -93,10 +103,11 @@ func TestLoadFileAcceptsPEMBundles(t *testing.T) {
 		{"single", pem1, wantSingle},
 		{"bundle", slices.Concat(pem1, pem2), wantBundle},
 		{"self_signed", leafPEM, wantLeaf},
-		{"long_bundle", slices.Concat(pem1, padding, []byte("-----\n- next root\n\n"), pem2), wantBundle},
+		{"long_bundle", slices.Concat(pem1, padding, []byte("-----\n- next root\nBEGIN comment\n\n"), pem2), wantBundle},
 		{"unrelated_pem", slices.Concat(other, pem1), wantSingle},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			path := filepath.Join(t.TempDir(), "ca roots.pem")
 			if err := os.WriteFile(path, tc.bundle, 0o600); err != nil {
 				t.Fatal(err)
@@ -155,6 +166,8 @@ func TestSystemSourceSelection(t *testing.T) {
 }
 
 func TestLoadFileRejectsDamagedRotation(t *testing.T) {
+	t.Parallel()
+
 	_, good := testCertPEM(t, 1, true)
 	path := filepath.Join(t.TempDir(), "roots.pem")
 	for _, bad := range []string{
@@ -173,7 +186,7 @@ func TestLoadFileRejectsDamagedRotation(t *testing.T) {
 		}
 	}
 	for _, tail := range []string{"-----BEGIN", "-----BEGIN CERTIF"} {
-		if err := os.WriteFile(path, append(good, tail...), 0o600); err != nil {
+		if err := os.WriteFile(path, slices.Concat(good, []byte(tail)), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if pool, err := tlsroots.LoadFile(path); pool != nil || !errors.Is(err, tlsroots.ErrInvalid) {
@@ -182,10 +195,38 @@ func TestLoadFileRejectsDamagedRotation(t *testing.T) {
 	}
 }
 
+func TestReadAndParseCertificates(t *testing.T) {
+	t.Parallel()
+
+	ca1, pem1 := testCertPEM(t, 11, true)
+	ca2, pem2 := testCertPEM(t, 22, true)
+	path := filepath.Join(t.TempDir(), "bundle.pem")
+	if err := os.WriteFile(path, slices.Concat(pem1, pem2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	certs, err := tlsroots.ReadCertificates(path)
+	if err != nil {
+		t.Fatalf("ReadCertificates() = %v", err)
+	}
+	if len(certs) != 2 || !certs[0].Equal(ca1) || !certs[1].Equal(ca2) {
+		t.Fatalf("ReadCertificates() returned %d unexpected certificates", len(certs))
+	}
+
+	if got, err := tlsroots.ReadCertificates(""); got != nil || !errors.Is(err, tlsroots.ErrInvalid) {
+		t.Fatalf("ReadCertificates(\"\") = (%v, %v), want (nil, ErrInvalid)", got, err)
+	}
+	if got, err := tlsroots.ParseCertificates(nil); got != nil || !errors.Is(err, tlsroots.ErrInvalid) {
+		t.Fatalf("ParseCertificates(nil) = (%v, %v), want (nil, ErrInvalid)", got, err)
+	}
+}
+
 func TestEmptySystemTrust(t *testing.T) {
+	t.Parallel()
+
 	if os.Getenv("TEST_EMPTY_SYSTEM_TRUST") == "1" {
-		if pool, err := tlsroots.Load(tlsroots.System); pool != nil || err == nil {
-			t.Fatalf("empty system trust accepted: %v", err)
+		if pool, err := tlsroots.Load(tlsroots.System); pool != nil || !errors.Is(err, tlsroots.ErrInvalid) {
+			t.Fatalf("empty system trust = (%v, %v), want (nil, ErrInvalid)", pool, err)
 		}
 		return
 	}
@@ -201,6 +242,8 @@ func TestEmptySystemTrust(t *testing.T) {
 }
 
 func TestLoadFileRejectsInvalidFilesWithoutDisclosure(t *testing.T) {
+	t.Parallel()
+
 	const canary = "tlsrootsCanaryValue991"
 	dir := t.TempDir()
 
@@ -234,6 +277,7 @@ func TestLoadFileRejectsInvalidFilesWithoutDisclosure(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			pool, err := tlsroots.LoadFile(tc.path)
 			if pool != nil || !errors.Is(err, tc.want) {
 				t.Fatalf("LoadFile(%s) = (%v, %v), want (nil, %v)", tc.name, pool, err, tc.want)
