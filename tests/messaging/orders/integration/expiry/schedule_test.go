@@ -3,17 +3,41 @@ package expiry_test
 import (
 	"bytes"
 	"encoding/json/v2"
+	"io/fs"
+	"maps"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 
-	"example.com/backend/tests/fixtures/retained"
 	"example.com/backend/tests/messaging/orders/internal/expiry"
 )
 
 func TestRetainedExpiryArguments(t *testing.T) {
-	retained.Cases{
+	dir := os.DirFS("../../../../../tests/compatibility/jobs")
+	cases := map[string]func(*testing.T, []byte){
 		"order_draft_expiry_v1.json": checkExpiryV1,
-	}.Check(t, os.DirFS("../../../../../tests/compatibility/jobs"), "order_draft_expiry_")
+	}
+	entries, err := fs.ReadDir(dir, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if _, ok := cases[name]; !ok && strings.HasPrefix(name, "order_draft_expiry_") && strings.HasSuffix(name, ".json") {
+			t.Errorf("%s: missing reader expectation", name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(cases)) {
+		check := cases[name]
+		t.Run(name, func(t *testing.T) {
+			raw, err := fs.ReadFile(dir, name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			check(t, raw)
+		})
+	}
 }
 
 func checkExpiryV1(t *testing.T, raw []byte) {

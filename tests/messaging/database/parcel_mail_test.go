@@ -54,9 +54,8 @@ func (s parcelSource) GetShipment(ctx context.Context, req *pb.GetShipmentReques
 	return &pb.GetShipmentResponse{Id: s.id, Description: "Books"}, nil
 }
 
-func TestParcelMailOwnership(t *testing.T) {
+func testParcelMailOwnership(t *testing.T, cluster *pgtest.Cluster) {
 	ctx := t.Context()
-	cluster := pgtest.Start(t)
 	snapshot := func(path string) *fstest.MapFile {
 		return &fstest.MapFile{Data: []byte(platformSchema(t, path))}
 	}

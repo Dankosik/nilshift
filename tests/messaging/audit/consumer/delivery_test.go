@@ -68,8 +68,7 @@ func throughGate(t *testing.T, cluster *pgtest.Cluster) (*postgrestest.Gate, *pg
 	return gate, pool
 }
 
-func TestPullOne(t *testing.T) {
-	_, pool, admin := database(t)
+func testPullOne(t *testing.T, pool *pgxpool.Pool, admin *pgx.Conn) {
 	b := broker.Start(t)
 	ctx := t.Context()
 	runner, err := inbox.NewSubscriber(ctx, pool)
@@ -150,6 +149,11 @@ func TestPullOne(t *testing.T) {
 
 	_, err = admin.Exec(ctx, "REVOKE INSERT ON app.inbox_quarantine FROM audit_worker")
 	check(t, err)
+	t.Cleanup(func() {
+		cleanCtx, stop := cleanupContext(t)
+		defer stop()
+		_, _ = admin.Exec(cleanCtx, "GRANT INSERT ON app.inbox_quarantine TO audit_worker")
+	})
 	logs := oteltest.CaptureLogs(t)
 	rejected, err := pub.JS.Publish(ctx, drafted.Subject, []byte("malformed"))
 	check(t, err)
@@ -160,8 +164,7 @@ func TestPullOne(t *testing.T) {
 	}
 }
 
-func TestAuditDelivery(t *testing.T) {
-	cluster, pool, admin := database(t)
+func testAuditDelivery(t *testing.T, cluster *pgtest.Cluster, pool *pgxpool.Pool, admin *pgx.Conn) {
 	b := broker.Start(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 	defer cancel()

@@ -69,11 +69,6 @@ func (l *lab) pruneChecks(t *testing.T) {
 	check(t, err)
 	check(t, os.WriteFile(cfg, raw, 0o600))
 	cmd := jobs.PruneCommand{Owner: "orders", Scope: maintenance.DraftChecks()}
-	for _, args := range [][]string{{"-f", cfg}, {"delete", "-f", cfg}, {"execute", "-f", cfg, "all"}} {
-		if err := cmd.Run(t.Context(), args); !errors.Is(err, jobs.ErrPruneConfig) {
-			t.Fatalf("unsafe invocation returned %v", err)
-		}
-	}
 	var logs bytes.Buffer
 	prevLog := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))

@@ -24,7 +24,6 @@ import (
 	"example.com/backend/internal/platform/messaging/inbox"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/telemetry/oteltest"
-	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
@@ -33,6 +32,13 @@ func check(t *testing.T, err error) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+func messageID(t *testing.T, m event.Message) string {
+	t.Helper()
+	id, err := event.Parse(m)
+	check(t, err)
+	return id.ID
 }
 
 func provisionAudit(t *testing.T) (*pgtest.Cluster, *pgxpool.Pool) {
@@ -151,13 +157,13 @@ func TestRedrive(t *testing.T) {
 		}
 		verify(t, pool, `SELECT resolution_state='investigating' AND failure_code='missing'
 			AND NOT EXISTS (SELECT FROM app.inbox WHERE event_id=$2)
-			FROM app.inbox_quarantine WHERE quarantine_id=$1`, id, broker.ID(t, d.Message))
+			FROM app.inbox_quarantine WHERE quarantine_id=$1`, id, messageID(t, d.Message))
 		check(t, inbox.Redrive(ctx, pool, id, handler))
 		d.Sequence++
 		if _, err := handler.CaptureMissing(ctx, pool, d); !errors.Is(err, inbox.ErrReceiptExists) {
 			t.Fatalf("existing receipt: %v", err)
 		}
-		verify(t, pool, `SELECT count(*)=1 FROM app.inbox_quarantine WHERE event_id=$1`, broker.ID(t, d.Message))
+		verify(t, pool, `SELECT count(*)=1 FROM app.inbox_quarantine WHERE event_id=$1`, messageID(t, d.Message))
 
 		parsed, _, err := drafted.Contract.Decode(d.Message)
 		check(t, err)
@@ -209,9 +215,9 @@ func TestRedrive(t *testing.T) {
 			t.Fatalf("substitution: %v", err)
 		}
 		verify(t, pool, `SELECT failure_code='conflict' AND NOT EXISTS (SELECT FROM app.inbox WHERE event_id=$1)
-			FROM app.inbox_quarantine WHERE event_id=$1`, broker.ID(t, d.Message))
+			FROM app.inbox_quarantine WHERE event_id=$1`, messageID(t, d.Message))
 		check(t, inbox.Process(ctx, pool, d, handler))
-		verify(t, pool, `SELECT count(*)=1 FROM app.audit_entry WHERE event_id=$1`, broker.ID(t, d.Message))
+		verify(t, pool, `SELECT count(*)=1 FROM app.audit_entry WHERE event_id=$1`, messageID(t, d.Message))
 	})
 
 	t.Run("failed_effect_cannot_change_quarantine_evidence", func(t *testing.T) {
@@ -243,7 +249,7 @@ func TestRedrive(t *testing.T) {
 		verify(t, pool, `SELECT resolution_state='investigating'
 			AND NOT EXISTS (SELECT FROM app.inbox WHERE event_id=$2)
 			AND NOT EXISTS (SELECT FROM app.audit_entry WHERE event_id=$2)
-			FROM app.inbox_quarantine WHERE quarantine_id=$1`, caseID, broker.ID(t, d.Message))
+			FROM app.inbox_quarantine WHERE quarantine_id=$1`, caseID, messageID(t, d.Message))
 		check(t, inbox.Redrive(ctx, pool, caseID, consumer.Handler(d.LogicalConsumer)))
 	})
 
@@ -410,7 +416,7 @@ func TestRedrive(t *testing.T) {
 		d1 := newDelivery(t, 5, uuid.New().String())
 		check(t, inbox.Process(ctx, pool, d1, handler))
 
-		eventID := broker.ID(t, d1.Message)
+		eventID := messageID(t, d1.Message)
 		conflictMsg, err := drafted.Encode(eventID, time.Now(), &v1.OrderDrafted{
 			DraftId: uuid.New().String(), ProductId: uuid.New().String(), Quantity: new(int32(9)),
 			AmountMinor: new(int64(900)), Currency: "USD", OfferRevision: new(int64(2)),

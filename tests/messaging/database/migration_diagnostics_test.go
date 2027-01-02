@@ -17,8 +17,7 @@ import (
 	"example.com/backend/tests/fixtures/probe"
 )
 
-func TestMigrationDiagnostics(t *testing.T) {
-	c := pgtest.Start(t)
+func testMigrationDiagnostics(t *testing.T, c *pgtest.Cluster) {
 	t.Run("provisioning", func(t *testing.T) {
 		script := read(t, "../../../deploy/postgres.sql")
 		provision := func(owner, roles string) error {

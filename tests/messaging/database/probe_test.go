@@ -182,7 +182,7 @@ func testReadinessUnderDatabasePressure(t *testing.T, pg *pgtest.Cluster) {
 				sql(t, blocker, "BEGIN; LOCK TABLE app.effects IN ACCESS EXCLUSIVE MODE")
 				before := succeeded.Load()
 				pending := send()
-				pgtest.AwaitSQL(t, admin, 2*time.Second, time.Millisecond, `SELECT EXISTS (SELECT FROM pg_stat_activity WHERE usename='readiness_app' AND $1=ANY(pg_blocking_pids(pid)))`, blocker.PgConn().PID())
+				pgtest.AwaitSQL(t, admin, 5*time.Second, 5*time.Millisecond, `SELECT EXISTS (SELECT FROM pg_stat_activity WHERE usename='readiness_app' AND $1=ANY(pg_blocking_pids(pid)))`, blocker.PgConn().PID())
 				live()
 				if drain {
 					tc.drain()

@@ -52,9 +52,8 @@ type runnerEnv struct {
 	baseSpec   runner.Subscriber[runner.Config]
 }
 
-func newRunnerEnv(t *testing.T) *runnerEnv {
+func newRunnerEnv(t *testing.T, cluster *pgtest.Cluster, admin *pgx.Conn) *runnerEnv {
 	t.Helper()
-	cluster, _, admin := database(t)
 	b := broker.Start(t)
 	ctx := t.Context()
 
@@ -224,8 +223,8 @@ func (e *runnerEnv) recoverDelivery(t *testing.T, p publication, deliveries uint
 	e.expectApplied(t, p)
 }
 
-func TestSubscriberRunnerLifecycle(t *testing.T) {
-	env := newRunnerEnv(t)
+func testSubscriberRunnerLifecycle(t *testing.T, cluster *pgtest.Cluster, admin *pgx.Conn) {
+	env := newRunnerEnv(t, cluster, admin)
 	t.Run("readiness", env.testReadiness)
 	t.Run("denied_pull", env.testDeniedPull)
 	t.Run("closed_client", env.testClosedClient)
@@ -273,10 +272,16 @@ func (e *runnerEnv) testStopAfterFinalPull(t *testing.T) {
 	prov, err := jetstream.Open(ctx, e.broker.Config(broker.Provisioner))
 	check(t, err)
 	defer prov.Conn.Close()
-	cfg := e.obsCons.CachedInfo().Config
+	origCfg := e.obsCons.CachedInfo().Config
+	cfg := origCfg
 	cfg.MaxDeliver, cfg.BackOff = 1, nil
 	_, err = prov.JS.UpdateConsumer(ctx, drafted.Destination, cfg)
 	check(t, err)
+	t.Cleanup(func() {
+		cleanCtx, stop := cleanupContext(t)
+		defer stop()
+		_, _ = prov.JS.UpdateConsumer(cleanCtx, drafted.Destination, origCfg)
+	})
 	p := e.publish(t)
 	pool, err := pgxpool.New(ctx, e.cluster.DSN("audit_worker"))
 	check(t, err)
@@ -322,7 +327,7 @@ func (e *runnerEnv) testDeniedPull(t *testing.T) {
 				return false, errors.New("missing pull denial")
 			}
 			return true, nil
-		}, backoff.WithBackOff(backoff.NewConstantBackOff(25*time.Millisecond)))
+		}, backoff.WithBackOff(backoff.NewConstantBackOff(25*time.Millisecond)), backoff.WithMaxElapsedTime(0))
 		check(t, err)
 		if ready(ctx) {
 			t.Fatal("subscriber ready after denied pull")
@@ -393,7 +398,7 @@ func (e *runnerEnv) testReadiness(t *testing.T) {
 				return true, nil
 			}
 			return false, pending
-		}, backoff.WithBackOff(backoff.NewConstantBackOff(25*time.Millisecond)))
+		}, backoff.WithBackOff(backoff.NewConstantBackOff(25*time.Millisecond)), backoff.WithMaxElapsedTime(0))
 		check(t, err)
 	}
 	await(func() bool { return ready(ctx) })
@@ -759,8 +764,8 @@ func (e *runnerEnv) testLostAckAfterCommit(t *testing.T) {
 
 	dropProxy := probe.StartCountingProxy(t, e.brokerHost)
 	proxyCfg := e.baseCfg
-	proxyCfg.Postgres.LockTimeoutMillis = 1000
-	proxyCfg.Postgres.StatementTimeoutMillis = 1250
+	proxyCfg.Postgres.LockTimeoutMillis = 1400
+	proxyCfg.Postgres.StatementTimeoutMillis = 1450
 	proxyCfg.JetStream.URL = "tls://" + dropProxy.Addr()
 
 	var logs bytes.Buffer

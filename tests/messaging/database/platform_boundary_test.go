@@ -40,8 +40,7 @@ type followUp struct{ EventID string }
 
 func (followUp) Kind() string { return "follow_up_v1" }
 
-func TestPlatformBoundaries(t *testing.T) {
-	pg := pgtest.Start(t)
+func testPlatformBoundaries(t *testing.T, pg *pgtest.Cluster) {
 	t.Run("publication_decisions", func(t *testing.T) { testPublicationDecisions(t, pg) })
 	t.Run("receipt_checks", func(t *testing.T) { testReceiptChecks(t, pg) })
 	t.Run("receipt_replay", func(t *testing.T) { testReceiptReplay(t, pg) })

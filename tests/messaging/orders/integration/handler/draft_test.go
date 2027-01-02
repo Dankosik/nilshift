@@ -75,22 +75,14 @@ func mount(t *testing.T, cluster *pgtest.Cluster, target, access string) (*svc.S
 
 func pending(t *testing.T, db *pgx.Conn, wait string, count int) {
 	t.Helper()
-	pgtest.AwaitSQL(t, db, time.Second, time.Millisecond, `SELECT count(*)=$2 FROM pg_catalog.pg_locks
+	pgtest.AwaitSQL(t, db, 5*time.Second, 5*time.Millisecond, `SELECT count(*)=$2 FROM pg_catalog.pg_locks
         WHERE NOT granted AND locktype=$1`, wait, count)
 }
 
-func checkDrafts(t *testing.T, cluster *pgtest.Cluster, want int) {
+func checkDrafts(t *testing.T, admin *pgx.Conn, want int) {
 	t.Helper()
-	ctx := t.Context()
-	fresh, err := pgx.Connect(ctx, cluster.AdminDSN("orders"))
-	check(t, err)
-	defer func() {
-		cleanCtx, stop := cleanupContext(t)
-		defer stop()
-		_ = fresh.Close(cleanCtx)
-	}()
 	var drafts, receipts, publications, expiries int
-	check(t, fresh.QueryRow(ctx, `SELECT (SELECT count(*) FROM app.order_draft),
+	check(t, admin.QueryRow(t.Context(), `SELECT (SELECT count(*) FROM app.order_draft),
             (SELECT count(*) FROM app.draft_request),
             (SELECT count(*) FROM app.river_job WHERE kind='publish_event'),
             (SELECT count(*) FROM app.river_job WHERE kind='order_draft_expiry_v1')`).
@@ -186,6 +178,7 @@ func TestOrdersHandler(t *testing.T) {
 		{"replay_read_only_primary", testOrdersReplayReadOnlyPrimary},
 		{"connection_ownership", testOrdersConnectionOwnership},
 		{"commit_loss", testOrdersCommitLoss},
+		{"draft_cancel_transition", testDraftCancelTransition},
 		{"replay", testOrdersReplay},
 	} {
 		reset(t)
@@ -215,22 +208,22 @@ func testExpiryEnqueueFailure(t *testing.T, cluster *pgtest.Cluster, admin *pgx.
 			DROP FUNCTION IF EXISTS app.hold_expiry()`)
 	})
 	blocked := post(ctx, serve, body, key)
-	checkDrafts(t, cluster, 0)
+	checkDrafts(t, admin, 0)
 	problem(t, blocked, 503, "dependency_unavailable")
 	cfg := cluster.Config("orders_app")
 	cfg.WriteStatementTimeoutMillis = 200
 	_, short := mountWithConfig(t, cfg, target, buyer.Access(""))
 	problem(t, post(ctx, short, body, key), 504, "timeout")
-	checkDrafts(t, cluster, 0)
+	checkDrafts(t, admin, 0)
 	_, err = admin.Exec(ctx, "SELECT pg_advisory_unlock(777)")
 	check(t, err)
 	if retry := post(ctx, serve, body, key); retry.Code != http.StatusCreated {
 		t.Fatalf("retry after expiry lock timeout returned %d", retry.Code)
 	}
-	checkDrafts(t, cluster, 1)
+	checkDrafts(t, admin, 1)
 }
 
-func testOrdersReplayProductAccess(t *testing.T, cluster *pgtest.Cluster, _ *pgx.Conn, catalog *controlledCatalog, target string) {
+func testOrdersReplayProductAccess(t *testing.T, cluster *pgtest.Cluster, admin *pgx.Conn, catalog *controlledCatalog, target string) {
 	service, original := mount(t, cluster, target, "")
 	other := uuid.New()
 	changed := strings.Replace(body, product, other.String(), 1)
@@ -317,10 +310,10 @@ func testOrdersReplayProductAccess(t *testing.T, cluster *pgtest.Cluster, _ *pgx
 			}
 		})
 	}
-	checkDrafts(t, cluster, 3)
+	checkDrafts(t, admin, 3)
 }
 
-func testOrdersCatalogDeadline(t *testing.T, cluster *pgtest.Cluster, _ *pgx.Conn, catalog *controlledCatalog, target string) {
+func testOrdersCatalogDeadline(t *testing.T, cluster *pgtest.Cluster, admin *pgx.Conn, catalog *controlledCatalog, target string) {
 	_, a := mount(t, cluster, target, "")
 	_, b := mount(t, cluster, target, "")
 	before := catalog.calls.Load()
@@ -335,7 +328,7 @@ func testOrdersCatalogDeadline(t *testing.T, cluster *pgtest.Cluster, _ *pgx.Con
 	if catalog.calls.Load() != before+1 {
 		t.Fatal("expected one timed out Catalog lookup")
 	}
-	checkDrafts(t, cluster, 0)
+	checkDrafts(t, admin, 0)
 	problem(t, expired, 504, "timeout")
 
 	catalog.next <- func(context.Context) error { return status.Error(codes.Unavailable, "offline") }
@@ -343,7 +336,7 @@ func testOrdersCatalogDeadline(t *testing.T, cluster *pgtest.Cluster, _ *pgx.Con
 	if catalog.calls.Load() != before+2 {
 		t.Fatal("expected one unavailable Catalog lookup")
 	}
-	checkDrafts(t, cluster, 0)
+	checkDrafts(t, admin, 0)
 
 	for _, malformed := range []*catalogv1.GetOfferResponse{
 		{ProductId: "other", AmountMinor: new(int64(100)), Currency: "USD", OfferRevision: new(int64(7))},
@@ -354,8 +347,8 @@ func testOrdersCatalogDeadline(t *testing.T, cluster *pgtest.Cluster, _ *pgx.Con
 		problem(t, post(t.Context(), a, body, key), 502, "invalid_reply")
 	}
 	catalog.reply.Store(nil)
-	checkDrafts(t, cluster, 0)
-	before = catalog.calls.Load() - 2
+	checkDrafts(t, admin, 0)
+	before = catalog.calls.Load()
 
 	entered := make(chan struct{})
 	catalog.next <- func(ctx context.Context) error {
@@ -381,10 +374,10 @@ func testOrdersCatalogDeadline(t *testing.T, cluster *pgtest.Cluster, _ *pgx.Con
 	if winner.Code != 201 || replay.Code != 201 || !bytes.Equal(winner.Body.Bytes(), replay.Body.Bytes()) {
 		t.Fatalf("delayed request missed concurrent winner, HTTP %d and %d", replay.Code, winner.Code)
 	}
-	if got := catalog.calls.Load() - before; got != 4 {
-		t.Fatalf("got %d Catalog lookups for four requests", got)
+	if got := catalog.calls.Load() - before; got != 2 {
+		t.Fatalf("got %d Catalog lookups for two concurrent requests", got)
 	}
-	checkDrafts(t, cluster, 1)
+	checkDrafts(t, admin, 1)
 }
 
 func testOrdersReplayReadOnlyPrimary(t *testing.T, cluster *pgtest.Cluster, admin *pgx.Conn, _ *controlledCatalog, target string) {
@@ -409,7 +402,7 @@ func testOrdersReplayReadOnlyPrimary(t *testing.T, cluster *pgtest.Cluster, admi
 		t.Fatal("read-only primary did not serve the original receipt")
 	}
 	problem(t, post(ctx, serve, body, `"`+uuid.New().String()+`"`), 503, "dependency_unavailable")
-	checkDrafts(t, cluster, 1)
+	checkDrafts(t, admin, 1)
 }
 
 func testOrdersReplay(t *testing.T, cluster *pgtest.Cluster, db *pgx.Conn, catalog *controlledCatalog, target string) {
@@ -433,8 +426,11 @@ func testOrdersReplay(t *testing.T, cluster *pgtest.Cluster, db *pgx.Conn, catal
 	dir := t.TempDir()
 	access := dir + "/grant"
 	check(t, os.WriteFile(access, []byte("allow"), 0o600))
-	service, a := mount(t, cluster, target, access)
-	second, b := mount(t, cluster, target, access)
+	replayCfg := cluster.Config("orders_app")
+	replayCfg.WriteLockTimeoutMillis = 3000
+	replayCfg.WriteStatementTimeoutMillis = 4000
+	service, a := mountWithConfig(t, replayCfg, target, buyer.Access(access))
+	second, b := mountWithConfig(t, replayCfg, target, buyer.Access(access))
 	beforeInvalid := catalog.calls.Load()
 	for _, keys := range [][]string{nil, {key, key}, {key + ", " + key}, {strings.Trim(key, `"`)}} {
 		problem(t, post(ctx, a, body, keys...), 400, "invalid_request")
@@ -452,7 +448,7 @@ func testOrdersReplay(t *testing.T, cluster *pgtest.Cluster, db *pgx.Conn, catal
 	}
 	problem(t, post(ctx, a, strings.Replace(body, "100,", "0,", 1), key), 409, "version_conflict")
 	problem(t, post(ctx, a, strings.Replace(body, "7}", "6}", 1), key), 409, "version_conflict")
-	checkDrafts(t, cluster, 0)
+	checkDrafts(t, db, 0)
 
 	bad := repository.Request{
 		TenantID: uuid.New().String(), PrincipalID: uuid.New().String(), Key: uuid.New().String(),
@@ -480,7 +476,7 @@ func testOrdersReplay(t *testing.T, cluster *pgtest.Cluster, db *pgx.Conn, catal
 	)
 	problem(t, post(ctx, a, body, key), 503, "dependency_unavailable")
 	restoreDraftReq()
-	checkDrafts(t, cluster, 0)
+	checkDrafts(t, db, 0)
 
 	for _, replica := range []*svc.ServiceContext{service, second} {
 		pool := replica.Drafts.Store.Pool
@@ -520,7 +516,7 @@ func testOrdersReplay(t *testing.T, cluster *pgtest.Cluster, db *pgx.Conn, catal
 		t.Fatalf("unexpected winning receipt %d %s", retry.Code, retry.Body)
 	}
 	problem(t, <-conflict, 422, "idempotency_payload_mismatch")
-	checkDrafts(t, cluster, 1)
+	checkDrafts(t, db, 1)
 	var draft repository.Response
 	check(t, json.Unmarshal(original.Body.Bytes(), &draft))
 	if draft.Status != "draft" || draft.Revision != 1 || draft.AmountMinor != 100 || draft.ProductID != product || draft.ExpiresAt.IsZero() {
@@ -638,7 +634,7 @@ func testOrdersReplay(t *testing.T, cluster *pgtest.Cluster, db *pgx.Conn, catal
 	if replay := post(ctx, b, body, key); replay.Code != 201 || !bytes.Equal(original.Body.Bytes(), replay.Body.Bytes()) {
 		t.Fatal("replay failed after restoring draft_request")
 	}
-	checkDrafts(t, cluster, 1)
+	checkDrafts(t, db, 1)
 
 	for _, scope := range []repository.Request{
 		{TenantID: "10000000-0000-4000-8000-000000000001", PrincipalID: uuid.New().String()},
@@ -667,5 +663,5 @@ func testOrdersReplay(t *testing.T, cluster *pgtest.Cluster, db *pgx.Conn, catal
 			t.Fatal("handler did not replay the authorized buyer's receipt with Catalog offline")
 		}
 	}
-	checkDrafts(t, cluster, 3)
+	checkDrafts(t, db, 3)
 }

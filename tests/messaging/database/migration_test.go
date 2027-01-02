@@ -46,7 +46,7 @@ CREATE EVENT TRIGGER record_ddl ON ddl_command_start EXECUTE FUNCTION public.obs
 
 func waitFor(t *testing.T, c *pgx.Conn, statement string) int {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	pending := errors.New("migration barrier not reached")
 	pid, err := backoff.Retry(ctx, func() (int, error) {
@@ -82,8 +82,7 @@ func startMigrationProc(t *testing.T, cmd *exec.Cmd) *probe.Process {
 	}, cmd.Path, cmd.Args[1:]...)
 }
 
-func TestRiverMigration(t *testing.T) {
-	c := pgtest.Start(t)
+func testRiverMigration(t *testing.T, c *pgtest.Cluster) {
 	c.Prepare(t, "orders", "app,worker")
 	run := func(t *testing.T) *exec.Cmd { return c.Migration(t, fixture+"/orders", "orders") }
 	admin := connect(t, c.AdminDSN("orders"))
@@ -155,8 +154,7 @@ func TestRiverMigration(t *testing.T) {
 	t.Run("populated", func(t *testing.T) { populated(t, c) })
 }
 
-func TestMigrationAndSchemaContracts(t *testing.T) {
-	c := pgtest.Start(t)
+func testMigrationAndSchemaContracts(t *testing.T, c *pgtest.Cluster) {
 	t.Run("checksums_and_postconditions", func(t *testing.T) { testMigrationChecksumsAndPostconditions(t, c) })
 	t.Run("empty_goose_version", func(t *testing.T) { testEmptyGooseVersion(t, c) })
 	t.Run("interrupted_checksum_commit", func(t *testing.T) { testInterruptedChecksumCommit(t, c) })

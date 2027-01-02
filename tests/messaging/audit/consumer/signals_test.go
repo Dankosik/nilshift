@@ -15,6 +15,7 @@ import (
 	"github.com/cenkalti/backoff/v7"
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 	"go.opentelemetry.io/otel/codes"
 
@@ -72,14 +73,13 @@ func pollUntil(t *testing.T, ctx context.Context, interval time.Duration, desc s
 	check(t, err)
 }
 
-func TestInboxCommitSignals(t *testing.T) {
+func testInboxCommitSignals(t *testing.T, pool *pgxpool.Pool, admin *pgx.Conn) {
 	const (
 		streamName = "ORDERS"
 		generation = "g1"
 		durable    = "AUDIT_ORDER_DRAFTED"
 	)
 
-	_, pool, admin := database(t)
 	server := broker.Start(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	t.Cleanup(cancel)
@@ -111,6 +111,12 @@ func TestInboxCommitSignals(t *testing.T) {
 		DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
 		WHEN (current_setting('test.sqlstate', true) <> '') EXECUTE FUNCTION app.reject_commit()`)
 	check(t, err)
+	t.Cleanup(func() {
+		cleanCtx, stop := cleanupContext(t)
+		defer stop()
+		_, _ = admin.Exec(cleanCtx, `DROP TRIGGER IF EXISTS reject_commit ON app.audit_entry;
+			DROP FUNCTION IF EXISTS app.reject_commit()`)
+	})
 	runner, err := inbox.NewSubscriber(ctx, pool)
 	check(t, err)
 	sub, err := subscriber.JS.Consumer(ctx, streamName, durable)
@@ -156,6 +162,9 @@ func TestInboxCommitSignals(t *testing.T) {
 			info, err := sub.Info(ctx)
 			if err != nil {
 				return false, err
+			}
+			if info.Delivered.Consumer > attempts {
+				return false, backoff.Permanent(fmt.Errorf("commit %q: got %d attempts, want %d", code, info.Delivered.Consumer, attempts))
 			}
 			if info.Delivered.Consumer != attempts {
 				return false, fmt.Errorf("commit %q: got %d attempts, want %d", code, info.Delivered.Consumer, attempts)

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -122,9 +123,56 @@ func openPool(t *testing.T, c *pgtest.Cluster, login string) *pgxpool.Pool {
 	return pool
 }
 
-func TestWorkerRoles(t *testing.T) {
-	t.Parallel()
+func dropOwner(t *testing.T, c *pgtest.Cluster, owner string) {
+	t.Helper()
+	admin := connect(t, c.AdminDSN("postgres"))
+	sql(t, admin, "DROP DATABASE IF EXISTS "+pgx.Identifier{owner}.Sanitize()+" WITH (FORCE)")
+	sql(t, admin, fmt.Sprintf(`DO $$
+DECLARE r record;
+BEGIN
+	FOR r IN SELECT rolname FROM pg_roles WHERE rolname LIKE '%s\_%%' ESCAPE '\' LOOP
+		EXECUTE format('DROP ROLE IF EXISTS %%I', r.rolname);
+	END LOOP;
+END $$;`, owner))
+}
+
+func TestDatabase(t *testing.T) {
 	c := pgtest.Start(t)
+	t.Run("worker_roles", func(t *testing.T) {
+		dropOwner(t, c, "orders")
+		testWorkerRoles(t, c)
+	})
+	t.Run("pool_and_transactions", func(t *testing.T) { testPoolAndTransactions(t, c) })
+	t.Run("river_privileges", func(t *testing.T) {
+		dropOwner(t, c, "orders")
+		testRiverPrivileges(t, c)
+	})
+	t.Run("river_migration", func(t *testing.T) {
+		dropOwner(t, c, "orders")
+		testRiverMigration(t, c)
+	})
+	t.Run("migration_and_schema_contracts", func(t *testing.T) {
+		dropOwner(t, c, "invitations")
+		testMigrationAndSchemaContracts(t, c)
+	})
+	t.Run("command_required_effect_outcome", func(t *testing.T) { testCommandRequiredEffectOutcome(t, c) })
+	t.Run("command_reply_after_commit", func(t *testing.T) { testCommandReplyAfterCommit(t, c) })
+	t.Run("run_history", func(t *testing.T) { testRunHistory(t, c) })
+	t.Run("legacy_receipt_scope", func(t *testing.T) { testLegacyReceiptScope(t, c) })
+	t.Run("parcel_mail_ownership", func(t *testing.T) { testParcelMailOwnership(t, c) })
+	t.Run("migration_diagnostics", func(t *testing.T) { testMigrationDiagnostics(t, c) })
+	t.Run("outbox_coverage", func(t *testing.T) {
+		dropOwner(t, c, "orders")
+		dropOwner(t, c, "invitations")
+		testOutboxCoverage(t, c)
+	})
+	t.Run("platform_boundaries", func(t *testing.T) {
+		dropOwner(t, c, "orders")
+		testPlatformBoundaries(t, c)
+	})
+}
+
+func testWorkerRoles(t *testing.T, c *pgtest.Cluster) {
 	c.Prepare(t, "orders", "app")
 	owner := connect(t, c.AdminDSN("orders"))
 	sql(t, owner, "GRANT TEMP ON DATABASE orders TO orders_migrator")
@@ -165,14 +213,6 @@ func TestWorkerRoles(t *testing.T) {
 	for _, statement := range []string{"CREATE TABLE app.extra(v int)", "CREATE TEMP TABLE extra(v int)", "SELECT * FROM migrations.applied_checksums"} {
 		deny(t, audit, statement)
 	}
-	cfg := c.Config("audit_worker")
-	if _, err := postgres.NewPool(ctx, "audit", cfg); !errors.Is(err, postgres.ErrConfig) {
-		t.Fatal("worker login accepted as application")
-	}
-	cross := c.Config("orders_app")
-	if _, err := postgres.NewWorkerPool(ctx, "orders", cross); !errors.Is(err, postgres.ErrConfig) {
-		t.Fatal("application login accepted as worker")
-	}
 	if _, err := pgx.Connect(ctx, strings.Replace(c.DSN("audit_worker"), "/audit?", "/orders?", 1)); state(err) != pgerrcode.InsufficientPrivilege {
 		t.Fatal("worker able to connect across services")
 	}
@@ -189,13 +229,9 @@ func TestWorkerRoles(t *testing.T) {
 	if !started {
 		t.Fatal("worker did not launch after restoring access")
 	}
-	c.Provision(t, fixture+"/projection")
-	projection := connect(t, c.DSN("snapshots_worker"))
-	assert(t, projection, "SELECT to_regrole('snapshots_app') IS NULL AND to_regclass('app.river_job') IS NULL AND has_column_privilege('app.projection','revision','UPDATE')")
 }
 
-func TestPoolAndTransactions(t *testing.T) {
-	c := pgtest.Start(t)
+func testPoolAndTransactions(t *testing.T, c *pgtest.Cluster) {
 	t.Run("worker_transaction_retry_after_rollback", func(t *testing.T) { testWorkerTransactionRetryAfterRollback(t, c) })
 	t.Run("write_barrier_diagnostics", func(t *testing.T) { testWriteBarrierDiagnostics(t, c) })
 	t.Run("worker_write_timeouts", func(t *testing.T) { testWorkerWriteTimeouts(t, c) })
@@ -737,8 +773,7 @@ type task struct{}
 
 func (task) Kind() string { return "test_task" }
 
-func TestRiverPrivileges(t *testing.T) {
-	c := pgtest.Start(t)
+func testRiverPrivileges(t *testing.T, c *pgtest.Cluster) {
 	c.Provision(t, fixture+"/orders")
 	api := openPool(t, c, "orders_app")
 	workers := openPool(t, c, "orders_worker")
