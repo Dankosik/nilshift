@@ -21,8 +21,7 @@ import (
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
-func TestCommandRequiredEffectOutcome(t *testing.T) {
-	pg := pgtest.Start(t)
+func testCommandRequiredEffectOutcome(t *testing.T, pg *pgtest.Cluster) {
 	pg.Prepare(t, "reservations", "app")
 	observer := connect(t, pg.AdminDSN("reservations"))
 	sql(t, observer, platformSchema(t, "idempotency", "schema.sql"))

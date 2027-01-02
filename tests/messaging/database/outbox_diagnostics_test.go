@@ -12,8 +12,7 @@ import (
 	orders "example.com/backend/tests/messaging/orders/integration"
 )
 
-func TestOutboxCoverage(t *testing.T) {
-	c := pgtest.Start(t)
+func testOutboxCoverage(t *testing.T, c *pgtest.Cluster) {
 	t.Run("orders", func(t *testing.T) {
 		c.Provision(t, fixture+"/orders")
 		db := connect(t, c.AdminDSN("orders"))

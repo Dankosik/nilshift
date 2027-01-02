@@ -108,6 +108,13 @@ func installTransitionCounter(t *testing.T, db *pgx.Conn) {
 		CREATE TRIGGER count_transition AFTER UPDATE ON app.order_draft
 			FOR EACH ROW EXECUTE FUNCTION app.count_transition()`)
 	check(t, err)
+	t.Cleanup(func() {
+		cleanCtx, stop := cleanupContext(t)
+		defer stop()
+		_, _ = db.Exec(cleanCtx, `DROP TRIGGER IF EXISTS count_transition ON app.order_draft;
+			DROP FUNCTION IF EXISTS app.count_transition();
+			DROP SEQUENCE IF EXISTS app.draft_transitions`)
+	})
 }
 
 func transitionCount(t *testing.T, db *pgx.Conn) int64 {
@@ -239,13 +246,9 @@ func (e *cancelEnv) awaitCommitPID(t *testing.T, usename string) int32 {
 	return pid
 }
 
-func TestDraftCancelTransition(t *testing.T) {
-	cluster := pgtest.Start(t)
-	cluster.Provision(t, "../..")
-	env := &cancelEnv{cluster: cluster}
-	env.observer = env.connectAdmin(t)
+func testDraftCancelTransition(t *testing.T, cluster *pgtest.Cluster, observer *pgx.Conn, _ *controlledCatalog, target string) {
+	env := &cancelEnv{cluster: cluster, observer: observer, target: target}
 	installTransitionCounter(t, env.observer)
-	_, env.target = serveCatalog(t)
 
 	t.Run("user_wins_lost_commit_and_parallel_retry", env.userWinsLostCommitAndParallelRetry)
 	t.Run("worker_wins_against_cancel", env.workerWinsAgainstCancel)
@@ -284,9 +287,9 @@ func (e *cancelEnv) userWinsLostCommitAndParallelRetry(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("expiry job was not claimed before race")
 	}
-	_, err = e.observer.Exec(t.Context(), `UPDATE app.order_draft SET expires_at=now()+interval '300 milliseconds' WHERE draft_id=$1`, draft.DraftID)
-	check(t, err)
 	release := installCommitBarrier(t, e.observer, 931, "cancelled")
+	_, err = e.observer.Exec(t.Context(), `UPDATE app.order_draft SET expires_at=now()+interval '500 milliseconds' WHERE draft_id=$1`, draft.DraftID)
+	check(t, err)
 
 	cancelKey := `"` + uuid.New().String() + `"`
 	reqCtx, cancelReqs := context.WithCancel(t.Context())
@@ -408,11 +411,14 @@ func (e *cancelEnv) workerWinsAgainstCancel(t *testing.T) {
 
 func (e *cancelEnv) deadlineBoundaryAfterLockWaitAndBlockerRollback(t *testing.T) {
 	e.reset(t)
-	_, replica := mountWithConfig(t, e.cluster.Config("orders_app"), e.target, buyer.Access(""))
+	cfg := e.cluster.Config("orders_app")
+	cfg.WriteLockTimeoutMillis = 900
+	cfg.WriteStatementTimeoutMillis = 1200
+	_, replica := mountWithConfig(t, cfg, e.target, buyer.Access(""))
 	draft := e.createDraft(t, replica)
 
 	blocker := e.connectAdmin(t)
-	_, err := e.observer.Exec(t.Context(), `UPDATE app.order_draft SET expires_at=now()+interval '300 milliseconds' WHERE draft_id=$1`, draft.DraftID)
+	_, err := e.observer.Exec(t.Context(), `UPDATE app.order_draft SET expires_at=clock_timestamp()+interval '400 milliseconds' WHERE draft_id=$1`, draft.DraftID)
 	check(t, err)
 	tx, err := blocker.Begin(t.Context())
 	check(t, err)

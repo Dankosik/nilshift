@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/cenkalti/backoff/v7"
+	"github.com/jackc/pgx/v5"
 
 	"example.com/backend/internal/platform/messaging/event"
 	"example.com/backend/internal/platform/messaging/inbox"
@@ -21,6 +22,7 @@ import (
 	"example.com/backend/internal/platform/messaging/jetstream"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/tests/fixtures/broker"
+	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 	"example.com/backend/tests/messaging/projection"
 )
@@ -47,7 +49,7 @@ func (s subscriber) start(t *testing.T) func() {
 		Env:    []string{"PROJECTION_SUBSCRIBER=" + string(cfg)},
 		Stdout: os.Stdout,
 		Stderr: os.Stderr,
-	}, os.Args[0], "-test.run=^TestSnapshotAfterRestart$")
+	}, os.Args[0], "-test.run=^TestProjection$")
 	kill := sync.OnceFunc(func() {
 		_ = proc.Kill()
 		err := proc.Wait()
@@ -79,7 +81,7 @@ func eventually(t *testing.T, condition func() bool) {
 	}
 }
 
-func TestSnapshotAfterRestart(t *testing.T) {
+func TestProjection(t *testing.T) {
 	ctx := t.Context()
 	if config := os.Getenv("PROJECTION_SUBSCRIBER"); config != "" {
 		var s subscriber
@@ -88,13 +90,30 @@ func TestSnapshotAfterRestart(t *testing.T) {
 		return
 	}
 	cluster := db(t)
+	admin := connectAdmin(t, cluster)
+	reset := func(t *testing.T) {
+		t.Helper()
+		_, err := admin.Exec(t.Context(), `TRUNCATE app.projection, app.inbox, app.inbox_quarantine`)
+		check(t, err)
+	}
+	t.Run("LatestSnapshot", func(t *testing.T) {
+		reset(t)
+		testLatestSnapshot(t, cluster, admin)
+	})
+	t.Run("SnapshotAfterRestart", func(t *testing.T) {
+		reset(t)
+		testSnapshotAfterRestart(t, cluster, admin)
+	})
+}
+
+func testSnapshotAfterRestart(t *testing.T, cluster *pgtest.Cluster, admin *pgx.Conn) {
+	ctx := t.Context()
 	t.Run("access", func(t *testing.T) {
 		out, err := cluster.Migration(t, "..", "snapshots").CombinedOutput()
 		if err != nil || string(out) != "applied=0\n" {
 			t.Fatalf("repeat migration %q: %v", out, err)
 		}
-		inspect(t, cluster, "SELECT to_regclass('app.river_job') IS NULL")
-		admin := connectAdmin(t, cluster)
+		inspect(t, admin, "SELECT to_regclass('app.river_job') IS NULL AND to_regrole('snapshots_app') IS NULL")
 		_, err = admin.Exec(ctx, "REVOKE UPDATE (revision) ON app.projection FROM snapshots_worker")
 		check(t, err)
 		t.Cleanup(func() {
@@ -137,7 +156,7 @@ func TestSnapshotAfterRestart(t *testing.T) {
 	kill := s.start(t)
 	seq := send(two)
 	waitACK(seq)
-	inspect(t, cluster, "SELECT revision=2 AND quantity=7 FROM app.projection WHERE entity=$1", entity)
+	inspect(t, admin, "SELECT revision=2 AND quantity=7 FROM app.projection WHERE entity=$1", entity)
 	kill()
 	predecessor := send(one)
 	kill = s.start(t)
@@ -146,7 +165,7 @@ func TestSnapshotAfterRestart(t *testing.T) {
 	eventually(t, func() bool { duplicate = send(two); return duplicate > predecessor })
 	waitACK(duplicate)
 	kill()
-	inspect(t, cluster, `SELECT revision=2 AND quantity=7 AND (SELECT count(*)=2 FROM app.inbox)
+	inspect(t, admin, `SELECT revision=2 AND quantity=7 AND (SELECT count(*)=2 FROM app.inbox)
  AND (SELECT stream_sequence=$2 FROM app.inbox WHERE event_id=$3)
  AND NOT EXISTS (SELECT FROM app.inbox_quarantine) FROM app.projection WHERE entity=$1`, entity, seq, broker.ID(t, two))
 }

@@ -42,13 +42,10 @@ func cleanupContext(t *testing.T) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(t.Context()), 5*time.Second)
 }
 
-func database(t *testing.T) (*pgtest.Cluster, *pgxpool.Pool, *pgx.Conn) {
+func database(t *testing.T) (*pgtest.Cluster, *pgx.Conn) {
 	t.Helper()
 	cluster := pgtest.Start(t)
 	cluster.Provision(t, "../../../../examples/audit")
-	pool, err := pgxpool.New(t.Context(), cluster.DSN("audit_worker"))
-	check(t, err)
-	t.Cleanup(pool.Close)
 	admin, err := pgx.Connect(t.Context(), cluster.AdminDSN("audit"))
 	check(t, err)
 	t.Cleanup(func() {
@@ -56,7 +53,15 @@ func database(t *testing.T) (*pgtest.Cluster, *pgxpool.Pool, *pgx.Conn) {
 		defer cancel()
 		check(t, admin.Close(cleanCtx))
 	})
-	return cluster, pool, admin
+	return cluster, admin
+}
+
+func workerPool(t *testing.T, cluster *pgtest.Cluster) *pgxpool.Pool {
+	t.Helper()
+	pool, err := pgxpool.New(t.Context(), cluster.DSN("audit_worker"))
+	check(t, err)
+	t.Cleanup(pool.Close)
+	return pool
 }
 
 func delivery(t *testing.T, seq uint64) inbox.Delivery {
@@ -84,8 +89,37 @@ func awaitWaiter(t *testing.T, db *pgx.Conn, lock string, timeout time.Duration)
 	pgtest.AwaitSQL(t, db, timeout, 5*time.Millisecond, `SELECT EXISTS(SELECT FROM pg_locks WHERE NOT granted AND locktype=$1)`, lock)
 }
 
-func TestAuditInbox(t *testing.T) {
-	cluster, pool, admin := database(t)
+func resetAudit(t *testing.T, admin *pgx.Conn) {
+	t.Helper()
+	_, err := admin.Exec(t.Context(), `TRUNCATE app.audit_entry, app.inbox, app.inbox_quarantine CASCADE`)
+	check(t, err)
+}
+
+func TestAuditConsumer(t *testing.T) {
+	cluster, admin := database(t)
+	t.Run("AuditInbox", func(t *testing.T) {
+		resetAudit(t, admin)
+		testAuditInbox(t, cluster, workerPool(t, cluster), admin)
+	})
+	t.Run("PullOne", func(t *testing.T) {
+		resetAudit(t, admin)
+		testPullOne(t, workerPool(t, cluster), admin)
+	})
+	t.Run("AuditDelivery", func(t *testing.T) {
+		resetAudit(t, admin)
+		testAuditDelivery(t, cluster, workerPool(t, cluster), admin)
+	})
+	t.Run("InboxCommitSignals", func(t *testing.T) {
+		resetAudit(t, admin)
+		testInboxCommitSignals(t, workerPool(t, cluster), admin)
+	})
+	t.Run("SubscriberRunnerLifecycle", func(t *testing.T) {
+		resetAudit(t, admin)
+		testSubscriberRunnerLifecycle(t, cluster, admin)
+	})
+}
+
+func testAuditInbox(t *testing.T, cluster *pgtest.Cluster, pool *pgxpool.Pool, admin *pgx.Conn) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	var logs bytes.Buffer

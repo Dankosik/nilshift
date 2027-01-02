@@ -91,18 +91,10 @@ func worker(t *testing.T, cfg postgres.Config) (*pgxpool.Pool, inbox.Handler) {
 	return pool, projection.Handler()
 }
 
-func inspect(t *testing.T, c *pgtest.Cluster, sql string, args ...any) {
+func inspect(t *testing.T, conn *pgx.Conn, sql string, args ...any) {
 	t.Helper()
-	ctx := t.Context()
-	conn, err := pgx.Connect(ctx, c.AdminDSN("snapshots"))
-	check(t, err)
-	defer func() {
-		cleanCtx, cancel := cleanupContext(t)
-		defer cancel()
-		_ = conn.Close(cleanCtx)
-	}()
 	var ok bool
-	check(t, conn.QueryRow(ctx, sql, args...).Scan(&ok))
+	check(t, conn.QueryRow(t.Context(), sql, args...).Scan(&ok))
 	if !ok {
 		t.Fatalf("unexpected durable state for %s", sql)
 	}

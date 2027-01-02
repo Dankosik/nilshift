@@ -28,8 +28,7 @@ type panicOnMarshal struct{}
 
 func (panicOnMarshal) MarshalJSON() ([]byte, error) { panic("private response") }
 
-func TestCommandReplyAfterCommit(t *testing.T) {
-	pg := pgtest.Start(t)
+func testCommandReplyAfterCommit(t *testing.T, pg *pgtest.Cluster) {
 	pg.Prepare(t, "calc", "app")
 	admin := connect(t, pg.AdminDSN("calc"))
 	sql(t, admin, platformSchema(t, "idempotency", "schema.sql"))

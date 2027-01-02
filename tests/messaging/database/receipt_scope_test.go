@@ -14,8 +14,7 @@ import (
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
-func TestLegacyReceiptScope(t *testing.T) {
-	pg := pgtest.Start(t)
+func testLegacyReceiptScope(t *testing.T, pg *pgtest.Cluster) {
 	pg.Prepare(t, "legacy", "app")
 	sql(t, connect(t, pg.AdminDSN("legacy")), platformSchema(t, "idempotency", "schema.sql"))
 	writer := openPool(t, pg, "legacy_app")

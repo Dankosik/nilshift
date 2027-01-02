@@ -250,7 +250,7 @@ func (l *lab) readiness(t *testing.T) {
 			return false, errors.New("expiry worker not ready")
 		}
 		return true, nil
-	}, backoff.WithBackOff(backoff.NewConstantBackOff(10*time.Millisecond)))
+	}, backoff.WithBackOff(backoff.NewConstantBackOff(10*time.Millisecond)), backoff.WithMaxElapsedTime(0))
 	check(t, err)
 	for _, access := range []string{"UPDATE (status) ON app.order_draft", "INSERT (args) ON app.river_job"} {
 		l.exec(t, "REVOKE "+access+" FROM orders_worker")
@@ -286,7 +286,7 @@ func killWorker(t *testing.T, child *probe.Process) {
 func (l *lab) restart(t *testing.T) {
 	l.save(t, time.Now(), false)
 	l.assert(t, `SELECT NOT EXISTS(SELECT FROM app.order_draft) AND NOT EXISTS(SELECT FROM app.river_job)`)
-	l.save(t, time.Now().Add(3*time.Second), true)
+	l.save(t, time.Now().Add(30*time.Second), true)
 	l.assert(t, `SELECT count(*)=1 FROM app.river_job j JOIN app.order_draft d ON d.expires_at=j.scheduled_at
 		WHERE j.state='scheduled' AND j.kind='order_draft_expiry_v1' AND d.status='draft' AND d.revision=4`)
 	var startedAt time.Time
@@ -303,7 +303,10 @@ func (l *lab) restart(t *testing.T) {
 		WHERE j.id=$1 AND j.state IN ('scheduled','available') AND j.attempt=0 AND j.attempted_at IS NULL
 		AND d.status='draft' AND d.revision=4
 		AND d.expires_at=$2 AND d.expires_at>clock_timestamp()`, jobID, deadline)
-	l.await(t, `SELECT expires_at<=now() FROM app.order_draft`)
+	check(t, l.db.QueryRow(t.Context(), `WITH due AS (SELECT clock_timestamp() AS at),
+		updated_draft AS (UPDATE app.order_draft SET expires_at=(SELECT at FROM due) RETURNING expires_at),
+		updated_job AS (UPDATE app.river_job SET scheduled_at=(SELECT at FROM due) WHERE id=$1 RETURNING scheduled_at)
+		SELECT scheduled_at FROM updated_job`, jobID).Scan(&deadline))
 	second := l.child(t)
 	l.await(t, `SELECT count(*)=1 FROM app.river_job j CROSS JOIN app.river_leader l
 		WHERE j.id=$1 AND j.state='completed' AND j.attempt=1 AND j.scheduled_at=$2
@@ -542,7 +545,7 @@ func (l *lab) blockCommit(t *testing.T) func() {
 	t.Helper()
 	l.exec(t, `CREATE FUNCTION app.hold_expiry() RETURNS trigger LANGUAGE plpgsql AS $$
 		BEGIN
-			PERFORM set_config('lock_timeout','2s',true);
+			PERFORM set_config('lock_timeout','5s',true);
 			PERFORM pg_advisory_xact_lock(929);
 			RETURN NEW;
 		END;

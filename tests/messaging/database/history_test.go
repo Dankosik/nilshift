@@ -19,8 +19,7 @@ import (
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
-func TestRunHistory(t *testing.T) {
-	pg := pgtest.Start(t)
+func testRunHistory(t *testing.T, pg *pgtest.Cluster) {
 	pg.Prepare(t, "history", "app")
 	observer := connect(t, pg.AdminDSN("history"))
 	sql(t, observer, `CREATE TABLE app.decisions (request_key text PRIMARY KEY, number int NOT NULL);
