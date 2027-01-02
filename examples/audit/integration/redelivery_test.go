@@ -290,7 +290,8 @@ func TestRedelivery(t *testing.T) {
 	check(err)
 	id := uuid.NewV7().String()
 	draft := uuid.New().String()
-	msg, err := drafted.Contract.Encode(id, event.Occurrence{Entity: draft, Revision: 1, OccurredAt: time.Now()}, &v1.OrderDrafted{DraftId: draft, ProductId: uuid.New().String(), Quantity: new(int32(3)), AmountMinor: new(int64(500)), Currency: "USD", OfferRevision: new(int64(7))})
+	product := uuid.New().String()
+	msg, err := drafted.Encode(id, time.Now(), &v1.OrderDrafted{DraftId: draft, ProductId: product, Quantity: new(int32(3)), AmountMinor: new(int64(500)), Currency: "USD", OfferRevision: new(int64(7))})
 	check(err)
 	ack, err := publishEvent(ctx, open(rolePublisher), "ORDERS", msg)
 	check(err)
@@ -314,8 +315,10 @@ func TestRedelivery(t *testing.T) {
 	state := func() {
 		t.Helper()
 		var ok bool
-		check(pool.QueryRow(ctx, `SELECT count(*)=1 AND bool_and(event_id=$1 AND draft_id=$2 AND amount_minor=500)
- AND (SELECT count(*)=1 FROM app.inbox) AND NOT EXISTS(TABLE app.inbox_quarantine) FROM app.audit_entry`, id, draft).Scan(&ok))
+		check(pool.QueryRow(ctx, `SELECT count(*)=1 AND bool_and(logical_consumer=$1 AND event_id=$2 AND draft_id=$3
+ AND product_id=$4 AND quantity=3 AND amount_minor=500 AND currency='USD' AND offer_revision=7)
+ AND (SELECT count(*)=1 FROM app.inbox) AND NOT EXISTS(TABLE app.inbox_quarantine) FROM app.audit_entry`,
+			cfg.LogicalConsumer, id, draft, product).Scan(&ok))
 		if !ok {
 			t.Fatal("expected one matching audit entry, one receipt and no quarantine")
 		}
@@ -329,10 +332,24 @@ func TestRedelivery(t *testing.T) {
 	run, stop := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() { done <- audit.Subscriber().Run(run, cfg) }()
-	defer func() { stop(); check(<-done) }()
+	var runErr error
+	exited := false
+	defer func() {
+		stop()
+		if !exited {
+			runErr = <-done
+		}
+		check(runErr)
+	}()
 	wait, finish := context.WithTimeout(ctx, 10*time.Second)
 	defer finish()
 	_, err = backoff.Retry(wait, func() (bool, error) {
+		select {
+		case runErr = <-done:
+			exited = true
+			return false, backoff.Permanent(errors.Join(errors.New("subscriber exited before redelivery"), runErr))
+		default:
+		}
 		info, err := observer.Info(wait)
 		if err != nil {
 			return false, backoff.Permanent(err)
@@ -341,7 +358,7 @@ func TestRedelivery(t *testing.T) {
 			return false, errors.New("waiting for second delivery and ACK")
 		}
 		return true, nil
-	}, backoff.WithBackOff(backoff.NewConstantBackOff(25*time.Millisecond)))
+	}, backoff.WithBackOff(backoff.NewConstantBackOff(25*time.Millisecond)), backoff.WithMaxElapsedTime(0))
 	check(err)
 	state()
 	t.Logf("Event %s acknowledged on delivery 2 with one audit entry", id)

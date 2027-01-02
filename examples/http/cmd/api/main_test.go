@@ -21,6 +21,7 @@ func TestShipping(t *testing.T) {
 		status int
 		want   string
 	}{
+		{`{"grams":1}`, 200, `{"cents":500}`},
 		{`{"grams":1000}`, 200, `{"cents":500}`},
 		{`{"grams":1001}`, 200, `{"cents":600}`},
 		{`{"grams":30000}`, 200, `{"cents":3400}`},
