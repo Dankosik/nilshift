@@ -90,7 +90,7 @@ func (c *Cluster) build(t *testing.T, source string) string {
 	check(t, err)
 	path, ok := c.migrators[source]
 	if !ok {
-		path = fmt.Sprintf("%s/migrate-%d", c.dir, len(c.migrators))
+		path = filepath.Join(c.dir, fmt.Sprintf("migrate-%d", len(c.migrators)))
 		cmd := exec.CommandContext(t.Context(), "go", "build", "-o", path, ".") //nolint:gosec // G204: output is in the cluster's private test directory.
 		cmd.Dir = source
 		run(t, cmd)
@@ -138,5 +138,12 @@ func runMigration(t *testing.T, cmd *exec.Cmd, owner string) string {
 // <owner>_<role>) against this cluster.
 func (c *Cluster) Config(login string) postgres.Config {
 	owner, _, _ := strings.Cut(login, "_")
-	return postgres.Config{Address: c.address, Database: owner, User: login, PasswordFile: c.dir + "/" + login, CAFile: c.caFile, MaxConns: 8}
+	return postgres.Config{
+		Address:      c.address,
+		Database:     owner,
+		User:         login,
+		PasswordFile: filepath.Join(c.dir, login),
+		CAFile:       c.caFile,
+		MaxConns:     8,
+	}
 }

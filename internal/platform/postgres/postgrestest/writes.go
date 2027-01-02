@@ -15,6 +15,11 @@ import (
 	"example.com/backend/internal/platform/postgres"
 )
 
+const (
+	barrierTimeout      = 500 * time.Millisecond
+	barrierPollInterval = 5 * time.Millisecond
+)
+
 // ConcurrentHTTPWrites warms count connections in pool and dispatches requests
 // concurrently through handler, holding them at a table SHARE lock barrier on
 // control until all writers block before releasing them simultaneously.
@@ -66,15 +71,15 @@ func ConcurrentWrites(parent context.Context, control *pgx.Conn, table pgx.Ident
 // ConcurrentLockingReads runs count concurrent locking-read callbacks
 // synchronized at an EXCLUSIVE table lock on control so all readers collide on
 // RowShareLock before the barrier rolls back.
-func ConcurrentLockingReads(ctx context.Context, control *pgx.Conn, table pgx.Identifier, count int, read func(context.Context, int) error) error {
-	return concurrentWrites(ctx, control, table, "EXCLUSIVE", "RowShareLock", count, read)
+func ConcurrentLockingReads(parent context.Context, control *pgx.Conn, table pgx.Identifier, count int, read func(context.Context, int) error) error {
+	return concurrentWrites(parent, control, table, "EXCLUSIVE", "RowShareLock", count, read)
 }
 
 func concurrentWrites(parent context.Context, control *pgx.Conn, table pgx.Identifier, holdMode, waitMode string, count int, write func(context.Context, int) error) error {
 	if count < 1 {
 		return errors.New("expected at least one writer")
 	}
-	barrierCtx, stop := context.WithTimeout(parent, 500*time.Millisecond)
+	barrierCtx, stop := context.WithTimeout(parent, barrierTimeout)
 	defer stop()
 	tx, err := control.Begin(barrierCtx)
 	if err != nil {
@@ -130,7 +135,7 @@ func waitForBlockedWriters(ctx context.Context, tx pgx.Tx, relation, mode string
 		WHERE locktype = 'relation' AND database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
 		AND relation = $1::text::regclass AND mode = $2 AND NOT granted
 		AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`
-	ticker := time.NewTicker(5 * time.Millisecond)
+	ticker := time.NewTicker(barrierPollInterval)
 	defer ticker.Stop()
 	var waiting int
 	for {

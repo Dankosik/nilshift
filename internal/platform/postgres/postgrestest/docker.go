@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -45,12 +46,12 @@ func startServer(t *testing.T, password []byte) (id, address, caFile string) {
 		t.Fatal("local PostgreSQL requires a local Docker socket")
 	}
 
-	server := t.TempDir() + "/server"
+	server := filepath.Join(t.TempDir(), "server")
 	check(t, os.Mkdir(server, 0o700))
 	check(t, os.Chmod(server, 0o711)) //nolint:gosec // G302: container uid 999 needs traversal under any host umask.
 	write := func(name string, data []byte) {
 		t.Helper()
-		path := server + "/" + name
+		path := filepath.Join(server, name)
 		check(t, os.WriteFile(path, data, 0o600))
 		check(t, os.Chmod(path, 0o444)) //nolint:gosec // G302: read-only bind for uid 999 inside a private test directory.
 	}

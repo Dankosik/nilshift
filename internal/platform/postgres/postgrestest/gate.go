@@ -113,6 +113,9 @@ func (g *Gate) Hold() {
 	select {
 	case <-g.done:
 		return
+	default:
+	}
+	select {
 	case <-g.waiting:
 	default:
 	}

@@ -93,12 +93,8 @@ func parsePhaseLogs(t *testing.T, buf *oteltest.LogBuffer) []string {
 	return phases
 }
 
-func TestWriteObserverPhasesAndErrorMapping(t *testing.T) {
-	pool := writeTestPool(t)
-	logs := oteltest.CaptureLogs(t)
-
-	sentinel := errors.New("mapped_unavailable")
-	obs := Observer{
+func mappedObserver(pool *pgxpool.Pool, sentinel error) Observer {
+	return Observer{
 		Pool:    pool,
 		Message: "ledger postgres",
 		MapError: func(ctx context.Context, err error) Result {
@@ -109,6 +105,14 @@ func TestWriteObserverPhasesAndErrorMapping(t *testing.T) {
 			return Result{Outcome: outcome, Cause: cause, Err: err}
 		},
 	}
+}
+
+func TestWriteObserverPhasesAndErrorMapping(t *testing.T) {
+	pool := writeTestPool(t)
+	logs := oteltest.CaptureLogs(t)
+
+	sentinel := errors.New("mapped_unavailable")
+	obs := mappedObserver(pool, sentinel)
 
 	released := 0
 	connWith := func(tx pgx.Tx, beginErr error) stubConn {
@@ -127,6 +131,36 @@ func TestWriteObserverPhasesAndErrorMapping(t *testing.T) {
 		t.Fatalf("begin failure err = %v, want mapped unavailable", err)
 	}
 
+	preCanceled, stopPre := context.WithCancel(t.Context())
+	stopPre()
+	if _, err := write(t.Context(), preCanceled, stubConn{
+		beginTx: func(context.Context, pgx.TxOptions) (pgx.Tx, error) {
+			t.Fatal("BeginTx called on pre-canceled work context")
+			return nil, nil
+		},
+		release: func() { released++ },
+	}, defaultWriteOptions, obs, func(context.Context, pgx.Tx) (int, Decision, error) {
+		t.Fatal("save called on pre-canceled work context")
+		return 0, 0, nil
+	}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("pre-canceled begin err = %v, want context.Canceled", err)
+	}
+
+	postBegin, stopPostBegin := context.WithCancel(t.Context())
+	defer stopPostBegin()
+	if _, err := write(t.Context(), postBegin, stubConn{
+		beginTx: func(context.Context, pgx.TxOptions) (pgx.Tx, error) {
+			stopPostBegin()
+			return stubTx{rollback: func(context.Context) error { return nil }}, nil
+		},
+		release: func() { released++ },
+	}, defaultWriteOptions, obs, func(context.Context, pgx.Tx) (int, Decision, error) {
+		t.Fatal("save called after BeginTx cancellation")
+		return 0, 0, nil
+	}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("post-begin canceled err = %v, want context.Canceled", err)
+	}
+
 	op, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	if _, err := write(op, op, connWith(stubTx{
@@ -140,6 +174,17 @@ func TestWriteObserverPhasesAndErrorMapping(t *testing.T) {
 		t.Fatalf("write failure after cancellation during rollback = %v, want mapped unavailable", err)
 	}
 
+	inFlight, cancelInFlight := context.WithCancel(t.Context())
+	defer cancelInFlight()
+	if _, err := write(t.Context(), inFlight, connWith(stubTx{
+		rollback: func(context.Context) error { return nil },
+	}, nil), defaultWriteOptions, obs, func(context.Context, pgx.Tx) (int, Decision, error) {
+		cancelInFlight()
+		return 0, 0, pgconn.ErrConnClosed
+	}); !errors.Is(err, pgconn.ErrConnClosed) || errors.Is(err, sentinel) {
+		t.Fatalf("in-flight canceled write error = %v, want raw ErrConnClosed (classified as canceled)", err)
+	}
+
 	if v, err := write(t.Context(), t.Context(), connWith(stubTx{
 		rollback: func(context.Context) error { return nil },
 	}, nil), defaultWriteOptions, obs, func(context.Context, pgx.Tx) (int, Decision, error) {
@@ -148,7 +193,12 @@ func TestWriteObserverPhasesAndErrorMapping(t *testing.T) {
 		t.Fatalf("unchanged write = (%d, %v), want (7, nil)", v, err)
 	}
 
-	if v, err := write(t.Context(), t.Context(), connWith(stubTx{}, nil), defaultWriteOptions, obs, func(context.Context, pgx.Tx) (int, Decision, error) {
+	if v, err := write(t.Context(), t.Context(), connWith(stubTx{
+		rollback: func(context.Context) error {
+			t.Fatal("rollback called after successful commit")
+			return nil
+		},
+	}, nil), defaultWriteOptions, obs, func(context.Context, pgx.Tx) (int, Decision, error) {
 		return 9, CommitChanges, nil
 	}); err != nil || v != 9 {
 		t.Fatalf("committed write = (%d, %v), want (9, nil)", v, err)
@@ -172,13 +222,32 @@ func TestWriteObserverPhasesAndErrorMapping(t *testing.T) {
 		t.Fatalf("serialization failure returned (%d, %v), want no value and confirmed abort with cause", value, err)
 	}
 
-	if released != 6 {
-		t.Fatalf("conn.Release calls = %d, want 6", released)
+	workCtx, cancelWork := context.WithCancel(t.Context())
+	if value, err := write(t.Context(), workCtx, connWith(stubTx{
+		commit: func(context.Context) error {
+			t.Fatal("commit called after work context canceled")
+			return nil
+		},
+		rollback: func(context.Context) error { return nil },
+	}, nil), defaultWriteOptions, obs, func(context.Context, pgx.Tx) (int, Decision, error) {
+		cancelWork()
+		return 5, CommitChanges, nil
+	}); value != 0 || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled before commit returned (%d, %v), want (0, context.Canceled)", value, err)
+	}
+
+	if released != 10 {
+		t.Fatalf("conn.Release calls = %d, want 10", released)
 	}
 	want := []string{
 		"begin=unavailable/connection",
+		"begin=canceled/canceled",
+		"begin=canceled/canceled",
+		"rollback=ok/none",
 		"write=unavailable/connection",
 		"rollback=timeout/deadline",
+		"write=canceled/canceled",
+		"rollback=ok/none",
 		"write=ok/none",
 		"rollback=ok/none",
 		"write=ok/none",
@@ -188,6 +257,9 @@ func TestWriteObserverPhasesAndErrorMapping(t *testing.T) {
 		"write=ok/none",
 		"commit=aborted/40001",
 		"rollback=unavailable/connection",
+		"write=ok/none",
+		"before_commit=canceled/canceled",
+		"rollback=ok/none",
 	}
 	if got := parsePhaseLogs(t, logs); !slices.Equal(got, want) {
 		t.Fatalf("observed phases = %v, want %v", got, want)
@@ -320,5 +392,239 @@ func TestWriteCommitPanicDoesNotEmitCommitOK(t *testing.T) {
 	metricsByName := oteltest.CollectMetrics(t, reader)
 	if m, ok := metricsByName["db_commit_outcomes_total"]; ok {
 		t.Fatalf("db_commit_outcomes_total unexpectedly emitted after commit panic: %+v", m)
+	}
+}
+
+type stubLeasedConn struct {
+	release func()
+}
+
+func (stubLeasedConn) Conn() *pgx.Conn { return nil }
+
+func (c stubLeasedConn) Release() {
+	if c.release != nil {
+		c.release()
+	}
+}
+
+func TestReadOnConnPhasesLatencyAndRelease(t *testing.T) {
+	reader := oteltest.RecordMetrics(t)
+	pool := writeTestPool(t)
+	logs := oteltest.CaptureLogs(t)
+	sentinel := errors.New("mapped_unavailable")
+	obs := mappedObserver(pool, sentinel)
+
+	released := 0
+	synctest.Test(t, func(t *testing.T) {
+		got, err := readOnConn(t.Context(), "get", stubLeasedConn{
+			release: func() {
+				released++
+				time.Sleep(30 * time.Millisecond)
+			},
+		}, obs, func(context.Context, *pgx.Conn) (int, error) {
+			time.Sleep(10 * time.Millisecond)
+			return 42, nil
+		})
+		if err != nil || got != 42 {
+			t.Fatalf("readOnConn ok = (%d, %v), want (42, nil)", got, err)
+		}
+	})
+
+	durHist, ok := oteltest.CollectMetrics(t, reader)["db_operation_duration_seconds"].Data.(metricdata.Histogram[float64])
+	if !ok || len(durHist.DataPoints) != 1 || math.Abs(durHist.DataPoints[0].Sum-0.010) > 1e-6 {
+		t.Fatalf("read duration histogram = %+v, want 0.010s isolated from release", durHist)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if got, err := readOnConn(ctx, "get", stubLeasedConn{
+		release: func() {
+			released++
+			cancel()
+		},
+	}, obs, func(context.Context, *pgx.Conn) (int, error) {
+		return 7, pgconn.ErrConnClosed
+	}); got != 0 || !errors.Is(err, sentinel) {
+		t.Fatalf("read error canceled during release = (%d, %v), want (0, mapped unavailable)", got, err)
+	}
+
+	inFlight, cancelInFlight := context.WithCancel(t.Context())
+	defer cancelInFlight()
+	if got, err := readOnConn(inFlight, "get", stubLeasedConn{
+		release: func() { released++ },
+	}, obs, func(context.Context, *pgx.Conn) (int, error) {
+		cancelInFlight()
+		return 7, pgconn.ErrConnClosed
+	}); got != 0 || !errors.Is(err, pgconn.ErrConnClosed) || errors.Is(err, sentinel) {
+		t.Fatalf("in-flight canceled read = (%d, %v), want (0, raw ErrConnClosed classified as canceled)", got, err)
+	}
+
+	if got, err := readOnConn(ctx, "get", stubLeasedConn{
+		release: func() { released++ },
+	}, obs, func(context.Context, *pgx.Conn) (int, error) {
+		t.Fatal("query called on canceled context")
+		return 0, nil
+	}); got != 0 || !errors.Is(err, context.Canceled) {
+		t.Fatalf("pre-canceled read = (%d, %v), want (0, context.Canceled)", got, err)
+	}
+
+	var caught any
+	func() {
+		defer func() { caught = recover() }()
+		_, _ = readOnConn(t.Context(), "get", stubLeasedConn{
+			release: func() { released++ },
+		}, obs, func(context.Context, *pgx.Conn) (int, error) {
+			panic("read boom")
+		})
+	}()
+	if caught != "read boom" {
+		t.Fatalf("read panic = %v, want read boom", caught)
+	}
+	if released != 5 {
+		t.Fatalf("read release calls = %d, want 5", released)
+	}
+	want := []string{
+		"get=ok/none",
+		"get=unavailable/connection",
+		"get=canceled/canceled",
+		"before_get=canceled/canceled",
+	}
+	if got := parsePhaseLogs(t, logs); !slices.Equal(got, want) {
+		t.Fatalf("read phases = %v, want %v", got, want)
+	}
+}
+
+func TestLookupOnConnPhasesLatencyAndRelease(t *testing.T) {
+	reader := oteltest.RecordMetrics(t)
+	pool := writeTestPool(t)
+	logs := oteltest.CaptureLogs(t)
+	sentinel := errors.New("mapped_unavailable")
+	obs := mappedObserver(pool, sentinel)
+
+	released := 0
+	synctest.Test(t, func(t *testing.T) {
+		got, done, err := lookupOnConn(t.Context(), stubLeasedConn{
+			release: func() {
+				released++
+				time.Sleep(30 * time.Millisecond)
+			},
+		}, obs, func(context.Context, *pgx.Conn) (int, bool, error) {
+			time.Sleep(15 * time.Millisecond)
+			return 99, true, nil
+		})
+		if err != nil || !done || got != 99 {
+			t.Fatalf("lookup hit = (%d, %t, %v), want (99, true, nil)", got, done, err)
+		}
+	})
+
+	durHist, ok := oteltest.CollectMetrics(t, reader)["db_operation_duration_seconds"].Data.(metricdata.Histogram[float64])
+	if !ok || len(durHist.DataPoints) != 1 || math.Abs(durHist.DataPoints[0].Sum-0.015) > 1e-6 {
+		t.Fatalf("replay duration histogram = %+v, want 0.015s isolated from release", durHist)
+	}
+
+	if got, done, err := lookupOnConn(t.Context(), stubLeasedConn{
+		release: func() { t.Fatal("lookup miss released connection") },
+	}, obs, func(context.Context, *pgx.Conn) (int, bool, error) {
+		return 0, false, nil
+	}); got != 0 || done || err != nil {
+		t.Fatalf("lookup miss = (%d, %t, %v), want (0, false, nil)", got, done, err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if got, done, err := lookupOnConn(ctx, stubLeasedConn{
+		release: func() {
+			released++
+			cancel()
+		},
+	}, obs, func(context.Context, *pgx.Conn) (int, bool, error) {
+		return 0, false, pgconn.ErrConnClosed
+	}); got != 0 || !done || !errors.Is(err, sentinel) {
+		t.Fatalf("lookup error canceled during release = (%d, %t, %v), want (0, true, mapped unavailable)", got, done, err)
+	}
+
+	inFlight, cancelInFlight := context.WithCancel(t.Context())
+	defer cancelInFlight()
+	if got, done, err := lookupOnConn(inFlight, stubLeasedConn{
+		release: func() { released++ },
+	}, obs, func(context.Context, *pgx.Conn) (int, bool, error) {
+		cancelInFlight()
+		return 0, false, pgconn.ErrConnClosed
+	}); got != 0 || !done || !errors.Is(err, pgconn.ErrConnClosed) || errors.Is(err, sentinel) {
+		t.Fatalf("in-flight canceled lookup = (%d, %t, %v), want (0, true, raw ErrConnClosed classified as canceled)", got, done, err)
+	}
+
+	if got, done, err := lookupOnConn(ctx, stubLeasedConn{
+		release: func() { released++ },
+	}, obs, func(context.Context, *pgx.Conn) (int, bool, error) {
+		t.Fatal("lookup called on canceled context")
+		return 0, false, nil
+	}); got != 0 || !done || !errors.Is(err, context.Canceled) {
+		t.Fatalf("pre-canceled lookup = (%d, %t, %v), want (0, true, context.Canceled)", got, done, err)
+	}
+
+	denied := errors.New("replay denied")
+	if got, done, err := lookupOnConn(t.Context(), stubLeasedConn{
+		release: func() { released++ },
+	}, obs, func(context.Context, *pgx.Conn) (int, bool, error) {
+		return 11, true, denied
+	}); got != 0 || !done || !errors.Is(err, denied) {
+		t.Fatalf("replay error = (%d, %t, %v), want (0, true, denied)", got, done, err)
+	}
+
+	var caught any
+	func() {
+		defer func() { caught = recover() }()
+		_, _, _ = lookupOnConn(t.Context(), stubLeasedConn{
+			release: func() { released++ },
+		}, obs, func(context.Context, *pgx.Conn) (int, bool, error) {
+			panic("lookup boom")
+		})
+	}()
+	if caught != "lookup boom" {
+		t.Fatalf("lookup panic = %v, want lookup boom", caught)
+	}
+	if released != 6 {
+		t.Fatalf("lookup release calls = %d, want 6", released)
+	}
+	want := []string{
+		"replay=ok/none",
+		"lookup=unavailable/connection",
+		"lookup=canceled/canceled",
+		"lookup=canceled/canceled",
+		"replay=failed/failed",
+	}
+	if got := parsePhaseLogs(t, logs); !slices.Equal(got, want) {
+		t.Fatalf("lookup phases = %v, want %v", got, want)
+	}
+}
+
+type cancelOnFirstErrContext struct {
+	context.Context
+	cancel   context.CancelFunc
+	canceled bool
+}
+
+func (c *cancelOnFirstErrContext) Err() error {
+	if !c.canceled {
+		c.canceled = true
+		c.cancel()
+		return nil
+	}
+	return c.Context.Err()
+}
+
+func TestAcquireErrorPrefersParentCancellationOverWaitTimeout(t *testing.T) {
+	base, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	wait, stop := context.WithTimeoutCause(base, time.Second, ErrAcquireTimeout)
+	defer stop()
+
+	racedParent := &cancelOnFirstErrContext{Context: base, cancel: cancel}
+	if got := acquireError(racedParent, wait); errors.Is(got, ErrAcquireTimeout) {
+		t.Fatalf("acquireError under concurrent parent cancellation = %v, must not return ErrAcquireTimeout", got)
+	}
+	if got := acquireError(racedParent, wait); !errors.Is(got, context.Canceled) || errors.Is(got, ErrAcquireTimeout) {
+		t.Fatalf("acquireError after parent cancellation = %v, want context.Canceled", got)
 	}
 }
