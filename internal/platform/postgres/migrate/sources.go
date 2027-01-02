@@ -25,10 +25,10 @@ type Input struct {
 }
 
 type source struct {
-	Version int64
-	Name    string
-	SHA256  string
-	Data    []byte
+	version int64
+	name    string
+	sha256  string
+	data    []byte
 }
 
 func (o Options) collectSources() ([]source, error) {
@@ -43,14 +43,14 @@ func (o Options) collectSources() ([]source, error) {
 		}
 		all = append(all, more...)
 	}
-	slices.SortFunc(all, func(a, b source) int { return cmp.Compare(a.Version, b.Version) })
+	slices.SortFunc(all, func(a, b source) int { return cmp.Compare(a.version, b.version) })
 	for i := 1; i < len(all); i++ {
-		if all[i-1].Version == all[i].Version {
-			return nil, fmt.Errorf("duplicate version %05d across inputs (%s and %s): %w", all[i].Version, all[i-1].Name, all[i].Name, ErrSources)
+		if all[i-1].version == all[i].version {
+			return nil, fmt.Errorf("duplicate version %05d across inputs (%s and %s): %w", all[i].version, all[i-1].name, all[i].name, ErrSources)
 		}
 	}
 	if o.River.Apply != nil && !slices.ContainsFunc(all, func(s source) bool {
-		return strings.HasSuffix(s.Name, "_river.sql")
+		return strings.HasSuffix(s.name, "_river.sql")
 	}) {
 		return nil, fmt.Errorf("missing *_river.sql migration for River: %w", ErrSources)
 	}
@@ -87,7 +87,7 @@ func readSourcesFS(fsys fs.FS) ([]source, error) {
 		if err != nil || version == 0 {
 			return nil, fmt.Errorf("invalid version %s: %w", match[1], ErrSources)
 		}
-		if len(sources) > 0 && sources[len(sources)-1].Version == version {
+		if len(sources) > 0 && sources[len(sources)-1].version == version {
 			return nil, fmt.Errorf("duplicate version %s: %w", match[1], ErrSources)
 		}
 		data, err := fs.ReadFile(fsys, path.Join(dir, name))
@@ -98,10 +98,10 @@ func readSourcesFS(fsys fs.FS) ([]source, error) {
 			return nil, fmt.Errorf("empty migration file %s: %w", name, ErrSources)
 		}
 		sources = append(sources, source{
-			Version: version,
-			Name:    name,
-			SHA256:  fmt.Sprintf("sha256:%x", sha256.Sum256(data)),
-			Data:    data,
+			version: version,
+			name:    name,
+			sha256:  fmt.Sprintf("sha256:%x", sha256.Sum256(data)),
+			data:    data,
 		})
 	}
 	return sources, nil

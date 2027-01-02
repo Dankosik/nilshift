@@ -11,7 +11,22 @@ import (
 	"github.com/pressly/goose/v3/database"
 )
 
-const journalTable = "migrations.goose_db_version"
+const (
+	journalTable              = "migrations.goose_db_version"
+	inspectMigrationTablesSQL = `SELECT
+		to_regclass('migrations.applied_checksums') IS NOT NULL,
+		to_regclass('` + journalTable + `') IS NOT NULL,
+		to_regclass('app.river_migration') IS NOT NULL`
+	createChecksumsTableSQL = `CREATE TABLE migrations.applied_checksums (
+		version bigint PRIMARY KEY CHECK (version > 0),
+		filename text NOT NULL UNIQUE,
+		sha256 text NOT NULL,
+		applied_at timestamptz NOT NULL DEFAULT now()
+	);
+	REVOKE ALL ON migrations.applied_checksums FROM PUBLIC`
+	selectChecksumsSQL = `SELECT version, filename, sha256 FROM migrations.applied_checksums ORDER BY version`
+	insertChecksumSQL  = `INSERT INTO migrations.applied_checksums (version, filename, sha256) VALUES ($1, $2, $3)`
+)
 
 type checksumStore struct {
 	database.StoreExtender
@@ -30,10 +45,28 @@ func newChecksumStore(sources []source) (checksumStore, error) {
 	return checksumStore{StoreExtender: store, sources: sources}, nil
 }
 
+func historyError(ctx context.Context, detail string, cause error) error {
+	return cmp.Or(ctx.Err(), withSQLState(fmt.Errorf("%s: %w", detail, ErrHistory), cause))
+}
+
 func rollback(tx *sql.Tx, result *error) {
 	if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
-		*result = errors.Join(*result, errSession)
+		if *result == nil {
+			*result = errSession
+			return
+		}
+		*result = errors.Join(*result, errRollback)
 	}
+}
+
+func (s checksumStore) findSource(version int64) (source, bool) {
+	i, ok := slices.BinarySearchFunc(s.sources, version, func(src source, target int64) int {
+		return cmp.Compare(src.version, target)
+	})
+	if !ok {
+		return source{}, false
+	}
+	return s.sources[i], true
 }
 
 func (s checksumStore) verifyHistory(ctx context.Context, db *sql.DB, hasRiver bool) (err error) {
@@ -44,11 +77,8 @@ func (s checksumStore) verifyHistory(ctx context.Context, db *sql.DB, hasRiver b
 	defer rollback(tx, &err)
 
 	var hasChecksums, hasGoose, hasRiverTable bool
-	if err := tx.QueryRowContext(ctx, `SELECT
-		to_regclass('migrations.applied_checksums') IS NOT NULL,
-		to_regclass('`+journalTable+`') IS NOT NULL,
-		to_regclass('app.river_migration') IS NOT NULL`).Scan(&hasChecksums, &hasGoose, &hasRiverTable); err != nil {
-		return cmp.Or(ctx.Err(), withSQLState(fmt.Errorf("inspect migration tables: %w", ErrHistory), err))
+	if err := tx.QueryRowContext(ctx, inspectMigrationTablesSQL).Scan(&hasChecksums, &hasGoose, &hasRiverTable); err != nil {
+		return historyError(ctx, "inspect migration tables", err)
 	}
 	if !hasRiver && hasRiverTable {
 		return cmp.Or(ctx.Err(), fmt.Errorf("found River history with River disabled: %w", ErrHistory))
@@ -61,26 +91,21 @@ func (s checksumStore) verifyHistory(ctx context.Context, db *sql.DB, hasRiver b
 			return err
 		}
 	}
+
 	switch {
 	case hasChecksums:
 		if err := verifyChecksums(ctx, tx, applied); err != nil {
-			return cmp.Or(ctx.Err(), err)
+			return err
 		}
 	case len(applied) != 0:
 		return fmt.Errorf("missing checksum table: %w", ErrHistory)
 	default:
-		if _, err := tx.ExecContext(ctx, `CREATE TABLE migrations.applied_checksums (
-			version bigint PRIMARY KEY CHECK (version > 0),
-			filename text NOT NULL UNIQUE,
-			sha256 text NOT NULL,
-			applied_at timestamptz NOT NULL DEFAULT now()
-		);
-		REVOKE ALL ON migrations.applied_checksums FROM PUBLIC`); err != nil {
-			return cmp.Or(ctx.Err(), withSQLState(fmt.Errorf("create checksum table: %w", ErrHistory), err))
+		if _, err := tx.ExecContext(ctx, createChecksumsTableSQL); err != nil {
+			return historyError(ctx, "create checksum table", err)
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return cmp.Or(ctx.Err(), withSQLState(fmt.Errorf("commit history check: %w", ErrHistory), err))
+		return historyError(ctx, "commit history check", err)
 	}
 	return nil
 }
@@ -88,7 +113,7 @@ func (s checksumStore) verifyHistory(ctx context.Context, db *sql.DB, hasRiver b
 func (s checksumStore) appliedPrefix(ctx context.Context, tx *sql.Tx) ([]source, error) {
 	versions, err := s.ListMigrations(ctx, tx)
 	if err != nil {
-		return nil, cmp.Or(ctx.Err(), withSQLState(fmt.Errorf("read Goose versions: %w", ErrHistory), err))
+		return nil, historyError(ctx, "read Goose versions", err)
 	}
 	slices.Reverse(versions)
 	if len(versions) == 0 || versions[0].Version != 0 || !versions[0].IsApplied {
@@ -99,34 +124,41 @@ func (s checksumStore) appliedPrefix(ctx context.Context, tx *sql.Tx) ([]source,
 		return nil, fmt.Errorf("more applied versions than migration files: %w", ErrHistory)
 	}
 	for i, row := range versions {
-		if !row.IsApplied || row.Version != s.sources[i].Version {
-			return nil, fmt.Errorf("unexpected applied version for %s: %w", s.sources[i].Name, ErrHistory)
+		if !row.IsApplied || row.Version != s.sources[i].version {
+			return nil, fmt.Errorf("unexpected applied version for %s: %w", s.sources[i].name, ErrHistory)
 		}
 	}
 	return s.sources[:len(versions)], nil
 }
 
 func verifyChecksums(ctx context.Context, tx *sql.Tx, applied []source) error {
-	rows, err := tx.QueryContext(ctx, `SELECT version, filename, sha256 FROM migrations.applied_checksums ORDER BY version`)
+	rows, err := tx.QueryContext(ctx, selectChecksumsSQL)
 	if err != nil {
-		return withSQLState(fmt.Errorf("read applied checksums: %w", ErrHistory), err)
+		return historyError(ctx, "read applied checksums", err)
 	}
 	defer func() { _ = rows.Close() }()
+
 	for _, src := range applied {
+		if !rows.Next() {
+			return historyError(ctx, "missing or invalid checksum record for "+src.name, rows.Err())
+		}
 		var version int64
-		var filename, sha256 string
-		if !rows.Next() || rows.Scan(&version, &filename, &sha256) != nil || version != src.Version {
-			return withSQLState(fmt.Errorf("missing or invalid checksum record for %s: %w", src.Name, ErrHistory), rows.Err())
+		var filename, digest string
+		if err := rows.Scan(&version, &filename, &digest); err != nil {
+			return historyError(ctx, "missing or invalid checksum record for "+src.name, err)
 		}
-		if src.Name != filename {
-			return fmt.Errorf("filename mismatch for %s: %w", src.Name, ErrHistory)
+		if version != src.version {
+			return fmt.Errorf("missing or invalid checksum record for %s: %w", src.name, ErrHistory)
 		}
-		if src.SHA256 != sha256 {
-			return fmt.Errorf("checksum mismatch for %s: %w", src.Name, ErrHistory)
+		if filename != src.name {
+			return fmt.Errorf("filename mismatch for %s: %w", src.name, ErrHistory)
+		}
+		if digest != src.sha256 {
+			return fmt.Errorf("checksum mismatch for %s: %w", src.name, ErrHistory)
 		}
 	}
 	if rows.Next() || rows.Err() != nil {
-		return withSQLState(fmt.Errorf("unexpected checksum history: %w", ErrHistory), rows.Err())
+		return historyError(ctx, "unexpected checksum history", rows.Err())
 	}
 	return nil
 }
@@ -135,13 +167,10 @@ func (s checksumStore) Insert(ctx context.Context, db database.DBTxConn, req dat
 	if req.Version == 0 {
 		return s.StoreExtender.Insert(ctx, db, req)
 	}
-	i, ok := slices.BinarySearchFunc(s.sources, req.Version, func(src source, version int64) int {
-		return cmp.Compare(src.Version, version)
-	})
+	src, ok := s.findSource(req.Version)
 	if !ok {
 		return fmt.Errorf("unknown version applied by Goose: %w", ErrHistory)
 	}
-	src := s.sources[i]
 	if tx, ok := db.(*sql.Tx); ok {
 		return s.insertVersion(ctx, tx, req, src)
 	}
@@ -159,7 +188,7 @@ func (s checksumStore) Insert(ctx context.Context, db database.DBTxConn, req dat
 		return err
 	}
 	if err := tx.Commit(); err != nil {
-		return cmp.Or(ctx.Err(), withSQLState(fmt.Errorf("commit migration history: %w", ErrHistory), err))
+		return historyError(ctx, "commit migration history", err)
 	}
 	return nil
 }
@@ -168,9 +197,7 @@ func (s checksumStore) insertVersion(ctx context.Context, tx *sql.Tx, req databa
 	if err := s.StoreExtender.Insert(ctx, tx, req); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO migrations.applied_checksums (version, filename, sha256) VALUES ($1, $2, $3)`,
-		src.Version, src.Name, src.SHA256); err != nil {
+	if _, err := tx.ExecContext(ctx, insertChecksumSQL, src.version, src.name, src.sha256); err != nil {
 		return cmp.Or(ctx.Err(), withSQLState(ErrHistory, err))
 	}
 	return nil

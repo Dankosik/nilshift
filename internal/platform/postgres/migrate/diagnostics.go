@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/pressly/goose/v3"
@@ -34,7 +35,7 @@ func sqlState(err error) string {
 	if saved, ok := errors.AsType[sqlStateError](err); ok {
 		return saved.code
 	}
-	if pg, ok := errors.AsType[*pgconn.PgError](err); ok && pg != nil && validSQLState.MatchString(pg.Code) {
+	if pg, _ := errors.AsType[*pgconn.PgError](err); pg != nil && validSQLState.MatchString(pg.Code) {
 		return pg.Code
 	}
 	return ""
@@ -42,7 +43,7 @@ func sqlState(err error) string {
 
 func withSQLState(safe, cause error) error {
 	if code := sqlState(cause); code != "" {
-		return sqlStateError{safe, code}
+		return sqlStateError{err: safe, code: code}
 	}
 	return safe
 }
@@ -55,52 +56,80 @@ type unlockError struct {
 func (e unlockError) Error() string   { return failureDiagnostic(e) }
 func (e unlockError) Unwrap() []error { return []error{e.primary, e.unlock} }
 
-func failureDiagnostic(err error) string {
-	both, unlockFailed := errors.AsType[unlockError](err)
-	if unlockFailed {
-		err = both.primary
-	}
-	message := "migration_failed"
-	cleanup := errors.Is(err, errSession)
+func diagnosticCategory(err error, unlockFailed bool) (label string, complete bool) {
 	switch {
 	case errors.Is(err, ErrHistory):
-		message = ErrHistory.Error()
+		return ErrHistory.Error(), false
 	case errors.Is(err, ErrPostconditions):
-		message = ErrPostconditions.Error()
 		if failure, ok := errors.AsType[postconditionError](err); ok {
-			message += fmt.Sprintf(" check=%s cause=%q", failure.source, failure.cause)
+			return fmt.Sprintf("%s check=%s cause=%q", ErrPostconditions, failure.source, failure.cause), false
 		}
+		return ErrPostconditions.Error(), false
 	case errors.Is(err, context.DeadlineExceeded):
-		message = "migration_timeout"
-	case cleanup:
-		message = errSession.Error()
-		cleanup = false
+		return "migration_timeout", false
+	case errors.Is(err, errSession):
+		return errSession.Error(), false
 	case errors.Is(err, postgres.ErrConfig):
-		return "postgres_config"
+		return "postgres_config", true
 	case errors.Is(err, postgres.ErrTarget) && !unlockFailed:
-		return postgres.ErrTarget.Error()
+		return postgres.ErrTarget.Error(), true
 	case errors.Is(err, ErrSources):
-		message = ErrSources.Error()
-	case unlockFailed:
-		pg, ok := errors.AsType[*pgconn.PgError](err)
-		if errors.Is(err, postgres.ErrTarget) || (ok && pg != nil && pg.SeverityUnlocalized == "FATAL") {
-			message = errSession.Error()
+		return ErrSources.Error(), false
+	case unlockFailed && isLostSession(err):
+		return errSession.Error(), false
+	default:
+		return "migration_failed", false
+	}
+}
+
+func isLostSession(err error) bool {
+	if errors.Is(err, postgres.ErrTarget) {
+		return true
+	}
+	pg, _ := errors.AsType[*pgconn.PgError](err)
+	return pg != nil && pg.SeverityUnlocalized == "FATAL"
+}
+
+func writeStageDetail(out *strings.Builder, err error) error {
+	failure, ok := errors.AsType[stageError](err)
+	if !ok {
+		return err
+	}
+	out.WriteString(" stage=")
+	out.WriteString(failure.stage)
+	cause := failure.err
+	if failure.stage == "goose" {
+		if partial, _ := errors.AsType[*goose.PartialError](cause); partial != nil {
+			if partial.Failed != nil && partial.Failed.Source != nil {
+				fmt.Fprintf(out, " version=%d", partial.Failed.Source.Version)
+			}
+			cause = partial.Err
 		}
+	}
+	return cause
+}
+
+func failureDiagnostic(err error) string {
+	primary := err
+	both, unlockFailed := errors.AsType[unlockError](err)
+	if unlockFailed {
+		primary = both.primary
+	}
+	label, complete := diagnosticCategory(primary, unlockFailed)
+	if complete {
+		return label
 	}
 
-	if failure, ok := errors.AsType[stageError](err); ok {
-		message += " stage=" + failure.stage
-		err = failure.err
-		if partial, ok := errors.AsType[*goose.PartialError](err); ok && failure.stage == "goose" {
-			message += fmt.Sprintf(" version=%d", partial.Failed.Source.Version)
-			err = partial.Err
-		}
+	var out strings.Builder
+	out.WriteString(label)
+	cause := writeStageDetail(&out, primary)
+	if code := sqlState(cause); code != "" {
+		out.WriteString(" sqlstate=")
+		out.WriteString(code)
 	}
-	if code := sqlState(err); code != "" {
-		message += " sqlstate=" + code
+	if unlockFailed || errors.Is(primary, errRollback) {
+		out.WriteString(" cleanup=")
+		out.WriteString(errSession.Error())
 	}
-	if cleanup || unlockFailed {
-		message += " cleanup=" + errSession.Error()
-	}
-	return message
+	return out.String()
 }

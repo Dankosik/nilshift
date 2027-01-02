@@ -6,33 +6,29 @@ import (
 	"database/sql"
 	"fmt"
 	"slices"
-	"strings"
 
 	"example.com/backend/internal/platform/internal/tablecheck"
 )
 
 const (
-	indexCheckName = "app_indexes"
-	roleCheckName  = "runtime_roles"
-)
-
-func checkValidIndexes(ctx context.Context, db *sql.DB) error {
-	check := Check{Name: indexCheckName}
-	var valid bool
-	err := db.QueryRowContext(ctx, `SELECT NOT EXISTS (
-		SELECT 1 FROM pg_catalog.pg_index i
+	indexCheckName     = "app_indexes"
+	roleCheckName      = "runtime_roles"
+	validAppIndexesSQL = `SELECT NOT EXISTS (
+		SELECT 1
+		FROM pg_catalog.pg_index i
 		JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
 		JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 		WHERE n.nspname = 'app' AND NOT i.indisvalid
-	)`).Scan(&valid)
-	if err != nil {
-		return cmp.Or(ctx.Err(), withSQLState(check.failure("query failed"), err))
-	}
-	if !valid {
-		return cmp.Or(ctx.Err(), check.failure("invalid index in app schema"))
-	}
-	return nil
-}
+	)`
+	runtimeRolesCheckSQL = `WITH declared AS (
+		SELECT to_regrole(current_database() || '_' || role) AS login, false AS is_migrator
+		FROM unnest($1::text[]) AS role
+	)
+	SELECT count(*) = cardinality($1::text[]) AND bool_and(` + tablecheck.RoleScopeSQL + `)
+	FROM declared
+	JOIN pg_catalog.pg_roles r ON r.oid = login
+	JOIN pg_catalog.pg_database d ON d.datname = current_database()`
+)
 
 // Check defines a read-only SQL postcondition verified after migrations apply.
 // SQL must return exactly one row with a single boolean column equal to true.
@@ -44,6 +40,19 @@ type Check struct {
 	// Requires names a role suffix that must appear in Options.Roles when non-empty.
 	Requires string
 	args     []any
+}
+
+func (c Check) isZero() bool {
+	return c.Name == "" && c.SQL == "" && c.Requires == "" && len(c.args) == 0
+}
+
+func (c Check) sameStaticCheck(other Check) bool {
+	return len(c.args) == 0 && len(other.args) == 0 &&
+		c.Name == other.Name && c.Requires == other.Requires && c.SQL == other.SQL
+}
+
+func (c Check) failure(cause string) error {
+	return postconditionError{source: c.Name, cause: cause}
 }
 
 type postconditionError struct {
@@ -59,32 +68,24 @@ func (postconditionError) Unwrap() error {
 	return ErrPostconditions
 }
 
-func (p Check) failure(cause string) error {
-	return postconditionError{source: p.Name, cause: cause}
+func runtimeRolesCheck(roles []string) Check {
+	return Check{
+		Name: roleCheckName,
+		SQL:  runtimeRolesCheckSQL,
+		args: []any{slices.Clone(roles)},
+	}
 }
 
-func (o Options) postconditions() []Check {
-	checks := []Check{{
-		Name: roleCheckName,
-		SQL: `WITH declared AS (
-			SELECT to_regrole(current_database() || '_' || role) AS login, false AS is_migrator
-			FROM unnest($1::text[]) AS role
-		)
-		SELECT count(*) = cardinality($1::text[]) AND bool_and(` + tablecheck.RoleScopeSQL + `)
-		FROM declared JOIN pg_catalog.pg_roles r ON r.oid = login
-		JOIN pg_catalog.pg_database d ON d.datname = current_database()`,
-		args: []any{slices.Clone(o.Roles)},
-	}}
-	add := func(source, query string) {
-		if q := strings.TrimSpace(query); q != "" {
-			checks = append(checks, Check{Name: source, SQL: q})
-		}
+func checkValidIndexes(ctx context.Context, db *sql.DB) error {
+	check := Check{Name: indexCheckName}
+	var valid bool
+	if err := db.QueryRowContext(ctx, validAppIndexesSQL).Scan(&valid); err != nil {
+		return cmp.Or(ctx.Err(), withSQLState(check.failure("query failed"), err))
 	}
-	add("Base.VerifySQL", o.Base.VerifySQL)
-	for i, input := range o.Extra {
-		add(fmt.Sprintf("Extra[%d].VerifySQL", i), input.VerifySQL)
+	if !valid {
+		return cmp.Or(ctx.Err(), check.failure("invalid index in app schema"))
 	}
-	return append(checks, o.checks...)
+	return nil
 }
 
 func verifyPostconditions(ctx context.Context, db *sql.DB, checks []Check) (err error) {
@@ -105,30 +106,30 @@ func verifyPostconditions(ctx context.Context, db *sql.DB, checks []Check) (err 
 	return ctx.Err()
 }
 
-func (p Check) verify(ctx context.Context, tx *sql.Tx) error {
-	rows, err := tx.QueryContext(ctx, p.SQL, p.args...)
+func (c Check) verify(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, c.SQL, c.args...)
 	if err != nil {
-		return withSQLState(p.failure("query failed"), err)
+		return withSQLState(c.failure("query failed"), err)
 	}
 	defer func() { _ = rows.Close() }()
 	if !rows.Next() {
 		if err := rows.Err(); err != nil {
-			return withSQLState(p.failure("query failed"), err)
+			return withSQLState(c.failure("query failed"), err)
 		}
-		return p.failure("no rows")
+		return c.failure("no rows")
 	}
 	var value any
 	if rows.Scan(&value) != nil {
-		return p.failure("expected one column")
+		return c.failure("expected one column")
 	}
 	if value != true {
-		return p.failure("expected true")
+		return c.failure("expected true")
 	}
 	if rows.Next() || rows.NextResultSet() {
-		return p.failure("unexpected additional results")
+		return c.failure("unexpected additional results")
 	}
 	if err := rows.Err(); err != nil {
-		return withSQLState(p.failure("read results"), err)
+		return withSQLState(c.failure("read results"), err)
 	}
 	return nil
 }

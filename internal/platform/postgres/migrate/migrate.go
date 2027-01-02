@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"slices"
 	"sync"
 	"testing/fstest"
 	"time"
@@ -23,6 +22,16 @@ import (
 	"example.com/backend/internal/platform/postgres"
 )
 
+const (
+	runTimeout             = 30 * time.Second
+	cliWatchdogTimeout     = 35 * time.Second
+	unlockTimeout          = 3 * time.Second
+	lockRetrySeconds       = 1
+	lockFailureThreshold   = 10
+	unlockRetrySeconds     = 1
+	unlockFailureThreshold = 2
+)
+
 var (
 	// ErrSources reports invalid migration inputs, filenames, version numbers, roles, or check definitions.
 	ErrSources = errors.New("migration_sources")
@@ -31,6 +40,7 @@ var (
 	// ErrPostconditions reports a failed index, role, schema, or privilege postcondition check.
 	ErrPostconditions = errors.New("migration_postconditions")
 	errSession        = errors.New("migration_session")
+	errRollback       = errors.New("migration_rollback")
 )
 
 // River configures optional River schema migrations and their postcondition check.
@@ -63,55 +73,16 @@ type Options struct {
 // Plan describes the validated migration file order and postcondition checks
 // produced by Options.Plan.
 type Plan struct {
-	Owner  string   `json:"owner"`
-	Roles  []string `json:"roles"`
-	River  bool     `json:"river,omitzero"`
-	Files  []string `json:"files,omitzero"`
+	// Owner is the database owner name.
+	Owner string `json:"owner"`
+	// Roles lists the validated runtime role suffixes.
+	Roles []string `json:"roles"`
+	// River reports whether River schema migrations are enabled.
+	River bool `json:"river,omitzero"`
+	// Files lists merged SQL migration filenames in execution order.
+	Files []string `json:"files,omitzero"`
+	// Checks lists postcondition check names in verification order.
 	Checks []string `json:"checks"`
-}
-
-func (o Options) prepare() ([]source, []Check, error) {
-	profile := o
-	privileges := o.River.Privileges
-	if o.River.Apply != nil {
-		if privileges.Requires == "" {
-			return nil, nil, fmt.Errorf("missing required role for River privileges: %w", ErrSources)
-		}
-		profile.checks = slices.Concat([]Check{privileges}, o.checks)
-	} else if privileges.Name != "" || privileges.SQL != "" || privileges.Requires != "" || len(privileges.args) != 0 {
-		return nil, nil, fmt.Errorf("River privileges without Apply: %w", ErrSources)
-	}
-	if err := profile.validateProfile(); err != nil {
-		return nil, nil, err
-	}
-	sources, err := profile.collectSources()
-	if err != nil {
-		return nil, nil, err
-	}
-	return sources, profile.postconditions(), nil
-}
-
-// Plan validates o without connecting to PostgreSQL and returns the ordered
-// migration filenames and postcondition check names.
-func (o Options) Plan() (Plan, error) {
-	sources, checks, err := o.prepare()
-	if err != nil {
-		return Plan{}, err
-	}
-	plan := Plan{
-		Owner:  o.Owner,
-		Roles:  slices.Clone(o.Roles),
-		River:  o.River.Apply != nil,
-		Files:  make([]string, len(sources)),
-		Checks: []string{indexCheckName},
-	}
-	for i, src := range sources {
-		plan.Files[i] = src.Name
-	}
-	for _, check := range checks {
-		plan.Checks = append(plan.Checks, check.Name)
-	}
-	return plan, nil
 }
 
 // Main implements a standalone migration CLI entrypoint. Passing --plan writes
@@ -131,16 +102,18 @@ func (o Options) Main() {
 		fmt.Fprintln(os.Stderr, "migration_usage")
 		os.Exit(2)
 	}
+
 	o.Config.Address = os.Getenv("DATA_ADDRESS")
 	o.Config.Database = o.Owner
 	o.Config.User = o.Owner + "_migrator"
 	o.Config.PasswordFile = os.Getenv("DATA_PASSWORD_FILE")
 	o.Config.CAFile = os.Getenv("DATA_CA_FILE")
+
 	timeout := sync.OnceFunc(func() {
 		fmt.Fprintln(os.Stderr, "migration_timeout")
 		os.Exit(1)
 	})
-	watchdog := time.AfterFunc(35*time.Second, timeout)
+	watchdog := time.AfterFunc(cliWatchdogTimeout, timeout)
 	applied, err := Run(context.Background(), o)
 	if !watchdog.Stop() {
 		timeout()
@@ -156,11 +129,13 @@ func (o Options) Main() {
 // advisory lock, verifies applied Goose checksum history and valid app indexes,
 // runs optional River and pending Goose migrations in order, and verifies all
 // postconditions inside a read-only REPEATABLE READ transaction. The entire run
-// is bounded by at most 30 seconds.
+// is bounded by at most 30 seconds. The returned count reports how many Goose
+// migrations were applied before returning, including on partial failure.
 func Run(ctx context.Context, o Options) (applied int, err error) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, runTimeout)
 	defer cancel()
-	sources, checks, err := o.prepare()
+
+	prepared, err := o.prepare()
 	if err != nil {
 		return 0, err
 	}
@@ -171,23 +146,31 @@ func Run(ctx context.Context, o Options) (applied int, err error) {
 		return 0, err
 	}
 	defer pool.Close()
+
 	db := stdlib.OpenDBFromPool(pool)
-	defer func() { err = errors.Join(err, db.Close()) }()
+	defer func() {
+		if closeErr := db.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
 
 	locker, err := lockSession(ctx, db)
 	if err != nil {
 		return 0, err
 	}
 	defer func() {
-		unlock := unlockSession(ctx, db, locker)
-		if err == nil {
-			err = unlock
-		} else if unlock != nil {
-			err = unlockError{err, unlock}
+		unlockErr := unlockSession(ctx, db, locker)
+		if unlockErr == nil {
+			return
 		}
+		if err == nil {
+			err = unlockErr
+			return
+		}
+		err = unlockError{primary: err, unlock: unlockErr}
 	}()
 
-	store, err := newChecksumStore(sources)
+	store, err := newChecksumStore(prepared.sources)
 	if err != nil {
 		return 0, err
 	}
@@ -199,20 +182,20 @@ func Run(ctx context.Context, o Options) (applied int, err error) {
 	}
 	if o.River.Apply != nil {
 		if err := o.River.Apply(ctx, pool); err != nil {
-			return 0, stageError{"river", err}
+			return 0, stageError{stage: "river", err: err}
 		}
 	}
 	applied, err = store.applyGoose(ctx, db)
 	if err != nil {
 		return applied, err
 	}
-	return applied, verifyPostconditions(ctx, db, checks)
+	return applied, verifyPostconditions(ctx, db, prepared.checks)
 }
 
 func (s checksumStore) applyGoose(ctx context.Context, db *sql.DB) (int, error) {
 	files := make(fstest.MapFS, len(s.sources))
 	for _, src := range s.sources {
-		files[src.Name] = &fstest.MapFile{Data: src.Data, Mode: 0o444}
+		files[src.name] = &fstest.MapFile{Data: src.data, Mode: 0o444}
 	}
 	provider, err := goose.NewProvider(goose.DialectCustom, db, files,
 		goose.WithDisableGlobalRegistry(true),
@@ -226,39 +209,42 @@ func (s checksumStore) applyGoose(ctx context.Context, db *sql.DB) (int, error) 
 			return applied, nil
 		}
 		if err != nil {
-			return applied, stageError{"goose", err}
+			return applied, stageError{stage: "goose", err: err}
 		}
 	}
 }
 
 func lockSession(ctx context.Context, db *sql.DB) (lock.SessionLocker, error) {
-	locker, err := lock.NewPostgresSessionLocker(lock.WithLockTimeout(1, 10), lock.WithUnlockTimeout(1, 2))
+	locker, err := lock.NewPostgresSessionLocker(
+		lock.WithLockTimeout(lockRetrySeconds, lockFailureThreshold),
+		lock.WithUnlockTimeout(unlockRetrySeconds, unlockFailureThreshold),
+	)
 	if err != nil {
 		return nil, errSession
 	}
 	conn, err := db.Conn(ctx)
 	if err != nil {
-		return nil, stageError{"connect", err}
+		return nil, stageError{stage: "connect", err: err}
 	}
 	lockErr := locker.SessionLock(ctx, conn)
 	closeErr := conn.Close()
 	if lockErr != nil || closeErr != nil {
-		return nil, stageError{"lock", cmp.Or(ctx.Err(), withSQLState(errSession, lockErr))}
+		return nil, stageError{stage: "lock", err: cmp.Or(ctx.Err(), withSQLState(errSession, cmp.Or(lockErr, closeErr)))}
 	}
 	return locker, nil
 }
 
 func unlockSession(ctx context.Context, db *sql.DB, locker lock.SessionLocker) error {
-	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), unlockTimeout)
 	defer cancel()
 	conn, err := db.Conn(cleanup)
 	if err != nil {
-		return errSession
+		return stageError{stage: "unlock", err: cmp.Or(cleanup.Err(), withSQLState(errSession, err))}
 	}
 	unlockErr := locker.SessionUnlock(cleanup, conn)
 	closeErr := conn.Close()
 	if unlockErr != nil || closeErr != nil {
-		return stageError{"unlock", cmp.Or(cleanup.Err(), withSQLState(errSession, unlockErr))}
+		return stageError{stage: "unlock", err: cmp.Or(cleanup.Err(), withSQLState(errSession, cmp.Or(unlockErr, closeErr)))}
 	}
 	return nil
 }
