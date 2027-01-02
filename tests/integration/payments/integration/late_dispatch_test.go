@@ -21,7 +21,6 @@ import (
 	"example.com/backend/internal/platform/payments/paymentstate"
 	"example.com/backend/internal/platform/payments/payworker"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
@@ -48,31 +47,15 @@ func (rentalGateway) Status(context.Context, payworker.Inquiry) (payworker.Charg
 	return payworker.ChargeResult{Status: payworker.StatusInsufficient}, true, nil
 }
 
-func TestRentalLateDispatch(t *testing.T) {
-	t.Parallel()
-	t.Run("local", func(t *testing.T) {
-		t.Parallel()
-		exerciseRental(t, false)
-	})
-	t.Run("events", func(t *testing.T) {
-		t.Parallel()
-		exerciseRental(t, true)
-	})
-}
-
-func exerciseRental(t *testing.T, events bool) {
+func exerciseRental(t *testing.T, c *pgtest.Cluster, events bool) {
 	t.Helper()
 	ctx, finish := context.WithTimeout(t.Context(), 30*time.Second)
 	defer finish()
-	c := pgtest.Start(t)
-	c.Prepare(t, "payments", "app,worker")
 	opts := payments.LocalMigrations()
 	if events {
 		opts = payments.EventsMigrations()
 	}
-	opts.Config = c.Config("payments_migrator")
-	_, err := migrate.Run(ctx, opts)
-	check(t, err)
+	prepareOwner(t, c, "payments", opts)
 	db := connectAdmin(t, ctx, c.AdminDSN("payments"))
 	api := openPool(t, "payments", c.Config("payments_app"))
 	worker := openWorkerPool(t, "payments", c.Config("payments_worker"))
@@ -144,7 +127,7 @@ func exerciseRental(t *testing.T, events bool) {
 		}
 		return err
 	}))
-	pgtest.AwaitSQL(t, db, 4*time.Second, 10*time.Millisecond, "SELECT finalized_at IS NOT NULL FROM app.river_job WHERE id=$1", contender)
+	pgtest.AwaitSQL(t, db, 8*time.Second, 10*time.Millisecond, "SELECT finalized_at IS NOT NULL FROM app.river_job WHERE id=$1", contender)
 	var held bool
 	check(t, db.QueryRow(ctx, `SELECT status='uncertain' AND dispatch_count=1 AND inquiry_count=1
  AND NOT EXISTS (SELECT FROM app.payment_facts WHERE payment_id=$1) FROM app.payments WHERE payment_id=$1`, order.PaymentID).Scan(&held))

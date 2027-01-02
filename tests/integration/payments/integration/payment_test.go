@@ -26,7 +26,6 @@ import (
 	payments "example.com/backend/internal/platform/payments/paymentschema"
 	"example.com/backend/internal/platform/payments/payworker"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web/webtest"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -74,15 +73,9 @@ func (g *stubGateway) counts(key string) (charges, statuses int) {
 	return g.chargeCalls[key], g.statusCalls[key]
 }
 
-func TestPaymentsInquiryBeforeRetryAndIdempotency(t *testing.T) {
+func testPaymentsInquiryBeforeRetryAndIdempotency(t *testing.T, cluster *pgtest.Cluster) {
 	ctx := t.Context()
-	cluster := pgtest.Start(t)
-	cluster.Prepare(t, "payments", "app,worker")
-
-	migrationOpts := payments.EventsMigrations()
-	migrationOpts.Config = cluster.Config("payments_migrator")
-	_, err := migrate.Run(ctx, migrationOpts)
-	check(t, err)
+	prepareOwner(t, cluster, "payments", payments.EventsMigrations())
 
 	admin := connectAdmin(t, ctx, cluster.AdminDSN("payments"))
 	appPool := openPool(t, "payments", cluster.Config("payments_app"))
@@ -232,11 +225,8 @@ func TestPaymentsInquiryBeforeRetryAndIdempotency(t *testing.T) {
 		case "tok_lost_before_provider":
 			return payworker.ChargeResult{}, errors.New("dial reset before reaching provider")
 		default:
-			return payworker.ChargeResult{
-				Status:           payworker.StatusProcessing,
-				ProviderName:     "stubpay",
-				ProviderChargeID: "chg_proc_" + req.PaymentID[:8],
-			}, nil
+			t.Errorf("unexpected charge token %q", req.PaymentToken)
+			return payworker.ChargeResult{}, errors.New("unexpected charge")
 		}
 	}
 	gw.statusFn = func(_ context.Context, q payworker.Inquiry) (payworker.ChargeResult, bool, error) {
@@ -412,8 +402,8 @@ func TestPaymentsInquiryBeforeRetryAndIdempotency(t *testing.T) {
 		_, err = admin.Exec(ctx, "UPDATE app.payments SET tenant_id=$2, principal_id=$3 WHERE payment_id=$1",
 			originalID, owner.TenantID, owner.PrincipalID)
 		check(t, err)
-		if status, _ := getPayment(t, baseURL, originalID); status != http.StatusNotFound {
-			t.Fatalf("read after ownership change = %d, want 404", status)
+		if got := probe.Get(ctx, baseURL+"/v1/payments/"+originalID, 4096); got.Err != nil || got.Status != http.StatusNotFound {
+			t.Fatalf("read after ownership change = %d (%v), want 404", got.Status, got.Err)
 		}
 		status, raw, loc := postPayment(t, baseURL, idemKey, mismatch)
 		var denied api.Problem
@@ -546,22 +536,10 @@ func freePort(t testing.TB) string {
 
 func waitReady(t testing.TB, baseURL string) {
 	t.Helper()
-	waitReadyProc(t, baseURL, nil)
-}
-
-func waitReadyProc(t testing.TB, baseURL string, proc *probe.Process) {
-	t.Helper()
 	client := &http.Client{Timeout: time.Second}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	_, err := backoff.Retry(ctx, func() (struct{}, error) {
-		if proc != nil {
-			select {
-			case <-proc.Done():
-				return struct{}{}, backoff.Permanent(fmt.Errorf("process exited before ready: %w\n%s", proc.Wait(), proc.Output()))
-			default:
-			}
-		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/readyz", http.NoBody)
 		if err != nil {
 			return struct{}{}, backoff.Permanent(err)
@@ -624,18 +602,4 @@ func assertPayment(t testing.TB, url, status, delay string) {
 		(view.FinalizedAt != nil) != final || resp.Header.Get("Cache-Control") != "no-store" {
 		t.Fatalf("payment = %d %+v headers=%v, want %s delay=%q", resp.StatusCode, view, resp.Header, status, delay)
 	}
-}
-
-func getPayment(t testing.TB, baseURL, paymentID string) (int, svc.PaymentView) {
-	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, baseURL+"/v1/payments/"+paymentID, http.NoBody)
-	check(t, err)
-	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
-	check(t, err)
-	defer func() { _ = resp.Body.Close() }()
-	var view svc.PaymentView
-	if resp.StatusCode == http.StatusOK {
-		check(t, json.UnmarshalRead(resp.Body, &view))
-	}
-	return resp.StatusCode, view
 }

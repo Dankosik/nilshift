@@ -19,12 +19,13 @@ import (
 	"example.com/backend/internal/platform/payments/stripe/stripenotice"
 	"example.com/backend/internal/platform/payments/stripe/stripepay"
 	"example.com/backend/internal/platform/payments/stripe/striperelay"
+	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/integration/payments/events/outcome"
 )
 
-func TestStripeMaintenanceLeaders(t *testing.T) {
+func testStripeMaintenanceLeaders(t *testing.T, cluster *pgtest.Cluster) {
 	ctx := t.Context()
-	f := stripeWebhook(t, true)
+	f := stripeWebhook(t, cluster, true)
 	transport := inquiryTransport(t, func(http.ResponseWriter, *http.Request) { t.Error("empty scan contacted a payment") })
 	writeKey := filepath.Join(t.TempDir(), "write")
 	check(t, os.WriteFile(writeKey, []byte("rk_test_exec"), 0o600))

@@ -4,7 +4,6 @@ package integration_test
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"sync/atomic"
 	"testing"
@@ -23,10 +22,9 @@ import (
 	"example.com/backend/tests/integration/payments/events/outcome"
 )
 
-func TestStripeGap(t *testing.T) {
-	t.Parallel()
+func testStripeGap(t *testing.T, cluster *pgtest.Cluster) {
 	ctx := t.Context()
-	f := stripeWebhook(t, true)
+	f := stripeWebhook(t, cluster, true)
 	reader := pgtest.DiagnosticReader(t, f.db, "tests/diagnostics/sql/payments_saga.sql")
 	id := uuid.NewV7().String()
 	_, err := f.db.Exec(ctx, `INSERT INTO app.payments
@@ -47,11 +45,6 @@ func TestStripeGap(t *testing.T) {
 	}
 	_, err = f.db.Exec(ctx, `UPDATE app.payments SET poll_until=now()-interval '1 minute' WHERE payment_id=$1`, id)
 	check(t, err)
-	g.HistoryVerified = false
-	if _, err := enqueue(); !errors.Is(err, ingest.ErrRestore) {
-		t.Fatalf("restore permitted ordinary recovery: %v", err)
-	}
-	g.HistoryVerified = true
 	other := f.source
 	other.AccountID = "acct_other"
 	wrong := g

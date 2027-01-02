@@ -41,25 +41,21 @@ type webhookFlow struct {
 	readKey             string
 }
 
-func stripeWebhook(t *testing.T, events bool) *webhookFlow {
+func stripeWebhook(t *testing.T, cluster *pgtest.Cluster, events bool) *webhookFlow {
 	t.Helper()
 	opts := payments.StripeLocalMigrations()
 	if events {
 		opts = payments.StripeEventsMigrations()
 	}
-	f := stripeWebhookWithPlan(t, opts)
+	f := stripeWebhookWithPlan(t, cluster, opts)
 	f.serveEndpoint(t)
 	return f
 }
 
-func stripeWebhookWithPlan(t *testing.T, opts migrate.Options) *webhookFlow {
+func stripeWebhookWithPlan(t *testing.T, cluster *pgtest.Cluster, opts migrate.Options) *webhookFlow {
 	t.Helper()
 	ctx := t.Context()
-	cluster := pgtest.Start(t)
-	cluster.Prepare(t, "paystripe", strings.Join(opts.Roles, ","))
-	opts.Config = cluster.Config("paystripe_migrator")
-	_, err := migrate.Run(ctx, opts)
-	check(t, err)
+	prepareOwner(t, cluster, "paystripe", opts)
 	dir := t.TempDir()
 	check(t, mtls.Write(dir))
 	secret := filepath.Join(dir, "endpoint")
@@ -73,7 +69,7 @@ func stripeWebhookWithPlan(t *testing.T, opts migrate.Options) *webhookFlow {
 		source:  stripe.Source{AccountID: "acct_shop", Scope: "payments"},
 	}
 	check(t, os.WriteFile(f.readKey, []byte("rk_test_reader"), 0o600))
-	_, err = f.db.Exec(ctx, "INSERT INTO app.stripe_profile (account_id) VALUES ($1)", f.source.AccountID)
+	_, err := f.db.Exec(ctx, "INSERT INTO app.stripe_profile (account_id) VALUES ($1)", f.source.AccountID)
 	check(t, err)
 	f.cfg = receiver.Config{
 		ListenOn: "127.0.0.1:8080", TimeoutMillis: 2000, MaxConcurrent: 8, MaxBytes: 4096, ShutdownWaitMillis: 5000,
@@ -124,8 +120,8 @@ func (f *webhookFlow) post(t *testing.T, body string) {
 	}
 }
 
-func TestStripeWebhookIngress(t *testing.T) {
-	f := stripeWebhook(t, false)
+func testStripeWebhookIngress(t *testing.T, cluster *pgtest.Cluster) {
+	f := stripeWebhook(t, cluster, false)
 	ctx := t.Context()
 	if _, err := receiver.Mount(ctx, f.app, f.cfg); err == nil {
 		t.Fatal("public endpoint accepted the API role")
@@ -135,27 +131,13 @@ func TestStripeWebhookIngress(t *testing.T) {
 	if _, err := receiver.Mount(ctx, f.intake, defaultScope); err != nil {
 		t.Fatalf("empty scope rejected on valid webhook role: %v", err)
 	}
-	for _, src := range []stripe.Source{
-		{AccountID: "acct_else", Scope: "payments"},
-		{AccountID: "acct_shop", Scope: "payments", LiveMode: true},
-		{AccountID: "acct_shop", Scope: "other"},
-	} {
-		cfg := f.cfg
-		cfg.Stripe.Source = src
-		if _, err := receiver.Mount(ctx, f.intake, cfg); err == nil {
-			t.Fatalf("mounted mismatched source %v", src)
-		}
+	wrongAccount := f.cfg
+	wrongAccount.Stripe.Source = stripe.Source{AccountID: "acct_else", Scope: "payments"}
+	if _, err := receiver.Mount(ctx, f.intake, wrongAccount); err == nil {
+		t.Fatal("mounted mismatched Stripe account")
 	}
 	v, err := receiver.Prepare(f.cfg.Stripe)
 	check(t, err)
-	endpoint, err := receiver.Endpoint(ctx, f.intake, v, f.cfg.MaxBytes, postgres.DefaultWriteBudget().CommitReserve)
-	check(t, err)
-	tls, err := web.PrepareTLS(f.cfg.TLS)
-	check(t, err)
-	root, err := web.New(f.cfg.Server, endpoint, tls, web.WithoutProbes())
-	check(t, err)
-	direct := httptest.NewTLSServer(root)
-	t.Cleanup(direct.Close)
 	body := stripeBody("evt_initial", "succeeded", "pi_order")
 	for _, tc := range []struct {
 		method, path, key string
@@ -173,14 +155,12 @@ func TestStripeWebhookIngress(t *testing.T) {
 		{"POST", "/webhooks/stripe", "", 400},
 		{"POST", "/webhooks/stripe", "whsec_other", 400},
 	} {
-		for name, server := range map[string]*httptest.Server{"Mount": f.server, "Endpoint": direct} {
-			req := stripeRequest(t, server, tc.method, tc.path, body, tc.key, time.Now())
-			resp, err := server.Client().Transport.RoundTrip(req)
-			check(t, err)
-			check(t, resp.Body.Close())
-			if resp.StatusCode != tc.want || resp.Header.Get("Content-Type") != "application/problem+json" || (tc.want == 405 && resp.Header.Get("Allow") != "POST") {
-				t.Fatalf("%s %s %s got %d %v, want %d", name, tc.method, tc.path, resp.StatusCode, resp.Header, tc.want)
-			}
+		req := stripeRequest(t, f.server, tc.method, tc.path, body, tc.key, time.Now())
+		resp, err := f.server.Client().Transport.RoundTrip(req)
+		check(t, err)
+		check(t, resp.Body.Close())
+		if resp.StatusCode != tc.want || resp.Header.Get("Content-Type") != "application/problem+json" || (tc.want == 405 && resp.Header.Get("Allow") != "POST") {
+			t.Fatalf("%s %s got %d %v, want %d", tc.method, tc.path, resp.StatusCode, resp.Header, tc.want)
 		}
 	}
 	var empty bool

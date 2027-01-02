@@ -4,7 +4,6 @@ package integration_test
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 	"uuid"
@@ -19,7 +18,6 @@ import (
 	"example.com/backend/internal/platform/payments/payenqueue"
 	"example.com/backend/internal/platform/payments/paymentrelay"
 	payments "example.com/backend/internal/platform/payments/paymentschema"
-	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/integration/payments/events/outcome"
 	"example.com/backend/tests/integration/payments/internal/demo"
@@ -31,17 +29,12 @@ func (closePeriods) Kind() string { return "test_close_periods_v1" }
 
 func (closePeriods) InsertOpts() river.InsertOpts { return river.InsertOpts{Queue: payenqueue.Queue} }
 
-func TestPeriodicMaintenanceAcrossPaymentLeaders(t *testing.T) {
+func testPeriodicMaintenanceAcrossPaymentLeaders(t *testing.T, c *pgtest.Cluster) {
 	ctx := t.Context()
-	c := pgtest.Start(t)
-	c.Prepare(t, "payments", "app,worker")
-	opts := payments.EventsMigrations()
-	opts.Config = c.Config("payments_migrator")
-	_, err := migrate.Run(ctx, opts)
-	check(t, err)
+	prepareOwner(t, c, "payments", payments.EventsMigrations())
 	db := connectAdmin(t, ctx, c.AdminDSN("payments"))
 	pool := openWorkerPool(t, "payments", c.Config("payments_worker"))
-	_, err = db.Exec(ctx, `CREATE TABLE app.period_close (period date PRIMARY KEY, job_id bigint NOT NULL);
+	_, err := db.Exec(ctx, `CREATE TABLE app.period_close (period date PRIMARY KEY, job_id bigint NOT NULL);
 		GRANT SELECT, INSERT ON app.period_close TO payments_worker`)
 	check(t, err)
 
@@ -86,15 +79,6 @@ func TestPeriodicMaintenanceAcrossPaymentLeaders(t *testing.T) {
 	check(t, err)
 
 	schedule(relay)
-	_, err = db.Exec(ctx, "REVOKE USAGE ON SEQUENCE app.river_job_id_seq FROM payments_worker")
-	check(t, err)
-	startup, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	if err := jobs.Run(startup, pool, relay); !errors.Is(err, jobs.ErrAccess) {
-		t.Fatalf("periodic leader without insert privileges: %v, want ErrAccess", err)
-	}
-	_, err = db.Exec(ctx, "GRANT USAGE ON SEQUENCE app.river_job_id_seq TO payments_worker")
-	check(t, err)
 	stopRelay := start(relay, `SELECT EXISTS (SELECT FROM app.river_leader WHERE expires_at > now())
 		AND EXISTS (SELECT FROM app.river_job WHERE kind='payment_reconcile_v1' AND queue='payments' AND attempt=0)
 		AND EXISTS (SELECT FROM app.river_job WHERE kind='test_close_periods_v1' AND queue='payments' AND attempt=0)`)

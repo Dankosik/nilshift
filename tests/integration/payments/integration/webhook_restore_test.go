@@ -24,6 +24,7 @@ import (
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/webhook/ingest"
 	"example.com/backend/tests/fixtures/broker"
+	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/integration/inventory"
 	inventoryevents "example.com/backend/tests/integration/inventory/events"
 	"example.com/backend/tests/integration/inventory/events/subscriber"
@@ -31,10 +32,9 @@ import (
 	"example.com/backend/tests/integration/payments/internal/svc"
 )
 
-func TestStripeIndependentRestore(t *testing.T) {
-	t.Parallel()
+func testStripeIndependentRestore(t *testing.T, cluster *pgtest.Cluster) {
 	ctx := t.Context()
-	f := stripeWebhook(t, true)
+	f := stripeWebhook(t, cluster, true)
 	service, err := svc.NewStripe(f.app, f.source.AccountID)
 	check(t, err)
 	check(t, service.CheckSchema(ctx))
@@ -159,15 +159,12 @@ func preserveInventory(t *testing.T, f *webhookFlow, actor svc.Actor, payment pa
 	t.Helper()
 	ctx := t.Context()
 	c := f.cluster
-	c.Prepare(t, "inventory", "app,worker")
-	_, err := migrate.Run(ctx, migrate.Options{
+	prepareOwner(t, c, "inventory", migrate.Options{
 		Owner: "inventory", Roles: []string{"app", "worker"}, Base: inventory.Migrations(),
-		Extra:  []migrate.Input{{FS: inventoryevents.MigrationsFS, VerifySQL: inventoryevents.VerifySQL}},
-		Config: c.Config("inventory_migrator"),
+		Extra: []migrate.Input{{FS: inventoryevents.MigrationsFS, VerifySQL: inventoryevents.VerifySQL}},
 	})
-	check(t, err)
 	db := connectAdmin(t, ctx, c.AdminDSN("inventory"))
-	_, err = db.Exec(ctx, `WITH item AS (
+	_, err := db.Exec(ctx, `WITH item AS (
 		INSERT INTO app.stock_item VALUES ($1,'restore',0) RETURNING tenant_id,sku)
 		INSERT INTO app.stock_reservation (tenant_id,reservation_id,order_id,principal_id,request_key,sku,quantity)
 		SELECT tenant_id,$2,$3,$4,gen_random_uuid(),sku,1 FROM item`, actor.TenantID, payment.ReservationID, payment.OrderID, actor.PrincipalID)

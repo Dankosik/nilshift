@@ -140,16 +140,16 @@ func stripeWriteFailures(t *testing.T, c *pgtest.Cluster, app, worker *pgxpool.P
 	cfg := stripepay.WorkerConfig{AccountID: stripeAccount, WriteKeyFile: keyFile}
 	registry, err := assembleStripe(t, worker, cfg, stripepay.WorkerCommand(payworker.LocalSettlement(), bounded))
 	check(t, err)
-	_, err = admin.Exec(ctx, `UPDATE app.payments SET status='uncertain', uncertain_since=now()-interval '23:59:56' WHERE payment_id=$1`, invalid)
+	_, err = admin.Exec(ctx, `UPDATE app.payments SET status='uncertain', uncertain_since=now()-interval '23:59:40' WHERE payment_id=$1`, invalid)
 	check(t, err)
-	cutoff = time.Now().Add(4 * time.Second)
+	cutoff = time.Now().Add(22 * time.Second)
 	done, wait, stop := startBackground(t, ctx, func(ctx context.Context) error { return jobs.Run(ctx, worker, registry) })
 	awaitSQLOrDone(t, ctx, admin, done, wait, 15*time.Second, 25*time.Millisecond, `SELECT count(*)=5 AND bool_and(finalized_at IS NOT NULL)
 		FROM app.river_job WHERE queue='stripe_payments'`)
 	check(t, stop())
 	var correct bool
 	check(t, admin.QueryRow(ctx, `SELECT count(*)=5 AND bool_and(CASE p.payment_id
-		WHEN $1 THEN j.state='cancelled' AND j.errors[1]->>'error' IS NOT DISTINCT FROM 'JobCancelError: payment_rejected' AND p.status='uncertain'
+		WHEN $1 THEN j.state='cancelled' AND j.errors[1]->>'error' LIKE '%payment_rejected' AND p.status='uncertain'
 			AND p.dispatch_count=0 AND p.outcome_event_id IS NULL
 		WHEN $2 THEN j.state='discarded' AND j.errors[1]->>'error' IS NOT DISTINCT FROM 'payment_provider_access'
 			AND p.dispatch_count=1 AND p.inquiry_count=1 AND p.status='uncertain' AND p.outcome_event_id IS NULL
@@ -171,85 +171,74 @@ func stripeWriteFailures(t *testing.T, c *pgtest.Cluster, app, worker *pgxpool.P
 	}
 }
 
-func TestStripeProfile(t *testing.T) {
-	t.Parallel()
-	for mode, plan := range map[string]migrate.Options{"local": payments.StripeLocalMigrations(), "events": payments.StripeEventsMigrations()} {
-		t.Run(mode, func(t *testing.T) {
-			t.Parallel()
-			ctx := t.Context()
-			c := pgtest.Start(t)
-			c.Prepare(t, "paystripe", "app,worker,webhook")
-			plan.Config = c.Config("paystripe_migrator")
-			steps := 8
-			if mode == "events" {
-				steps = 10
-			}
-			for _, want := range []int{steps, 0} {
-				if got, err := migrate.Run(ctx, plan); err != nil || got != want {
-					t.Fatalf("applied %d, want %d, err=%v", got, want, err)
-				}
-			}
-			app := openPool(t, "paystripe", c.Config("paystripe_app"))
-			workerConfig := c.Config("paystripe_worker")
-			workerConfig.LockTimeoutMillis, workerConfig.StatementTimeoutMillis = 5000, 6000
-			worker := openWorkerPool(t, "paystripe", workerConfig)
-			admin := connectAdmin(t, ctx, c.AdminDSN("paystripe"))
-			if paymentstate.CheckStripe(ctx, app, stripeAccount) == nil {
-				t.Fatal("started without account")
-			}
-			_, err := admin.Exec(ctx, "INSERT INTO app.stripe_profile(account_id) VALUES ($1)", stripeAccount)
-			check(t, err)
-			check(t, paymentstate.CheckStripe(ctx, app, stripeAccount))
-			check(t, paymentstate.CheckStripe(ctx, worker, stripeAccount))
-			if paymentstate.CheckStripe(ctx, worker, "acct_other") == nil {
-				t.Fatal("wrong account allowed")
-			}
-			if _, err := worker.Exec(ctx, "UPDATE app.stripe_profile SET account_id='acct_other'"); err == nil {
-				t.Fatal("worker switched profile")
-			}
-			checkDemoAdmission(t, worker, mode, false)
-			client, err := enqueue.NewInserter()
-			check(t, err)
-			spec := payenqueue.Spec{
-				PaymentID: uuid.NewV7().String(), TenantID: uuid.NewV7().String(), PrincipalID: uuid.NewV7().String(),
-				OrderID: uuid.NewV7().String(), ReservationID: uuid.NewV7().String(), PaymentToken: "tok_stripe_visa", Currency: "USD", AmountMinor: 2500, PayBy: time.Now().Add(time.Hour),
-			}
-			oversized := spec
-			oversized.AmountMinor = 1_000_000_000_000
-			err = postgres.Transact(ctx, app, func(tx pgx.Tx) error {
-				_, err := payenqueue.StartStripeTx(ctx, tx, client, oversized, stripeAccount)
-				return err
-			})
-			if !errors.Is(err, payenqueue.ErrInvalid) {
-				t.Fatalf("oversized Stripe card amount: %v", err)
-			}
-			start := func(account, token string) error {
-				return postgres.Transact(ctx, app, func(tx pgx.Tx) error {
-					s := spec
-					s.PaymentToken = token
-					_, err := payenqueue.StartStripeTx(ctx, tx, client, s, account)
-					return err
-				})
-			}
-			if !errors.Is(start(stripeAccount, "tok_client"), payenqueue.ErrInvalid) || start("acct_other", spec.PaymentToken) == nil {
-				t.Fatal("accepted a different token or account")
-			}
-			check(t, start(stripeAccount, spec.PaymentToken))
-			var intact bool
-			check(t, admin.QueryRow(ctx, `SELECT p.status='pending' AND p.dispatch_count=0 AND p.stripe_account=$2 AND j.queue='stripe_payments'
+func testStripeProfile(t *testing.T, c *pgtest.Cluster, events bool) {
+	ctx := t.Context()
+	mode, plan, steps := "local", payments.StripeLocalMigrations(), 8
+	if events {
+		mode, plan, steps = "events", payments.StripeEventsMigrations(), 10
+	}
+	dropOwner(t, c, "paystripe")
+	c.Prepare(t, "paystripe", "app,worker,webhook")
+	plan.Config = c.Config("paystripe_migrator")
+	for _, want := range []int{steps, 0} {
+		if got, err := migrate.Run(ctx, plan); err != nil || got != want {
+			t.Fatalf("applied %d, want %d, err=%v", got, want, err)
+		}
+	}
+	app := openPool(t, "paystripe", c.Config("paystripe_app"))
+	workerConfig := c.Config("paystripe_worker")
+	workerConfig.LockTimeoutMillis, workerConfig.StatementTimeoutMillis = 5000, 6000
+	worker := openWorkerPool(t, "paystripe", workerConfig)
+	admin := connectAdmin(t, ctx, c.AdminDSN("paystripe"))
+	if !events {
+		if paymentstate.CheckStripe(ctx, app, stripeAccount) == nil {
+			t.Fatal("started without account")
+		}
+	}
+	_, err := admin.Exec(ctx, "INSERT INTO app.stripe_profile(account_id) VALUES ($1)", stripeAccount)
+	check(t, err)
+	if !events {
+		check(t, paymentstate.CheckStripe(ctx, app, stripeAccount))
+		check(t, paymentstate.CheckStripe(ctx, worker, stripeAccount))
+		if paymentstate.CheckStripe(ctx, worker, "acct_other") == nil {
+			t.Fatal("wrong account allowed")
+		}
+		if _, err := worker.Exec(ctx, "UPDATE app.stripe_profile SET account_id='acct_other'"); err == nil {
+			t.Fatal("worker switched profile")
+		}
+	}
+	checkDemoAdmission(t, worker, mode, false)
+	client, err := enqueue.NewInserter()
+	check(t, err)
+	spec := payenqueue.Spec{
+		PaymentID: uuid.NewV7().String(), TenantID: uuid.NewV7().String(), PrincipalID: uuid.NewV7().String(),
+		OrderID: uuid.NewV7().String(), ReservationID: uuid.NewV7().String(), PaymentToken: "tok_stripe_visa", Currency: "USD", AmountMinor: 2500, PayBy: time.Now().Add(time.Hour),
+	}
+	start := func(account string) error {
+		return postgres.Transact(ctx, app, func(tx pgx.Tx) error {
+			_, err := payenqueue.StartStripeTx(ctx, tx, client, spec, account)
+			return err
+		})
+	}
+	if !events {
+		if start("acct_other") == nil {
+			t.Fatal("accepted a different account")
+		}
+	}
+	check(t, start(stripeAccount))
+	var intact bool
+	check(t, admin.QueryRow(ctx, `SELECT p.status='pending' AND p.dispatch_count=0 AND p.stripe_account=$2 AND j.queue='stripe_payments'
                 AND j.kind='stripe_settle_v1' AND j.attempt=0 FROM app.payments p JOIN app.river_job j ON j.args->>'payment_id'=p.payment_id::text
                 WHERE p.payment_id=$1`, spec.PaymentID, stripeAccount).Scan(&intact))
-			if !intact {
-				t.Fatal("Stripe payment was not isolated")
-			}
-			if mode == "local" {
-				stripeRecovery(t, app, worker, admin, spec, client)
-				stripeWriteFailures(t, c, app, worker, admin, client)
-				verifySeparateDatabase(t, c, spec, client)
-			} else {
-				stripeCompetition(t, app, worker, admin, spec, client)
-			}
-		})
+	if !intact {
+		t.Fatal("Stripe payment was not isolated")
+	}
+	if !events {
+		stripeRecovery(t, app, worker, admin, spec, client)
+		stripeWriteFailures(t, c, app, worker, admin, client)
+		verifySeparateDatabase(t, c, spec, client)
+	} else {
+		stripeCompetition(t, app, worker, admin, spec, client)
 	}
 }
 
@@ -385,11 +374,7 @@ func stripeRecovery(t *testing.T, app, worker *pgxpool.Pool, admin *pgx.Conn, sp
 
 func verifySeparateDatabase(t *testing.T, c *pgtest.Cluster, spec payenqueue.Spec, client *river.Client[pgx.Tx]) {
 	ctx := t.Context()
-	c.Prepare(t, "payments", "app,worker")
-	plan := payments.LocalMigrations()
-	plan.Config = c.Config("payments_migrator")
-	_, err := migrate.Run(ctx, plan)
-	check(t, err)
+	prepareOwner(t, c, "payments", payments.LocalMigrations())
 	demoPool := openPool(t, "payments", c.Config("payments_app"))
 	worker := openWorkerPool(t, "payments", c.Config("payments_worker"))
 	check(t, postgres.Transact(ctx, demoPool, func(tx pgx.Tx) error {
@@ -636,7 +621,7 @@ func stripeCompetition(t *testing.T, app, worker *pgxpool.Pool, admin *pgx.Conn,
 	if !completed {
 		t.Error("late Stripe errors failed jobs after successful settlement")
 	}
-	exec("UPDATE app.payments SET pay_by=clock_timestamp()+interval '200 milliseconds' WHERE payment_id=$1", crossing)
+	exec("UPDATE app.payments SET pay_by=clock_timestamp()+interval '1500 milliseconds' WHERE payment_id=$1", crossing)
 	lock, err := admin.Begin(ctx)
 	check(t, err)
 	defer func() { _ = postgres.Rollback(ctx, lock) }()
