@@ -19,6 +19,10 @@ import (
 
 func (s *site) editRevocation(t *testing.T) {
 	s.exec(t, "INSERT INTO app.note(space_id,id,title) VALUES (1,42,'first')")
+	prior := s.config.Postgres
+	s.config.Postgres.WriteLockTimeoutMillis = 1250
+	s.config.Postgres.WriteStatementTimeoutMillis = 1300
+	defer func() { s.config.Postgres = prior }()
 	p := s.serve(t)
 	t.Cleanup(func() { check(t, p.Stop()) })
 	get := call{method: "GET", path: "/v2/notes/42", token: s.issuer.Access(t, "alice", "session", "notes-api")}

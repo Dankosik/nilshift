@@ -35,8 +35,8 @@ import (
 	"example.com/backend/tests/integration/booking/jobs/producer"
 )
 
-func TestBookingConfirmation(t *testing.T) {
-	db := pgtest.Start(t).Provision(t, "../jobs")
+func testBookingConfirmation(t *testing.T, cluster *pgtest.Cluster) {
+	db := cluster.Provision(t, "../jobs")
 	owner := db.MigratorConn(t)
 	provider, trust := issuer(t)
 	_, err := owner.Exec(t.Context(), `WITH people AS (

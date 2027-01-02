@@ -320,9 +320,8 @@ func (e *bookingDelegationEnv) startObservedRPC(t *testing.T, observe grpc.Unary
 	})
 }
 
-func newBookingDelegationEnv(t *testing.T) *bookingDelegationEnv {
+func newBookingDelegationEnv(t *testing.T, dsn string) *bookingDelegationEnv {
 	t.Helper()
-	dsn := setupDatabase(t)
 	ctx := t.Context()
 	owner := pgtest.Pool(t, dsn)
 	pgtest.Apply(t, owner, "tests/integration/booking/schema/migrations/00001_booking.sql")
@@ -366,7 +365,7 @@ func newBookingDelegationEnv(t *testing.T) *bookingDelegationEnv {
 		return probe.StartProcess(t, probe.ProcessConfig{
 			Env:       append(os.Environ(), env...),
 			WaitDelay: 6 * time.Second,
-		}, os.Args[0], "-test.run=^TestBookingDelegation$")
+		}, os.Args[0], "-test.run=^TestBooking$")
 	}
 
 	rpcAddr := bookingFreeAddr(t)
@@ -868,17 +867,8 @@ func (e *bookingDelegationEnv) testReadinessAndShutdownLogs(t *testing.T) {
 	}
 }
 
-func TestBookingDelegation(t *testing.T) {
-	switch os.Getenv("TEST_BKG_ROLE") {
-	case "booking":
-		serveBookingRPCChild(t)
-		return
-	case "portal":
-		serveBookingPortalChild(t)
-		return
-	}
-
-	env := newBookingDelegationEnv(t)
+func testBookingDelegation(t *testing.T, dsn string) {
+	env := newBookingDelegationEnv(t, dsn)
 	env.testDelegationScopes(t)
 	env.testPolicyAndRevocation(t)
 	env.testErrorTranslationAndCommitUnknown(t)

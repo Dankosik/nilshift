@@ -31,8 +31,6 @@ func (db database) attempts(t *testing.T) {
 	t.Cleanup(func() {
 		db.cleanupExec(t, `SELECT pg_advisory_unlock_all();
 			DROP TRIGGER IF EXISTS corrupt_completion ON app.river_job;
-			DROP TRIGGER IF EXISTS hold_effect ON app.effects;
-			DROP FUNCTION IF EXISTS app.hold_effect();
 			DROP FUNCTION IF EXISTS app.corrupt_completion()`)
 	})
 
@@ -59,6 +57,11 @@ func (db database) attempts(t *testing.T) {
                 CREATE CONSTRAINT TRIGGER hold_effect AFTER INSERT ON app.effects
                 DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.hold_effect();
                 SELECT pg_advisory_lock(104)`)
+				t.Cleanup(func() {
+					db.cleanupExec(t, `SELECT pg_advisory_unlock_all();
+						DROP TRIGGER IF EXISTS hold_effect ON app.effects;
+						DROP FUNCTION IF EXISTS app.hold_effect()`)
+				})
 			}
 			result := make(chan error, 1)
 			reg := jobs.NewRegistry()

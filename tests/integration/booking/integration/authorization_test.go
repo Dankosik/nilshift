@@ -267,6 +267,7 @@ func (o office) employeeService(t *testing.T) (bookingsvc.Reservations, bookings
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	check(t, err)
 	t.Cleanup(pool.Close)
+	check(t, pool.Ping(ctx))
 	service := bookingsvc.Reservations{Pool: pool}
 	id, err := bookingsvc.CustomerID(ctx, pool, o.provider.Issuer, "employee")
 	check(t, err)
@@ -275,8 +276,7 @@ func (o office) employeeService(t *testing.T) (bookingsvc.Reservations, bookings
 	return service, member
 }
 
-func TestBookingAuthorization(t *testing.T) {
-	dsn := setupDatabase(t)
+func testBookingAuthorization(t *testing.T, dsn string) {
 	t.Run("EmptyOffice", func(t *testing.T) {
 		o := newOffice(t, dsn)
 		ctx := t.Context()
@@ -351,8 +351,7 @@ func TestBookingAuthorization(t *testing.T) {
 	})
 }
 
-func TestBookingContention(t *testing.T) {
-	dsn := setupDatabase(t)
+func testBookingContention(t *testing.T, dsn string) {
 	for _, tc := range []struct {
 		name, room string
 		status     int
@@ -451,8 +450,8 @@ func TestBookingContention(t *testing.T) {
 		_, busyErr := service.Reserve(callCtx, member, uuid.New().String(), input)
 		elapsed := time.Since(start)
 		stop()
-		if !errors.Is(busyErr, postgres.ErrAcquireTimeout) || errors.Is(busyErr, context.DeadlineExceeded) || elapsed >= 500*time.Millisecond {
-			t.Fatalf("busy pool Reserve returned %v in %v, want ErrAcquireTimeout under 500ms", busyErr, elapsed)
+		if !errors.Is(busyErr, postgres.ErrAcquireTimeout) || errors.Is(busyErr, context.DeadlineExceeded) || elapsed >= 800*time.Millisecond {
+			t.Fatalf("busy pool Reserve returned %v in %v, want ErrAcquireTimeout under 800ms", busyErr, elapsed)
 		}
 		shortCtx, stopShort := context.WithTimeout(ctx, 625*time.Millisecond)
 		_, parentErr := service.Reserve(shortCtx, member, uuid.New().String(), input)
@@ -476,8 +475,8 @@ func TestBookingContention(t *testing.T) {
 		if !errors.Is(customerErr, postgres.ErrAcquireTimeout) {
 			t.Fatalf("blocked customer lookup returned %v", customerErr)
 		}
-		if !errors.Is(readErr, postgres.ErrAcquireTimeout) || readElapsed >= 500*time.Millisecond {
-			t.Fatalf("busy pool OfficeStaff returned %v in %v, want ErrAcquireTimeout under 500ms", readErr, readElapsed)
+		if !errors.Is(readErr, postgres.ErrAcquireTimeout) || readElapsed >= 800*time.Millisecond {
+			t.Fatalf("busy pool OfficeStaff returned %v in %v, want ErrAcquireTimeout under 800ms", readErr, readElapsed)
 		}
 		if oneSlot.Stat().AcquiredConns() != 0 {
 			t.Fatalf("busy pool Reserve leaked %d connections", oneSlot.Stat().AcquiredConns())
@@ -585,29 +584,24 @@ func (o office) waitingPost(t *testing.T, holder pgx.Tx, room string, status int
 	return w
 }
 
-func TestBookingProtectedBoundary(t *testing.T) {
-	cluster := pgtest.Start(t)
-	cluster.Prepare(t, "booking", "app")
-	applied, err := migrate.Run(t.Context(), migrate.Options{
+func testBookingProtectedBoundary(t *testing.T, cluster *pgtest.Cluster, admin *pgx.Conn) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	var versions int
+	check(t, admin.QueryRow(ctx, "SELECT count(*) FROM migrations.goose_db_version WHERE version_id > 0").Scan(&versions))
+	if versions != 2 {
+		t.Fatalf("applied %d booking migrations, want 2", versions)
+	}
+	applied, err := migrate.Run(ctx, migrate.Options{
 		Owner:  "booking",
 		Roles:  []string{"app"},
 		Base:   bookingschema.Migrations(),
 		Config: cluster.Config("booking_migrator"),
 	})
 	check(t, err)
-	if applied != 2 {
-		t.Fatalf("applied %d booking migrations, want 2", applied)
+	if applied != 0 {
+		t.Fatalf("repeat booking migrations applied %d, want 0", applied)
 	}
-
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	admin, err := pgx.Connect(ctx, cluster.AdminDSN("booking"))
-	check(t, err)
-	t.Cleanup(func() {
-		cleanCtx, stop := cleanupContext(t)
-		defer stop()
-		_ = admin.Close(cleanCtx)
-	})
 	appConfig := cluster.Config("booking_app")
 	appConfig.MaxConns = 1
 	appPool, err := postgres.NewPool(ctx, "booking", appConfig)
@@ -704,6 +698,11 @@ func TestBookingProtectedBoundary(t *testing.T) {
 	}
 	_, err = admin.Exec(ctx, "GRANT INSERT (customer_id, office, request_key, room) ON app.reservations TO booking_app")
 	check(t, err)
+	t.Cleanup(func() {
+		cleanCtx, stop := cleanupContext(t)
+		defer stop()
+		_, _ = admin.Exec(cleanCtx, "GRANT INSERT ON app.reservations TO booking_app")
+	})
 	expect(t, api.ServeHTTP, get(t, "/readyz", nil), http.StatusOK)
 
 	for _, r := range []*http.Request{

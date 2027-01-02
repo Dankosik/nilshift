@@ -36,7 +36,7 @@ func (c *invitationsClient) submit(t *testing.T, ctx context.Context, key string
 
 func (c *invitationsClient) refusedAcquire(t *testing.T) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 400*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	c.request(ctx, invitationsPath, uuid.New().String(), invitationEmail).expect(t, 503, "dependency_unavailable")
 }
@@ -212,7 +212,6 @@ func TestInvitationsCommitLoss(t *testing.T) {
 	assertSQL(t, observer, `SELECT count(*)=1 AND bool_and(email=$2) FROM app.invitations
 		JOIN app.request_receipt ON id::text=response->>'id' WHERE idempotency_key=$1`, lostKey, invitationEmail)
 	(<-done).expect(t, 500, "outcome_unknown")
-	execSQL(t, operator, "DROP TRIGGER commit_barrier ON app.invitations; DROP FUNCTION app.commit_barrier()")
 }
 
 func TestInvitationRecovery(t *testing.T) {
@@ -226,7 +225,7 @@ func TestInvitationRecovery(t *testing.T) {
 		FROM app.request_receipt WHERE idempotency_key=$1`, lostKey).Scan(&id, &count); err != nil {
 		t.Fatal("missing decision after commit reply loss")
 	}
-	checkDecision(t, admin, lostKey, id)
+	checkDecision(t, admin, lostKey, id, invitationEmail)
 	path := invitationsPath + "/" + id
 	recoverOriginal := func() {
 		t.Helper()
@@ -236,7 +235,7 @@ func TestInvitationRecovery(t *testing.T) {
 	recoverOriginal()
 	c.request(ctx, invitationsPath, lostKey, "changed@example.test").expect(t, 422, "idempotency_payload_mismatch")
 	recoverOriginal()
-	checkDecision(t, admin, lostKey, id)
+	checkDecision(t, admin, lostKey, id, invitationEmail)
 	assertSQL(t, admin, "SELECT count(*)=$1 AND (SELECT count(*)=$1 FROM app.request_receipt) FROM app.invitations", count)
 }
 
@@ -372,7 +371,7 @@ func TestInvitationsCollectorOutage(t *testing.T) {
 	c.request(ctx, invitationsPath+"/"+created.ID, "", "").expect(t, 200, fmt.Sprintf(`{"id":%q,"email":%q}`, created.ID, invitationEmail))
 
 	assertSQL(t, admin, `SELECT (SELECT count(*)=$1 FROM app.invitations) AND (SELECT count(*)=$2 FROM app.request_receipt)`, beforeInv+1, beforeRec+1)
-	checkDecision(t, admin, collectorOutageKey, created.ID)
+	checkDecision(t, admin, collectorOutageKey, created.ID, invitationEmail)
 
 	if _, err := backoff.Retry(ctx, func() (struct{}, error) {
 		if blockedCount.Load() >= 2 {

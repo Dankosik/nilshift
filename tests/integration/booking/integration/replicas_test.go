@@ -38,8 +38,8 @@ type reservationSet struct {
 	replica func(...string) http.Handler
 }
 
-func TestReservationReplicas(t *testing.T) {
-	set := newReservationSet(t)
+func testReservationReplicas(t *testing.T, cluster *pgtest.Cluster) {
+	set := newReservationSet(t, cluster)
 	k1, raw1 := cursorKey(t)
 	k2, raw2 := cursorKey(t)
 	private := []string{"private-", "room-", "00000000-0000-4000-8000-00000000000", set.account.String(), k1, k2}
@@ -200,10 +200,8 @@ func observeReservationReads(t *testing.T) func(string, []string) {
 	}
 }
 
-func newReservationSet(t *testing.T) reservationSet {
+func newReservationSet(t *testing.T, cluster *pgtest.Cluster) reservationSet {
 	t.Helper()
-	cluster := pgtest.Start(t)
-	cluster.Provision(t, "..")
 	owner, err := pgx.Connect(t.Context(), cluster.DSN("booking_migrator"))
 	check(t, err)
 	t.Cleanup(func() {

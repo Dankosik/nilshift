@@ -51,7 +51,7 @@ func TestRolloutCreateA(t *testing.T) {
 	ctx := t.Context()
 	admin := invitationAdmin(t)
 	idA := mustCreatedID(t, v1.request(ctx, invitationsPath, rolloutKeyA, invitationEmail))
-	checkDecision(t, admin, rolloutKeyA, idA)
+	checkDecision(t, admin, rolloutKeyA, idA, invitationEmail)
 	v1.request(ctx, invitationsPath+"/"+idA, "", "").expect(t, 200, fmt.Sprintf(`{"id":%q,"email":%q}`, idA, invitationEmail))
 }
 
@@ -120,13 +120,12 @@ func TestRolloutCommitLossDrain(t *testing.T) {
 	hub.observed(t)
 	assertSQL(t, observer, `SELECT (SELECT count(*)=2 FROM app.invitations) AND (SELECT count(*)=2 FROM app.request_receipt)`)
 	idB := receiptID(t, observer, rolloutKeyB)
-	checkDecision(t, observer, rolloutKeyB, idB)
+	checkDecision(t, observer, rolloutKeyB, idB, invitationEmail)
 	lost := <-done
 	lost.expect(t, 500, "outcome_unknown")
 	if strings.Contains(lost.body, idB) {
 		t.Fatal("outcome_unknown disclosed invitation B ID")
 	}
-	execSQL(t, operator, "DROP TRIGGER commit_barrier ON app.invitations; DROP FUNCTION app.commit_barrier()")
 }
 
 func TestRolloutRecoverPreCommit(t *testing.T) {
@@ -154,17 +153,12 @@ func TestRolloutRecoverPreCommit(t *testing.T) {
 	execSQL(t, admin, "DROP TRIGGER fail_precommit ON app.invitations; DROP FUNCTION app.fail_precommit()")
 
 	idC := mustCreatedID(t, v2.request(ctx, invitationsPath, rolloutKeyC, invitationEmail))
-	checkDecision(t, admin, rolloutKeyC, idC)
+	checkDecision(t, admin, rolloutKeyC, idC, invitationEmail)
 	v2.request(ctx, invitationsPath, rolloutKeyC, invitationEmail).expect(t, 201, fmt.Sprintf(`{"id":%q}`, idC))
 	assertSQL(t, admin, `SELECT (SELECT count(*)=3 FROM app.invitations) AND (SELECT count(*)=3 FROM app.request_receipt)`)
 
 	idD := mustCreatedID(t, v2.request(ctx, invitationsPath, rolloutKeyD, rolloutEmailD))
-	assertSQL(t, admin, `SELECT count(*)=1 AND bool_and(i.id=$1 AND i.email=$2 AND i.team_id=$3 AND i.created_by=$4
-		AND NOT i.access_revoked AND r.operation='invitations.create' AND r.comparison_version=1 AND r.intent=to_jsonb(i.email)
-		AND r.response_version=1 AND r.http_status=201 AND r.response=jsonb_build_object('id',i.id))
-		FROM app.request_receipt r JOIN app.invitations i ON i.id::text=r.response->>'id'
-			AND i.team_id=r.tenant_id AND i.created_by=r.principal_id
-		WHERE r.idempotency_key=$5`, idD, rolloutEmailD, team, author, rolloutKeyD)
+	checkDecision(t, admin, rolloutKeyD, idD, rolloutEmailD)
 	v2.request(ctx, invitationsPath+"/"+idD, "", "").expect(t, 200, fmt.Sprintf(`{"id":%q,"email":%q}`, idD, rolloutEmailD))
 	mismatch := v2.request(ctx, invitationsPath, rolloutKeyB, "changed@example.test")
 	mismatch.expect(t, 422, "idempotency_payload_mismatch")

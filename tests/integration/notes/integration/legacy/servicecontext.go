@@ -33,11 +33,19 @@ type ServiceContext struct {
 	Config  Config
 	Notes   store
 	allowed func() bool
+	actor   notes.Identity
 	Display *display.View
 	Cache   *valkeyview.Client
 }
 
 var alice = notes.Identity{Issuer: "https://notes.test", Subject: "alice"}
+
+func (s *ServiceContext) identity() notes.Identity {
+	if s.actor != (notes.Identity{}) {
+		return s.actor
+	}
+	return alice
+}
 
 type store struct {
 	notes.Notes

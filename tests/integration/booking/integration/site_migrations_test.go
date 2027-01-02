@@ -14,16 +14,11 @@ import (
 	"example.com/backend/tests/integration/booking/schema"
 )
 
-func TestSiteMigrations(t *testing.T) {
-	cluster := pgtest.Start(t)
-	cluster.Prepare(t, "booking", "app")
+func testSiteMigrations(t *testing.T, cluster *pgtest.Cluster, admin *pgx.Conn) {
 	ctx := t.Context()
 	base := migrate.Options{Owner: "booking", Roles: []string{"app"}, Base: schema.Migrations(), Config: cluster.Config("booking_migrator")}
 	_, err := migrate.Run(ctx, base)
 	check(t, err)
-	admin, err := pgx.Connect(ctx, cluster.AdminDSN("booking"))
-	check(t, err)
-	defer func() { check(t, admin.Close(ctx)) }()
 	var minimal bool
 	check(t, admin.QueryRow(ctx, `SELECT NOT has_any_column_privilege('booking_app','app.customers','INSERT')
 		AND to_regclass('app.identity_sessions') IS NULL`).Scan(&minimal))

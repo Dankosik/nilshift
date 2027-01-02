@@ -244,20 +244,20 @@ func TestInvitationCreate(t *testing.T) {
 		t.Fatalf("creation failed: HTTP %d (%T)", r.status, r.err)
 	}
 	assertSQL(t, admin, "SELECT (SELECT count(*)=1 FROM app.invitations) AND (SELECT count(*)=1 FROM app.request_receipt)")
-	checkDecision(t, admin, invitationKey, created.ID)
+	checkDecision(t, admin, invitationKey, created.ID, invitationEmail)
 	assertSQL(t, admin, `SELECT count(*)=1 AND bool_and(ssl) FROM pg_stat_activity JOIN pg_stat_ssl USING(pid)
 		WHERE usename='invitations_app'`)
 	c.request(ctx, invitationsPath+"/"+invitationKey, "", "").expect(t, 404, "not_found")
 }
 
-func checkDecision(t *testing.T, admin *pgx.Conn, key, id string) {
+func checkDecision(t *testing.T, admin *pgx.Conn, key, id, email string) {
 	t.Helper()
 	assertSQL(t, admin, `SELECT count(*)=1 AND bool_and(i.id=$1 AND i.email=$2 AND i.team_id=$3 AND i.created_by=$4
 		AND NOT i.access_revoked AND r.operation='invitations.create' AND r.comparison_version=1 AND r.intent=to_jsonb(i.email)
 		AND r.response_version=1 AND r.http_status=201 AND r.response=jsonb_build_object('id',i.id))
 		FROM app.request_receipt r JOIN app.invitations i ON i.id::text=r.response->>'id'
 			AND i.team_id=r.tenant_id AND i.created_by=r.principal_id
-		WHERE r.idempotency_key=$5`, id, invitationEmail, team, author, key)
+		WHERE r.idempotency_key=$5`, id, email, team, author, key)
 }
 
 func invitationID(t *testing.T) string {
@@ -306,6 +306,6 @@ func TestInvitationRestored(t *testing.T) {
 	c.readOriginal(t)
 	admin := invitationAdmin(t)
 	assertSQL(t, admin, "SELECT count(*)=1 FROM app.invitations")
-	checkDecision(t, admin, invitationKey, invitationID(t))
+	checkDecision(t, admin, invitationKey, invitationID(t), invitationEmail)
 	c.createAnother(t, admin)
 }
