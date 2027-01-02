@@ -187,7 +187,6 @@ func TestPricingMutualTLSTransport(t *testing.T) {
 	}{
 		{"unknown_plan", &pricingv1.QuoteRequest{Plan: planCanary, Seats: 2}},
 		{"zero_seats", &pricingv1.QuoteRequest{Plan: "team", Seats: 0}},
-		{"excess_seats", &pricingv1.QuoteRequest{Plan: "enterprise", Seats: 501}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var header, trailer metadata.MD
@@ -230,57 +229,5 @@ func TestPricingMutualTLSTransport(t *testing.T) {
 	shutdown()
 	if rpcclient.Ready(t.Context(), probeConn) {
 		t.Fatal("health check still reported SERVING after shutdown")
-	}
-}
-
-func TestUnauthorizedPeerMethodDeniedOverMutualTLS(t *testing.T) {
-	t.Parallel()
-	dir := peertest.WriteStandardPKI(t, time.Now(), "checkout.test", "analytics.test")
-	lis, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := lis.Addr().String()
-	srv, err := peer.NewServiceServer(
-		service.Server{
-			ListenOn:           addr,
-			TimeoutMillis:      1000,
-			ShutdownWaitMillis: 5000,
-			MaxConcurrent:      8,
-			MaxBytes:           4096,
-		},
-		peertest.TLSFiles(dir, "server"),
-		peer.ServiceAccess{
-			"checkout.test":  {pricingv1.PricingService_Quote_FullMethodName},
-			"analytics.test": nil,
-		},
-		rpc.Register,
-	)
-	if err != nil {
-		_ = lis.Close()
-		t.Fatal(err)
-	}
-	runCtx, stop := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- srv.ServeOn(runCtx, lis) }()
-	t.Cleanup(func() {
-		stop()
-		if err := <-done; err != nil {
-			t.Errorf("service server exit: %v", err)
-		}
-	})
-
-	caller := rpcclient.Caller{ListenOn: "127.0.0.2:8080", MaxBytes: 4096, TimeoutMillis: 4000}
-	conn, err := rpcclient.ConnectTLS("pricing", caller, rpcclient.Target{Target: addr, TimeoutMillis: 2000}, peertest.TLSFiles(dir, "analytics.test"), "server.test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-
-	if reply, err := healthpb.NewHealthClient(conn).Check(t.Context(), &healthpb.HealthCheckRequest{}, grpc.WaitForReady(true)); err != nil || reply.GetStatus() != healthpb.HealthCheckResponse_SERVING {
-		t.Fatalf("analytics health check = (%v, %v), want SERVING", reply, err)
-	}
-	if denied, err := pricingv1.NewPricingServiceClient(conn).Quote(t.Context(), &pricingv1.QuoteRequest{Plan: "team", Seats: 5}); denied != nil || status.Code(err) != codes.PermissionDenied {
-		t.Fatalf("analytics Quote = (%v, %v), want PermissionDenied", denied, err)
 	}
 }

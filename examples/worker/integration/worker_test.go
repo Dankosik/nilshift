@@ -23,6 +23,7 @@ import (
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 )
 
 type commitTracer func(*pgx.Conn)
@@ -216,7 +217,12 @@ func TestHoldWorkerLifecycleAndCommitConfirmation(t *testing.T) {
 	t.Cleanup(gatedPool.Close)
 	check(postgrestest.PrepareWriters(ctx, gatedPool, 3))
 
-	var confirmations atomic.Int32
+	type confirmOutcome struct {
+		ok  bool
+		err error
+	}
+	logs := oteltest.CaptureLogs(t)
+	confirmed := make(chan confirmOutcome, 2)
 	reg := jobs.NewRegistry()
 	jobs.RegisterLocal(reg, 1,
 		func(workCtx context.Context, tx pgx.Tx, args worker.ReleaseHoldArgs) error {
@@ -224,8 +230,9 @@ func TestHoldWorkerLifecycleAndCommitConfirmation(t *testing.T) {
 			return worker.ApplyRelease(workCtx, tx, args)
 		},
 		func(confirmCtx context.Context, tx pgx.Tx, args worker.ReleaseHoldArgs) (bool, error) {
-			confirmations.Add(1)
-			return worker.ConfirmRelease(confirmCtx, tx, args)
+			ok, confirmErr := worker.ConfirmRelease(confirmCtx, tx, args)
+			confirmed <- confirmOutcome{ok: ok, err: confirmErr}
+			return ok, confirmErr
 		},
 	)
 	check(reg.Validate())
@@ -252,17 +259,25 @@ func TestHoldWorkerLifecycleAndCommitConfirmation(t *testing.T) {
 		t.Fatal("local release transaction did not reach commit")
 	}
 
-	confirmWaitCtx, confirmWaitCancel := context.WithTimeout(ctx, 10*time.Second)
-	defer confirmWaitCancel()
-	_, err = backoff.Retry(confirmWaitCtx, func() (bool, error) {
-		if confirmations.Load() == 1 {
-			return true, nil
-		}
-		return false, errors.New("waiting for commit confirmation")
-	}, backoff.WithBackOff(backoff.NewConstantBackOff(20*time.Millisecond)), backoff.WithMaxElapsedTime(0))
-	check(err)
+	var outcome confirmOutcome
+	select {
+	case outcome = <-confirmed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("commit confirmation did not run")
+	}
 
 	stopConfirmed()
+
+	if !outcome.ok || outcome.err != nil {
+		t.Fatalf("ConfirmRelease() = (%t, %v), want (true, nil)", outcome.ok, outcome.err)
+	}
+	if len(confirmed) != 0 {
+		t.Fatalf("unexpected extra confirmation calls: %d", len(confirmed))
+	}
+	logOutput := logs.String()
+	if !strings.Contains(logOutput, `"outcome":"success"`) || strings.Contains(logOutput, "job_commit_unknown") {
+		t.Fatalf("expected confirmed success attempt log without job_commit_unknown, got:\n%s", logOutput)
+	}
 
 	uncertainJob := awaitJobState(t, ctx, control, uncertain.JobID, "completed")
 	if uncertainJob.attempt != 1 {
@@ -272,9 +287,6 @@ func TestHoldWorkerLifecycleAndCommitConfirmation(t *testing.T) {
 	if uncertainHold.status != worker.StatusReleased || uncertainHold.releaseCount != 1 || !uncertainHold.released {
 		t.Fatalf("confirmed hold = %+v, want released once", uncertainHold)
 	}
-	if got := confirmations.Load(); got != 1 {
-		t.Fatalf("confirmation calls = %d, want 1", got)
-	}
-	t.Logf("Hold %s released once via River job %d; captured hold %s cancelled; uncertain commit confirmed (%d confirmation call)",
-		eligible.HoldID, eligible.JobID, captured.HoldID, confirmations.Load())
+	t.Logf("Hold %s released once via River job %d; captured hold %s cancelled; uncertain commit confirmed",
+		eligible.HoldID, eligible.JobID, captured.HoldID)
 }

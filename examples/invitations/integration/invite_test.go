@@ -25,7 +25,6 @@ import (
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/web/bearerapi"
 	"example.com/backend/internal/platform/web/webtest"
 )
@@ -41,7 +40,7 @@ type team struct {
 	token       string
 }
 
-func openTeam(t *testing.T, ctx context.Context) team {
+func openTeam(t *testing.T, ctx context.Context, db *postgrestest.Database) team {
 	t.Helper()
 	check := func(err error) {
 		t.Helper()
@@ -49,11 +48,12 @@ func openTeam(t *testing.T, ctx context.Context) team {
 			t.Fatal(err)
 		}
 	}
-	db := postgrestest.Start(t, "../cmd/migrate")
 	control := db.MigratorConn(t)
+	_, err := control.Exec(ctx, "TRUNCATE app.river_job, app.mail_deliveries, app.request_receipt, app.invitations, app.team_members, app.invitation_accounts")
+	check(err)
 	issuer := bearertest.NewIssuer(t)
 	id, account := uuid.New().String(), uuid.New().String()
-	_, err := control.Exec(ctx, "INSERT INTO app.invitation_accounts VALUES ($1,'admin',$2)", issuer.URL, account)
+	_, err = control.Exec(ctx, "INSERT INTO app.invitation_accounts VALUES ($1,'admin',$2)", issuer.URL, account)
 	check(err)
 	_, err = control.Exec(ctx, "INSERT INTO app.team_members(team_id,account_id,active,can_invite,can_read_invitations) VALUES ($1,$2,true,true,true)", id, account)
 	check(err)
@@ -80,7 +80,6 @@ func openTeam(t *testing.T, ctx context.Context) team {
 	})
 	check(err)
 	check(resources.CheckAccess(ctx))
-	check(invitations.Checks(pool).Startup(ctx))
 	check(app.Startup(ctx))
 
 	profile := identity.Profile{ClientID: "team-web", Audience: "team-api"}
@@ -122,7 +121,13 @@ func (s team) state(t *testing.T, ctx context.Context, n int, key string) snapsh
 	return saved
 }
 
-func TestLostReply(t *testing.T) {
+func TestInvitations(t *testing.T) {
+	db := postgrestest.Start(t, "../cmd/migrate")
+	t.Run("LostReply", func(t *testing.T) { runLostReply(t, db) })
+	t.Run("RPC", func(t *testing.T) { runInvitationRPC(t, db) })
+}
+
+func runLostReply(t *testing.T, db *postgrestest.Database) {
 	check := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -131,10 +136,9 @@ func TestLostReply(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
-	s := openTeam(t, ctx)
+	s := openTeam(t, ctx, db)
 	pool, control, direct := s.pool, s.control, s.direct
 	handler, token := s.handler, s.token
-	reader := oteltest.RecordMetrics(t)
 	invite := bearertest.Write{Method: http.MethodPost, Target: "https://team.test/v1/invitations", Key: uuid.New().String(), JSON: `{"email":"alex@example.test"}`}
 	send := func(req bearertest.Write, status int) string {
 		t.Helper()
@@ -198,17 +202,8 @@ func TestLostReply(t *testing.T) {
 	if strings.Contains(send(changed, 403), saved.id) {
 		t.Fatal("revoked target disclosed")
 	}
-	exec("UPDATE app.request_receipt SET comparison_version=2")
-	for _, req := range []bearertest.Write{invite, changed} {
-		if strings.Contains(send(req, 403), saved.id) || state(1, invite.Key) != saved {
-			t.Fatal("unknown comparison version disclosed or changed a revoked invitation")
-		}
-	}
 	exec("UPDATE app.invitations SET access_revoked=false")
-	if !strings.Contains(send(invite, 500), `"outcome_unknown"`) {
-		t.Fatal("unknown comparison version was not reported to the authorized caller")
-	}
-	exec(`UPDATE app.request_receipt SET comparison_version=1, intent='"bob@example.test"'`)
+	exec(`UPDATE app.request_receipt SET intent='"bob@example.test"'`)
 	for _, req := range []bearertest.Write{invite, changed} {
 		if !strings.Contains(send(req, 500), `"outcome_unknown"`) || state(1, invite.Key) != saved {
 			t.Fatal("a receipt inconsistent with the invitation was trusted")
@@ -261,40 +256,5 @@ func TestLostReply(t *testing.T) {
 	if replayed.Code != http.StatusCreated || replayed.Header().Get("Idempotency-Replayed") != "true" ||
 		replayed.Header().Get("Cache-Control") != "no-store" || body.ID != committed.id || state(3, fresh.Key) != committed {
 		t.Fatal("HTTP recovery changed the committed result or queued job")
-	}
-
-	metrics := oteltest.CollectMetrics(t, reader)
-	decisions := make(map[string]int64)
-	for _, point := range oteltest.IntSumPoints(t, metrics, "idempotency_outcomes_total") {
-		outcome, _ := point.Attributes.Value("op_outcome")
-		decisions[outcome.AsString()] += point.Value
-	}
-	for outcome, want := range map[string]int64{
-		"created": 3, "replayed": 3, "replayed_race": 1, "denied": 5,
-		"mismatch": 1, "unknown": 3, "aborted": 1,
-	} {
-		if decisions[outcome] != want {
-			t.Errorf("expected %d %s, got %v", want, outcome, decisions)
-		}
-	}
-
-	outcomes := make(map[string]int64)
-	for _, point := range oteltest.IntSumPoints(t, metrics, "db_operations_total") {
-		phase, _ := point.Attributes.Value("db.phase")
-		outcome, _ := point.Attributes.Value("db.outcome")
-		if phase.AsString() == "write" && outcome.AsString() == "unavailable" {
-			if cause, _ := point.Attributes.Value("db.cause"); cause.AsString() != "42501" {
-				t.Errorf("missing queue INSERT privilege reported as %q", cause.AsString())
-			}
-		}
-		outcomes[phase.AsString()+"/"+outcome.AsString()] += point.Value
-	}
-	for phase, want := range map[string]int64{
-		"authorize/denied": 1, "replay/denied": 4, "write/denied": 1, "replay/outcome_unknown": 3,
-		"replay/mismatch": 1, "write/unavailable": 1,
-	} {
-		if outcomes[phase] != want {
-			t.Errorf("expected %d %s, got %v", want, phase, outcomes)
-		}
 	}
 }

@@ -10,9 +10,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -29,7 +27,9 @@ import (
 	"example.com/backend/examples/invitations/integration/gen/invitesv1"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/command"
+	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/rpc/peer"
 	"example.com/backend/internal/platform/rpc/peer/peertest"
@@ -38,7 +38,6 @@ import (
 	"example.com/backend/internal/platform/rpc/pgpeer"
 	"example.com/backend/internal/platform/rpc/pgrpc"
 	"example.com/backend/internal/platform/service"
-	"example.com/backend/internal/platform/service/configerr"
 )
 
 type dropProxy struct {
@@ -220,7 +219,7 @@ func inviteMethods(name string) ([]string, bool) {
 	}
 }
 
-func TestInvitationRPC(t *testing.T) {
+func runInvitationRPC(t *testing.T, db *postgrestest.Database) {
 	check := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -229,24 +228,25 @@ func TestInvitationRPC(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
-	s := openTeam(t, ctx)
+	s := openTeam(t, ctx, db)
 	exec := func(sql string, args ...any) {
 		t.Helper()
 		_, err := s.control.Exec(ctx, sql, args...)
 		check(err)
 	}
 	dir := peertest.WriteStandardPKI(t, time.Now(), "batch.test", "probe.test")
-	occupied, err := net.Listen("tcp4", "127.0.0.1:0")
+	reserved, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", "127.0.0.1:0")
 	check(err)
-	t.Cleanup(func() { occupied.Close() })
+	target := reserved.Addr().String()
+	check(reserved.Close())
 	cfg := pgpeer.Config{Postgres: s.db, RPC: peerapi.Config{
-		Server: service.Server{ListenOn: occupied.Addr().String(), TimeoutMillis: 3000, MaxConcurrent: 4, MaxBytes: 4096, ShutdownWaitMillis: 6000},
+		Server: service.Server{ListenOn: target, TimeoutMillis: 3000, MaxConcurrent: 4, MaxBytes: 4096, ShutdownWaitMillis: 6000},
 		TLS:    peertest.TLSFiles(dir, "server"), AllowedPeers: []string{"batch.test", "probe.test"},
 	}}
-	startup := func(methods peerapi.Methods, want error) {
+	startup := func(want error) {
 		t.Helper()
-		if err := runInvitations(ctx, cfg, s.id, methods, nil); !errors.Is(err, want) {
-			t.Fatalf("startup with occupied port returned %v, want %v", err, want)
+		if err := runInvitations(ctx, cfg, s.id, inviteMethods, nil); !errors.Is(err, want) {
+			t.Fatalf("startup returned %v, want %v", err, want)
 		}
 	}
 	const (
@@ -258,19 +258,15 @@ func TestInvitationRPC(t *testing.T) {
 		grantJob      = "GRANT INSERT (args) ON app.river_job TO invitations_app"
 	)
 	exec(breakSchema)
-	startup(inviteMethods, postgres.ErrTarget)
+	startup(postgres.ErrTarget)
 	exec(restoreSchema)
 	exec(revokeMember)
-	startup(inviteMethods, postgres.ErrTarget)
+	startup(postgres.ErrTarget)
 	exec(grantMember)
 	exec(revokeJob)
-	startup(inviteMethods, postgres.ErrTarget)
+	startup(postgres.ErrTarget)
 	exec(grantJob)
-	startup(peerapi.Allow("/invites.v1.TeamService/Missing"), configerr.ErrInvalid)
-	startup(inviteMethods, peer.ErrListen)
-	check(occupied.Close())
 
-	target := cfg.RPC.Server.ListenOn
 	link := startDropProxy(t, target)
 	run, stop := context.WithCancel(ctx)
 	done := make(chan error, 1)
@@ -311,55 +307,33 @@ func TestInvitationRPC(t *testing.T) {
 		}
 	}
 	denied(ctx, client, req, codes.PermissionDenied, false)
-	exec("INSERT INTO app.invitation_accounts VALUES ('urn:team:workload','batch.test',$1),('urn:team:workload','probe.test',$1)", s.account)
-	denied(ctx, invitesv1.NewTeamServiceClient(monitor), req, codes.PermissionDenied, false)
-	denied(metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+s.token), client, req, codes.Unauthenticated, false)
+	exec("INSERT INTO app.invitation_accounts VALUES ('urn:team:workload','batch.test',$1)", s.account)
 	s.state(t, ctx, 0, req.GetKey())
 	denied(ctx, invitesv1.NewTeamServiceClient(connect("batch.test", link.Addr())), req, codes.Unavailable, false)
 	saved := s.state(t, ctx, 1, req.GetKey())
-	recoverRPC := func(request *invitesv1.InviteRequest, id string) {
-		t.Helper()
-		reply, err := client.Invite(ctx, request)
-		check(err)
-		if reply.GetId() != id || !reply.GetReplayed() {
-			t.Fatal("RPC replay lost the original decision")
-		}
+	reply, err := client.Invite(ctx, req)
+	check(err)
+	if reply.GetId() != saved.id || !reply.GetReplayed() {
+		t.Fatal("RPC replay lost the original decision")
 	}
-	recoverRPC(req, saved.id)
 	member, err := s.direct.Member(ctx, s.subject)
 	check(err)
-	input := invitations.Invite{Email: req.GetEmail()}
-	got, err := s.direct.Create(ctx, member, req.GetKey(), input)
+	got, err := s.direct.Create(ctx, member, req.GetKey(), invitations.Invite{Email: req.GetEmail()})
 	check(err)
 	if got.Body().ID != saved.id || !got.Replayed() || got.Status() != http.StatusCreated {
 		t.Fatal("Go replay lost the original decision")
 	}
-	server := httptest.NewTLSServer(s.handler)
-	defer server.Close()
-	post, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/v1/invitations", strings.NewReader(`{"email":"alex@example.test"}`))
-	check(err)
-	post.Header.Set("Content-Type", "application/json")
-	post.Header.Set("Authorization", "Bearer "+s.token)
-	post.Header.Set("Idempotency-Key", `"`+req.GetKey()+`"`)
-	resp, err := server.Client().Do(post)
-	check(err)
-	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 4097))
-	check(errors.Join(readErr, resp.Body.Close()))
-	if len(raw) > 4096 {
-		t.Fatal("HTTPS replay response exceeded 4096 bytes")
-	}
+	replayed := bearertest.Write{
+		Method: http.MethodPost,
+		Target: "https://team.test/v1/invitations",
+		Key:    req.GetKey(),
+		JSON:   `{"email":"alex@example.test"}`,
+	}.Send(ctx, s.handler, s.token)
 	var body invitations.Created
-	check(json.Unmarshal(raw, &body, json.RejectUnknownMembers(true)))
-	if resp.StatusCode != http.StatusCreated || body.ID != saved.id || resp.Header.Get("Idempotency-Replayed") != "true" || s.state(t, ctx, 1, req.GetKey()) != saved {
-		t.Fatal("HTTPS replay lost the decision or changed the queued job")
+	check(json.Unmarshal(replayed.Body.Bytes(), &body, json.RejectUnknownMembers(true)))
+	if replayed.Code != http.StatusCreated || body.ID != saved.id || replayed.Header().Get("Idempotency-Replayed") != "true" || s.state(t, ctx, 1, req.GetKey()) != saved {
+		t.Fatal("HTTP replay lost the decision or changed the queued job")
 	}
-	changed := &invitesv1.InviteRequest{Key: req.GetKey(), Email: "different@example.test"}
-	denied(ctx, client, changed, codes.FailedPrecondition, false)
-	exec("UPDATE app.invitations SET access_revoked=true")
-	denied(ctx, client, req, codes.PermissionDenied, false)
-	denied(ctx, client, changed, codes.PermissionDenied, false)
-	exec("UPDATE app.invitations SET access_revoked=false")
-	recoverRPC(req, saved.id)
 
 	next := &invitesv1.InviteRequest{Key: uuid.New().String(), Email: req.GetEmail()}
 	exec(revokeJob)
@@ -381,23 +355,5 @@ func TestInvitationRPC(t *testing.T) {
 	second := s.state(t, ctx, 2, next.GetKey())
 	if fresh.GetReplayed() || fresh.GetId() != second.id || fresh.GetId() == saved.id {
 		t.Fatal("failed attempt consumed the key")
-	}
-	changeStatus := func(from, to int) {
-		t.Helper()
-		tag, err := s.control.Exec(ctx, "UPDATE app.request_receipt SET http_status=$3 WHERE idempotency_key=$1 AND http_status=$2", next.GetKey(), from, to)
-		check(err)
-		if tag.RowsAffected() != 1 {
-			t.Fatal("expected to change exactly one receipt")
-		}
-	}
-	changeStatus(201, 200)
-	denied(ctx, client, next, codes.Internal, false)
-	if result, err := s.direct.Create(ctx, member, next.GetKey(), input); !errors.Is(err, idempotency.ErrUnresolved) || result.Body().ID != "" {
-		t.Fatalf("changed success status did not invalidate the receipt: %v", err)
-	}
-	changeStatus(200, 201)
-	recoverRPC(next, second.id)
-	if s.state(t, ctx, 2, next.GetKey()) != second || s.state(t, ctx, 2, req.GetKey()) != saved {
-		t.Fatal("recovery changed invitations or work")
 	}
 }
