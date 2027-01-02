@@ -17,11 +17,30 @@ import (
 	"example.com/backend/internal/platform/postgres/postgrestest"
 )
 
-func TestApprovalHistory(t *testing.T) {
+func TestEstimates(t *testing.T) {
 	passwords := make(map[string]string)
 	cluster := postgrestest.StartCluster(t, "..", passwords)
 	db := cluster.Provision(t, "..")
 	control := db.MigratorConn(t)
+	reset := func(t *testing.T) {
+		t.Helper()
+		_, err := control.Exec(t.Context(), "TRUNCATE app.estimate_approvals, app.estimate_history_access, app.estimate_access, app.estimates, app.request_receipt, app.river_job RESTART IDENTITY CASCADE")
+		check(t, err)
+	}
+	t.Run("approval", func(t *testing.T) {
+		testApproval(t, db, control)
+		reset(t)
+	})
+	t.Run("management", func(t *testing.T) {
+		testManagement(t, db, control)
+		reset(t)
+	})
+	t.Run("history", func(t *testing.T) {
+		testApprovalHistory(t, cluster, db, control, passwords["postgres"])
+	})
+}
+
+func testApprovalHistory(t *testing.T, cluster *postgrestest.Cluster, db *postgrestest.Database, control *pgx.Conn, adminPassword string) {
 	cfg := db.App
 	cfg.MaxConns = 1
 	service, pool := open(t, cfg, nil)
@@ -44,7 +63,7 @@ func TestApprovalHistory(t *testing.T) {
 	refuse(employee, "", command.ErrInvalid)
 	refuse(employee, key, command.ErrDenied)
 	actor := pool.Config().ConnConfig.Copy()
-	actor.User, actor.Password = "postgres", passwords["postgres"]
+	actor.User, actor.Password = "postgres", adminPassword
 	operator, err := pgx.ConnectConfig(ctx, actor)
 	check(t, err)
 	defer func() { check(t, operator.Close(ctx)) }()

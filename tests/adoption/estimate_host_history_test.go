@@ -27,9 +27,9 @@ func TestEstimateHistoryBindings(t *testing.T) {
 	for _, profile := range estimateHTTPProfiles {
 		t.Run(filepath.Base(profile), func(t *testing.T) {
 			run(t, dir, "go", "run", "./dev/generate", "check", "http", profile+"/api")
-			regenerateOpenAPI(t, root, filepath.Join(dir, profile))
 		})
 	}
+	regenerateOpenAPI(t, root, filepath.Join(dir, estimateHTTPProfiles[0]))
 	write(t, dir+"/estimatehttp/api/oapi-codegen.yaml", read(t, dir+"/dev/generate/bearer.yaml"))
 	run(t, dir, "go", "run", "./dev/generate", "check", "http", "estimatehttp/api")
 }
@@ -38,9 +38,11 @@ func TestEstimateHistoryRollout(t *testing.T) {
 	previous := archivedManagedEstimates(t)
 	current := copyEstimates(t, "v3")
 	cluster, db := startEstimates(t, previous)
-	seedEstimate(t, cluster, estimateID)
 	control := db.MigratorConn(t)
-	old := startEstimateHost(t, buildEstimateHost(t, previous, "api"), cluster)
+	checkEstimateLedger(t, control, estimateMigrations)
+	seedEstimate(t, cluster, estimateID)
+	oldBin := buildEstimateHost(t, previous, "api")
+	old := startEstimateHost(t, oldBin, cluster)
 	until := time.Now().Add(24 * time.Hour)
 	lost := loseEstimateApproval(t, old.base)
 	first := probe.HTTPResult{Status: lost.StatusCode, Body: lost.Body}
@@ -52,11 +54,41 @@ func TestEstimateHistoryRollout(t *testing.T) {
 	changed := estimateRequest(t, old.base, "manager", "/revisions", reviseKey, revision, 201, "false")
 	t.Logf("V2 lost 201, approval=%d job=%d, revision advanced before upgrade", pending.number, pending.job)
 
+	snapshot := func() string {
+		t.Helper()
+		var data string
+		check(t, control.QueryRow(t.Context(), `SELECT jsonb_build_array(
+			(SELECT jsonb_agg(c ORDER BY version) FROM migrations.applied_checksums c WHERE version <= 5),
+			(SELECT jsonb_agg(a ORDER BY employee_id) FROM app.estimate_access a),
+			(SELECT jsonb_agg(r ORDER BY idempotency_key) FROM app.request_receipt r))::text`).Scan(&data))
+		return data + estimateHistory(t, control)
+	}
+	before := snapshot()
 	postgrestest.PSQL(t, cluster.Container, "estimates", string(read(t, current+"/deploy/history.sql")))
 	for _, want := range []string{"applied=1", "applied=0"} {
 		expectEstimateMigration(t, cluster.Migration(t, current, "estimates"), want)
+		checkEstimateLedger(t, control, estimateHistoryMigrations)
+		var grants int
+		check(t, control.QueryRow(t.Context(), "SELECT count(*) FROM app.estimate_history_access").Scan(&grants))
+		if grants != 0 || snapshot() != before {
+			t.Fatal("V3 granted history access or changed V2 data or checksums")
+		}
+		checkEstimateReady(t, old.base, 200)
+		replayEstimate(t, old.base, estimateKey, estimateReview, first, until)
+		estimateRequest(t, old.base, "manager", "/revisions", reviseKey, revision, 201, "true")
+		if approvalSnapshot(t, control, estimateID, estimateKey, first, 1) != pending {
+			t.Fatal("V2 recovery on the expanded schema replaced the approval or pending notice")
+		}
 	}
 	estimateRequest(t, old.base, "employee", originalApproval, estimateKey, "", 404, "")
+	old.stop(t)
+	old = startEstimateHost(t, oldBin, cluster)
+	extraID := uuid.NewV7().String()
+	seedEstimate(t, cluster, extraID)
+	extraKey := uuid.NewV7().String()
+	extraIssued := estimateRequest(t, old.base, "employee", "/approvals", extraKey, `{"estimate_id":"`+extraID+`","revision":3}`, 201, "false")
+	next := approvalSnapshot(t, control, extraID, extraKey, extraIssued, 2)
+	t.Logf("V2 retained approval=%d job=%d and wrote approval=%d job=%d after V3", pending.number, pending.job, next.number, next.job)
 	old.stop(t)
 	api := startEstimateHost(t, buildEstimateHost(t, current, "api"), cluster)
 	host := startEstimateHost(t, buildEstimateHost(t, current, "host"), cluster)
@@ -105,7 +137,7 @@ func TestEstimateHistoryRollout(t *testing.T) {
 		estimateRequest(t, base, "employee", "/approvals", uuid.NewV7().String(),
 			`{"estimate_id":"`+estimateID+`","revision":4}`, 403, "")
 	}
-	if approvalSnapshot(t, control, estimateID, estimateKey, first, 1) != pending {
+	if approvalSnapshot(t, control, estimateID, estimateKey, first, 2) != pending {
 		t.Fatal("upgrade or membership revocation changed the V2 approval or pending notice")
 	}
 	var outsideReplayWindow bool
@@ -115,7 +147,7 @@ func TestEstimateHistoryRollout(t *testing.T) {
 	if !outsideReplayWindow {
 		t.Fatal("expected an approval older than the write replay window")
 	}
-	aged := approvalSnapshot(t, control, estimateID, estimateKey, first, 1)
+	aged := approvalSnapshot(t, control, estimateID, estimateKey, first, 2)
 	for _, base := range bases {
 		checkOriginalApproval(t, base, "history", want)
 	}
@@ -129,7 +161,7 @@ func TestEstimateHistoryRollout(t *testing.T) {
 	}
 	api.stop(t)
 	host.stop(t)
-	if approvalSnapshot(t, control, estimateID, estimateKey, first, 1) != aged {
+	if approvalSnapshot(t, control, estimateID, estimateKey, first, 2) != aged {
 		t.Fatal("reading history replaced the V2 approval or pending notice")
 	}
 	t.Logf("V3 API, host and Go recovered an approval older than 24 hours, then denied it. Approval=%d job=%d unchanged", aged.number, aged.job)

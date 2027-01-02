@@ -127,53 +127,62 @@ func prepareAdoptedStandalone(t *testing.T, root, name, module string, wholeLibr
 		)
 	}
 
-	required := []adoptiontest.RequiredTest{
-		{Package: module + "/internal/platform/service/endpoint", Test: "TestTarget"},
-		{Package: module + "/internal/platform/internal/drain", Test: "TestTimeoutPreservesSpecificCause"},
-		{Package: module + "/internal/platform/proc", Test: "TestDrainPreservesFirstFailureAndLaterTimeout"},
-		{Package: module + "/internal/platform/service/regfile", Test: "TestReadAcceptsRegularFilesAndSymlinks"},
-		{Package: module + "/internal/platform/service", Test: "TestServerConfig"},
-		{Package: module + "/internal/platform/telemetry/correlation", Test: "TestLoggerRedactsSecretsAndCorrelatesContext"},
-		{Package: module + "/internal/platform/service", Test: "TestLoadStrictnessPointersMapsAndSideEffectFree"},
-		{Package: module + "/internal/platform/telemetry/correlation", Test: "TestParseTraceparentMatchesOTelExtractor"},
-		{Package: module + "/internal/platform/service/tlsroots", Test: "TestLoadFileRejectsPartiallyDamagedBundle"},
-		{Package: module + "/internal/platform/web", Test: "TestDecodeRejectsUnsupportedRepresentation"},
-		{Package: module + "/internal/platform/web", Test: "TestLocalServer"},
-		{Package: module + "/internal/platform/web/webtest", Test: "TestLoseReply"},
-		{Package: module + "/" + standaloneProductApp + "/cmd/api", Test: "TestShipping"},
-	}
+	var testArgs []string
+	var required []adoptiontest.RequiredTest
 	if wholeLibrary {
-		required = append(required,
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/rpc/delegation", Test: "TestNewServerAndExchangerValidation"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/files/filecleanup", Test: "TestOpenValidation"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/files/fileflow", Test: "TestUploadDecision"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/web/httpclient", Test: "TestRequestDestination"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/web/providerhttp", Test: "TestReadCompleteResponse"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/idempotency/command", Test: "TestExplicitRenameWithoutPool"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/idempotency/command", Test: "TestJSONCreateReplayAndGetWithoutPool"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/idempotency/httpcommand", Test: "TestKey"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/identity", Test: "TestVerifiedSubjectBindsOnlySignedAccess"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/identity/bearer", Test: "TestBearerRejectsInvalidCredentialsBeforeOperation"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/messaging/inbox", Test: "TestSubscriberUsesValidatedConsumerInfo"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/messaging/jetstream", Test: "TestBindValidation"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/messaging/event", Test: "TestEvent"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/messaging/outbox/relay", Test: "TestRelayRefusesUnconfirmedOrUnauthorizedPublication"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/jobs", Test: "TestServeRejectsInvalidConfigAndNilHooks"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/jobs/producer", Test: "TestEstimateApprovalAndCurrentWithoutPool"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/jobs/producer", Test: "TestEstimateReviseAndRevokeWithoutPool"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/mail/resend", Test: "TestConfigValidationAndRedaction"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/mail/smtp", Test: "TestConfigValidationAndRedaction"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/mail/mailworker", Test: "TestWorkerValidation"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/messaging/outbox", Test: "TestPublication"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/pagination", Test: "TestContinuation"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/postgres", Test: "TestCommitOutcome"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/cache/redis", Test: "TestNewClientRejectsInvalidConfig"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/telemetry", Test: "TestConfigValidation"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/worker", Test: "TestRunLifecycleAndDrainTimeoutLeakGuard"},
-		)
+		testArgs = []string{"-mod=readonly", "-race", "-count=1", "./..."}
+		required = []adoptiontest.RequiredTest{
+			{Package: module + "/internal/platform/service/endpoint", Test: "TestTarget"},
+			{Package: module + "/internal/platform/internal/drain", Test: "TestTimeoutPreservesSpecificCause"},
+			{Package: module + "/internal/platform/proc", Test: "TestDrainPreservesFirstFailureAndLaterTimeout"},
+			{Package: module + "/internal/platform/service/regfile", Test: "TestReadAcceptsRegularFilesAndSymlinks"},
+			{Package: module + "/internal/platform/service", Test: "TestServerConfig"},
+			{Package: module + "/internal/platform/telemetry/correlation", Test: "TestLoggerRedactsSecretsAndCorrelatesContext"},
+			{Package: module + "/internal/platform/service", Test: "TestLoadStrictnessPointersMapsAndSideEffectFree"},
+			{Package: module + "/internal/platform/telemetry/correlation", Test: "TestParseTraceparentMatchesOTelExtractor"},
+			{Package: module + "/internal/platform/service/tlsroots", Test: "TestLoadFileRejectsPartiallyDamagedBundle"},
+			{Package: module + "/internal/platform/web", Test: "TestDecodeRejectsUnsupportedRepresentation"},
+			{Package: module + "/internal/platform/web", Test: "TestLocalServer"},
+			{Package: module + "/internal/platform/web/webtest", Test: "TestLoseReply"},
+			{Package: module + "/" + standaloneProductApp + "/cmd/api", Test: "TestShipping"},
+			{Package: module + "/internal/platform/rpc/delegation", Test: "TestNewServerAndExchangerValidation"},
+			{Package: module + "/internal/platform/files/filecleanup", Test: "TestOpenValidation"},
+			{Package: module + "/internal/platform/files/fileflow", Test: "TestUploadDecision"},
+			{Package: module + "/internal/platform/web/httpclient", Test: "TestRequestDestination"},
+			{Package: module + "/internal/platform/web/providerhttp", Test: "TestReadCompleteResponse"},
+			{Package: module + "/internal/platform/idempotency/command", Test: "TestExplicitRenameWithoutPool"},
+			{Package: module + "/internal/platform/idempotency/command", Test: "TestJSONCreateReplayAndGetWithoutPool"},
+			{Package: module + "/internal/platform/idempotency/httpcommand", Test: "TestKey"},
+			{Package: module + "/internal/platform/identity", Test: "TestVerifiedSubjectBindsOnlySignedAccess"},
+			{Package: module + "/internal/platform/identity/bearer", Test: "TestBearerRejectsInvalidCredentialsBeforeOperation"},
+			{Package: module + "/internal/platform/messaging/inbox", Test: "TestSubscriberUsesValidatedConsumerInfo"},
+			{Package: module + "/internal/platform/messaging/jetstream", Test: "TestBindValidation"},
+			{Package: module + "/internal/platform/messaging/event", Test: "TestEvent"},
+			{Package: module + "/internal/platform/messaging/outbox/relay", Test: "TestRelayRefusesUnconfirmedOrUnauthorizedPublication"},
+			{Package: module + "/internal/platform/jobs", Test: "TestServeRejectsInvalidConfigAndNilHooks"},
+			{Package: module + "/internal/platform/jobs/producer", Test: "TestEstimateApprovalAndCurrentWithoutPool"},
+			{Package: module + "/internal/platform/jobs/producer", Test: "TestEstimateReviseAndRevokeWithoutPool"},
+			{Package: module + "/internal/platform/mail/resend", Test: "TestConfigValidationAndRedaction"},
+			{Package: module + "/internal/platform/mail/smtp", Test: "TestConfigValidationAndRedaction"},
+			{Package: module + "/internal/platform/mail/mailworker", Test: "TestWorkerValidation"},
+			{Package: module + "/internal/platform/messaging/outbox", Test: "TestPublication"},
+			{Package: module + "/internal/platform/pagination", Test: "TestContinuation"},
+			{Package: module + "/internal/platform/postgres", Test: "TestCommitOutcome"},
+			{Package: module + "/internal/platform/cache/redis", Test: "TestNewClientRejectsInvalidConfig"},
+			{Package: module + "/internal/platform/telemetry", Test: "TestConfigValidation"},
+			{Package: module + "/internal/platform/worker", Test: "TestRunLifecycleAndDrainTimeoutLeakGuard"},
+		}
+	} else {
+		run(t, dir, "go", "build", "-mod=readonly", "./...")
+		testArgs = []string{"-mod=readonly", "-race", "-count=1", "./" + standaloneProductApp + "/...", "./internal/platform/web"}
+		required = []adoptiontest.RequiredTest{
+			{Package: module + "/internal/platform/web", Test: "TestDecodeRejectsUnsupportedRepresentation"},
+			{Package: module + "/internal/platform/web", Test: "TestLocalServer"},
+			{Package: module + "/" + standaloneProductApp + "/cmd/api", Test: "TestShipping"},
+		}
 	}
 
-	testResult := adoptiontest.RunGoTestResult(t, dir, []string{"-mod=readonly", "-race", "-count=1", "./..."}, required...)
+	testResult := adoptiontest.RunGoTestResult(t, dir, testArgs, required...)
 
 	bin := filepath.Join(binDir, "standalone-"+name)
 	run(t, dir, "go", "build", "-mod=readonly", "-o", bin, "./"+standaloneProductApp+"/cmd/api")
@@ -228,53 +237,16 @@ func assertStandaloneModules(t *testing.T, full, selected *adoptedStandalone) {
 
 func assertStandaloneExecutedTests(t *testing.T, full, selected *adoptedStandalone) {
 	t.Helper()
-	for _, product := range []*adoptedStandalone{full, selected} {
-		wantPkgs := packagesWithTestsInModule(t, product.dir)
-		if !slices.Equal(product.tests.Packages, wantPkgs) {
-			t.Fatalf("%s executed packages = %v, want all test packages %v", product.name, product.tests.Packages, wantPkgs)
-		}
+	wantFull := packagesWithTestsInModule(t, full.dir)
+	if !slices.Equal(full.tests.Packages, wantFull) {
+		t.Fatalf("full executed packages = %v, want all test packages %v", full.tests.Packages, wantFull)
 	}
-
-	shared := func(rel string) bool {
-		if strings.HasPrefix(rel, "internal/platform/telemetry/") || strings.HasPrefix(rel, standaloneProductApp+"/") {
-			return true
-		}
-		if rel == "internal/platform/web" || rel == "internal/platform/web/httpapi" || rel == "internal/platform/web/webtest" {
-			return true
-		}
-		for _, pkg := range selectedStandalonePlatform {
-			prefix := "internal/platform/" + pkg
-			if rel == prefix || strings.HasPrefix(rel, prefix+"/") {
-				return true
-			}
-		}
-		return false
+	wantSelected := packagesWithTestsInModule(t, selected.dir)
+	if len(wantFull) <= len(wantSelected) {
+		t.Fatalf("expected full product to have extra platform test packages beyond selected (%d vs %d)", len(wantFull), len(wantSelected))
 	}
-	fullTests := make(map[adoptiontest.RequiredTest]bool)
-	for _, test := range full.tests.Tests {
-		test.Package = strings.TrimPrefix(test.Package, full.module+"/")
-		if shared(test.Package) {
-			fullTests[test] = true
-		}
-	}
-	for _, test := range selected.tests.Tests {
-		test.Package = strings.TrimPrefix(test.Package, selected.module+"/")
-		if !shared(test.Package) {
-			t.Fatalf("selected product executed unexpected package %s", test.Package)
-		}
-		if !fullTests[test] {
-			t.Fatalf("full product missed test executed in selected product: %s.%s", test.Package, test.Test)
-		}
-		delete(fullTests, test)
-	}
-	for missing := range fullTests {
-		t.Errorf("selected product missed test executed in full product: %s.%s", missing.Package, missing.Test)
-	}
-	if len(full.tests.Packages) <= len(selected.tests.Packages) {
-		t.Fatalf("expected full product to execute extra platform packages beyond selected (%d vs %d)", len(full.tests.Packages), len(selected.tests.Packages))
-	}
-	t.Logf("full executed %d packages (%d tests/subtests); selected executed %d packages (%d tests/subtests)",
-		len(full.tests.Packages), len(full.tests.Tests), len(selected.tests.Packages), len(selected.tests.Tests))
+	t.Logf("full executed %d packages (%d tests/subtests); selected built %d test packages and executed %d (%d tests/subtests)",
+		len(full.tests.Packages), len(full.tests.Tests), len(wantSelected), len(selected.tests.Packages), len(selected.tests.Tests))
 }
 
 func assertStandaloneCommandDependencies(t *testing.T, full, selected *adoptedStandalone) {

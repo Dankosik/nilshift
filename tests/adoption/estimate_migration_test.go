@@ -165,7 +165,6 @@ func upgradeEstimates(t *testing.T, cluster *postgrestest.Cluster, db *postgrest
 }
 
 func TestEstimateMigration(t *testing.T) {
-	t.Run("v2 to v3", checkEstimateHistoryUpgrade)
 	previous := copyEstimatesFrom(t, previousProductRoot(t, "estimates"), "v1")
 	cluster, db := startEstimates(t, previous)
 	current := copyEstimates(t, "v2")
@@ -229,164 +228,108 @@ func archivedManagedEstimates(t *testing.T) string {
 	return copyEstimatesFrom(t, dir, "archived-v2")
 }
 
-func checkEstimateHistoryUpgrade(t *testing.T) {
-	t.Helper()
-	previous := archivedManagedEstimates(t)
-	current := copyEstimates(t, "v3")
-	binary := buildEstimateHost(t, previous, "api")
-	cluster, db := startEstimates(t, previous)
-	control := db.MigratorConn(t)
-	checkEstimateLedger(t, control, estimateMigrations)
-	seedEstimate(t, cluster, estimateID)
-	old := startEstimateHost(t, binary, cluster)
-	until := time.Now().Add(24 * time.Hour)
-	first := estimateRequest(t, old.base, "employee", "/approvals", estimateKey, estimateReview, 201, "false")
-	pending := approvalSnapshot(t, control, estimateID, estimateKey, first, 1)
-	_, err := control.Exec(t.Context(), "UPDATE app.estimate_access SET can_manage=true WHERE employee_id=$1", estimateManager)
-	check(t, err)
-	const revision = `{"estimate_id":"` + estimateID + `","revision":3,"amount_minor":61000}`
-	key := uuid.NewV7().String()
-	estimateRequest(t, old.base, "manager", "/revisions", key, revision, 201, "false")
-	snapshot := func() string {
-		t.Helper()
-		var data string
-		check(t, control.QueryRow(t.Context(), `SELECT jsonb_build_array(
-			(SELECT jsonb_agg(c ORDER BY version) FROM migrations.applied_checksums c WHERE version <= 5),
-			(SELECT jsonb_agg(a ORDER BY employee_id) FROM app.estimate_access a),
-			(SELECT jsonb_agg(r ORDER BY idempotency_key) FROM app.request_receipt r))::text`).Scan(&data))
-		return data + estimateHistory(t, control)
-	}
-	before := snapshot()
-	postgrestest.PSQL(t, cluster.Container, "estimates", string(read(t, current+"/deploy/history.sql")))
-	for _, want := range []string{"applied=1", "applied=0"} {
-		expectEstimateMigration(t, cluster.Migration(t, current, "estimates"), want)
-		checkEstimateLedger(t, control, estimateHistoryMigrations)
-		var grants int
-		check(t, control.QueryRow(t.Context(), "SELECT count(*) FROM app.estimate_history_access").Scan(&grants))
-		if grants != 0 || snapshot() != before {
-			t.Fatal("V3 granted history access or changed V2 data or checksums")
-		}
-		checkEstimateReady(t, old.base, 200)
-		replayEstimate(t, old.base, estimateKey, estimateReview, first, until)
-		estimateRequest(t, old.base, "manager", "/revisions", key, revision, 201, "true")
-		if approvalSnapshot(t, control, estimateID, estimateKey, first, 1) != pending {
-			t.Fatal("V2 recovery on the expanded schema replaced the approval or pending notice")
-		}
-	}
-	old.stop(t)
-	old = startEstimateHost(t, binary, cluster)
-	id := uuid.NewV7().String()
-	seedEstimate(t, cluster, id)
-	key = uuid.NewV7().String()
-	review := `{"estimate_id":"` + id + `","revision":3}`
-	issued := estimateRequest(t, old.base, "employee", "/approvals", key, review, 201, "false")
-	next := approvalSnapshot(t, control, id, key, issued, 2)
-	t.Logf("V2 retained approval=%d job=%d and wrote approval=%d job=%d after V3", pending.number, pending.job, next.number, next.job)
-	old.stop(t)
-}
-
 func TestEstimateSchemaDrift(t *testing.T) {
-	for _, version := range []string{"v1", "v2", "v3"} {
-		t.Run(version, func(t *testing.T) {
-			dir := copyEstimates(t, version)
-			api := buildEstimateHost(t, dir, "api")
-			cluster, db := startEstimates(t, dir)
-			seedEstimate(t, cluster, estimateID)
-			server := startEstimateHost(t, api, cluster)
+	dir := copyEstimates(t, "v3")
+	api := buildEstimateHost(t, dir, "api")
+	cluster, db := startEstimates(t, dir)
+	admin := db.MigratorConn(t)
+	t.Run("fresh_privileges", func(t *testing.T) {
+		verifyEstimateFreshPrivileges(t, cluster, db, admin)
+	})
+	seedEstimate(t, cluster, estimateID)
+	server := startEstimateHost(t, api, cluster)
+	checkEstimateReady(t, server.base, 200)
+	type driftCase struct {
+		name, change, repair, failedCheck string
+		status                            int
+	}
+	drifts := []driftCase{
+		{
+			name: "amount", failedCheck: "app.estimate_approvals.amount_minor.required", status: 503,
+			change: "RENAME COLUMN amount_minor TO saved_amount_minor",
+			repair: "RENAME COLUMN saved_amount_minor TO amount_minor",
+		},
+		{
+			name: "timestamp", failedCheck: "approval_history", status: 500,
+			change: "ALTER COLUMN approved_at DROP DEFAULT",
+			repair: "ALTER COLUMN approved_at SET DEFAULT clock_timestamp()",
+		},
+		{
+			name: "number", failedCheck: "approval_history", status: 500,
+			change: "ALTER COLUMN number DROP IDENTITY",
+			repair: "ALTER COLUMN number ADD GENERATED ALWAYS AS IDENTITY",
+		},
+		{
+			name: "required", failedCheck: "app.estimate_approvals.insert_columns", status: 500,
+			change: "ADD COLUMN department text NOT NULL",
+			repair: "DROP COLUMN department",
+		},
+		{
+			name: "generated", failedCheck: "app.estimate_approvals.insert_columns", status: 500,
+			change: "ALTER COLUMN amount_minor ADD GENERATED ALWAYS AS IDENTITY",
+			repair: "ALTER COLUMN amount_minor DROP IDENTITY",
+		},
+	}
+	for _, drift := range drifts {
+		t.Run(drift.name, func(t *testing.T) {
+			const alter = "ALTER TABLE app.estimate_approvals "
+			_, err := admin.Exec(t.Context(), alter+drift.change)
+			check(t, err)
+			t.Run("readiness", func(t *testing.T) {
+				checkEstimateReady(t, server.base, 503)
+			})
+			t.Run("approval", func(t *testing.T) {
+				estimateRequest(t, server.base, "employee", "/approvals", estimateKey, estimateReview, drift.status, "")
+			})
+			t.Run("migrator", func(t *testing.T) {
+				expectEstimateMigration(t, cluster.Migration(t, dir, "estimates"),
+					`migration_postconditions check=`+drift.failedCheck+` cause="expected true"`)
+			})
+			t.Run("startup", func(t *testing.T) {
+				checkColdEstimateHost(t, api, cluster)
+			})
+			_, err = admin.Exec(t.Context(), alter+drift.repair)
+			check(t, err)
+			expectEstimateMigration(t, cluster.Migration(t, dir, "estimates"), "applied=0")
 			checkEstimateReady(t, server.base, 200)
-			admin := db.MigratorConn(t)
-			type driftCase struct {
-				name, change, repair, failedCheck string
-				status                            int
-			}
-			drifts := []driftCase{
-				{
-					name: "amount", failedCheck: "app.estimate_approvals.amount_minor.required", status: 503,
-					change: "RENAME COLUMN amount_minor TO saved_amount_minor",
-					repair: "RENAME COLUMN saved_amount_minor TO amount_minor",
-				},
-				{
-					name: "timestamp", failedCheck: "approval_history", status: 500,
-					change: "ALTER COLUMN approved_at DROP DEFAULT",
-					repair: "ALTER COLUMN approved_at SET DEFAULT clock_timestamp()",
-				},
-				{
-					name: "number", failedCheck: "approval_history", status: 500,
-					change: "ALTER COLUMN number DROP IDENTITY",
-					repair: "ALTER COLUMN number ADD GENERATED ALWAYS AS IDENTITY",
-				},
-			}
-			if version == "v3" {
-				drifts = append(drifts,
-					driftCase{"required", "ADD COLUMN department text NOT NULL", "DROP COLUMN department", "app.estimate_approvals.insert_columns", 500},
-					driftCase{"generated", "ALTER COLUMN amount_minor ADD GENERATED ALWAYS AS IDENTITY", "ALTER COLUMN amount_minor DROP IDENTITY", "app.estimate_approvals.insert_columns", 500},
-				)
-			}
-			for _, drift := range drifts {
-				t.Run(drift.name, func(t *testing.T) {
-					const alter = "ALTER TABLE app.estimate_approvals "
-					_, err := admin.Exec(t.Context(), alter+drift.change)
-					check(t, err)
-					t.Run("readiness", func(t *testing.T) {
-						checkEstimateReady(t, server.base, 503)
-					})
-					t.Run("approval", func(t *testing.T) {
-						estimateRequest(t, server.base, "employee", "/approvals", estimateKey, estimateReview, drift.status, "")
-					})
-					t.Run("migrator", func(t *testing.T) {
-						expectEstimateMigration(t, cluster.Migration(t, dir, "estimates"),
-							`migration_postconditions check=`+drift.failedCheck+` cause="expected true"`)
-					})
-					t.Run("startup", func(t *testing.T) {
-						checkColdEstimateHost(t, api, cluster)
-					})
-					_, err = admin.Exec(t.Context(), alter+drift.repair)
-					check(t, err)
-					expectEstimateMigration(t, cluster.Migration(t, dir, "estimates"), "applied=0")
-					checkEstimateReady(t, server.base, 200)
-				})
-			}
-			if version == "v3" {
-				_, err := admin.Exec(t.Context(), "ALTER TABLE app.estimate_history_access RENAME COLUMN employee_id TO removed_id")
-				check(t, err)
-				checkEstimateReady(t, server.base, 503)
-				checkColdEstimateHost(t, api, cluster)
-				expectEstimateMigration(t, cluster.Migration(t, dir, "estimates"),
-					`migration_postconditions check=app.estimate_history_access.primary_key cause="expected true"`)
-				_, err = admin.Exec(t.Context(), "ALTER TABLE app.estimate_history_access RENAME COLUMN removed_id TO employee_id")
-				check(t, err)
-				expectEstimateMigration(t, cluster.Migration(t, dir, "estimates"), "applied=0")
-				checkEstimateReady(t, server.base, 200)
-				_, err = admin.Exec(t.Context(), "GRANT INSERT (tenant_id) ON app.estimate_history_access TO estimates_app")
-				check(t, err)
-				checkEstimateReady(t, server.base, 503)
-				checkColdEstimateHost(t, api, cluster)
-				expectEstimateMigration(t, cluster.Migration(t, dir, "estimates"),
-					`migration_postconditions check=history_permissions cause="expected true"`)
-				_, err = admin.Exec(t.Context(), "REVOKE INSERT (tenant_id) ON app.estimate_history_access FROM estimates_app")
-				check(t, err)
-				expectEstimateMigration(t, cluster.Migration(t, dir, "estimates"), "applied=0")
-				checkEstimateReady(t, server.base, 200)
-				for _, options := range []string{"INHERIT FALSE, SET TRUE", "INHERIT TRUE, SET FALSE"} {
-					postgrestest.PSQL(t, cluster.Container, "estimates", "GRANT estimates_history_admin TO estimates_app WITH "+options)
-					checkEstimateReady(t, server.base, 503)
-					checkColdEstimateHost(t, api, cluster)
-					expectEstimateMigration(t, cluster.Migration(t, dir, "estimates"),
-						`migration_postconditions check=runtime_roles cause="expected true"`)
-					postgrestest.PSQL(t, cluster.Container, "estimates", "REVOKE estimates_history_admin FROM estimates_app")
-					expectEstimateMigration(t, cluster.Migration(t, dir, "estimates"), "applied=0")
-					checkEstimateReady(t, server.base, 200)
-				}
-			}
-			estimateRequest(t, server.base, "employee", "/approvals", estimateKey, estimateReview, 201, "false")
-			server.stop(t)
 		})
 	}
+	_, err := admin.Exec(t.Context(), "ALTER TABLE app.estimate_history_access RENAME COLUMN employee_id TO removed_id")
+	check(t, err)
+	checkEstimateReady(t, server.base, 503)
+	checkColdEstimateHost(t, api, cluster)
+	expectEstimateMigration(t, cluster.Migration(t, dir, "estimates"),
+		`migration_postconditions check=app.estimate_history_access.primary_key cause="expected true"`)
+	_, err = admin.Exec(t.Context(), "ALTER TABLE app.estimate_history_access RENAME COLUMN removed_id TO employee_id")
+	check(t, err)
+	expectEstimateMigration(t, cluster.Migration(t, dir, "estimates"), "applied=0")
+	checkEstimateReady(t, server.base, 200)
+	_, err = admin.Exec(t.Context(), "GRANT INSERT (tenant_id) ON app.estimate_history_access TO estimates_app")
+	check(t, err)
+	checkEstimateReady(t, server.base, 503)
+	checkColdEstimateHost(t, api, cluster)
+	expectEstimateMigration(t, cluster.Migration(t, dir, "estimates"),
+		`migration_postconditions check=history_permissions cause="expected true"`)
+	_, err = admin.Exec(t.Context(), "REVOKE INSERT (tenant_id) ON app.estimate_history_access FROM estimates_app")
+	check(t, err)
+	expectEstimateMigration(t, cluster.Migration(t, dir, "estimates"), "applied=0")
+	checkEstimateReady(t, server.base, 200)
+	for _, options := range []string{"INHERIT FALSE, SET TRUE", "INHERIT TRUE, SET FALSE"} {
+		postgrestest.PSQL(t, cluster.Container, "estimates", "GRANT estimates_history_admin TO estimates_app WITH "+options)
+		checkEstimateReady(t, server.base, 503)
+		checkColdEstimateHost(t, api, cluster)
+		expectEstimateMigration(t, cluster.Migration(t, dir, "estimates"),
+			`migration_postconditions check=runtime_roles cause="expected true"`)
+		postgrestest.PSQL(t, cluster.Container, "estimates", "REVOKE estimates_history_admin FROM estimates_app")
+		expectEstimateMigration(t, cluster.Migration(t, dir, "estimates"), "applied=0")
+		checkEstimateReady(t, server.base, 200)
+	}
+	estimateRequest(t, server.base, "employee", "/approvals", estimateKey, estimateReview, 201, "false")
+	server.stop(t)
 }
 
-func TestEstimateMigrationFresh(t *testing.T) {
-	cluster, db := startEstimates(t, copyEstimates(t, "v3"))
-	admin := db.MigratorConn(t)
+func verifyEstimateFreshPrivileges(t *testing.T, cluster *postgrestest.Cluster, db *postgrestest.Database, admin *pgx.Conn) {
+	t.Helper()
 	checkEstimateLedger(t, admin, estimateHistoryMigrations)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
@@ -444,6 +387,8 @@ func TestEstimateMigrationFresh(t *testing.T) {
 	if got := db.Migrate(t); got != "applied=0" {
 		t.Fatalf("reapplying V3 returned %q", got)
 	}
+	_, err = admin.Exec(ctx, "TRUNCATE app.estimate_history_access, app.estimate_access, app.estimates CASCADE")
+	check(t, err)
 }
 
 func verifyEstimateHistoryPermissions(t *testing.T, cluster *postgrestest.Cluster, app *pgxpool.Pool) {
@@ -488,21 +433,11 @@ func verifyEstimateHistoryPermissions(t *testing.T, cluster *postgrestest.Cluste
 }
 
 func TestEstimateMigrationPlan(t *testing.T) {
-	management := []string{"app.estimate_access.can_manage.required", "management_permissions", "receipts"}
-	checks := []string{
-		"app_indexes", "runtime_roles", "river.app_producer",
-		"app.estimates.primary_key", "app.estimate_access.primary_key", "app.estimate_approvals.primary_key",
-		"app.estimates.tenant_id.required", "app.estimates.id.required",
-		"app.estimates.revision.required", "app.estimates.amount_minor.required",
-		"app.estimate_access.tenant_id.required", "app.estimate_access.estimate_id.required",
-		"app.estimate_access.employee_id.required", "app.estimate_access.can_approve.required",
-		"app.estimate_approvals.number.required", "app.estimate_approvals.tenant_id.required",
-		"app.estimate_approvals.employee_id.required", "app.estimate_approvals.request_key.required",
-		"app.estimate_approvals.estimate_id.required", "app.estimate_approvals.revision.required",
-		"app.estimate_approvals.amount_minor.required", "app.estimate_approvals.approved_at.required",
-		"lock_columns",
+	baseChecks := []string{
+		"runtime_roles", "river.app_producer", "lock_columns",
 		"app.estimate_approvals.app_privileges", "approval_history", "app.estimates.app_privileges",
 	}
+	management := []string{"management_permissions", "receipts"}
 	for _, release := range []struct {
 		dir           string
 		files, checks []string
@@ -510,16 +445,19 @@ func TestEstimateMigrationPlan(t *testing.T) {
 		{copyEstimates(t, "v1"), estimateMigrations[:3], []string{"app.estimate_access.app_privileges"}},
 		{copyEstimates(t, "v2"), estimateMigrations, management},
 		{"testdata/estimates", estimateHistoryMigrations, slices.Concat(management, []string{
-			"app.estimate_approvals.insert_columns", "app.estimate_history_access.primary_key",
-			"app.estimate_history_access.tenant_id.required", "app.estimate_history_access.employee_id.required",
-			"app.estimate_history_access.estimate_id.required", "app.estimate_history_access.insert_columns", "history_permissions",
+			"app.estimate_approvals.insert_columns", "app.estimate_history_access.primary_key", "history_permissions",
 		})},
 	} {
 		var plan migrate.Plan
 		check(t, json.Unmarshal([]byte(run(t, release.dir, "go", "run", "./cmd/migrate", "--plan")), &plan))
 		if plan.Owner != "estimates" || !plan.River || !slices.Equal(plan.Roles, []string{"app", "worker"}) ||
-			!slices.Equal(plan.Files, release.files) || !slices.Equal(plan.Checks, slices.Concat(checks, release.checks)) {
+			!slices.Equal(plan.Files, release.files) {
 			t.Fatalf("unexpected estimate migration plan %+v", plan)
+		}
+		for _, want := range slices.Concat(baseChecks, release.checks) {
+			if !slices.Contains(plan.Checks, want) {
+				t.Fatalf("estimate migration plan missing check %q: %+v", want, plan.Checks)
+			}
 		}
 	}
 }

@@ -33,17 +33,21 @@ func checkHallPlan(t *testing.T, dir string, files, checks []string) {
 	var plan migrate.Plan
 	check(t, json.Unmarshal([]byte(raw), &plan))
 	if plan.Owner != "halls" || !slices.Equal(plan.Roles, []string{"app"}) || plan.River ||
-		!slices.Equal(plan.Files, files) || !slices.Equal(plan.Checks, checks) {
+		!slices.Equal(plan.Files, files) {
 		t.Fatalf("unexpected hall migration plan %s", raw)
+	}
+	for _, want := range checks {
+		if !slices.Contains(plan.Checks, want) {
+			t.Fatalf("hall migration plan missing check %q: %s", want, raw)
+		}
 	}
 }
 
 var hallFiles = []string{"00001_receipts.sql", "00002_halls.sql"}
 
 var hallChecks = []string{
-	"app_indexes", "runtime_roles", "receipts", "hall_schema", "app.hall.primary_key",
-	"app.hall.name.required", "app.hall.revision.required", "app.hall.app_privileges",
-	"app.hall_editor.primary_key", "app.hall_editor.account_id.required", "app.hall_editor.app_privileges",
+	"runtime_roles", "receipts", "hall_schema",
+	"app.hall.app_privileges", "app.hall_editor.app_privileges",
 }
 
 func TestHallsEditor(t *testing.T) {

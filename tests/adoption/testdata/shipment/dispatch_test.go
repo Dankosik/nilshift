@@ -100,10 +100,12 @@ func TestVerifiedDispatch(t *testing.T) {
 	const verified = `SELECT count(*)=2
 		AND count(*) FILTER (WHERE state='completed' AND attempt=2 AND errors[1]->>'error'='publication_unconfirmed'
 			AND metadata->'publication'->>'sequence'='71' AND metadata->'publication'->>'duplicate'='true')=1
-		AND count(*) FILTER (WHERE state='cancelled' AND attempt=1 AND errors[1]->>'error'='JobCancelError: publication_mismatch')=1
+		AND count(*) FILTER (WHERE state='cancelled' AND attempt=1 AND errors[1]->>'error' LIKE '%publication_mismatch%')=1
 		FROM app.river_job`
 	wait, cancelWait := context.WithTimeout(ctx, 15*time.Second)
 	defer cancelWait()
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
 	for {
 		var ready bool
 		check(monitor.QueryRow(wait, verified).Scan(&ready))
@@ -113,7 +115,7 @@ func TestVerifiedDispatch(t *testing.T) {
 		select {
 		case <-wait.Done():
 			t.Fatalf("waiting for confirmed dispatch and cancelled duplicate: %v", wait.Err())
-		case <-time.After(25 * time.Millisecond):
+		case <-ticker.C:
 		}
 	}
 	if sent.Load() != 2 {

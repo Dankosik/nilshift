@@ -15,12 +15,14 @@ func unmarshalStrictYAML(t *testing.T, data []byte, target any) {
 }
 
 type servicePostgresYAML struct {
-	Address      string `yaml:"Address"`
-	Database     string `yaml:"Database"`
-	User         string `yaml:"User"`
-	PasswordFile string `yaml:"PasswordFile"`
-	CAFile       string `yaml:"CAFile,omitempty"`
-	MaxConns     int32  `yaml:"MaxConns"`
+	Address                string `yaml:"Address"`
+	Database               string `yaml:"Database"`
+	User                   string `yaml:"User"`
+	PasswordFile           string `yaml:"PasswordFile"`
+	CAFile                 string `yaml:"CAFile,omitempty"`
+	MaxConns               int32  `yaml:"MaxConns"`
+	LockTimeoutMillis      int    `yaml:"LockTimeoutMillis,omitempty"`
+	StatementTimeoutMillis int    `yaml:"StatementTimeoutMillis,omitempty"`
 }
 
 type notesCacheYAML struct {

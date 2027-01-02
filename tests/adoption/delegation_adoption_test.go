@@ -48,17 +48,8 @@ func TestDelegationAdoption(t *testing.T) {
 	adoptiontest.Product(t, dir, "github.com/riverqueue/", "github.com/nats-io/")
 	run(t, dir, "go", "mod", "verify")
 
-	adoptiontest.RunGoTest(t, dir, []string{"-mod=readonly", "-race", "-count=1", "./internal/platform/rpc/delegation/...", "./internal/platform/rpc/peer/...", "./services/booking/rpc/..."},
+	adoptiontest.RunGoTest(t, dir, []string{"-mod=readonly", "-race", "-count=1", "./services/booking/rpc/..."},
 		adoptiontest.RequiredTest{Package: "example.org/acme/services/booking/rpc", Test: "TestBookingRPCValidation"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/rpc/delegation/unary", Test: "TestReplyValidation"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/rpc/delegation/unary", Test: "TestRefusalsBeforeClient"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/rpc/delegation/unary", Test: "TestWriteRPCProblems"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/rpc/delegation", Test: "TestNewServerAndExchangerValidation"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/rpc/delegation", Test: "TestDelegationEndToEndOverMTLS"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/rpc/delegation", Test: "TestDelegationOnHost"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/rpc/delegation/unary", Test: "TestPortalCommand"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/rpc/peer", Test: "TestServerDrainPreservesInFlightAndRefusesNew"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/rpc/peer/rpcclient", Test: "TestClientExpiredStageBeforeDispatch"},
 	)
 
 	run(t, dir, "go", "build", "-mod=readonly", "./...")

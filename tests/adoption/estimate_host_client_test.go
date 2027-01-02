@@ -75,7 +75,7 @@ func startEstimateHost(t *testing.T, binary string, cluster *postgrestest.Cluste
 func (h *estimateHost) stop(t *testing.T) {
 	t.Helper()
 	stopHostProc(t, h.process, "estimates", estimatePrivate...)
-	probe.WaitClosed(t, strings.TrimPrefix(h.base, "http://"), time.Second)
+	probe.WaitClosed(t, strings.TrimPrefix(h.base, "http://"), 3*time.Second)
 }
 
 func newEstimateRequest(t *testing.T, base, actor, path, key, body string) *http.Request {

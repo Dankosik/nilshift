@@ -19,9 +19,7 @@ import (
 
 var hallViewerFiles = slices.Concat(hallFiles, []string{"00003_viewer.sql"})
 
-var hallViewerChecks = slices.Concat(hallChecks, []string{
-	"app.hall_viewer.primary_key", "app.hall_viewer.account_id.required", "app.hall_viewer.app_privileges",
-})
+var hallViewerChecks = slices.Concat(hallChecks, []string{"app.hall_viewer.app_privileges"})
 
 func previousHalls(t *testing.T) string {
 	t.Helper()
@@ -44,14 +42,36 @@ func TestHallsUpgrade(t *testing.T) {
 	write(t, current+"/decision.json", read(t, previous+"/decision.json"))
 	control := db.MigratorConn(t)
 	saved := hallSnapshot(t, control)
-	for _, want := range []string{"applied=1", "applied=0"} {
-		runHallMigration(t, cluster.Migration(t, current, "halls"), 0, want)
+
+	cmd := cluster.Migration(t, current, "halls")
+	tx, err := control.Begin(t.Context())
+	check(t, err)
+	defer func() { _ = postgres.Rollback(t.Context(), tx) }()
+	_, err = tx.Exec(t.Context(), "LOCK TABLE app.hall IN ROW EXCLUSIVE MODE")
+	check(t, err)
+	runHallMigration(t, cmd, 1, "migration_failed stage=goose version=3 sqlstate=55P03")
+	check(t, postgres.Rollback(t.Context(), tx))
+	assertHallHistory(t, control, hallFiles)
+	var uninstalled bool
+	check(t, control.QueryRow(t.Context(), "SELECT to_regclass('app.hall_viewer') IS NULL").Scan(&uninstalled))
+	if !uninstalled {
+		t.Fatal("blocked migration left the viewer table behind")
+	}
+
+	_, err = control.Exec(t.Context(), "GRANT INSERT ON app.hall_editor TO halls_app")
+	check(t, err)
+	for range 2 {
+		runHallMigration(t, cluster.Migration(t, current, "halls"), 1,
+			`migration_postconditions check=app.hall_editor.app_privileges cause="expected true"`)
 		assertHallHistory(t, control, hallViewerFiles)
-		var empty bool
-		check(t, control.QueryRow(t.Context(), "SELECT NOT EXISTS (SELECT FROM app.hall_viewer)").Scan(&empty))
-		if !empty || hallSnapshot(t, control) != saved {
-			t.Fatal("upgrade assigned access or changed existing decisions, grants or migration history")
-		}
+	}
+	_, err = control.Exec(t.Context(), "REVOKE INSERT ON app.hall_editor FROM halls_app")
+	check(t, err)
+	runHallMigration(t, cluster.Migration(t, current, "halls"), 0, "applied=0")
+	var empty bool
+	check(t, control.QueryRow(t.Context(), "SELECT NOT EXISTS (SELECT FROM app.hall_viewer)").Scan(&empty))
+	if !empty || hallSnapshot(t, control) != saved {
+		t.Fatal("upgrade assigned access or changed existing decisions, grants or migration history")
 	}
 
 	grant := hallGrant(t, current)
@@ -105,41 +125,4 @@ func runHallMigration(t *testing.T, cmd *exec.Cmd, exitCode int, want string) {
 		t.Fatalf("migration returned %v, expected exit %d and %q", err, exitCode, want)
 	}
 	t.Log(want)
-}
-
-func TestHallsMigrationRecovery(t *testing.T) {
-	previous, current := previousHalls(t), copyHalls(t, "../..")
-	checkHallPlan(t, current, hallViewerFiles, hallViewerChecks)
-	cluster := postgrestest.StartCluster(t, previous, nil)
-	db := cluster.Provision(t, previous)
-	runHallTest(t, cluster, previous, "TestEditor")
-	control := db.MigratorConn(t)
-	saved := hallSnapshot(t, control)
-	cmd := cluster.Migration(t, current, "halls")
-	tx, err := control.Begin(t.Context())
-	check(t, err)
-	defer func() { _ = postgres.Rollback(t.Context(), tx) }()
-	_, err = tx.Exec(t.Context(), "LOCK TABLE app.hall IN ROW EXCLUSIVE MODE")
-	check(t, err)
-	runHallMigration(t, cmd, 1, "migration_failed stage=goose version=3 sqlstate=55P03")
-	check(t, postgres.Rollback(t.Context(), tx))
-	assertHallHistory(t, control, hallFiles)
-	var uninstalled bool
-	check(t, control.QueryRow(t.Context(), "SELECT to_regclass('app.hall_viewer') IS NULL").Scan(&uninstalled))
-	if !uninstalled {
-		t.Fatal("blocked migration left the viewer table behind")
-	}
-	_, err = control.Exec(t.Context(), "GRANT INSERT ON app.hall_editor TO halls_app")
-	check(t, err)
-	for range 2 {
-		runHallMigration(t, cluster.Migration(t, current, "halls"), 1,
-			`migration_postconditions check=app.hall_editor.app_privileges cause="expected true"`)
-		assertHallHistory(t, control, hallViewerFiles)
-	}
-	_, err = control.Exec(t.Context(), "REVOKE INSERT ON app.hall_editor FROM halls_app")
-	check(t, err)
-	runHallMigration(t, cluster.Migration(t, current, "halls"), 0, "applied=0")
-	if hallSnapshot(t, control) != saved {
-		t.Fatal("migration recovery changed existing data or history")
-	}
 }

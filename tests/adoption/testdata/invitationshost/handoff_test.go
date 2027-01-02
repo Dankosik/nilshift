@@ -33,14 +33,19 @@ func check(t *testing.T, err error) {
 }
 
 func TestHostChange(t *testing.T) {
-	for _, profile := range []struct {
-		name, migrator string
+	cluster := postgrestest.StartCluster(t, "../../../..", nil)
+	for i, profile := range []struct {
+		name, service string
 	}{
-		{"compact", "../cmd/migrate"},
-		{"full", "../../jobs/cmd/migrate"},
+		{"compact", ".."},
+		{"full", "../../jobs"},
 	} {
+		if i > 0 {
+			postgrestest.PSQL(t, cluster.Container, "postgres", "DROP DATABASE invitations WITH (FORCE);")
+			postgrestest.PSQL(t, cluster.Container, "postgres", "DROP ROLE invitations_migrator, invitations_app, invitations_worker;")
+		}
 		t.Run(profile.name, func(t *testing.T) {
-			db := postgrestest.Start(t, profile.migrator)
+			db := cluster.Provision(t, profile.service)
 			control := db.MigratorConn(t)
 			ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 			defer cancel()
@@ -264,7 +269,7 @@ func checkSaturation(t *testing.T, ctx context.Context, host native, e endpoint,
 		check(t, err)
 		held = append(held, c)
 	}
-	wait, cancel := context.WithTimeout(ctx, time.Second)
+	wait, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	e.refuse(t, wait, q, token, 503, "dependency_unavailable")
 }

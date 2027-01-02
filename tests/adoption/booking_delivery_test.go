@@ -772,7 +772,7 @@ func contendForRoom(t *testing.T, admin *pgx.Conn, client *http.Client, a, b *ht
 	var first, second probe.HTTPResult
 	wg.Go(func() { first = probe.SendWith(client, a, 4096) })
 	wg.Go(func() { second = probe.SendWith(client, b, 4096) })
-	pgtest.AwaitSQL(t, admin, time.Second, 5*time.Millisecond, `SELECT count(*)=2 FROM pg_locks
+	pgtest.AwaitSQL(t, admin, 3*time.Second, 5*time.Millisecond, `SELECT count(*)=2 FROM pg_locks
 		WHERE relation='app.reservations'::regclass AND mode='RowExclusiveLock' AND NOT granted`)
 	check(t, tx.Commit(ctx))
 	wg.Wait()

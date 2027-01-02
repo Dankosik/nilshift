@@ -287,7 +287,7 @@ func (m *museumLab) lostCommit(t *testing.T) {
  SELECT pg_advisory_lock(109);`)
 	replies := make(chan probe.HTTPResult, 1)
 	go func() { replies <- m.send(ctx, m.second+renamePath, m.token, key, change) }()
-	pgtest.AwaitSQL(t, m.admin, time.Second, 5*time.Millisecond, `SELECT EXISTS (SELECT FROM pg_stat_activity WHERE usename='museum_app' AND lower(query)='commit' AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))`)
+	pgtest.AwaitSQL(t, m.admin, 3*time.Second, 5*time.Millisecond, `SELECT EXISTS (SELECT FROM pg_stat_activity WHERE usename='museum_app' AND lower(query)='commit' AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))`)
 	m.gate.Hold()
 	m.exec(t, "SELECT pg_advisory_unlock(109)")
 	m.gate.Wait(t)

@@ -9,15 +9,15 @@ import (
 	"testing"
 	"uuid"
 
+	"github.com/jackc/pgx/v5"
+
 	"example.com/backend/estimates"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 )
 
-func TestManagement(t *testing.T) {
-	db := postgrestest.Start(t, "../cmd/migrate")
-	control := db.MigratorConn(t)
+func testManagement(t *testing.T, db *postgrestest.Database, control *pgx.Conn) {
 	employee, review := seed(t, control)
 	cfg := db.App
 	cfg.MaxConns = 1

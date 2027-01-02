@@ -4,19 +4,21 @@ package adoption_test
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 
 	"example.com/backend/tests/fixtures/adoptiontest"
 )
 
 func TestInvitationHostAdoption(t *testing.T) {
-	l := newLab(t)
-	l.copyInvitations(t, "jobs")
+	root, err := filepath.Abs("../..")
+	check(t, err)
+	dir := t.TempDir()
+	copyInvitationProfile(t, root, dir, "jobs")
 	const compact = productService + "/compact"
 	const host = compact + "/host"
 	const pkg = "example.org/acme/" + host
-	dir := l.checkout
-	adoptiontest.CopyTreeSkipTests(t, l.root+"/examples/invitations", dir+"/"+compact, map[string]bool{"integration": true})
+	adoptiontest.CopyTreeSkipTests(t, root+"/examples/invitations", dir+"/"+compact, map[string]bool{"integration": true})
 	check(t, os.CopyFS(dir+"/"+host, os.DirFS("testdata/invitationshost")))
 	rewriteProduct(t, dir,
 		pathRewrite{old: "examples/invitations", new: compact},

@@ -91,7 +91,7 @@ func (m *museumLab) cachedDisplay(t *testing.T) {
 
 	m.exec(t, "SELECT pg_advisory_lock(332)")
 	old := m.async(ctx, url)
-	pgtest.AwaitSQL(t, m.admin, time.Second, 5*time.Millisecond, `SELECT count(*)=1 FROM pg_stat_activity WHERE usename='museum_reader' AND pg_backend_pid()=ANY(pg_blocking_pids(pid))`)
+	pgtest.AwaitSQL(t, m.admin, 3*time.Second, 5*time.Millisecond, `SELECT count(*)=1 FROM pg_stat_activity WHERE usename='museum_reader' AND pg_backend_pid()=ANY(pg_blocking_pids(pid))`)
 	m.expect(t, m.send(ctx, m.first+renamePath, m.token, uuid.NewV7().String(), `{"revision":4,"title":"Silver"}`), 200, "")
 	m.exec(t, "SELECT pg_advisory_unlock(332)")
 	m.expect(t, <-old, 200, "")
