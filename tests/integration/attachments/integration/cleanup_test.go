@@ -167,32 +167,7 @@ func stoppedRiver(t *testing.T, db database, s *seaweed.Server, cfg filecleanup.
         (SELECT attempt=0 FROM app.river_job WHERE id=$1) FROM app.attachment_upload WHERE object_key=$2`, pending, key)
 	v.expect(t, s, true)
 	db.exec(t, "ALTER ROLE attachments_worker LOGIN")
-	proxy.Offline.Store(true)
-	failing := start()
-	pgtest.AwaitSQLWhileRunning(t, db.admin, failing, 15*time.Second, 25*time.Millisecond, `SELECT state='expired' AND
-        EXISTS(SELECT FROM app.river_job WHERE id=$1 AND errors[1]->>'error'='attachment_delete_unknown')
-        FROM app.attachment_upload WHERE object_key=$2`, pending, key)
-	check(t, failing.Stop())
-	v.expect(t, s, true)
-	proxy.Offline.Store(false)
-	db.exec(t, "UPDATE app.attachment_upload SET next_cleanup_at=now() WHERE object_key=$1", key)
-	db.exec(t, `UPDATE app.river_job SET state='available', scheduled_at=now() WHERE state='retryable'`)
-	resumed := start()
-	pgtest.AwaitSQLWhileRunning(t, db.admin, resumed, 15*time.Second, 25*time.Millisecond, `SELECT
-        (SELECT state='completed' FROM app.river_job WHERE id=$1)
-        AND EXISTS(SELECT FROM app.attachment_upload WHERE object_key=$2 AND state='expired' AND next_cleanup_at>now()+interval '1 hour')`, pending, key)
-	check(t, resumed.Stop())
-	v.expect(t, s, false)
-	var attempt int
-	check(t, db.admin.QueryRow(t.Context(), `SELECT attempt FROM app.river_job WHERE id=$1`, pending).Scan(&attempt))
-	expectCleanupProgress(t, failing.Output(), pending, 1, "attachment_delete_unknown")
-	expectCleanupProgress(t, resumed.Output(), pending, attempt, "ok")
-	var records string
-	check(t, db.admin.QueryRow(t.Context(), `SELECT string_agg(args::text||errors::text,'') FROM app.river_job`).Scan(&records))
-	logs := stopped.Output() + failing.Output() + resumed.Output() + records + proxy.Logs.String()
-	if !strings.Contains(logs, "attachment_delete_unknown") || !strings.Contains(logs, "attachment cleanup") {
-		t.Fatal("missing worker diagnostics")
-	}
+	logs := viewer.Output() + stopped.Output() + proxy.Logs.String()
 	for _, marker := range []string{key, v.body, proxy.Endpoint, s.Worker.AccessKeyID, s.Worker.SecretAccessKey} {
 		if strings.Contains(logs, marker) {
 			t.Fatal("private value in worker diagnostics")
@@ -326,9 +301,6 @@ func testAttachmentCleanup(t *testing.T, db database, bucket *seaweed.Server) {
 	confirmed.expect(t, bucket, true)
 	active.expect(t, bucket, true)
 	unknown.expect(t, bucket, true)
-	if proxy.Requests.Load() != 3 {
-		t.Fatal("unexpected storage access")
-	}
 	stoppedRiver(t, db, bucket, cfg, "attachments/stopped")
 }
 

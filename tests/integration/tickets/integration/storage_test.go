@@ -29,6 +29,12 @@ func TestTickets(t *testing.T) {
 		_, err := admin.Exec(t.Context(), `TRUNCATE app.request_receipt, app.export_runs, app.river_job`)
 		tickettest.Check(t, err)
 	}
+	resetAll := func(t *testing.T) {
+		t.Helper()
+		_, err := admin.Exec(t.Context(), `TRUNCATE app.request_receipt, app.export_runs, app.river_job, app.river_leader, app.river_queue, app.tickets, app.ticket_members, app.ticket_users RESTART IDENTITY CASCADE`)
+		tickettest.Check(t, err)
+		tickettest.SeedExports(t, admin)
+	}
 	t.Run("migrations", func(t *testing.T) {
 		testTicketMigrations(t, db, admin)
 	})
@@ -46,12 +52,22 @@ func TestTickets(t *testing.T) {
 	})
 	t.Run("api", func(t *testing.T) {
 		testTicketExportAPI(t, db)
-		_, err := admin.Exec(t.Context(), `TRUNCATE app.request_receipt, app.export_runs, app.river_job, app.tickets, app.ticket_members, app.ticket_users CASCADE`)
-		tickettest.Check(t, err)
-		tickettest.SeedExports(t, admin)
+		resetAll(t)
 	})
 	t.Run("rollout", func(t *testing.T) {
 		testTicketExportRollout(t, db)
+		resetAll(t)
+	})
+	t.Run("publish", func(t *testing.T) {
+		testExportPublication(t, db)
+		resetAll(t)
+	})
+	t.Run("reconcile", func(t *testing.T) {
+		testTicketReconciliation(t, db)
+	})
+	t.Run("assignment_upgrade", func(t *testing.T) {
+		tickettest.Check(t, admin.Close(t.Context()))
+		testAssignmentUpgrade(t, db)
 	})
 }
 

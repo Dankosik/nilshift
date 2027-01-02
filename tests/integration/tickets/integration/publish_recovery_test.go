@@ -1,6 +1,6 @@
 //go:build integration
 
-package publish_test
+package integration_test
 
 import (
 	"context"
@@ -26,15 +26,15 @@ import (
 	"example.com/backend/tests/integration/tickets/worker"
 )
 
-func run(ctx context.Context, pool, work *pgxpool.Pool) error {
+func runExportWorker(ctx context.Context, pool *pgxpool.Pool) error {
 	r := jobs.NewRegistry()
 	r.SetStopBudget(time.Second, 3*time.Second)
 	r.RequireLocalCompletion()
-	jobs.Register(r, export.Queue, 1, river.WorkFunc(worker.Exports(work).Generate))
+	jobs.Register(r, export.Queue, 1, river.WorkFunc(worker.Exports(pool).Generate))
 	return jobs.Run(ctx, pool, r)
 }
 
-func child(t *testing.T, raw string) {
+func publishChild(t *testing.T, raw string) {
 	t.Helper()
 	var cfg postgres.Config
 	tickettest.Check(t, json.Unmarshal([]byte(raw), &cfg))
@@ -45,10 +45,10 @@ func child(t *testing.T, raw string) {
 	pool, err := postgres.NewWorkerPool(start, "tickets", cfg)
 	tickettest.Check(t, err)
 	t.Cleanup(pool.Close)
-	tickettest.Check(t, run(ctx, pool, pool))
+	tickettest.Check(t, runExportWorker(ctx, pool))
 }
 
-func (l *lab) start(t *testing.T) *probe.Process {
+func (l *publishLab) start(t *testing.T) *probe.Process {
 	t.Helper()
 	cfg := l.cluster.Config("tickets_worker")
 	cfg.LockTimeoutMillis = 5000
@@ -58,10 +58,10 @@ func (l *lab) start(t *testing.T) *probe.Process {
 	return probe.StartProcess(t, probe.ProcessConfig{
 		Env:    append(os.Environ(), "TICKET_EXPORT_CHILD="+string(raw)),
 		Stderr: os.Stderr,
-	}, os.Args[0], "-test.run=^TestExportPublication$")
+	}, os.Args[0], "-test.run=^TestExportPublicationChild$")
 }
 
-func (l *lab) crash(t *testing.T) {
+func (l *publishLab) crash(t *testing.T) {
 	job := l.enqueue(t, "closed")
 	locker := tickettest.Connect(t, l.cluster.AdminDSN("tickets"))
 	_, err := locker.Exec(t.Context(), `BEGIN; SELECT 1 FROM app.ticket_members FOR UPDATE`)
@@ -102,7 +102,7 @@ func (f queryHook) TraceQueryStart(ctx context.Context, conn *pgx.Conn, q pgx.Tr
 
 func (queryHook) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func (l *lab) slowPool(t *testing.T) *pgxpool.Pool {
+func (l *publishLab) slowPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	config := l.pool.Config()
 	config.ConnConfig.RuntimeParams["lock_timeout"] = "4s"
@@ -113,7 +113,7 @@ func (l *lab) slowPool(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-func (l *lab) lateReturn(t *testing.T) {
+func (l *publishLab) lateReturn(t *testing.T) {
 	job := l.deliver(t, l.enqueue(t, "open"))
 	release := l.hold(t, job)
 	l.exec(t, `UPDATE app.river_job SET state='completed', finalized_at=now() WHERE id=$1`, job.ID)

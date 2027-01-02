@@ -24,9 +24,13 @@ import (
 	"example.com/backend/tests/integration/attachments"
 )
 
-func testUpgradeObjects(t *testing.T, bucket *seaweed.Server) {
+func testUpgradeObjects(t *testing.T, cluster *pgtest.Cluster, bucket *seaweed.Server) {
 	ctx := t.Context()
-	cluster := pgtest.Start(t)
+	operatorDB := database{cluster, connect(t, cluster.AdminDSN("postgres"))}
+	for _, name := range []string{"attachments", "verified_copy", "confirmed_copy", "isolated_copy"} {
+		operatorDB.exec(t, "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)")
+	}
+	operatorDB.exec(t, "DROP ROLE IF EXISTS attachments_app, attachments_worker, attachments_migrator")
 	cluster.Prepare(t, "attachments", "app,worker")
 	db := database{cluster, connect(t, cluster.AdminDSN("attachments"))}
 	old := attachments.Migrations()

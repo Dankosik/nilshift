@@ -1,6 +1,6 @@
 //go:build integration
 
-package publish_test
+package integration_test
 
 import (
 	"context"
@@ -25,19 +25,20 @@ import (
 	"example.com/backend/tests/integration/tickets/worker"
 )
 
-type lab struct {
+type publishLab struct {
 	cluster   *pgtest.Cluster
 	admin     *pgx.Conn
 	app, pool *pgxpool.Pool
 	inserter  *river.Client[pgx.Tx]
 }
 
-func TestExportPublication(t *testing.T) {
+func TestExportPublicationChild(t *testing.T) {
 	if raw := os.Getenv("TICKET_EXPORT_CHILD"); raw != "" {
-		child(t, raw)
-		return
+		publishChild(t, raw)
 	}
-	c := tickettest.Start(t)
+}
+
+func testExportPublication(t *testing.T, c *pgtest.Cluster) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	app, err := postgres.NewPool(ctx, "tickets", c.Config("tickets_app"))
@@ -48,7 +49,7 @@ func TestExportPublication(t *testing.T) {
 	t.Cleanup(pool.Close)
 	client, err := enqueue.NewInserter()
 	tickettest.Check(t, err)
-	l := &lab{cluster: c, admin: tickettest.Connect(t, c.AdminDSN("tickets")), app: app, pool: pool, inserter: client}
+	l := &publishLab{cluster: c, admin: tickettest.Connect(t, c.AdminDSN("tickets")), app: app, pool: pool, inserter: client}
 	t.Run("crash_before_publication", l.crash)
 	t.Run("late_return", l.lateReturn)
 	t.Run("incorrect_delivery", l.wrongJob)
@@ -65,13 +66,13 @@ func TestExportPublication(t *testing.T) {
 	t.Run("csv_limits", l.limits)
 }
 
-func (l *lab) exec(t *testing.T, sql string, args ...any) {
+func (l *publishLab) exec(t *testing.T, sql string, args ...any) {
 	t.Helper()
 	_, err := l.admin.Exec(t.Context(), sql, args...)
 	tickettest.Check(t, err)
 }
 
-func (l *lab) assert(t *testing.T, sql string, args ...any) {
+func (l *publishLab) assert(t *testing.T, sql string, args ...any) {
 	t.Helper()
 	var ok bool
 	tickettest.Check(t, l.admin.QueryRow(t.Context(), sql, args...).Scan(&ok))
@@ -80,7 +81,7 @@ func (l *lab) assert(t *testing.T, sql string, args ...any) {
 	}
 }
 
-func (l *lab) enqueue(t *testing.T, status string) *river.Job[exportjob.GenerateArgs] {
+func (l *publishLab) enqueue(t *testing.T, status string) *river.Job[exportjob.GenerateArgs] {
 	t.Helper()
 	ctx := t.Context()
 	args := exportjob.GenerateArgs{ExportID: uuid.NewV7().String()}
@@ -100,7 +101,7 @@ func (l *lab) enqueue(t *testing.T, status string) *river.Job[exportjob.Generate
 	return job
 }
 
-func (l *lab) deliver(t *testing.T, job *river.Job[exportjob.GenerateArgs]) *river.Job[exportjob.GenerateArgs] {
+func (l *publishLab) deliver(t *testing.T, job *river.Job[exportjob.GenerateArgs]) *river.Job[exportjob.GenerateArgs] {
 	t.Helper()
 	ctx := t.Context()
 	copyJob := &river.Job[exportjob.GenerateArgs]{Args: job.Args}
@@ -116,7 +117,7 @@ func (l *lab) deliver(t *testing.T, job *river.Job[exportjob.GenerateArgs]) *riv
 	return copyJob
 }
 
-func (l *lab) success(t *testing.T, job *river.Job[exportjob.GenerateArgs], want string, attempt int) {
+func (l *publishLab) success(t *testing.T, job *river.Job[exportjob.GenerateArgs], want string, attempt int) {
 	t.Helper()
 	l.assert(t, `SELECT status='succeeded' AND result_bytes=$2 AND size_bytes=$3
 		AND EXISTS (SELECT FROM app.river_job WHERE id=$1 AND attempt=$4 AND state='completed') AND failure_code IS NULL
@@ -125,7 +126,7 @@ func (l *lab) success(t *testing.T, job *river.Job[exportjob.GenerateArgs], want
 		FROM app.export_runs WHERE river_job_id=$1`, job.ID, []byte(want), len(want), attempt)
 }
 
-func (l *lab) limits(t *testing.T) {
+func (l *publishLab) limits(t *testing.T) {
 	l.exec(t, `DELETE FROM app.tickets WHERE tenant_id=$1`, tickettest.TenantID)
 	w := worker.Exports(l.pool)
 	job := l.deliver(t, l.enqueue(t, "closed"))

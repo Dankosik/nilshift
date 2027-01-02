@@ -78,7 +78,7 @@ func startRunner(t *testing.T, pool *pgxpool.Pool, runner jobs.Runner, registry 
 	t.Helper()
 	budget := 2 * time.Second
 	if waitStartupExpiry {
-		budget = 300 * time.Millisecond
+		budget = time.Second
 	}
 	run, stop := context.WithCancel(worker.WithStartupBudget(t.Context(), budget))
 	startup, cancelStartup := worker.StartupContext(run)

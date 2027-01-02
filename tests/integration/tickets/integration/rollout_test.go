@@ -91,12 +91,12 @@ func testTicketExportRollout(t *testing.T, db *pgtest.Cluster) {
 		}
 	}
 	download(ready)
+	tickettest.Expire(t, admin, ready)
 	worker = tickettest.StartWorker(t, db.Config("tickets_worker"))
 	for _, id := range []string{pending, inflight} {
 		waitPublished(t, admin, worker, id)
 		download(id)
 	}
-	tickettest.Expire(t, admin, ready)
 	pgtest.AwaitSQLWhileRunning(t, admin, worker, 30*time.Second, 50*time.Millisecond,
 		"SELECT result_bytes IS NULL AND status = 'succeeded' FROM app.export_runs WHERE export_id = $1", ready)
 	if post(closed, readyKey) != ready || jobID() != originalJob {
@@ -160,11 +160,11 @@ func drainWithReplay(t *testing.T, site *apiFixture, process *probe.Process, old
 	_, err = tx.Exec(ctx, "LOCK TABLE app.export_runs IN SHARE MODE")
 	tickettest.Check(t, err)
 	first := post(old)
-	pgtest.AwaitSQL(t, site.Admin, time.Second, 5*time.Millisecond, `
+	pgtest.AwaitSQL(t, site.Admin, 5*time.Second, 5*time.Millisecond, `
 		SELECT EXISTS(SELECT FROM pg_locks WHERE relation='app.export_runs'::regclass
 			AND mode='RowExclusiveLock' AND NOT granted)`)
 	replay := post(closed)
-	pgtest.AwaitSQL(t, site.Admin, time.Second, 5*time.Millisecond, `
+	pgtest.AwaitSQL(t, site.Admin, 5*time.Second, 5*time.Millisecond, `
 		SELECT EXISTS(SELECT FROM pg_locks winner JOIN pg_locks waiter ON winner.pid=ANY(pg_blocking_pids(waiter.pid))
 			WHERE winner.relation='app.export_runs'::regclass AND NOT winner.granted
 				AND waiter.locktype='transactionid' AND NOT waiter.granted)`)

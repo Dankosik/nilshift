@@ -18,9 +18,13 @@ import (
 	"example.com/backend/tests/integration/tickets/internal/svc"
 )
 
-func TestAssignmentUpgrade(t *testing.T) {
+func testAssignmentUpgrade(t *testing.T, db *pgtest.Cluster) {
 	ctx := t.Context()
-	db := pgtest.Start(t)
+	rootAdmin := tickettest.Connect(t, db.AdminDSN("postgres"))
+	_, err := rootAdmin.Exec(ctx, "DROP DATABASE IF EXISTS tickets WITH (FORCE)")
+	tickettest.Check(t, err)
+	_, err = rootAdmin.Exec(ctx, "DROP ROLE IF EXISTS tickets_app, tickets_worker, tickets_migrator, tickets_diag_ro")
+	tickettest.Check(t, err)
 	db.Prepare(t, "tickets", "app,worker")
 	opts := tickets.Migrations()
 	opts.Config = db.Config("tickets_migrator")
@@ -66,7 +70,7 @@ func TestAssignmentUpgrade(t *testing.T) {
 	}
 	ready := accept(first.key)
 	legacyWorker := tickettest.Connect(t, db.DSN("tickets_worker"))
-	_, err := legacyWorker.Exec(ctx, `WITH published AS (
+	_, err = legacyWorker.Exec(ctx, `WITH published AS (
 		UPDATE app.ticket_exports SET generation=1, status='succeeded',
 		    snapshot_at=now(), finalized_at=now(), expires_at=now()+interval '24 hours',
 		    result_bytes=$2, size_bytes=octet_length($2::bytea)

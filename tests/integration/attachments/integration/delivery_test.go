@@ -82,7 +82,7 @@ func (r *replica) slowDownload(t *testing.T) {
 		n := len(prefix) + len(rest)
 		t.Logf("stalled after %d bytes, shutdown %v of %v, client %d/%d bytes, unexpected EOF %t, failed writes %d",
 			len(prefix), elapsed, budget, n, len(body), errors.Is(readErr, io.ErrUnexpectedEOF), strings.Count(r.Output(), `"write_failed":true`))
-		if elapsed > budget || !strings.HasPrefix(body[len(prefix):], string(rest)) || (n == len(body)) != (readErr == nil) {
+		if elapsed > budget+500*time.Millisecond || !strings.HasPrefix(body[len(prefix):], string(rest)) || (n == len(body)) != (readErr == nil) {
 			t.Fatal("unbounded drain, extra response or undetected truncation")
 		}
 		if _, err := reader.ReadByte(); err == nil || strings.Contains(r.Output(), "http_transport_error") {

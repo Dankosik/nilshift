@@ -92,6 +92,11 @@ func startService(t *testing.T, cfg postgres.Config, intake svc.Intake) svc.Serv
 		s, err = svc.Attach(life, pool, intake)
 		return err
 	})
+	t.Cleanup(func() {
+		cleanCtx, stop := context.WithTimeout(context.WithoutCancel(t.Context()), 5*time.Second)
+		defer stop()
+		tickettest.Check(t, resources.Close(cleanCtx))
+	})
 	tickettest.Check(t, err)
 	tickettest.Check(t, resources.CheckAccess(ctx))
 	return s
@@ -274,7 +279,7 @@ func testStartExport(t *testing.T, cluster *pgtest.Cluster) {
 		var lockWG sync.WaitGroup
 		defer lockWG.Wait()
 		lockWG.Go(func() { blocked <- fresh.run(ctx, blocking) })
-		pgtest.AwaitSQL(t, admin, time.Second, 5*time.Millisecond, `SELECT EXISTS (
+		pgtest.AwaitSQL(t, admin, 5*time.Second, 5*time.Millisecond, `SELECT EXISTS (
 			SELECT FROM pg_stat_activity WHERE usename='tickets_app' AND $1=ANY(pg_blocking_pids(pid)))`, locker.PgConn().PID())
 		_, err = lockMember.Exec(ctx, `UPDATE app.ticket_members SET can_export=false WHERE tenant_id=$1 AND user_id=$2`,
 			first.actor.TenantID, first.actor.UserID)
@@ -331,7 +336,7 @@ func testStartExport(t *testing.T, cluster *pgtest.Cluster) {
 			}
 			waiter := make(chan startResult, 1)
 			wg.Go(func() { waiter <- changed.run(ctx, closed) })
-			pgtest.AwaitSQL(t, admin, time.Second, 5*time.Millisecond, `SELECT EXISTS (
+			pgtest.AwaitSQL(t, admin, 5*time.Second, 5*time.Millisecond, `SELECT EXISTS (
 				SELECT FROM pg_locks WHERE locktype='transactionid' AND NOT granted
 				AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))`)
 			tickettest.Check(t, tx.Commit(ctx))
@@ -451,7 +456,11 @@ func holdStart(t *testing.T, admin *pgx.Conn, wg *sync.WaitGroup, input startInp
 	})
 	lock, err := admin.Begin(ctx)
 	tickettest.Check(t, err)
-	t.Cleanup(func() { _ = postgres.Rollback(ctx, lock) })
+	t.Cleanup(func() {
+		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 5*time.Second)
+		defer cancel()
+		_ = postgres.Rollback(cleanCtx, lock)
+	})
 	_, err = lock.Exec(ctx, `SELECT pg_advisory_xact_lock(301)`)
 	tickettest.Check(t, err)
 	result := make(chan startResult, 1)

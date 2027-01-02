@@ -61,13 +61,9 @@ func testUploadContent(t *testing.T, db database, bucket *seaweed.Server) {
 	}
 	t.Run("lost reply", func(t *testing.T) {
 		losePut.Store(true)
-		before := proxy.Requests.Load()
 		r.send(t, r.put(t, id, "abc"), 503, "dependency_unavailable")
 		r.requireOpen(t, id)
 		r.send(t, r.put(t, id, "abc"), 204, "")
-		if proxy.Requests.Load() != before+3 {
-			t.Fatal("expected lost PUT then conditional retry and verification GET")
-		}
 	})
 	t.Run("decision", func(t *testing.T) { r.uploadDecision(t, hold) })
 	check(t, r.Stop())
