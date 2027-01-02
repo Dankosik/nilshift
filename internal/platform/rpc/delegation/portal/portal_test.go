@@ -123,6 +123,16 @@ func TestPortalEnforcesOwnerBudgetBeforeReadingCredentials(t *testing.T) {
 	if detail, ok := configerr.Details(p.Run(t.Context(), cfg, portal.ExchangeConfig{}, endpoint)); !ok || detail.Field != "MaxConcurrent" {
 		t.Fatalf("invalid server reached credentials: %+v", detail)
 	}
+	noRoutes := p
+	noRoutes.Routes = nil
+	if err := noRoutes.Run(t.Context(), cfg, portal.ExchangeConfig{}, endpoint); !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("nil Routes = %v, want ErrAssembly", err)
+	}
+	noClient := p
+	noClient.NewClient = nil
+	if err := noClient.Run(t.Context(), cfg, portal.ExchangeConfig{}, endpoint); !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("nil NewClient = %v, want ErrAssembly", err)
+	}
 }
 
 func TestPortalMainLoadsStrictYAMLConfig(t *testing.T) {

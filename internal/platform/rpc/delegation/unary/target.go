@@ -22,14 +22,25 @@ import (
 // Destination configures the mutual TLS peer endpoint and write budget for a
 // delegated RPC [Target].
 type Destination struct {
-	Caller     rpcclient.Caller
-	Peer       rpcclient.Target
-	TLS        rpctls.TLS
+	// Caller supplies the calling server's timeout and message-size limits.
+	Caller rpcclient.Caller
+	// Peer identifies the downstream owner gRPC address and per-call timeout.
+	Peer rpcclient.Target
+	// TLS supplies the mTLS CA bundle and client certificate/key paths.
+	TLS rpctls.TLS
+	// ServerName is the expected lowercase DNS SAN of the owner gRPC server.
 	ServerName string
 	// MinWriteBudget is the minimum remaining deadline required before and
 	// after token exchange to dispatch a [Write] call; must be strictly less
 	// than Peer.TimeoutMillis.
 	MinWriteBudget time.Duration
+}
+
+func (d Destination) hasOwnerTime() bool {
+	if d.MinWriteBudget < 0 || d.Peer.TimeoutMillis <= 0 || d.Peer.TimeoutMillis > math.MaxInt64/int64(time.Millisecond) {
+		return false
+	}
+	return time.Duration(d.Peer.TimeoutMillis)*time.Millisecond > d.MinWriteBudget
 }
 
 // Target pairs a typed gRPC client C with a [delegation.Exchanger] and
@@ -59,9 +70,7 @@ func openClient[C any](name string, d Destination, newClient func(grpc.ClientCon
 	if newClient == nil {
 		return nil, nil, errors.New("delegation requires a client constructor")
 	}
-	if d.MinWriteBudget < 0 || d.Peer.TimeoutMillis <= 0 ||
-		d.Peer.TimeoutMillis > math.MaxInt64/int64(time.Millisecond) ||
-		time.Duration(d.Peer.TimeoutMillis)*time.Millisecond <= d.MinWriteBudget {
+	if !d.hasOwnerTime() {
 		return nil, nil, errors.New("delegation requires time for the owner operation")
 	}
 	conn, err := rpcclient.ConnectTLS(name, d.Caller, d.Peer, d.TLS, d.ServerName)

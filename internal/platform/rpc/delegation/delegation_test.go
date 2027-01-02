@@ -106,20 +106,23 @@ func TestNewServerAndExchangerValidation(t *testing.T) {
 	if _, ok := delegation.Caller(t.Context()); ok {
 		t.Fatal("empty context reported verified caller")
 	}
+	var nilServer *delegation.Server
 	var zeroServer delegation.Server
-	if zeroServer.AllowedPeers() != nil {
-		t.Fatal("zero server returned peers")
-	}
-	if err := zeroServer.Ready(t.Context()); !errors.Is(err, configerr.ErrAssembly) {
-		t.Fatalf("zero server Ready = %v, want ErrAssembly", err)
-	}
-	if server, err := zeroServer.NewTLSServer(service.Server{}, peer.TLS{}, nil); server != nil || !errors.Is(err, configerr.ErrAssembly) {
-		t.Fatalf("zero guard returned server %v, error %v", server, err)
-	}
-	if _, err := zeroServer.UnaryServerInterceptor()(t.Context(), nil, &grpc.UnaryServerInfo{FullMethod: "/svc/Op"}, func(context.Context, any) (any, error) {
-		return nil, nil
-	}); status.Code(err) != codes.PermissionDenied {
-		t.Fatalf("zero server interceptor = %v, want PermissionDenied", err)
+	for _, s := range []*delegation.Server{nilServer, &zeroServer} {
+		if s.AllowedPeers() != nil {
+			t.Fatal("uninitialized server returned peers")
+		}
+		if err := s.Ready(t.Context()); !errors.Is(err, configerr.ErrAssembly) {
+			t.Fatalf("uninitialized server Ready = %v, want ErrAssembly", err)
+		}
+		if server, err := s.NewTLSServer(service.Server{}, peer.TLS{}, nil); server != nil || !errors.Is(err, configerr.ErrAssembly) {
+			t.Fatalf("uninitialized guard returned server %v, error %v", server, err)
+		}
+		if _, err := s.UnaryServerInterceptor()(t.Context(), nil, &grpc.UnaryServerInfo{FullMethod: "/svc/Op"}, func(context.Context, any) (any, error) {
+			return nil, nil
+		}); status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("uninitialized server interceptor = %v, want PermissionDenied", err)
+		}
 	}
 
 	user := delegation.PeerPolicy{ClientID: "portal-api", Methods: []string{"/svc/Write"}}

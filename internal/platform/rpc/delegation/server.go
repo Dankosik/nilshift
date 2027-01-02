@@ -27,8 +27,8 @@ import (
 // workload. A health-probe-only peer sets CheckHealth with empty ClientID and
 // Methods.
 type PeerPolicy struct {
-	// ClientID is the unique OAuth client ID expected as the delegator (azp/act)
-	// for delegated calls from this peer.
+	// ClientID is the unique OAuth client ID expected as the delegator
+	// (client_id/azp) for delegated calls from this peer.
 	ClientID string
 	// Methods lists the unary gRPC full methods this peer may invoke with a
 	// delegated user token.
@@ -52,7 +52,9 @@ type ServerConfig struct {
 // VerifiedCaller pairs the verified mTLS workload peer DNS identity with the
 // verified delegated user access claims.
 type VerifiedCaller struct {
-	Peer   string
+	// Peer is the verified lowercase DNS SAN of the calling mTLS workload.
+	Peer string
+	// Access holds the verified delegated user claims bound to Peer.
 	Access identity.Access
 }
 
@@ -74,6 +76,10 @@ type frozenPeer struct {
 	checkHealth bool
 }
 
+func (p frozenPeer) allowsHealthProbe(method string) bool {
+	return p.checkHealth && method == health.Health_Check_FullMethodName
+}
+
 // Server enforces mutual TLS workload authorization and audience/delegator-bound
 // user JWT verification for unary gRPC services.
 type Server struct {
@@ -82,20 +88,25 @@ type Server struct {
 	allowed *rpctls.PeerSet
 }
 
-// NewServer validates and freezes cfg, requiring non-empty Peers, unique
-// delegator ClientIDs, valid method scopes, and at least one delegated method.
+// NewServer validates and freezes cfg, requiring an initialized trust source,
+// non-empty Peers, unique delegator ClientIDs, valid method scopes, and at
+// least one delegated method.
 func NewServer(trust *identity.Trust, cfg ServerConfig) (*Server, error) {
+	if trust.Issuer() == "" {
+		return nil, fmt.Errorf("delegation requires an initialized trust source: %w", configerr.ErrAssembly)
+	}
 	if len(cfg.Peers) == 0 {
 		return nil, identity.ErrConfig.Field("Peers", configerr.Required)
 	}
-	allowed, err := rpctls.NewPeerSet(slices.Collect(maps.Keys(cfg.Peers)))
+	peerNames := slices.Sorted(maps.Keys(cfg.Peers))
+	allowed, err := rpctls.NewPeerSet(peerNames)
 	if err != nil {
 		return nil, identity.ErrConfig.Field("Peers", configerr.Invalid)
 	}
-	peers := make(map[string]frozenPeer, len(cfg.Peers))
+	peers := make(map[string]frozenPeer, len(peerNames))
 	seenClients := make(map[string]bool)
-	for peerDNS, policy := range cfg.Peers {
-		frozen, err := cfg.freezePeer(policy)
+	for _, peerDNS := range peerNames {
+		frozen, err := cfg.freezePeer(cfg.Peers[peerDNS])
 		if err != nil {
 			return nil, err
 		}
@@ -109,9 +120,6 @@ func NewServer(trust *identity.Trust, cfg ServerConfig) (*Server, error) {
 	}
 	if len(seenClients) == 0 {
 		return nil, identity.ErrConfig.Field("Methods", configerr.Required)
-	}
-	if trust.Issuer() == "" {
-		return nil, fmt.Errorf("delegation requires an initialized trust source: %w", configerr.ErrAssembly)
 	}
 	return &Server{trust: trust, peers: peers, allowed: allowed}, nil
 }
@@ -142,10 +150,14 @@ func (cfg ServerConfig) freezePeer(policy PeerPolicy) (frozenPeer, error) {
 	return frozenPeer{profile: profile, methods: methods, checkHealth: policy.CheckHealth}, nil
 }
 
+func (s *Server) initialized() bool {
+	return s != nil && s.allowed != nil
+}
+
 // Ready reports whether the underlying identity trust source is ready to
 // verify delegated tokens.
 func (s *Server) Ready(ctx context.Context) error {
-	if s == nil || len(s.peers) == 0 {
+	if !s.initialized() {
 		return configerr.ErrAssembly
 	}
 	return s.trust.Ready(ctx)
@@ -153,32 +165,35 @@ func (s *Server) Ready(ctx context.Context) error {
 
 // AllowedPeers returns a sorted slice of allowed mTLS peer DNS names.
 func (s *Server) AllowedPeers() []string {
-	if s == nil {
+	if !s.initialized() {
 		return nil
 	}
 	return slices.Sorted(maps.Keys(s.peers))
+}
+
+func (s *Server) grantedMethods() []string {
+	unique := make(map[string]struct{})
+	for _, policy := range s.peers {
+		for method := range policy.methods {
+			unique[method] = struct{}{}
+		}
+	}
+	return slices.Sorted(maps.Keys(unique))
 }
 
 // NewTLSServer constructs a mutual TLS [*peer.Server] configured with
 // [Server.UnaryServerInterceptor], startup verification for all granted unary
 // methods, and a readiness check backed by [Server.Ready].
 func (s *Server) NewTLSServer(cfg service.Server, files peer.TLS, register func(*grpc.Server), opts ...peer.ServerOption) (*peer.Server, error) {
-	allowed := s.AllowedPeers()
-	if len(allowed) == 0 {
+	if !s.initialized() {
 		return nil, configerr.ErrAssembly
-	}
-	var methods []string
-	for _, policy := range s.peers {
-		for method := range policy.methods {
-			methods = append(methods, method)
-		}
 	}
 	policy := []peer.ServerOption{
 		peer.WithUnaryInterceptors(s.UnaryServerInterceptor()),
-		peer.WithRequiredUnaryMethods(methods...),
+		peer.WithRequiredUnaryMethods(s.grantedMethods()...),
 		peer.WithReadiness(func(ctx context.Context) bool { return s.Ready(ctx) == nil }),
 	}
-	return peer.NewTLSServer(cfg, files, allowed, register, append(policy, opts...)...)
+	return peer.NewTLSServer(cfg, files, s.AllowedPeers(), register, append(policy, opts...)...)
 }
 
 // UnaryServerInterceptor returns an interceptor that verifies the mTLS peer
@@ -188,50 +203,68 @@ func (s *Server) NewTLSServer(cfg service.Server, files peer.TLS, register func(
 // uncommitted on deadline expiry or auth-source unavailability, and stores
 // [VerifiedCaller] in the handler context.
 func (s *Server) UnaryServerInterceptor() grpc.UnaryServerInterceptor {
-	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (any, error) {
-		if s == nil || s.allowed == nil {
-			return nil, status.Error(codes.PermissionDenied, "forbidden")
-		}
-		peerDNS, ok := peer.Identity(ctx)
-		if !ok {
-			peerDNS, ok = s.allowed.MatchRPC(ctx)
-		}
-		if !ok {
-			return nil, status.Error(codes.PermissionDenied, "forbidden")
-		}
-		policy := s.peers[peerDNS]
-		probe := policy.checkHealth && info.FullMethod == health.Health_Check_FullMethodName
-		required := policy.methods[info.FullMethod]
-		if !probe && len(required) == 0 {
-			return nil, status.Error(codes.PermissionDenied, "forbidden")
-		}
-		md, _ := metadata.FromIncomingContext(ctx)
-		if !peer.AllowedMetadata(md, !probe) {
-			return nil, status.Error(codes.Unauthenticated, "unauthorized")
-		}
-		if probe {
-			return handle(ctx, req)
-		}
-		raw, bearerStatus := identity.ParseBearer(md.Get("authorization"))
-		if bearerStatus == identity.BearerMissing {
-			return nil, status.Error(codes.PermissionDenied, "forbidden")
-		}
-		if bearerStatus != identity.BearerValid {
-			return nil, status.Error(codes.Unauthenticated, "unauthorized")
-		}
-		access, err := s.trust.DelegatedAccess(ctx, raw, policy.profile)
-		if err != nil {
-			return nil, authenticationError(ctx, err, peerDNS, info.FullMethod)
-		}
-		if !access.HasAllScopes(required) {
-			return nil, status.Error(codes.PermissionDenied, "forbidden")
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, authenticationError(ctx, err, peerDNS, info.FullMethod)
-		}
-		verified := VerifiedCaller{Peer: peerDNS, Access: access}
-		return handle(context.WithValue(ctx, callerKey{}, verified), req)
+	return s.interceptUnary
+}
+
+func (s *Server) interceptUnary(ctx context.Context, req any, info *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (any, error) {
+	peerDNS, policy, ok := s.lookupPeer(ctx)
+	if !ok {
+		return nil, status.Error(codes.PermissionDenied, "forbidden")
 	}
+	probe := policy.allowsHealthProbe(info.FullMethod)
+	required := policy.methods[info.FullMethod]
+	if !probe && len(required) == 0 {
+		return nil, status.Error(codes.PermissionDenied, "forbidden")
+	}
+	md, _ := metadata.FromIncomingContext(ctx)
+	if !peer.AllowedMetadata(md, !probe) {
+		return nil, status.Error(codes.Unauthenticated, "unauthorized")
+	}
+	if probe {
+		return handle(ctx, req)
+	}
+	verified, err := s.authenticateDelegated(ctx, md, peerDNS, info.FullMethod, policy, required)
+	if err != nil {
+		return nil, err
+	}
+	return handle(context.WithValue(ctx, callerKey{}, verified), req)
+}
+
+func (s *Server) lookupPeer(ctx context.Context) (string, frozenPeer, bool) {
+	if !s.initialized() {
+		return "", frozenPeer{}, false
+	}
+	peerDNS, ok := peer.Identity(ctx)
+	if !ok {
+		peerDNS, ok = s.allowed.MatchRPC(ctx)
+	}
+	if !ok {
+		return "", frozenPeer{}, false
+	}
+	policy, ok := s.peers[peerDNS]
+	return peerDNS, policy, ok
+}
+
+func (s *Server) authenticateDelegated(ctx context.Context, md metadata.MD, peerDNS, method string, policy frozenPeer, required []string) (VerifiedCaller, error) {
+	raw, bearerStatus := identity.ParseBearer(md.Get("authorization"))
+	switch bearerStatus {
+	case identity.BearerMissing:
+		return VerifiedCaller{}, status.Error(codes.PermissionDenied, "forbidden")
+	case identity.BearerValid:
+	default:
+		return VerifiedCaller{}, status.Error(codes.Unauthenticated, "unauthorized")
+	}
+	access, err := s.trust.DelegatedAccess(ctx, raw, policy.profile)
+	if err != nil {
+		return VerifiedCaller{}, authenticationError(ctx, err, peerDNS, method)
+	}
+	if !access.HasAllScopes(required) {
+		return VerifiedCaller{}, status.Error(codes.PermissionDenied, "forbidden")
+	}
+	if err := ctx.Err(); err != nil {
+		return VerifiedCaller{}, authenticationError(ctx, err, peerDNS, method)
+	}
+	return VerifiedCaller{Peer: peerDNS, Access: access}, nil
 }
 
 func authenticationError(ctx context.Context, err error, peerDNS, method string) error {

@@ -15,15 +15,17 @@ import (
 	"example.com/backend/internal/platform/web"
 )
 
-func writeExchangeProblem(ctx context.Context, w http.ResponseWriter, err error) {
+func writeBearerUnauthorized(w http.ResponseWriter) {
+	w.Header().Set("WWW-Authenticate", "Bearer")
+	web.Problem(w, http.StatusUnauthorized)
+}
+
+func writeExchangeProblem(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, context.Canceled) && ctx.Err() != nil:
-		return
 	case errors.Is(err, delegation.ErrMissingSubject):
 		web.Problem(w, http.StatusInternalServerError)
 	case errors.Is(err, identity.ErrExpired), errors.Is(err, identity.ErrInvalid):
-		w.Header().Set("WWW-Authenticate", "Bearer")
-		web.Problem(w, http.StatusUnauthorized)
+		writeBearerUnauthorized(w)
 	case errors.Is(err, delegation.ErrScopeDenied), errors.Is(err, delegation.ErrExchangeDenied):
 		web.Problem(w, http.StatusForbidden)
 	case errors.Is(err, delegation.ErrInvalidReply):
@@ -38,7 +40,7 @@ func writeExchangeProblem(ctx context.Context, w http.ResponseWriter, err error)
 func (rejections Rejections) problem(ctx context.Context, w http.ResponseWriter, err error) {
 	f, ok := errors.AsType[*CallError](err)
 	if ctx.Err() == context.Canceled && (errors.Is(err, context.Canceled) || status.Code(err) == codes.Canceled) {
-		if ok && f.Stage == rpc && f.Kind == writeOperation && !f.OwnerConfirmedUncommitted {
+		if ok && f.Stage == StageRPC && f.Kind == OperationWrite && !f.OwnerConfirmedUncommitted {
 			trace.SpanFromContext(ctx).SetStatus(otelcodes.Error, "outcome_unknown")
 		}
 		return
@@ -50,11 +52,11 @@ func (rejections Rejections) problem(ctx context.Context, w http.ResponseWriter,
 	switch {
 	case errors.Is(f, identity.ErrConfig):
 		web.Problem(w, http.StatusInternalServerError)
-	case f.Stage == exchange:
-		writeExchangeProblem(ctx, w, f)
-	case f.Stage == invalidReply && f.Kind == readOperation:
+	case f.Stage == StageExchange:
+		writeExchangeProblem(w, f)
+	case f.Stage == StageInvalidReply && f.Kind == OperationRead:
 		web.Problem(w, http.StatusBadGateway)
-	case f.Stage == invalidReply:
+	case f.Stage == StageInvalidReply:
 		web.OutcomeUnknown(w)
 	default:
 		rejections.writeRPCProblem(w, f)
@@ -64,22 +66,21 @@ func (rejections Rejections) problem(ctx context.Context, w http.ResponseWriter,
 func (rejections Rejections) writeRPCProblem(w http.ResponseWriter, f *CallError) {
 	code := status.Code(f.cause)
 	switch {
-	case f.Stage == rpc && code == codes.AlreadyExists && rejections.AlreadyExists != nil:
+	case f.Stage == StageRPC && code == codes.AlreadyExists && rejections.AlreadyExists != nil:
 		rejections.AlreadyExists(w)
-	case f.Stage == rpc && code == codes.FailedPrecondition && rejections.FailedPrecondition != nil:
+	case f.Stage == StageRPC && code == codes.FailedPrecondition && rejections.FailedPrecondition != nil:
 		rejections.FailedPrecondition(w)
 	case code == codes.InvalidArgument:
 		web.Problem(w, http.StatusBadRequest)
 	case code == codes.PermissionDenied:
 		web.Problem(w, http.StatusForbidden)
 	case code == codes.Unauthenticated && f.subjectExpired:
-		w.Header().Set("WWW-Authenticate", "Bearer")
-		web.Problem(w, http.StatusUnauthorized)
+		writeBearerUnauthorized(w)
 	case code == codes.Unauthenticated:
 		web.DependencyUnavailable(w)
-	case f.Kind == readOperation && code == codes.NotFound:
+	case f.Kind == OperationRead && code == codes.NotFound:
 		web.Problem(w, http.StatusNotFound)
-	case f.Kind == readOperation || f.Stage == beforeDispatch || f.OwnerConfirmedUncommitted:
+	case f.noWriteCommitted():
 		writeTransportProblem(w, f, code)
 	default:
 		web.OutcomeUnknown(w)
@@ -94,7 +95,7 @@ func writeTransportProblem(w http.ResponseWriter, f *CallError, code codes.Code)
 		switch {
 		case f.OwnerConfirmedUncommitted:
 			web.DependencyUnavailable(w)
-		case f.Stage == beforeDispatch && f.Kind == writeOperation:
+		case f.Stage == StageBeforeInvoke && f.Kind == OperationWrite:
 			web.Problem(w, http.StatusRequestEntityTooLarge)
 		default:
 			web.Problem(w, http.StatusBadGateway)
@@ -104,7 +105,7 @@ func writeTransportProblem(w http.ResponseWriter, f *CallError, code codes.Code)
 	case codes.Internal, codes.Canceled:
 		web.Problem(w, http.StatusInternalServerError)
 	default:
-		if f.Kind == readOperation {
+		if f.Kind == OperationRead {
 			web.Problem(w, http.StatusInternalServerError)
 		} else {
 			web.OutcomeUnknown(w)

@@ -88,10 +88,17 @@ func (*exchangeProvider) authenticatedContext(t *testing.T, trust *identity.Trus
 }
 
 func TestExchangerConfigurationAndZeroValue(t *testing.T) {
+	future := identity.Access{ExpiresAt: time.Now().Add(time.Hour)}
 	if (*delegation.Exchanger)(nil).Name() != "" {
 		t.Fatal("nil Exchanger returned non-empty Name")
 	}
+	if !(*delegation.Exchanger)(nil).Expired(future) {
+		t.Fatal("nil Exchanger reported live credentials")
+	}
 	var zero delegation.Exchanger
+	if !zero.Expired(future) {
+		t.Fatal("zero Exchanger reported live credentials")
+	}
 	if _, err := zero.Exchange(t.Context(), "invitations.get"); !errors.Is(err, identity.ErrUnavailable) {
 		t.Fatalf("zero Exchanger = %v, want ErrUnavailable", err)
 	}
