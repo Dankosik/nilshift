@@ -29,7 +29,12 @@ type JSON[I, T any] struct {
 
 // Attempt supplies per-request inputs and callbacks for JSON.Do.
 type Attempt[I, T any] struct {
-	TenantID, PrincipalID, Key string
+	// TenantID is the canonical nonzero UUID identifying the owning tenant.
+	TenantID string
+	// PrincipalID is the canonical nonzero UUID identifying the acting principal.
+	PrincipalID string
+	// Key is the canonical nonzero UUID idempotency key for this request.
+	Key string
 	// Intent captures the normalized request intent stored and compared on replay.
 	Intent I
 	// Candidate is the response body stored if this attempt wins election.
@@ -84,7 +89,12 @@ func (j JSON[I, T]) Validate() error {
 // against a.Intent (returning idempotency.ErrMismatch on difference).
 func (j JSON[I, T]) Do(ctx context.Context, db postgres.Operation, a Attempt[I, T]) (Result[T], error) {
 	body, outcome, err := Run(ctx, db, Op[T]{
-		Scope:       idempotency.Scope{TenantID: a.TenantID, PrincipalID: a.PrincipalID, Key: a.Key, Operation: j.Operation},
+		Scope: idempotency.Scope{
+			TenantID:    a.TenantID,
+			PrincipalID: a.PrincipalID,
+			Operation:   j.Operation,
+			Key:         a.Key,
+		},
 		Observation: j.Observation,
 		CheckBeforeLookup: func() error {
 			if a.ApplyTx == nil || a.LoadAuthorizedIntent == nil {
@@ -94,26 +104,41 @@ func (j JSON[I, T]) Do(ctx context.Context, db postgres.Operation, a Attempt[I, 
 		},
 		PrepareCandidateTx: func(context.Context, pgx.Tx) (T, idempotency.Receipt, error) {
 			receipt, err := j.Format.Encode(a.Intent, a.Candidate)
-			return a.Candidate, receipt, err
+			if err != nil {
+				var zero T
+				return zero, idempotency.Receipt{}, err
+			}
+			return a.Candidate, receipt, nil
 		},
 		ApplyWinnerTx: func(ctx context.Context, tx pgx.Tx, candidate T, acceptedAt time.Time) error {
 			return a.ApplyTx(ctx, tx, a.Intent, candidate, acceptedAt)
 		},
 		Replay: func(ctx context.Context, q idempotency.RowQuerier, saved idempotency.Receipt) (T, error) {
-			return j.Format.Replay(saved,
-				func(savedResponse T) (func(I) bool, error) {
-					original, err := a.LoadAuthorizedIntent(ctx, q, savedResponse)
-					if err != nil {
-						return nil, err
-					}
-					return func(savedIntent I) bool { return j.Equal(savedIntent, original) }, nil
-				},
-				func(savedIntent I) bool { return j.Equal(savedIntent, a.Intent) },
-			)
+			return j.replay(ctx, q, saved, a)
 		},
 	})
 	if err != nil {
 		return Result[T]{}, err
 	}
-	return Result[T]{body: body, status: j.Format.HTTPStatus, replayed: outcome.IsReplay()}, nil
+	return Result[T]{
+		body:     body,
+		status:   j.Format.HTTPStatus,
+		replayed: outcome.IsReplay(),
+	}, nil
+}
+
+func (j JSON[I, T]) replay(ctx context.Context, q idempotency.RowQuerier, saved idempotency.Receipt, a Attempt[I, T]) (T, error) {
+	authorize := func(savedResponse T) (func(I) bool, error) {
+		original, err := a.LoadAuthorizedIntent(ctx, q, savedResponse)
+		if err != nil {
+			return nil, err
+		}
+		return func(savedIntent I) bool {
+			return j.Equal(savedIntent, original)
+		}, nil
+	}
+	matchIncoming := func(savedIntent I) bool {
+		return j.Equal(savedIntent, a.Intent)
+	}
+	return j.Format.Replay(saved, authorize, matchIncoming)
 }

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/command"
@@ -140,6 +141,22 @@ func TestRunRequiresCanonicalReceiptScope(t *testing.T) {
 		t.Fatalf("missing preflight returned %d %q %v", got, outcome, err)
 	}
 	op.CheckBeforeLookup = func() error { return nil }
+	for _, tc := range []struct {
+		name   string
+		mutate func(*command.Op[int])
+	}{
+		{"missing_prepare", func(o *command.Op[int]) { o.PrepareCandidateTx = nil }},
+		{"missing_apply", func(o *command.Op[int]) { o.ApplyWinnerTx = nil }},
+		{"missing_replay", func(o *command.Op[int]) { o.Replay = nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bad := op
+			tc.mutate(&bad)
+			if got, outcome, err := command.Run(t.Context(), postgres.Operation{}, bad); !errors.Is(err, command.ErrInvalid) || got != 0 || outcome != "" {
+				t.Fatalf("%s returned %d %q %v, want ErrInvalid", tc.name, got, outcome, err)
+			}
+		})
+	}
 	typed := command.JSON[int, int]{
 		Format: idempotency.JSON[int, int]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: http.StatusCreated},
 		Equal:  command.EqualValues[int],
@@ -293,8 +310,16 @@ func TestWithReceiptsRequiresProductChecks(t *testing.T) {
 }
 
 func TestChecksRejectNilPool(t *testing.T) {
-	product := func(context.Context) error { return nil }
-	checks := command.WithReceipts(postgres.Observer{}, postgres.Checks{Schema: product, Access: product})
+	neverCalled := func(name string) func(context.Context) error {
+		return func(context.Context) error {
+			t.Errorf("product %s check ran after receipt check failed", name)
+			return nil
+		}
+	}
+	checks := command.WithReceipts(postgres.Observer{}, postgres.Checks{
+		Schema: neverCalled("schema"),
+		Access: neverCalled("access"),
+	})
 	if !errors.Is(checks.Startup(t.Context()), postgres.ErrTarget) || checks.Ready(t.Context()) {
 		t.Fatal("product checks hid the missing receipt pool")
 	}
@@ -307,6 +332,129 @@ func TestChecksRejectNilPool(t *testing.T) {
 	}
 	if err := command.CheckAccess(t.Context(), nil); !errors.Is(err, postgres.ErrTarget) {
 		t.Fatalf("CheckAccess(nil) = %v, want ErrTarget", err)
+	}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := command.CheckAccess(canceled, nil); !errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("CheckAccess(canceled, nil) = %v, want ErrTarget", err)
+	}
+}
+
+func TestChecksShortCircuitAndObservePhases(t *testing.T) {
+	refused := errors.New("connection refused")
+	attempts := 0
+	cfg, err := pgxpool.ParseConfig("postgres://receipt_app@127.0.0.1:1/receipts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.BeforeConnect = func(context.Context, *pgx.ConnConfig) error {
+		attempts++
+		return refused
+	}
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+
+	reader := oteltest.RecordMetrics(t)
+	collectPhases := func() map[string]bool {
+		t.Helper()
+		phases := map[string]bool{}
+		for _, p := range oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, reader), "db_operations_total") {
+			if phase, ok := p.Attributes.Value("db.phase"); ok {
+				phases[phase.AsString()] = true
+			}
+		}
+		return phases
+	}
+
+	checks := command.ReceiptChecks(postgres.Observer{Pool: pool})
+	if err := checks.Schema(t.Context()); !errors.Is(err, refused) {
+		t.Fatalf("Schema(refused) = %v, want %v", err, refused)
+	}
+	if attempts != 1 {
+		t.Fatalf("CheckSchema attempted %d connections, want 1", attempts)
+	}
+	if phases := collectPhases(); !phases["schema"] || phases["ready"] {
+		t.Fatalf("phases after Schema = %v, want only schema", phases)
+	}
+	if err := checks.Access(t.Context()); !errors.Is(err, refused) {
+		t.Fatalf("Access(refused) = %v, want %v", err, refused)
+	}
+	if attempts != 2 {
+		t.Fatalf("CheckAccess attempted %d total connections, want 2", attempts)
+	}
+	if phases := collectPhases(); !phases["schema"] || !phases["ready"] {
+		t.Fatalf("observed phases = %v, want schema and ready", phases)
+	}
+}
+
+func TestObserveLogOutcomes(t *testing.T) {
+	var logs bytes.Buffer
+	defer slog.SetDefault(slog.Default())
+	slog.SetDefault(correlation.NewLogger(&logs))
+
+	timedOut := errors.New("upstream timed out")
+	unavailable := errors.New("upstream unavailable")
+	unclassified := errors.New("unexpected domain failure")
+	scope := idempotency.Scope{
+		TenantID:    "gallery",
+		PrincipalID: "editor",
+		Operation:   "museum.rename",
+		Key:         "key-1",
+	}
+	obs := command.Observation{
+		TimedOut:    timedOut,
+		Unavailable: unavailable,
+	}
+
+	for _, tc := range []struct {
+		name        string
+		obs         command.Observation
+		given       idempotency.Outcome
+		err         error
+		wantMsg     string
+		wantOutcome string
+	}{
+		{"ok_without_outcome", obs, "", nil, "command", "ok"},
+		{"created", command.Observation{LogMessage: "rename hall"}, idempotency.OutcomeCreated, nil, "rename hall", "created"},
+		{"deadline_exceeded", obs, "", context.DeadlineExceeded, "command", "timeout"},
+		{"custom_timeout", obs, "", timedOut, "command", "timeout"},
+		{"canceled", obs, "", context.Canceled, "command", "canceled"},
+		{"custom_unavailable", obs, "", unavailable, "command", "unavailable"},
+		{"unclassified_failure", obs, "", unclassified, "command", "failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs.Reset()
+			got, outcome, err := command.Observe(t.Context(), scope, tc.obs, func(context.Context) (int, idempotency.Outcome, error) {
+				return 1, tc.given, tc.err
+			})
+			if !errors.Is(err, tc.err) {
+				t.Fatalf("Observe error = %v, want %v", err, tc.err)
+			}
+			if tc.err == nil && (got != 1 || outcome != tc.given) {
+				t.Fatalf("Observe success = (%d, %q), want (1, %q)", got, outcome, tc.given)
+			}
+			var record map[string]any
+			if err := json.Unmarshal(logs.Bytes(), &record); err != nil {
+				t.Fatal(err)
+			}
+			if record["msg"] != tc.wantMsg || record["op_outcome"] != tc.wantOutcome ||
+				record["operation"] != scope.Operation || record["op_ref"] != scope.Ref() {
+				t.Fatalf("log = %s, want msg=%q op_outcome=%q operation=%q op_ref=%q",
+					&logs, tc.wantMsg, tc.wantOutcome, scope.Operation, scope.Ref())
+			}
+		})
+	}
+}
+
+func TestEqualValues(t *testing.T) {
+	if !command.EqualValues("same", "same") {
+		t.Fatal("EqualValues rejected identical values")
+	}
+	if command.EqualValues("left", "right") {
+		t.Fatal("EqualValues accepted distinct values")
 	}
 }
 

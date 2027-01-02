@@ -14,16 +14,12 @@ import (
 // app.request_receipt schema and runtime privileges.
 func ReceiptChecks(db postgres.Observer) postgres.Checks {
 	return postgres.Checks{
-		Schema: func(ctx context.Context) error {
-			start := time.Now()
-			err := CheckSchema(ctx, db.Pool)
-			return postgres.RequiredAccessError(ctx, db.Observe(ctx, "schema", start, err))
-		},
-		Access: func(ctx context.Context) error {
-			start := time.Now()
-			err := CheckAccess(ctx, db.Pool)
-			return postgres.RequiredAccessError(ctx, db.Observe(ctx, "ready", start, err))
-		},
+		Schema: observeCheck(db, "schema", func(ctx context.Context) error {
+			return CheckSchema(ctx, db.Pool)
+		}),
+		Access: observeCheck(db, "ready", func(ctx context.Context) error {
+			return CheckAccess(ctx, db.Pool)
+		}),
 	}
 }
 
@@ -35,22 +31,26 @@ func WithReceipts(db postgres.Observer, product postgres.Checks) postgres.Checks
 		return postgres.Checks{}
 	}
 	return postgres.Checks{
-		Schema: func(ctx context.Context) error {
-			start := time.Now()
-			err := CheckSchema(ctx, db.Pool)
-			if err == nil {
-				err = product.Schema(ctx)
+		Schema: observeCheck(db, "schema", func(ctx context.Context) error {
+			if err := CheckSchema(ctx, db.Pool); err != nil {
+				return err
 			}
-			return postgres.RequiredAccessError(ctx, db.Observe(ctx, "schema", start, err))
-		},
-		Access: func(ctx context.Context) error {
-			start := time.Now()
-			err := CheckAccess(ctx, db.Pool)
-			if err == nil {
-				err = product.Access(ctx)
+			return product.Schema(ctx)
+		}),
+		Access: observeCheck(db, "ready", func(ctx context.Context) error {
+			if err := CheckAccess(ctx, db.Pool); err != nil {
+				return err
 			}
-			return postgres.RequiredAccessError(ctx, db.Observe(ctx, "ready", start, err))
-		},
+			return product.Access(ctx)
+		}),
+	}
+}
+
+func observeCheck(db postgres.Observer, phase string, check func(context.Context) error) func(context.Context) error {
+	return func(ctx context.Context) error {
+		start := time.Now()
+		err := check(ctx)
+		return postgres.RequiredAccessError(ctx, db.Observe(ctx, phase, start, err))
 	}
 }
 
@@ -71,8 +71,9 @@ func CheckSchema(ctx context.Context, pool *pgxpool.Pool) error {
 // CheckAccess verifies that pool targets a writable primary with SELECT and
 // INSERT privileges on app.request_receipt and can execute receipt lookups.
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
-	if err := postgres.CheckWriteAccess(ctx, pool, `has_table_privilege('app.request_receipt', 'INSERT')
-		AND has_table_privilege('app.request_receipt', 'SELECT')`); err != nil {
+	const predicate = `has_table_privilege('app.request_receipt', 'INSERT')
+		AND has_table_privilege('app.request_receipt', 'SELECT')`
+	if err := postgres.CheckWriteAccess(ctx, pool, predicate); err != nil {
 		return err
 	}
 	return idempotency.CheckLookupAccess(ctx, pool)

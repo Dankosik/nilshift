@@ -15,7 +15,11 @@ import (
 
 // JSON runs a keyed JSON command through httpcommand.RunJSON and writes the
 // resulting command.Result with WriteJSON.
-func JSON[A, B, T any](w http.ResponseWriter, r *http.Request, p *web.ActorPolicy[A], limit int64,
+func JSON[A, B, T any](
+	w http.ResponseWriter,
+	r *http.Request,
+	p *web.ActorPolicy[A],
+	limit int64,
 	run func(context.Context, A, string, B) (command.Result[T], error),
 ) {
 	httpcommand.RunJSON(w, r, p, limit, run, WriteJSON[T])
