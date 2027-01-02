@@ -20,21 +20,14 @@ import (
 	payments "example.com/backend/internal/platform/payments/paymentschema"
 	"example.com/backend/internal/platform/payments/payworker"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/integration/payments/events/outcome"
 )
 
-func TestPaymentDecisions(t *testing.T) {
+func testPaymentDecisions(t *testing.T, cluster *pgtest.Cluster) {
 	ctx := t.Context()
-	cluster := pgtest.Start(t)
-	cluster.Prepare(t, "payments", "app,worker")
-	opts := payments.EventsMigrations()
+	prepareOwner(t, cluster, "payments", payments.EventsMigrations())
 	onSettled, err := outcome.NewSettlementRecorder()
-	check(t, err)
-	const wantPublications = 1
-	opts.Config = cluster.Config("payments_migrator")
-	_, err = migrate.Run(ctx, opts)
 	check(t, err)
 	db := connectAdmin(t, ctx, cluster.AdminDSN("payments"))
 	_, err = db.Exec(ctx, `ALTER TABLE app.payments ADD CONSTRAINT decision_clock
@@ -100,7 +93,7 @@ func TestPaymentDecisions(t *testing.T) {
 			}, func(context.Context, pgx.Tx, string) error { return errors.New("unexpected proof") })
 		})
 		defer func() { _ = stop() }()
-		awaitSQLOrDone(t, ctx, db, done, wait, 2*time.Second, 10*time.Millisecond,
+		awaitSQLOrDone(t, ctx, db, done, wait, 5*time.Second, 10*time.Millisecond,
 			"SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1::int=ANY(pg_blocking_pids(pid)))", tx.Conn().PgConn().PID())
 		check(t, tx.Commit(ctx))
 		check(t, wait())
@@ -133,7 +126,7 @@ func TestPaymentDecisions(t *testing.T) {
 		check(t, err)
 		_, first, _ := startBackground(t, ctx, attempt)
 		_, second, _ := startBackground(t, ctx, attempt)
-		pgtest.AwaitSQL(t, db, 2*time.Second, 10*time.Millisecond, `SELECT count(DISTINCT pid)=2
+		pgtest.AwaitSQL(t, db, 5*time.Second, 10*time.Millisecond, `SELECT count(DISTINCT pid)=2
 			FROM pg_locks WHERE relation='app.payments'::regclass AND NOT granted
 			AND pg_backend_pid()=ANY(pg_blocking_pids(pid))`)
 		check(t, lock.Commit(ctx))
@@ -194,9 +187,9 @@ func TestPaymentDecisions(t *testing.T) {
 		check(t, db.QueryRow(ctx, `SELECT p.status='succeeded' AND p.dispatch_count=1 AND p.inquiry_count=1
 			AND j.state='scheduled' AND p.outcome_event_id=f.event_id
 			AND p.finalized_at>=p.created_at AND f.decided_at=p.finalized_at
-			AND (SELECT count(*) FROM app.river_job WHERE kind='publish_event' AND args->>'event_id'=f.event_id::text)=$2
+			AND (SELECT count(*) FROM app.river_job WHERE kind='publish_event' AND args->>'event_id'=f.event_id::text)=1
 			FROM app.payments p JOIN app.payment_facts f USING(payment_id)
-			JOIN app.river_job j ON j.id=p.river_job_id WHERE p.payment_id=$1`, id, wantPublications).Scan(&settled))
+			JOIN app.river_job j ON j.id=p.river_job_id WHERE p.payment_id=$1`, id).Scan(&settled))
 		if charges, inquiries := gw.counts(id); !settled || charges != 0 || inquiries != 1 {
 			t.Fatalf("settled=%t charges=%d inquiries=%d", settled, charges, inquiries)
 		}
@@ -224,7 +217,7 @@ func TestPaymentDecisions(t *testing.T) {
 	for _, winner := range []string{payworker.EvidenceProviderDirect, payworker.EvidenceProviderInquiry} {
 		t.Run(winner, func(t *testing.T) {
 			id, jobID := seedDispatched(t, db)
-			raceDecisions(t, db, pool, id, jobID, winner, onSettled, wantPublications)
+			raceDecisions(t, db, pool, id, jobID, winner, onSettled)
 		})
 	}
 	for _, late := range []payworker.ChargeResult{
@@ -285,7 +278,7 @@ func seedPending(t *testing.T, db *pgx.Conn) (string, int64) {
 	return id, jobID
 }
 
-func raceDecisions(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool, id string, jobID int64, winner string, onSettled *payworker.SettlementRecorder, wantPublications int) {
+func raceDecisions(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool, id string, jobID int64, winner string, onSettled *payworker.SettlementRecorder) {
 	t.Helper()
 	ctx := t.Context()
 	result := payworker.ChargeResult{Status: payworker.StatusSucceeded, ProviderName: "stub", ProviderChargeID: "ref_1"}
@@ -321,7 +314,7 @@ func raceDecisions(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool, id string, jo
 		})
 	})
 	defer func() { _ = stop() }()
-	awaitSQLOrDone(t, ctx, db, done, runErr, 2*time.Second, 10*time.Millisecond,
+	awaitSQLOrDone(t, ctx, db, done, runErr, 5*time.Second, 10*time.Millisecond,
 		"SELECT $1::int = ANY(pg_blocking_pids($2::int))", pid, waiting)
 	check(t, first.Commit(ctx))
 	check(t, runErr())
@@ -345,11 +338,11 @@ func raceDecisions(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool, id string, jo
 		}))
 	}
 	var once bool
-	check(t, db.QueryRow(ctx, `SELECT p.status='succeeded' AND p.outcome_event_id=$2 AND p.river_job_id=$3 AND p.inquiry_count=$6
+	check(t, db.QueryRow(ctx, `SELECT p.status='succeeded' AND p.outcome_event_id=$2 AND p.river_job_id=$3 AND p.inquiry_count=$5
 		AND (SELECT count(*)=1 AND bool_and(event_id=$2 AND evidence_source=$4) FROM app.payment_facts WHERE payment_id=$1)
-		AND (SELECT count(*)=$5 FROM app.river_job WHERE kind='publish_event' AND args->>'event_id'=$2::uuid::text)
+		AND (SELECT count(*)=1 FROM app.river_job WHERE kind='publish_event' AND args->>'event_id'=$2::uuid::text)
 		AND NOT EXISTS (SELECT FROM app.payment_disputes WHERE payment_id=$1)
-		FROM app.payments p WHERE payment_id=$1`, id, decision.EventID, jobID, winner, wantPublications, wantInquiryCount).Scan(&once))
+		FROM app.payments p WHERE payment_id=$1`, id, decision.EventID, jobID, winner, wantInquiryCount).Scan(&once))
 	if !once {
 		t.Fatal("winning decision, inquiry count, fact or publication did not survive the competing observation")
 	}

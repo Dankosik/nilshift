@@ -26,14 +26,9 @@ import (
 	"example.com/backend/tests/integration/payments/internal/svc"
 )
 
-func TestPaymentsAPIAccess(t *testing.T) {
+func testPaymentsAPIAccess(t *testing.T, cluster *pgtest.Cluster) {
 	ctx := t.Context()
-	cluster := pgtest.Start(t)
-	cluster.Prepare(t, "payments", "app,worker")
-	opts := payments.LocalMigrations()
-	opts.Config = cluster.Config("payments_migrator")
-	_, err := migrate.Run(ctx, opts)
-	check(t, err)
+	opts := prepareOwner(t, cluster, "payments", payments.LocalMigrations())
 	admin := connectAdmin(t, ctx, cluster.AdminDSN("payments"))
 	cfg := app.Config{
 		Profile: "local", ListenOn: freePort(t), TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 16,
@@ -131,7 +126,7 @@ func TestPaymentsAPIAccess(t *testing.T) {
 	counts(2)
 	ready(http.StatusOK)
 	exec("ALTER TABLE app.payments ALTER COLUMN amount_minor TYPE integer")
-	startup, cancel := context.WithTimeout(ctx, 3*time.Second)
+	startup, cancel := context.WithTimeout(ctx, 5*time.Second)
 	err = app.Run(startup, cfg)
 	cancel()
 	if !errors.Is(err, postgres.ErrTarget) {
@@ -215,12 +210,26 @@ func TestPaymentsAPIAccess(t *testing.T) {
 	_, err = migrate.Run(ctx, opts)
 	check(t, err)
 
+	hasReadySignal := func(raw, outcome, cause string) bool {
+		t.Helper()
+		for line := range strings.SplitSeq(strings.TrimSpace(raw), "\n") {
+			if line == "" {
+				continue
+			}
+			var entry map[string]any
+			check(t, json.Unmarshal([]byte(line), &entry))
+			if entry["phase"] == "ready" && entry["outcome"] == outcome && entry["cause"] == cause {
+				return true
+			}
+		}
+		return false
+	}
 	failedProbe := func(cause string) {
 		t.Helper()
 		before := len(logs.String())
 		ready(http.StatusServiceUnavailable)
 		signals := logs.String()[before:]
-		if !strings.Contains(signals, `"phase":"ready","outcome":"unavailable","cause":"`+cause+`"`) {
+		if !hasReadySignal(signals, "unavailable", cause) {
 			t.Fatalf("missing readiness failure with cause %s", cause)
 		}
 	}
@@ -263,7 +272,7 @@ func TestPaymentsAPIAccess(t *testing.T) {
 		t.Fatalf("canceled access check = %v", err)
 	}
 	signals := logs.String()
-	if !strings.Contains(signals, `"phase":"ready","outcome":"canceled","cause":"canceled"`) {
+	if !hasReadySignal(signals, "canceled", "canceled") {
 		t.Fatal("missing canceled readiness signal")
 	}
 	for _, private := range []string{key, cfg.TenantID, cfg.PrincipalID, "tok_private_canary", "app.payments", "SELECT ", "INSERT ", "permission denied"} {

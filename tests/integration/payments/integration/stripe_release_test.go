@@ -49,19 +49,7 @@ import (
 	"example.com/backend/tests/integration/payments/events/outcome"
 )
 
-func TestStripeRelease(t *testing.T) {
-	t.Parallel()
-	t.Run("direct_local", func(t *testing.T) {
-		t.Parallel()
-		exerciseStripeRelease(t, false)
-	})
-	t.Run("lost_confirmation_events", func(t *testing.T) {
-		t.Parallel()
-		exerciseStripeRelease(t, true)
-	})
-}
-
-func exerciseStripeRelease(t *testing.T, events bool) {
+func exerciseStripeRelease(t *testing.T, cluster *pgtest.Cluster, events bool) {
 	t.Helper()
 	ctx := t.Context()
 	var publish payworker.SettlementPlan
@@ -70,7 +58,7 @@ func exerciseStripeRelease(t *testing.T, events bool) {
 		publish = outcome.Settlement()
 		plan = payments.StripeEventsMigrations()
 	}
-	f := stripeBeforeRecovery(t, events)
+	f := stripeBeforeRecovery(t, cluster, events)
 	plan.Config = f.cluster.Config("paystripe_migrator")
 	remaining := 3
 	diagnostics := pgtest.DiagnosticReader(t, f.db, "tests/diagnostics/sql/payments_saga.sql")
@@ -193,7 +181,7 @@ func exerciseStripeRelease(t *testing.T, events bool) {
 	}
 }
 
-func stripeBeforeRecovery(t *testing.T, events bool) *webhookFlow {
+func stripeBeforeRecovery(t *testing.T, cluster *pgtest.Cluster, events bool) *webhookFlow {
 	t.Helper()
 	plan := payments.StripeLocalMigrations()
 	base, err := fs.ReadFile(plan.Base.FS, "migrations/00001_river.sql")
@@ -216,7 +204,7 @@ func stripeBeforeRecovery(t *testing.T, events bool) *webhookFlow {
 		check(t, err)
 		plan.Extra[0] = migrate.Input{FS: fstest.MapFS{mode: &fstest.MapFile{Data: data}}}
 	}
-	return stripeWebhookWithPlan(t, plan)
+	return stripeWebhookWithPlan(t, cluster, plan)
 }
 
 func (f *webhookFlow) rejectIncompatible(t *testing.T) {
@@ -256,15 +244,12 @@ func (f *webhookFlow) finishBacklog(t *testing.T, publish payworker.SettlementPl
 func (f *webhookFlow) verifyInventory(t *testing.T, spec payenqueue.Spec, eventID string) {
 	t.Helper()
 	ctx := t.Context()
-	f.cluster.Prepare(t, "inventory", "app,worker")
-	_, err := migrate.Run(ctx, migrate.Options{
+	prepareOwner(t, f.cluster, "inventory", migrate.Options{
 		Owner: "inventory", Roles: []string{"app", "worker"}, Base: inventory.Migrations(),
-		Extra:  []migrate.Input{{FS: inventoryevents.MigrationsFS, VerifySQL: inventoryevents.VerifySQL}},
-		Config: f.cluster.Config("inventory_migrator"),
+		Extra: []migrate.Input{{FS: inventoryevents.MigrationsFS, VerifySQL: inventoryevents.VerifySQL}},
 	})
-	check(t, err)
 	db := connectAdmin(t, ctx, f.cluster.AdminDSN("inventory"))
-	_, err = db.Exec(ctx, "INSERT INTO app.stock_item (tenant_id,sku,available) VALUES ($1,'last',0)", spec.TenantID)
+	_, err := db.Exec(ctx, "INSERT INTO app.stock_item (tenant_id,sku,available) VALUES ($1,'last',0)", spec.TenantID)
 	check(t, err)
 	_, err = db.Exec(ctx, `INSERT INTO app.stock_reservation
 		(tenant_id,reservation_id,order_id,principal_id,request_key,sku,quantity)

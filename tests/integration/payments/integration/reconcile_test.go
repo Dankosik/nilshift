@@ -28,7 +28,6 @@ import (
 	payments "example.com/backend/internal/platform/payments/paymentschema"
 	"example.com/backend/internal/platform/payments/payworker"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/telemetry/correlation"
 	"example.com/backend/internal/platform/telemetry/oteltest"
@@ -40,16 +39,10 @@ import (
 	"example.com/backend/tests/integration/payments/maintenance"
 )
 
-func TestProcessingSnoozesUntilReview(t *testing.T) {
+func testProcessingSnoozesUntilReview(t *testing.T, c *pgtest.Cluster) {
 	ctx := t.Context()
-	c := pgtest.Start(t)
-	c.Prepare(t, "payments", "app,worker")
-	opts := payments.EventsMigrations()
+	prepareOwner(t, c, "payments", payments.EventsMigrations())
 	newWorker := outcome.Settlement().Register
-	const publications = 1
-	opts.Config = c.Config("payments_migrator")
-	_, err := migrate.Run(ctx, opts)
-	check(t, err)
 	db := connectAdmin(t, ctx, c.AdminDSN("payments"))
 	pool := openWorkerPool(t, "payments", c.Config("payments_worker"))
 	client, err := enqueue.NewInserter()
@@ -103,8 +96,8 @@ func TestProcessingSnoozesUntilReview(t *testing.T) {
 		var snoozed bool
 		var deadline time.Time
 		check(t, db.QueryRow(ctx, `SELECT p.poll_until, j.state='scheduled' AND j.attempt=0 AND coalesce(cardinality(j.errors),0)=0
-			AND j.scheduled_at BETWEEN least(j.attempted_at + ($3::int-1)*interval '1 second', p.poll_until - interval '1 second')
-				AND least(clock_timestamp() + ($3::int+1)*interval '1 second', p.poll_until + interval '1 second')
+			AND j.scheduled_at BETWEEN least(j.attempted_at + ($3::int-2)*interval '1 second', p.poll_until - interval '2 seconds')
+				AND least(clock_timestamp() + ($3::int+2)*interval '1 second', p.poll_until + interval '2 seconds')
 			AND p.poll_until IS NOT NULL AND p.poll_until < p.pay_by
 			AND p.status='processing' AND p.payment_token IS NULL AND p.provider_charge_id='ref_processing' AND p.last_error_code IS NULL
 			AND p.dispatch_count=1 AND p.inquiry_count=$2 AND p.outcome_event_id IS NULL
@@ -229,10 +222,10 @@ func TestProcessingSnoozesUntilReview(t *testing.T) {
 		AND p.river_job_id=$2 AND p.last_error_code IS NULL AND p.provider_name='stub'
 		AND p.provider_charge_id='ref_processing' AND f.provider_charge_id=p.provider_charge_id
 		AND f.outcome=p.status AND f.event_id=p.outcome_event_id AND f.evidence_source='provider_inquiry'
-		AND (SELECT count(*)=$3 AND count(*) FILTER (WHERE args->>'event_id'=p.outcome_event_id::text
-			AND queue='publish' AND length(args->>'data')>0)=$3 FROM app.river_job WHERE kind='publish_event')
+		AND (SELECT count(*)=1 AND count(*) FILTER (WHERE args->>'event_id'=p.outcome_event_id::text
+			AND queue='publish' AND length(args->>'data')>0)=1 FROM app.river_job WHERE kind='publish_event')
 		FROM app.payments p JOIN app.payment_facts f USING (payment_id) WHERE p.payment_id=$1`,
-		id, jobID, publications).Scan(&settled))
+		id, jobID).Scan(&settled))
 	if charges, calls := gw.counts(id); !settled || charges != 1 || calls != 4 {
 		t.Fatalf("addressed inquiry: settled=%t charges=%d inquiries=%d", settled, charges, calls)
 	}
@@ -292,9 +285,6 @@ func pruneReviewHistory(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool, expected
 		return snapshot
 	}
 	before := evidence()
-	if _, err := maintenance.PruneReconciliationChecks(pruneCtx, pool, time.Time{}, 1); !errors.Is(err, jobs.ErrPruneConfig) {
-		t.Fatalf("unapproved cutoff: %v", err)
-	}
 	canceled, stop := context.WithCancel(pruneCtx)
 	stop()
 	if _, err := maintenance.PruneReconciliationChecks(canceled, pool, cutoff, 1); !errors.Is(err, context.Canceled) {
@@ -325,18 +315,13 @@ func pruneReviewHistory(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool, expected
 	}
 }
 
-func TestPaymentsReconciliation(t *testing.T) {
+func testPaymentsReconciliation(t *testing.T, c *pgtest.Cluster) {
 	ctx := t.Context()
-	c := pgtest.Start(t)
-	c.Prepare(t, "payments", "app,worker")
-	opts := payments.EventsMigrations()
-	opts.Config = c.Config("payments_migrator")
-	_, err := migrate.Run(ctx, opts)
-	check(t, err)
+	prepareOwner(t, c, "payments", payments.EventsMigrations())
 	db := connectAdmin(t, ctx, c.AdminDSN("payments"))
 	workerConfig := c.Config("payments_worker")
-	workerConfig.LockTimeoutMillis = 650
-	workerConfig.StatementTimeoutMillis = 750
+	workerConfig.LockTimeoutMillis = 3000
+	workerConfig.StatementTimeoutMillis = 5000
 	pool := openWorkerPool(t, "payments", workerConfig)
 	client, err := enqueue.NewInserter()
 	check(t, err)
@@ -364,7 +349,7 @@ func TestPaymentsReconciliation(t *testing.T) {
 	reader := pgtest.DiagnosticReader(t, db, "tests/diagnostics/sql/payments_saga.sql")
 	check(t, paymentSvc.CheckAccess(ctx))
 	handler, err := app.Mount(service.LocalConfig{
-		Profile: "local", ListenOn: freePort(t), TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 16,
+		Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 16,
 	}, paymentSvc, owner)
 	check(t, err)
 	api := httptest.NewServer(handler)

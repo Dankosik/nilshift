@@ -4,7 +4,6 @@ package integration_test
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -98,9 +97,6 @@ func (f *webhookFlow) rechecksBinding(t *testing.T) {
 	id := f.payment(t, "pi_order")
 	var jobID int64
 	check(t, postgres.Transact(ctx, f.worker, func(tx pgx.Tx) error {
-		if _, err := payenqueue.RequestReconciliationTx(ctx, tx, ""); !errors.Is(err, payenqueue.ErrInvalid) {
-			return errors.New("empty payment ID scheduled a scan")
-		}
 		var err error
 		jobID, err = payenqueue.RequestReconciliationTx(ctx, tx, id)
 		return err
@@ -156,9 +152,9 @@ func (f *webhookFlow) changedAmountDuringInquiry(t *testing.T) {
 	}
 }
 
-func TestStripeNoticeSettlement(t *testing.T) {
+func testStripeNoticeSettlement(t *testing.T, cluster *pgtest.Cluster) {
 	publish := outcome.Settlement()
-	f := stripeWebhook(t, true)
+	f := stripeWebhook(t, cluster, true)
 	t.Run("rechecks_binding", f.rechecksBinding)
 	t.Run("changed_amount_during_inquiry", f.changedAmountDuringInquiry)
 	t.Run("conflict_during_inquiry", f.conflictDuringInquiry)

@@ -22,7 +22,6 @@ import (
 	"example.com/backend/internal/platform/payments/payenqueue"
 	payments "example.com/backend/internal/platform/payments/paymentschema"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/telemetry/correlation"
@@ -32,14 +31,9 @@ import (
 	"example.com/backend/tests/integration/payments/internal/svc"
 )
 
-func TestPaymentReceipt(t *testing.T) {
+func testPaymentReceipt(t *testing.T, cluster *pgtest.Cluster) {
 	ctx := t.Context()
-	cluster := pgtest.Start(t)
-	cluster.Prepare(t, "payments", "app,worker")
-	opts := payments.LocalMigrations()
-	opts.Config = cluster.Config("payments_migrator")
-	_, err := migrate.Run(ctx, opts)
-	check(t, err)
+	prepareOwner(t, cluster, "payments", payments.LocalMigrations())
 	admin := connectAdmin(t, ctx, cluster.AdminDSN("payments"))
 	paymentSvc, err := svc.New(openPool(t, "payments", cluster.Config("payments_app")))
 	check(t, err)
@@ -87,7 +81,7 @@ func TestPaymentReceipt(t *testing.T) {
 	}
 
 	srv, err := app.Mount(service.LocalConfig{
-		Profile: "local", ListenOn: freePort(t), TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 16,
+		Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 16,
 	}, paymentSvc, actor)
 	check(t, err)
 	api := httptest.NewServer(srv)

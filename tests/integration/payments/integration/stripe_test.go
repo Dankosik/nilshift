@@ -39,16 +39,11 @@ func stripeTransport(t *testing.T, handler http.HandlerFunc) http.RoundTripper {
 	return transport
 }
 
-func TestStripeBinding(t *testing.T) {
+func testStripeBinding(t *testing.T, cluster *pgtest.Cluster) {
 	ctx := t.Context()
-	cluster := pgtest.Start(t)
-	cluster.Prepare(t, "paystripe", "app,worker,webhook")
-	opts := payments.StripeLocalMigrations()
-	opts.Config = cluster.Config("paystripe_migrator")
-	_, err := migrate.Run(ctx, opts)
-	check(t, err)
+	opts := prepareOwner(t, cluster, "paystripe", payments.StripeLocalMigrations())
 	db := connectAdmin(t, ctx, cluster.AdminDSN("paystripe"))
-	_, err = db.Exec(ctx, "GRANT REFERENCES(account_id) ON app.stripe_profile TO paystripe_app")
+	_, err := db.Exec(ctx, "GRANT REFERENCES(account_id) ON app.stripe_profile TO paystripe_app")
 	check(t, err)
 	if _, err := migrate.Run(ctx, opts); !errors.Is(err, migrate.ErrPostconditions) {
 		t.Errorf("extra profile privileges accepted: %v", err)

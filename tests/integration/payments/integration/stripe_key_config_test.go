@@ -19,10 +19,11 @@ import (
 	"example.com/backend/internal/platform/payments/stripe/stripepay"
 	"example.com/backend/internal/platform/service/configerr"
 	stripehook "example.com/backend/internal/platform/webhook/stripe"
+	"example.com/backend/tests/fixtures/pgtest"
 )
 
-func TestStripeWorkerKeyDiagnostics(t *testing.T) {
-	f := stripeWebhook(t, false)
+func testStripeWorkerKeyDiagnostics(t *testing.T, cluster *pgtest.Cluster) {
+	f := stripeWebhook(t, cluster, false)
 	ctx := t.Context()
 	for _, worker := range []struct {
 		field string

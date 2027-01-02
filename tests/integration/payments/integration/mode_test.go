@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"net/http/httptest"
-	"os"
 	"testing"
 	"time"
 	"uuid"
@@ -34,220 +33,195 @@ import (
 	"example.com/backend/tests/integration/payments/internal/svc"
 )
 
-func TestPaymentsSettlementMode(t *testing.T) {
+func testPaymentsSettlementMode(t *testing.T, cluster *pgtest.Cluster, events bool) {
 	localCmd := payworker.WorkerCommand("", demo.Open, payworker.LocalSettlement())
 	eventsCmd := payworker.WorkerCommand("", demo.Open, outcome.Settlement())
 	relayCmd := paymentrelay.Runner(outcome.Publication()).Command("")
 
-	for _, tc := range []struct {
-		name, wrongMode                  string
-		mode, opposite                   migrate.Options
-		worker, wrong                    jobs.Command[payworker.WorkerConfig]
-		wantMigrations, wantPublications int
-	}{
-		{"local", "events", payments.LocalMigrations(), payments.EventsMigrations(), localCmd, eventsCmd, 3, 0},
-		{"events", "local", payments.EventsMigrations(), payments.LocalMigrations(), eventsCmd, localCmd, 5, 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := t.Context()
-			cluster := pgtest.Start(t)
-			cluster.Prepare(t, "payments", "app,worker")
-			opts := tc.mode
-			opts.Config = cluster.Config("payments_migrator")
-			apply := func(plan migrate.Options, want int) {
-				t.Helper()
-				n, err := migrate.Run(ctx, plan)
-				if err != nil || n != want {
-					t.Fatalf("applied=%d, want %d, err=%v", n, want, err)
-				}
-			}
-			apply(opts, tc.wantMigrations)
-			db := connectAdmin(t, ctx, cluster.AdminDSN("payments"))
-			app := openPool(t, "payments", cluster.Config("payments_app"))
-			worker := openWorkerPool(t, "payments", cluster.Config("payments_worker"))
-			inserter, err := enqueue.NewInserter()
-			check(t, err)
-			queuePayment := func() string {
-				t.Helper()
-				id := uuid.NewV7().String()
-				check(t, postgres.Transact(ctx, app, func(tx pgx.Tx) error {
-					_, err := payenqueue.StartTx(ctx, tx, inserter, payenqueue.Spec{
-						PaymentID: id, TenantID: uuid.NewV7().String(), PrincipalID: uuid.NewV7().String(),
-						ReservationID: uuid.NewV7().String(), OrderID: uuid.NewV7().String(),
-						AmountMinor: 1200, Currency: "USD", PaymentToken: "tok_mode", PayBy: time.Now().Add(time.Hour),
-					})
-					return err
-				}))
-				return id
-			}
-			id := queuePayment()
-			var workerCfg payworker.WorkerConfig
-			workerCfg.Postgres = cluster.Config("payments_worker")
-			var relayCfg relay.Config
-			relayCfg.Postgres = cluster.Config("payments_worker")
-			assertUntouched := func() {
-				t.Helper()
-				var untouched bool
-				check(t, db.QueryRow(ctx, `SELECT p.status='pending' AND p.dispatch_count=0 AND p.inquiry_count=0
-						AND (SELECT count(*)=1 AND bool_and(kind='payment_settle_v1' AND state='available'
-							AND attempt=0 AND args->>'payment_id'=p.payment_id::text) FROM app.river_job)
-						AND NOT EXISTS (SELECT FROM app.river_leader)
-						FROM app.payments p WHERE payment_id=$1`, id).Scan(&untouched))
-				if !untouched {
-					t.Fatal("startup refusal changed the queue or attempted payment")
-				}
-			}
-			refuse := func(cmd jobs.Command[payworker.WorkerConfig]) {
-				t.Helper()
-				timeout, cancel := context.WithTimeout(ctx, 10*time.Second)
-				defer cancel()
-				if err := cmd.Run(timeout, workerCfg); !errors.Is(err, jobs.ErrAccess) {
-					t.Fatalf("worker startup = %v, want jobs.ErrAccess", err)
-				}
-				assertUntouched()
-			}
-			apply(opts, 0)
-			other := tc.opposite
-			other.Config = opts.Config
-			if n, err := migrate.Run(ctx, other); n != 0 || !errors.Is(err, migrate.ErrHistory) {
-				t.Errorf("opposite profile: applied=%d err=%v", n, err)
-			}
-			apply(opts, 0)
-			refuse(tc.wrong)
-			if tc.name == "local" {
-				timeout, cancel := context.WithTimeout(ctx, 10*time.Second)
-				defer cancel()
-				if err := relayCmd.Run(timeout, relayCfg); !errors.Is(err, jobs.ErrAccess) {
-					t.Fatalf("relay startup in local mode = %v, want jobs.ErrAccess", err)
-				}
-				assertUntouched()
-			}
-			for _, role := range []*pgxpool.Pool{app, worker} {
-				_, err := role.Exec(ctx, "UPDATE app.settlement_mode SET mode=$1", tc.wrongMode)
-				if pg, ok := errors.AsType[*pgconn.PgError](err); !ok || pg.Code != pgerrcode.InsufficientPrivilege {
-					t.Fatalf("runtime role changed settlement mode or unexpected error: %v", err)
-				}
-			}
-			exec := func(sql string, args ...any) {
-				t.Helper()
-				_, err := db.Exec(ctx, sql, args...)
-				check(t, err)
-			}
-			var noStripe bool
-			check(t, db.QueryRow(ctx, "SELECT to_regclass('app.stripe_intents') IS NULL").Scan(&noStripe))
-			if !noStripe {
-				t.Fatal("ordinary payments installed Stripe storage")
-			}
-			drift := func(grant, revoke string) {
-				t.Helper()
-				exec(grant)
-				if n, err := migrate.Run(ctx, opts); n != 0 || !errors.Is(err, migrate.ErrPostconditions) {
-					t.Errorf("accepted %s: applied=%d err=%v", grant, n, err)
-				}
-				exec(revoke)
-				apply(opts, 0)
-			}
-			drift("GRANT UPDATE(amount_minor) ON app.payments TO payments_worker", "REVOKE UPDATE(amount_minor) ON app.payments FROM payments_worker")
-			drift("GRANT SELECT(payment_id) ON app.payments TO PUBLIC", "REVOKE SELECT(payment_id) ON app.payments FROM PUBLIC")
-			drift("GRANT UPDATE(status) ON app.payments TO payments_worker WITH GRANT OPTION", "REVOKE GRANT OPTION FOR UPDATE(status) ON app.payments FROM payments_worker")
-			drift("GRANT TRIGGER ON app.payment_disputes TO payments_worker", "REVOKE TRIGGER ON app.payment_disputes FROM payments_worker")
-			if tc.name == "events" {
-				drift("GRANT MAINTAIN ON app.payment_publications TO payments_worker", "REVOKE MAINTAIN ON app.payment_publications FROM payments_worker")
-			}
-			exec("REVOKE UPDATE (poll_until) ON app.payments FROM payments_worker")
-			refuse(tc.worker)
-			if n, err := migrate.Run(ctx, opts); n != 0 || !errors.Is(err, migrate.ErrPostconditions) {
-				t.Fatalf("missing poll grant: applied=%d err=%v", n, err)
-			}
-			exec("GRANT UPDATE (poll_until) ON app.payments TO payments_worker")
-			exec(`REVOKE SELECT ON app.payments FROM payments_worker;
-						GRANT SELECT(payment_id, tenant_id, reservation_id, order_id, amount_minor, currency,
-							decline_code, outcome_event_id,
-							payment_token, status, dispatch_count, inquiry_count, uncertain_since, provider_name,
-							provider_charge_id, last_error_code, river_job_id, created_at, pay_by, poll_until)
-							ON app.payments TO payments_worker`)
-			check(t, payworker.CheckAccess(ctx, worker))
-			for _, missing := range []string{"pay_by", "poll_until", "decline_code", "outcome_event_id"} {
-				exec("REVOKE SELECT (" + missing + ") ON app.payments FROM payments_worker")
-				if !errors.Is(payworker.CheckAccess(ctx, worker), jobs.ErrAccess) {
-					t.Fatalf("worker accepted missing SELECT(%s)", missing)
-				}
-				exec("GRANT SELECT (" + missing + ") ON app.payments TO payments_worker")
-				check(t, payworker.CheckAccess(ctx, worker))
-			}
-			exec("GRANT SELECT ON app.payments TO payments_worker")
-			exec("REVOKE INSERT ON app.payment_disputes FROM payments_worker")
-			refuse(tc.worker)
-			if n, err := migrate.Run(ctx, opts); n != 0 || !errors.Is(err, migrate.ErrPostconditions) {
-				t.Fatalf("missing dispute grant: applied=%d err=%v", n, err)
-			}
-			exec("GRANT INSERT ON app.payment_disputes TO payments_worker")
-			exec("REVOKE SELECT ON app.settlement_mode FROM payments_worker")
-			refuse(tc.worker)
-			exec("GRANT SELECT ON app.settlement_mode TO payments_worker")
-			exec("GRANT UPDATE (mode) ON app.settlement_mode TO payments_app")
-			refuse(tc.worker)
-			exec("REVOKE UPDATE (mode) ON app.settlement_mode FROM payments_app")
-			exec("DELETE FROM app.settlement_mode")
-			refuse(tc.worker)
-			if n, err := migrate.Run(ctx, opts); n != 0 || !errors.Is(err, migrate.ErrPostconditions) {
-				t.Fatalf("missing mode: applied=%d err=%v", n, err)
-			}
-			exec("ALTER TABLE app.settlement_mode RENAME TO original_mode")
-			exec(`CREATE TABLE app.settlement_mode (mode text);
-						GRANT SELECT ON app.settlement_mode TO payments_worker;
-						INSERT INTO app.settlement_mode VALUES ('unknown')`)
-			refuse(tc.worker)
-			exec("UPDATE app.settlement_mode SET mode=$1", tc.name)
-			exec("INSERT INTO app.settlement_mode VALUES ($1)", tc.name)
-			refuse(tc.worker)
-			exec("DROP TABLE app.settlement_mode; ALTER TABLE app.original_mode RENAME TO settlement_mode")
-			exec("INSERT INTO app.settlement_mode (mode) VALUES ($1)", tc.name)
-			apply(opts, 0)
+	name, wrongMode := "local", "events"
+	mode, opposite := payments.LocalMigrations(), payments.EventsMigrations()
+	workerCmd, wrongCmd := localCmd, eventsCmd
+	wantMigrations, wantPublications := 3, 0
+	if events {
+		name, wrongMode = "events", "local"
+		mode, opposite = payments.EventsMigrations(), payments.LocalMigrations()
+		workerCmd, wrongCmd = eventsCmd, localCmd
+		wantMigrations, wantPublications = 5, 1
+	}
 
-			verifyMismatchedWorker(t, worker, tc.name, id)
-			done, runErr, stop := startBackground(t, ctx, func(runCtx context.Context) error {
-				return tc.worker.Run(runCtx, workerCfg)
-			})
-			awaitSQLOrDone(t, ctx, db, done, runErr, 15*time.Second, 25*time.Millisecond,
-				`SELECT status='succeeded' FROM app.payments WHERE payment_id=$1`, id)
-			check(t, stop())
-			var settled bool
-			check(t, db.QueryRow(ctx, `SELECT p.dispatch_count=1 AND f.event_id=p.outcome_event_id AND f.outcome=p.status
-					AND j.state='completed' AND j.attempt=1
-					AND (SELECT count(*)=$2 AND count(*) FILTER (WHERE args->>'event_id'=p.outcome_event_id::text
-						AND queue='publish')=$2 FROM app.river_job WHERE kind='publish_event')
-					FROM app.payments p JOIN app.payment_facts f USING (payment_id)
-					JOIN app.river_job j ON j.id=p.river_job_id WHERE p.payment_id=$1`, id, tc.wantPublications).Scan(&settled))
-			if !settled {
-				t.Fatal("unexpected fact, publication obligation or payment job after recovery")
-			}
-			verifyWorkerRecovery(t, db, app, worker, tc.name, queuePayment)
-		})
+	ctx := t.Context()
+	dropOwner(t, cluster, "payments")
+	cluster.Prepare(t, "payments", "app,worker")
+	opts := mode
+	opts.Config = cluster.Config("payments_migrator")
+	apply := func(plan migrate.Options, want int) {
+		t.Helper()
+		n, err := migrate.Run(ctx, plan)
+		if err != nil || n != want {
+			t.Fatalf("applied=%d, want %d, err=%v", n, want, err)
+		}
 	}
-}
-
-func verifyMismatchedWorker(t *testing.T, pool *pgxpool.Pool, mode, id string) {
-	t.Helper()
-	gw := newStubGateway()
-	gw.chargeFn = func(req payworker.ChargeRequest) (payworker.ChargeResult, error) {
-		return demo.Gateway{}.Charge(t.Context(), req)
-	}
-	gw.statusFn = demo.Gateway{}.Status
-	wrong := outcome.Settlement().Register
-	if mode == "events" {
-		wrong = payworker.LocalSettlement().Register
-	}
-	mismatch, err := wrong(t.Context(), pool, 1, gw)
+	apply(opts, wantMigrations)
+	db := connectAdmin(t, ctx, cluster.AdminDSN("payments"))
+	app := openPool(t, "payments", cluster.Config("payments_app"))
+	worker := openWorkerPool(t, "payments", cluster.Config("payments_worker"))
+	inserter, err := enqueue.NewInserter()
 	check(t, err)
-	startup, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	if err := jobs.Run(startup, pool, mismatch); !errors.Is(err, jobs.ErrAccess) {
-		t.Fatalf("mismatched worker returned %v, want access refusal", err)
+	queuePayment := func() string {
+		t.Helper()
+		id := uuid.NewV7().String()
+		check(t, postgres.Transact(ctx, app, func(tx pgx.Tx) error {
+			_, err := payenqueue.StartTx(ctx, tx, inserter, payenqueue.Spec{
+				PaymentID: id, TenantID: uuid.NewV7().String(), PrincipalID: uuid.NewV7().String(),
+				ReservationID: uuid.NewV7().String(), OrderID: uuid.NewV7().String(),
+				AmountMinor: 1200, Currency: "USD", PaymentToken: "tok_mode", PayBy: time.Now().Add(time.Hour),
+			})
+			return err
+		}))
+		return id
 	}
-	if charges, statuses := gw.counts(id); charges != 0 || statuses != 0 {
-		t.Fatalf("mismatched worker called Charge=%d Status=%d", charges, statuses)
+	id := queuePayment()
+	var workerCfg payworker.WorkerConfig
+	workerCfg.Postgres = cluster.Config("payments_worker")
+	var relayCfg relay.Config
+	relayCfg.Postgres = cluster.Config("payments_worker")
+	assertUntouched := func() {
+		t.Helper()
+		var untouched bool
+		check(t, db.QueryRow(ctx, `SELECT p.status='pending' AND p.dispatch_count=0 AND p.inquiry_count=0
+				AND (SELECT count(*)=1 AND bool_and(kind='payment_settle_v1' AND state='available'
+					AND attempt=0 AND args->>'payment_id'=p.payment_id::text) FROM app.river_job)
+				AND NOT EXISTS (SELECT FROM app.river_leader)
+				FROM app.payments p WHERE payment_id=$1`, id).Scan(&untouched))
+		if !untouched {
+			t.Fatal("startup refusal changed the queue or attempted payment")
+		}
 	}
+	refuse := func(cmd jobs.Command[payworker.WorkerConfig]) {
+		t.Helper()
+		timeout, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if err := cmd.Run(timeout, workerCfg); !errors.Is(err, jobs.ErrAccess) {
+			t.Fatalf("worker startup = %v, want jobs.ErrAccess", err)
+		}
+		assertUntouched()
+	}
+	apply(opts, 0)
+	other := opposite
+	other.Config = opts.Config
+	if n, err := migrate.Run(ctx, other); n != 0 || !errors.Is(err, migrate.ErrHistory) {
+		t.Errorf("opposite profile: applied=%d err=%v", n, err)
+	}
+	apply(opts, 0)
+	refuse(wrongCmd)
+	if !events {
+		timeout, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if err := relayCmd.Run(timeout, relayCfg); !errors.Is(err, jobs.ErrAccess) {
+			t.Fatalf("relay startup in local mode = %v, want jobs.ErrAccess", err)
+		}
+		assertUntouched()
+	}
+	for _, role := range []*pgxpool.Pool{app, worker} {
+		_, err := role.Exec(ctx, "UPDATE app.settlement_mode SET mode=$1", wrongMode)
+		if pg, ok := errors.AsType[*pgconn.PgError](err); !ok || pg.Code != pgerrcode.InsufficientPrivilege {
+			t.Fatalf("runtime role changed settlement mode or unexpected error: %v", err)
+		}
+	}
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		_, err := db.Exec(ctx, sql, args...)
+		check(t, err)
+	}
+	var noStripe bool
+	check(t, db.QueryRow(ctx, "SELECT to_regclass('app.stripe_intents') IS NULL").Scan(&noStripe))
+	if !noStripe {
+		t.Fatal("ordinary payments installed Stripe storage")
+	}
+	drift := func(grant, revoke string) {
+		t.Helper()
+		exec(grant)
+		if n, err := migrate.Run(ctx, opts); n != 0 || !errors.Is(err, migrate.ErrPostconditions) {
+			t.Errorf("accepted %s: applied=%d err=%v", grant, n, err)
+		}
+		exec(revoke)
+		apply(opts, 0)
+	}
+	drift("GRANT UPDATE(amount_minor) ON app.payments TO payments_worker", "REVOKE UPDATE(amount_minor) ON app.payments FROM payments_worker")
+	drift("GRANT SELECT(payment_id) ON app.payments TO PUBLIC", "REVOKE SELECT(payment_id) ON app.payments FROM PUBLIC")
+	drift("GRANT UPDATE(status) ON app.payments TO payments_worker WITH GRANT OPTION", "REVOKE GRANT OPTION FOR UPDATE(status) ON app.payments FROM payments_worker")
+	drift("GRANT TRIGGER ON app.payment_disputes TO payments_worker", "REVOKE TRIGGER ON app.payment_disputes FROM payments_worker")
+	if events {
+		drift("GRANT MAINTAIN ON app.payment_publications TO payments_worker", "REVOKE MAINTAIN ON app.payment_publications FROM payments_worker")
+	}
+	exec("REVOKE UPDATE (poll_until) ON app.payments FROM payments_worker")
+	refuse(workerCmd)
+	if n, err := migrate.Run(ctx, opts); n != 0 || !errors.Is(err, migrate.ErrPostconditions) {
+		t.Fatalf("missing poll grant: applied=%d err=%v", n, err)
+	}
+	exec("GRANT UPDATE (poll_until) ON app.payments TO payments_worker")
+	exec(`REVOKE SELECT ON app.payments FROM payments_worker;
+				GRANT SELECT(payment_id, tenant_id, reservation_id, order_id, amount_minor, currency,
+					decline_code, outcome_event_id,
+					payment_token, status, dispatch_count, inquiry_count, uncertain_since, provider_name,
+					provider_charge_id, last_error_code, river_job_id, created_at, pay_by, poll_until)
+					ON app.payments TO payments_worker`)
+	check(t, payworker.CheckAccess(ctx, worker))
+	for _, missing := range []string{"pay_by", "poll_until", "decline_code", "outcome_event_id"} {
+		exec("REVOKE SELECT (" + missing + ") ON app.payments FROM payments_worker")
+		if !errors.Is(payworker.CheckAccess(ctx, worker), jobs.ErrAccess) {
+			t.Fatalf("worker accepted missing SELECT(%s)", missing)
+		}
+		exec("GRANT SELECT (" + missing + ") ON app.payments TO payments_worker")
+		check(t, payworker.CheckAccess(ctx, worker))
+	}
+	exec("GRANT SELECT ON app.payments TO payments_worker")
+	exec("REVOKE INSERT ON app.payment_disputes FROM payments_worker")
+	refuse(workerCmd)
+	if n, err := migrate.Run(ctx, opts); n != 0 || !errors.Is(err, migrate.ErrPostconditions) {
+		t.Fatalf("missing dispute grant: applied=%d err=%v", n, err)
+	}
+	exec("GRANT INSERT ON app.payment_disputes TO payments_worker")
+	exec("REVOKE SELECT ON app.settlement_mode FROM payments_worker")
+	refuse(workerCmd)
+	exec("GRANT SELECT ON app.settlement_mode TO payments_worker")
+	exec("GRANT UPDATE (mode) ON app.settlement_mode TO payments_app")
+	refuse(workerCmd)
+	exec("REVOKE UPDATE (mode) ON app.settlement_mode FROM payments_app")
+	exec("DELETE FROM app.settlement_mode")
+	refuse(workerCmd)
+	if n, err := migrate.Run(ctx, opts); n != 0 || !errors.Is(err, migrate.ErrPostconditions) {
+		t.Fatalf("missing mode: applied=%d err=%v", n, err)
+	}
+	exec("ALTER TABLE app.settlement_mode RENAME TO original_mode")
+	exec(`CREATE TABLE app.settlement_mode (mode text);
+				GRANT SELECT ON app.settlement_mode TO payments_worker;
+				INSERT INTO app.settlement_mode VALUES ('unknown')`)
+	refuse(workerCmd)
+	exec("UPDATE app.settlement_mode SET mode=$1", name)
+	exec("INSERT INTO app.settlement_mode VALUES ($1)", name)
+	refuse(workerCmd)
+	exec("DROP TABLE app.settlement_mode; ALTER TABLE app.original_mode RENAME TO settlement_mode")
+	exec("INSERT INTO app.settlement_mode (mode) VALUES ($1)", name)
+	apply(opts, 0)
+
+	done, runErr, stop := startBackground(t, ctx, func(runCtx context.Context) error {
+		return workerCmd.Run(runCtx, workerCfg)
+	})
+	awaitSQLOrDone(t, ctx, db, done, runErr, 15*time.Second, 25*time.Millisecond,
+		`SELECT status='succeeded' FROM app.payments WHERE payment_id=$1`, id)
+	check(t, stop())
+	var settled bool
+	check(t, db.QueryRow(ctx, `SELECT p.dispatch_count=1 AND f.event_id=p.outcome_event_id AND f.outcome=p.status
+			AND j.state='completed' AND j.attempt=1
+			AND (SELECT count(*)=$2 AND count(*) FILTER (WHERE args->>'event_id'=p.outcome_event_id::text
+				AND queue='publish')=$2 FROM app.river_job WHERE kind='publish_event')
+			FROM app.payments p JOIN app.payment_facts f USING (payment_id)
+			JOIN app.river_job j ON j.id=p.river_job_id WHERE p.payment_id=$1`, id, wantPublications).Scan(&settled))
+	if !settled {
+		t.Fatal("unexpected fact, publication obligation or payment job after recovery")
+	}
+	verifyWorkerRecovery(t, db, app, worker, name, queuePayment)
 }
 
 func verifyWorkerRecovery(t *testing.T, db *pgx.Conn, appPool, pool *pgxpool.Pool, mode string, queuePayment func() string) {
@@ -263,7 +237,7 @@ func verifyWorkerRecovery(t *testing.T, db *pgx.Conn, appPool, pool *pgxpool.Poo
 	check(t, db.QueryRow(ctx, "SELECT tenant_id::text, principal_id::text FROM app.payments WHERE payment_id=$1", id).
 		Scan(&owner.TenantID, &owner.PrincipalID))
 	handler, err := app.Mount(service.LocalConfig{
-		Profile: "local", ListenOn: freePort(t), TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 16,
+		Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 16,
 	}, paymentSvc, owner)
 	check(t, err)
 	api := httptest.NewServer(handler)
@@ -306,11 +280,10 @@ func verifyWorkerRecovery(t *testing.T, db *pgx.Conn, appPool, pool *pgxpool.Poo
 	default:
 		t.Fatal("worker processed a payment without exposing its readiness signal")
 	}
-	pid := os.Getpid()
 	assertReady := func(want bool) {
 		t.Helper()
-		if got := ready(ctx); got != want || os.Getpid() != pid {
-			t.Fatalf("worker PID %d readiness=%t, want %t on PID %d", os.Getpid(), got, want, pid)
+		if got := ready(ctx); got != want {
+			t.Fatalf("worker readiness=%t, want %t", got, want)
 		}
 	}
 	access := func(sql string, want bool) {

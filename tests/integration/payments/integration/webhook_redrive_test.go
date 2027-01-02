@@ -18,8 +18,8 @@ import (
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
-func TestStripeRedrive(t *testing.T) {
-	f := stripeWebhook(t, false)
+func testStripeRedrive(t *testing.T, cluster *pgtest.Cluster) {
+	f := stripeWebhook(t, cluster, false)
 	ctx := t.Context()
 	id := f.payment(t, "pi_order")
 	op := f.cluster.WebhookOperator(t, f.db, f.source.ID())

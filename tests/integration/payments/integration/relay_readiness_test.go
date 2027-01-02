@@ -18,20 +18,13 @@ import (
 	"example.com/backend/internal/platform/messaging/outbox/relay"
 	"example.com/backend/internal/platform/payments/paymentrelay"
 	payments "example.com/backend/internal/platform/payments/paymentschema"
-	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/integration/payments/events/outcome"
 )
 
-func TestPaymentsRelayReadiness(t *testing.T) {
-	t.Parallel()
-	c := pgtest.Start(t)
-	c.Prepare(t, "payments", "app,worker")
-	opts := payments.EventsMigrations()
-	opts.Config = c.Config("payments_migrator")
-	_, err := migrate.Run(t.Context(), opts)
-	check(t, err)
+func testPaymentsRelayReadiness(t *testing.T, c *pgtest.Cluster) {
+	prepareOwner(t, c, "payments", payments.EventsMigrations())
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	db := connectAdmin(t, ctx, c.AdminDSN("payments"))
@@ -86,7 +79,7 @@ func TestPaymentsRelayReadiness(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	_, err = backoff.Retry(ctx, func() (struct{}, error) {
+	_, err := backoff.Retry(ctx, func() (struct{}, error) {
 		select {
 		case <-done:
 			return struct{}{}, backoff.Permanent(errors.New("relay stopped before readiness"))

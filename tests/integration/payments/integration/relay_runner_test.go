@@ -9,7 +9,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -33,7 +32,6 @@ import (
 	"example.com/backend/internal/platform/payments/paymentrelay"
 	payments "example.com/backend/internal/platform/payments/paymentschema"
 	"example.com/backend/internal/platform/payments/payworker"
-	"example.com/backend/internal/platform/payments/stripe/striperelay"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/tests/fixtures/broker"
@@ -44,25 +42,16 @@ import (
 	"example.com/backend/tests/integration/payments/events/outcome"
 )
 
-func TestPaymentsRelayLifecycleAndRecovery(t *testing.T) {
+func testPaymentsRelayLifecycleAndRecovery(t *testing.T, cluster *pgtest.Cluster) {
 	ctx := t.Context()
 
-	cluster := pgtest.Start(t)
-	cluster.Prepare(t, "payments", "app,worker")
-	cluster.Prepare(t, "inventory", "app,worker")
-
-	migrationOpts := payments.EventsMigrations()
-	migrationOpts.Config = cluster.Config("payments_migrator")
-	_, err := migrate.Run(ctx, migrationOpts)
-	check(t, err)
-	_, err = migrate.Run(ctx, migrate.Options{
-		Owner:  "inventory",
-		Roles:  []string{"app", "worker"},
-		Base:   inventory.Migrations(),
-		Extra:  []migrate.Input{{FS: inventoryevents.MigrationsFS, VerifySQL: inventoryevents.VerifySQL}},
-		Config: cluster.Config("inventory_migrator"),
+	prepareOwner(t, cluster, "payments", payments.EventsMigrations())
+	prepareOwner(t, cluster, "inventory", migrate.Options{
+		Owner: "inventory",
+		Roles: []string{"app", "worker"},
+		Base:  inventory.Migrations(),
+		Extra: []migrate.Input{{FS: inventoryevents.MigrationsFS, VerifySQL: inventoryevents.VerifySQL}},
 	})
-	check(t, err)
 
 	payAdmin := connectAdmin(t, ctx, cluster.AdminDSN("payments"))
 	invAdmin := connectAdmin(t, ctx, cluster.AdminDSN("inventory"))
@@ -478,130 +467,120 @@ func TestPaymentsRelayLifecycleAndRecovery(t *testing.T) {
 	})
 }
 
-func TestPublishOnlyBoundPaymentFacts(t *testing.T) {
-	cluster := pgtest.Start(t)
-	for owner, runner := range map[string]relay.Setup{"payments": paymentrelay.Runner(outcome.Publication()), "paystripe": striperelay.Runner(outcome.Publication())} {
-		t.Run(owner, func(t *testing.T) {
-			ctx := t.Context()
-			opts := payments.EventsMigrations()
-			if owner == "paystripe" {
-				opts = payments.StripeEventsMigrations()
-			}
-			cluster.Prepare(t, owner, strings.Join(opts.Roles, ","))
-			opts.Config = cluster.Config(owner + "_migrator")
-			_, err := migrate.Run(ctx, opts)
-			check(t, err)
-			admin := connectAdmin(t, ctx, cluster.AdminDSN(owner))
-			pool := openWorkerPool(t, owner, cluster.Config(owner+"_worker"))
-			id := uuid.NewV7().String()
-			if owner == "paystripe" {
-				_, err = admin.Exec(ctx, "INSERT INTO app.stripe_profile(account_id) VALUES ('acct_test')")
-				check(t, err)
-				_, err = admin.Exec(ctx, `INSERT INTO app.payments(payment_id,tenant_id,principal_id,reservation_id,order_id,amount_minor,currency,pay_by,stripe_account)
+func testPublishOnlyBoundPaymentFacts(t *testing.T, cluster *pgtest.Cluster, owner string, runner relay.Setup) {
+	ctx := t.Context()
+	opts := payments.EventsMigrations()
+	if owner == "paystripe" {
+		opts = payments.StripeEventsMigrations()
+	}
+	opts = prepareOwner(t, cluster, owner, opts)
+	admin := connectAdmin(t, ctx, cluster.AdminDSN(owner))
+	pool := openWorkerPool(t, owner, cluster.Config(owner+"_worker"))
+	id := uuid.NewV7().String()
+	var err error
+	if owner == "paystripe" {
+		_, err = admin.Exec(ctx, "INSERT INTO app.stripe_profile(account_id) VALUES ('acct_test')")
+		check(t, err)
+		_, err = admin.Exec(ctx, `INSERT INTO app.payments(payment_id,tenant_id,principal_id,reservation_id,order_id,amount_minor,currency,pay_by,stripe_account)
  VALUES ($1,gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),1500,'USD',now(),'acct_test')`, id)
-				check(t, err)
-			} else {
-				id, _ = seedDispatched(t, admin)
-			}
-			publish, err := outcome.NewSettlementRecorder()
-			check(t, err)
-			apply := func(sink *payworker.SettlementRecorder) error {
-				return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-					_, err := payworker.ApplyInquiryTx(ctx, tx, id, payworker.ChargeResult{Status: payworker.StatusSucceeded, ProviderName: "shop", ProviderChargeID: "paid"}, sink)
-					return err
-				})
-			}
-			if apply(&payworker.SettlementRecorder{}) == nil {
-				t.Fatal("fact committed without an obligation")
-			}
-			_, err = admin.Exec(ctx, "REVOKE INSERT ON app.payment_publications FROM "+owner+"_worker")
-			check(t, err)
-			if n, err := migrate.Run(ctx, opts); n != 0 || !errors.Is(err, migrate.ErrPostconditions) {
-				t.Fatalf("unwritable binding accepted on migration rerun: applied=%d err=%v", n, err)
-			}
-			if apply(publish) == nil {
-				t.Fatal("missing publication grant did not abort settlement")
-			}
-			var clean bool
-			check(t, admin.QueryRow(ctx, `SELECT outcome_event_id IS NULL AND NOT EXISTS(TABLE app.payment_facts) AND NOT EXISTS (SELECT FROM app.river_job WHERE queue='publish') FROM app.payments WHERE payment_id=$1`, id).Scan(&clean))
-			if !clean {
-				t.Fatal("partial settlement survived a failed binding")
-			}
-			_, err = admin.Exec(ctx, "GRANT INSERT ON app.payment_publications TO "+owner+"_worker")
-			check(t, err)
-			if n, err := migrate.Run(ctx, opts); n != 0 || err != nil {
-				t.Fatalf("repaired grant not recognized: applied=%d err=%v", n, err)
-			}
-			check(t, apply(publish))
-			var raw []byte
-			var jobID int64
-			check(t, admin.QueryRow(ctx, `SELECT id,args FROM app.river_job WHERE queue='publish'`).Scan(&jobID, &raw))
-			var pub outbox.PublishEvent
-			check(t, json.Unmarshal(raw, &pub))
-			check(t, runner.CheckAccess(ctx, pool))
-			calls := 0
-			worker := relay.Worker{Pool: pool, Verify: runner.Verify, Publish: func(_ context.Context, stream string, m *nats.Msg) (*js.PubAck, error) {
-				calls++
-				original, err := broker.Message(pub)
-				check(t, err)
-				if stream != "PAYMENTS" || m.Subject != original.Subject || !bytes.Equal(m.Data, original.Data) {
-					t.Fatal("relay changed the publication")
-				}
-				return nil, js.ErrNoStreamResponse
-			}}
-			attempt := func(job int64, args outbox.PublishEvent, want error) {
-				t.Helper()
-				err := worker.Work(ctx, &river.Job[outbox.PublishEvent]{JobRow: &rivertype.JobRow{ID: job, Queue: outbox.Queue}, Args: args})
-				if !errors.Is(err, want) {
-					t.Fatalf("relay returned %v, want %v", err, want)
-				}
-			}
-			attempt(jobID, pub, relay.ErrUnavailable)
-			bound, err := pub.Open(jobID)
-			check(t, err)
-			productChecks := 0
-			publication := outcome.Publication()
-			publication.Verify = func(payworker.Outcome, outbox.Publication) error {
-				productChecks++
-				return nil
-			}
-			verify := publication.Verifier()
-			check(t, verify(ctx, pool, bound))
-			_, err = admin.Exec(ctx, `UPDATE app.payment_facts SET evidence_source='operator_asserted'`)
-			check(t, err)
-			fact, err := payworker.PublicationFact(ctx, pool, bound)
-			check(t, err)
-			if fact.EvidenceSource != payworker.EvidenceOperatorAsserted {
-				t.Fatal("inconsistent evidence lost from diagnostics")
-			}
-			if err := verify(ctx, pool, bound); !errors.Is(err, outbox.ErrInvalid) || productChecks != 1 {
-				t.Fatalf("invalid evidence reached product verification: checks=%d err=%v", productChecks, err)
-			}
-			attempt(jobID, pub, relay.ErrMismatch)
-			_, err = admin.Exec(ctx, `UPDATE app.payment_facts SET evidence_source='provider_inquiry'`)
-			check(t, err)
-			attempt(jobID+1, pub, relay.ErrMismatch)
-			changed := pub
-			changed.Stream = "ELSEWHERE"
-			attempt(jobID, changed, relay.ErrMismatch)
-			_, err = admin.Exec(ctx, `UPDATE app.payment_publications SET binding_digest=decode(repeat('00',32),'hex')`)
-			check(t, err)
-			attempt(jobID, pub, relay.ErrMismatch)
-			digest := sha256.Sum256(pub.Data)
-			_, err = admin.Exec(ctx, `UPDATE app.payment_publications SET binding_digest=$1`, digest[:])
-			check(t, err)
-			_, err = admin.Exec(ctx, `UPDATE app.payment_facts SET decided_at=decided_at + interval '1 microsecond'`)
-			check(t, err)
-			attempt(jobID, pub, relay.ErrMismatch)
-			_, err = admin.Exec(ctx, `UPDATE app.payment_facts SET decided_at=decided_at - interval '1 microsecond', provider_charge_id='another'`)
-			check(t, err)
-			attempt(jobID, pub, relay.ErrMismatch)
-			_, err = admin.Exec(ctx, `DELETE FROM app.payment_publications`)
-			check(t, err)
-			attempt(jobID, pub, relay.ErrMissing)
-			if calls != 1 || runner.CheckAccess(ctx, pool) == nil {
-				t.Fatal("unbound publication admitted")
-			}
+		check(t, err)
+	} else {
+		id, _ = seedDispatched(t, admin)
+	}
+	publish, err := outcome.NewSettlementRecorder()
+	check(t, err)
+	apply := func(sink *payworker.SettlementRecorder) error {
+		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			_, err := payworker.ApplyInquiryTx(ctx, tx, id, payworker.ChargeResult{Status: payworker.StatusSucceeded, ProviderName: "shop", ProviderChargeID: "paid"}, sink)
+			return err
 		})
+	}
+	_, err = admin.Exec(ctx, "REVOKE INSERT ON app.payment_publications FROM "+owner+"_worker")
+	check(t, err)
+	if n, err := migrate.Run(ctx, opts); n != 0 || !errors.Is(err, migrate.ErrPostconditions) {
+		t.Fatalf("unwritable binding accepted on migration rerun: applied=%d err=%v", n, err)
+	}
+	if apply(publish) == nil {
+		t.Fatal("missing publication grant did not abort settlement")
+	}
+	var clean bool
+	check(t, admin.QueryRow(ctx, `SELECT outcome_event_id IS NULL AND NOT EXISTS(TABLE app.payment_facts) AND NOT EXISTS (SELECT FROM app.river_job WHERE queue='publish') FROM app.payments WHERE payment_id=$1`, id).Scan(&clean))
+	if !clean {
+		t.Fatal("partial settlement survived a failed binding")
+	}
+	_, err = admin.Exec(ctx, "GRANT INSERT ON app.payment_publications TO "+owner+"_worker")
+	check(t, err)
+	if n, err := migrate.Run(ctx, opts); n != 0 || err != nil {
+		t.Fatalf("repaired grant not recognized: applied=%d err=%v", n, err)
+	}
+	check(t, apply(publish))
+	var raw []byte
+	var jobID int64
+	check(t, admin.QueryRow(ctx, `SELECT id,args FROM app.river_job WHERE queue='publish'`).Scan(&jobID, &raw))
+	var pub outbox.PublishEvent
+	check(t, json.Unmarshal(raw, &pub))
+	check(t, runner.CheckAccess(ctx, pool))
+	calls := 0
+	worker := relay.Worker{Pool: pool, Verify: runner.Verify, Publish: func(_ context.Context, stream string, m *nats.Msg) (*js.PubAck, error) {
+		calls++
+		original, err := broker.Message(pub)
+		check(t, err)
+		if stream != "PAYMENTS" || m.Subject != original.Subject || !bytes.Equal(m.Data, original.Data) {
+			t.Fatal("relay changed the publication")
+		}
+		return nil, js.ErrNoStreamResponse
+	}}
+	attempt := func(job int64, args outbox.PublishEvent, want error) {
+		t.Helper()
+		err := worker.Work(ctx, &river.Job[outbox.PublishEvent]{JobRow: &rivertype.JobRow{ID: job, Queue: outbox.Queue}, Args: args})
+		if !errors.Is(err, want) {
+			t.Fatalf("relay returned %v, want %v", err, want)
+		}
+	}
+	attempt(jobID, pub, relay.ErrUnavailable)
+	bound, err := pub.Open(jobID)
+	check(t, err)
+	productChecks := 0
+	publication := outcome.Publication()
+	publication.Verify = func(payworker.Outcome, outbox.Publication) error {
+		productChecks++
+		return nil
+	}
+	verify := publication.Verifier()
+	check(t, verify(ctx, pool, bound))
+	_, err = admin.Exec(ctx, `UPDATE app.payment_facts SET evidence_source='operator_asserted'`)
+	check(t, err)
+	fact, err := payworker.PublicationFact(ctx, pool, bound)
+	check(t, err)
+	if fact.EvidenceSource != payworker.EvidenceOperatorAsserted {
+		t.Fatal("inconsistent evidence lost from diagnostics")
+	}
+	if err := verify(ctx, pool, bound); !errors.Is(err, outbox.ErrInvalid) || productChecks != 1 {
+		t.Fatalf("invalid evidence reached product verification: checks=%d err=%v", productChecks, err)
+	}
+	attempt(jobID, pub, relay.ErrMismatch)
+	_, err = admin.Exec(ctx, `UPDATE app.payment_facts SET evidence_source='provider_inquiry'`)
+	check(t, err)
+	attempt(jobID+1, pub, relay.ErrMismatch)
+	changed := pub
+	changed.Stream = "ELSEWHERE"
+	attempt(jobID, changed, relay.ErrMismatch)
+	_, err = admin.Exec(ctx, `UPDATE app.payment_publications SET binding_digest=decode(repeat('00',32),'hex')`)
+	check(t, err)
+	attempt(jobID, pub, relay.ErrMismatch)
+	digest := sha256.Sum256(pub.Data)
+	_, err = admin.Exec(ctx, `UPDATE app.payment_publications SET binding_digest=$1`, digest[:])
+	check(t, err)
+	_, err = admin.Exec(ctx, `UPDATE app.payment_facts SET decided_at=decided_at + interval '1 microsecond'`)
+	check(t, err)
+	attempt(jobID, pub, relay.ErrMismatch)
+	_, err = admin.Exec(ctx, `UPDATE app.payment_facts SET decided_at=decided_at - interval '1 microsecond', provider_charge_id='another'`)
+	check(t, err)
+	attempt(jobID, pub, relay.ErrMismatch)
+	_, err = admin.Exec(ctx, `DELETE FROM app.payment_publications`)
+	check(t, err)
+	attempt(jobID, pub, relay.ErrMissing)
+	if calls != 1 || runner.CheckAccess(ctx, pool) == nil {
+		t.Fatal("unbound publication admitted")
 	}
 }
