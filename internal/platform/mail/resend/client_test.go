@@ -199,6 +199,9 @@ func TestSendValidation(t *testing.T) {
 			if client.Timeout() != 0 {
 				t.Fatalf("uninitialized Timeout() = %v, want 0", client.Timeout())
 			}
+			if got := client.ApplySenderDefaults(sample); got != sample {
+				t.Fatalf("uninitialized ApplySenderDefaults() = %+v, want %+v", got, sample)
+			}
 			client.CloseIdleConnections()
 			if receipt, err := client.Send(t.Context(), sample); !errors.Is(err, mail.ErrPermanent) || receipt.Valid() {
 				t.Fatalf("uninitialized sender returned %+v, %v", receipt, err)
@@ -506,7 +509,7 @@ func TestSendCancellation(t *testing.T) {
 				<-release
 			})
 			if errors.Is(tc.wantErr, mail.ErrRetryable) {
-				cfg.RequestTimeoutMillis = 100
+				cfg.RequestTimeoutMillis = 500
 			}
 			client := newTestClient(t, cfg)
 			receipt, err := client.Send(ctx, sample)

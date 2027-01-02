@@ -6,7 +6,7 @@ import (
 	"io/fs"
 
 	"example.com/backend/internal/platform/mail/mailmigrate"
-	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/mail/resenddelivery/internal/privileges"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/webhook/ingest/schema"
 )
@@ -17,26 +17,16 @@ import (
 func AppProducer(owner string, base, mail migrate.Input, snapshots fs.FS) migrate.Options {
 	plan := mailmigrate.AppProducer(owner, base, mail)
 	plan.Extra = append(plan.Extra, migrate.Input{FS: snapshots, VerifySQL: schema.VerifyRecoverySQL})
-	return plan.WithChecks(
-		migrate.TablePrivileges("worker", postgres.TableAccess{
-			Table:         "app.resend_attempts",
-			Select:        true,
-			InsertColumns: []string{"delivery_id", "source_id", "recipient", "request_witness"},
-			Update:        []string{"hold_reason"},
-		}),
-		migrate.TablePrivileges("worker", postgres.TableAccess{
-			Table:  "app.resend_bindings",
-			Select: true,
-			Insert: true,
-		}),
-		migrate.TablePrivileges("worker", postgres.TableAccess{
-			Table:  "app.mail_delivered",
-			Select: true,
-			Insert: true,
-		}),
+	tables := privileges.WorkerTables()
+	checks := make([]migrate.Check, 0, len(tables)+2)
+	for _, table := range tables {
+		checks = append(checks, migrate.TablePrivileges("worker", table))
+	}
+	checks = append(checks,
 		migrate.RequiredColumn("app.resend_attempts", "authorized_at", "timestamptz"),
 		migrate.Check{Name: "app.resend_attempts.authorized_at.default", SQL: authorizedDefaultSQL},
 	)
+	return plan.WithChecks(checks...)
 }
 
 const authorizedDefaultSQL = `SELECT EXISTS (

@@ -33,26 +33,6 @@ type Prepared struct {
 	WorkerCount int
 }
 
-// Local binds local transactional mail preparation to a Resend mail worker.
-type Local struct {
-	CheckAccess  func(context.Context, *pgxpool.Pool) error
-	PrepareTx    func(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error)
-	BeforeIntake worker.BeforeIntake
-}
-
-func (l Local) source() mailworker.LocalSource {
-	return mailworker.LocalSource{
-		CheckAccess:  l.CheckAccess,
-		PrepareTx:    l.PrepareTx,
-		BeforeIntake: l.BeforeIntake,
-	}
-}
-
-// Command returns a managed jobs.Command that runs the Resend mail worker.
-func (l Local) Command(owner, configFile string) jobs.Command[Config] {
-	return mailworker.LocalCommand(owner, configFile, l.source(), l.PrepareRegistration)
-}
-
 // Prepare resolves worker concurrency, opens the Resend client, and registers
 // idle-connection cleanup on life.
 func (c Config) Prepare(life *proc.Scope) (Prepared, error) {
@@ -68,6 +48,18 @@ func (c Config) Prepare(life *proc.Scope) (Prepared, error) {
 		return Prepared{}, err
 	}
 	return Prepared{Sender: sender, WorkerCount: count}, nil
+}
+
+// Local binds local transactional mail preparation to a Resend mail worker.
+type Local struct {
+	CheckAccess  func(context.Context, *pgxpool.Pool) error
+	PrepareTx    func(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error)
+	BeforeIntake worker.BeforeIntake
+}
+
+// Command returns a managed jobs.Command that runs the Resend mail worker.
+func (l Local) Command(owner, configFile string) jobs.Command[Config] {
+	return mailworker.LocalCommand(owner, configFile, l.source(), l.PrepareRegistration)
 }
 
 // PrepareRegistration validates l and cfg, opens the Resend sender owned by
@@ -113,4 +105,12 @@ func (l Local) Run(ctx context.Context, pool *pgxpool.Pool, sender mailworker.Se
 		SendTimeout:    sendTimeout,
 		MaxDeliveryAge: resend.IdempotencyWindow,
 	})
+}
+
+func (l Local) source() mailworker.LocalSource {
+	return mailworker.LocalSource{
+		CheckAccess:  l.CheckAccess,
+		PrepareTx:    l.PrepareTx,
+		BeforeIntake: l.BeforeIntake,
+	}
 }

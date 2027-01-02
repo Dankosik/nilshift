@@ -29,8 +29,15 @@ const (
 	ProviderName = "resend"
 	// IdempotencyWindow is Resend's 24-hour idempotency key retention window.
 	IdempotencyWindow = 24 * time.Hour
-	defaultBaseURL    = "https://api.resend.com"
-	maxResponseBytes  = 64 << 10
+
+	defaultBaseURL   = "https://api.resend.com"
+	maxResponseBytes = 64 << 10
+
+	apiErrConcurrentIdempotent = "concurrent_idempotent_requests"
+	apiErrInvalidIdempotent    = "invalid_idempotent_request"
+	apiErrRateLimit            = "rate_limit_exceeded"
+	apiErrDailyQuota           = "daily_quota_exceeded"
+	apiErrMonthlyQuota         = "monthly_quota_exceeded"
 )
 
 // ErrConfig categorizes invalid Resend client configuration fields and files.
@@ -125,7 +132,8 @@ func New(cfg Config) (*Client, error) {
 	}, nil
 }
 
-// Timeout returns the configured HTTP request timeout.
+// Timeout returns the configured HTTP request timeout, or 0 for an
+// uninitialized Client.
 func (c *Client) Timeout() time.Duration {
 	if c == nil || c.httpClient == nil {
 		return 0
@@ -141,17 +149,14 @@ func (c *Client) CloseIdleConnections() {
 }
 
 // ApplySenderDefaults fills empty From and ReplyTo fields on msg with c's
-// configured defaults.
+// configured defaults. It returns msg unchanged when c is nil.
 func (c *Client) ApplySenderDefaults(msg mail.Message) mail.Message {
+	if c == nil {
+		return msg
+	}
 	msg.From = cmp.Or(msg.From, c.from)
 	msg.ReplyTo = cmp.Or(msg.ReplyTo, c.replyTo)
 	return msg
-}
-
-func validMessage(msg mail.Message) bool {
-	return msg.ValidDeliveryHeaders() && msg.ValidUTF8Bodies() &&
-		(msg.From == "" || mail.ParseSender(msg.From) != nil) &&
-		(msg.ReplyTo == "" || mail.ParseSender(msg.ReplyTo) != nil)
 }
 
 // Send submits msg to Resend with Idempotency-Key and X-Entity-Ref-ID set to
@@ -161,11 +166,34 @@ func validMessage(msg mail.Message) bool {
 // invalid_idempotent_request and other 4xx as mail.ErrPermanent, and
 // 408/5xx/transport errors or invalid returned IDs as mail.ErrRetryable.
 func (c *Client) Send(ctx context.Context, msg mail.Message) (mail.Receipt, error) {
-	if c == nil || c.sdk == nil || !validMessage(msg) {
+	if c == nil || c.sdk == nil {
 		return mail.Receipt{}, mail.ErrPermanent
 	}
 	msg = c.ApplySenderDefaults(msg)
-	params := &resendapi.SendEmailRequest{
+	if !validMessage(msg) {
+		return mail.Receipt{}, mail.ErrPermanent
+	}
+	started := time.Now()
+	sent, err := c.sdk.Emails.SendWithOptions(ctx, sendRequest(msg), &resendapi.SendEmailOptions{
+		IdempotencyKey: msg.DeliveryID,
+	})
+	if err != nil {
+		return mail.Receipt{}, classifyError(ctx, err, started)
+	}
+	if sent == nil || !mail.ValidResendEmailID(sent.Id) {
+		return mail.Receipt{}, mail.ErrRetryable
+	}
+	return mail.Receipt{Provider: ProviderName, MessageID: sent.Id}, nil
+}
+
+func validMessage(msg mail.Message) bool {
+	return msg.ValidDeliveryHeaders() && msg.ValidUTF8Bodies() &&
+		mail.ParseSender(msg.From) != nil &&
+		(msg.ReplyTo == "" || mail.ParseSender(msg.ReplyTo) != nil)
+}
+
+func sendRequest(msg mail.Message) *resendapi.SendEmailRequest {
+	return &resendapi.SendEmailRequest{
 		From:    msg.From,
 		To:      []string{msg.To},
 		ReplyTo: msg.ReplyTo,
@@ -175,15 +203,6 @@ func (c *Client) Send(ctx context.Context, msg mail.Message) (mail.Receipt, erro
 		Headers: map[string]string{mail.EntityRefHeader: msg.DeliveryID},
 		Tags:    messageTags(msg),
 	}
-	started := time.Now()
-	sent, err := c.sdk.Emails.SendWithOptions(ctx, params, &resendapi.SendEmailOptions{IdempotencyKey: msg.DeliveryID})
-	if err != nil {
-		return mail.Receipt{}, classifyError(ctx, err, started)
-	}
-	if !mail.ValidResendEmailID(sent.Id) {
-		return mail.Receipt{}, mail.ErrRetryable
-	}
-	return mail.Receipt{Provider: ProviderName, MessageID: sent.Id}, nil
 }
 
 func messageTags(msg mail.Message) []resendapi.Tag {
@@ -200,7 +219,7 @@ func messageTags(msg mail.Message) []resendapi.Tag {
 
 func classifyError(ctx context.Context, err error, started time.Time) error {
 	if rl, ok := errors.AsType[*resendapi.RateLimitError](err); ok {
-		return providerLimit(ctx, rl, started)
+		return handleRateLimit(ctx, rl, started)
 	}
 	if apiErr, ok := errors.AsType[*resendapi.ResendError](err); ok {
 		return classifyAPIError(apiErr)
@@ -212,17 +231,23 @@ func classifyError(ctx context.Context, err error, started time.Time) error {
 }
 
 func classifyAPIError(err *resendapi.ResendError) error {
-	status := err.StatusCode
-	if status < http.StatusBadRequest || status >= http.StatusInternalServerError || status == http.StatusRequestTimeout {
+	switch {
+	case err.StatusCode == http.StatusConflict:
+		return classifyConflict(err.Name)
+	case err.StatusCode == http.StatusRequestTimeout,
+		err.StatusCode < http.StatusBadRequest,
+		err.StatusCode >= http.StatusInternalServerError:
 		return mail.ErrRetryable
-	}
-	if status != http.StatusConflict {
+	default:
 		return mail.ErrPermanent
 	}
-	switch err.Name {
-	case "concurrent_idempotent_requests":
+}
+
+func classifyConflict(name string) error {
+	switch name {
+	case apiErrConcurrentIdempotent:
 		return mail.ErrInProgress
-	case "invalid_idempotent_request":
+	case apiErrInvalidIdempotent:
 		return mail.ErrPermanent
 	default:
 		return mail.ErrRetryable
