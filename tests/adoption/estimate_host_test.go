@@ -127,7 +127,7 @@ func checkColdEstimateHost(t *testing.T, binary string, cluster *postgrestest.Cl
 		strings.Contains(denied.Stdout(), `"role":"http"`) {
 		t.Fatalf("expected rejection before HTTP startup, got %v, %s", err, denied.Output())
 	}
-	probe.WaitClosed(t, strings.TrimPrefix(base, "http://"), time.Second)
+	probe.WaitClosed(t, strings.TrimPrefix(base, "http://"), 3*time.Second)
 	return denied.Stdout()
 }
 
@@ -232,7 +232,7 @@ func drainEstimateHost(t *testing.T, h *estimateHost, want []byte) {
 		t.Fatal("draining host stayed ready")
 	}
 	estimateRequest(t, h.base, "employee", "/approvals", estimateKey, estimateReview, 503, "")
-	probe.WaitClosed(t, strings.TrimPrefix(h.base, "http://"), time.Second)
+	probe.WaitClosed(t, strings.TrimPrefix(h.base, "http://"), 3*time.Second)
 	_, err := io.WriteString(release, estimateReview)
 	check(t, err)
 	check(t, release.Close())

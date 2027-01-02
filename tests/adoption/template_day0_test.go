@@ -62,16 +62,15 @@ func TestTemplateDay0(t *testing.T) {
 	runEnv(t, dir, toolsEnv, "buf", "format", "-d", "--exit-code")
 	runEnv(t, dir, toolsEnv, "go", "run", "./dev/checkconfigs")
 
-	runEnv(t, dir, toolsEnv, "go", "run", "./dev/checkboundaries")
 	runEnv(t, dir, toolsEnv, "just", "boundaries")
 
 	runEnv(t, dir, toolsEnv, "bash", "dev/migrations.sh", "add", "services/approvals/schema/migrations", "receipts")
 	runEnv(t, dir, toolsEnv, "bash", "dev/migrations.sh", "check", "services/approvals/schema/migrations")
 	runEnv(t, dir, toolsEnv, "just", "check-migrations")
 
-	out := runEnv(t, dir, toolsEnv, "just", "test")
+	out := runEnv(t, dir, toolsEnv, "go", "run", "./dev/checknoskip", "--", "go", "test", "-race", "-count=1", "./services/...", "./dev/...", "./internal/platform/service")
 	if !strings.Contains(out, "0 skipped") {
-		t.Fatalf("just test checknoskip summary = %q", out)
+		t.Fatalf("checknoskip test summary = %q", out)
 	}
 
 	runEnv(t, dir, toolsEnv, "just", "build-linux")

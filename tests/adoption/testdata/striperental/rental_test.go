@@ -75,30 +75,37 @@ func TestRental(t *testing.T) {
 func exercise(t *testing.T, events bool) {
 	ctx, finish := context.WithTimeout(t.Context(), 60*time.Second)
 	defer finish()
-	mode := "local"
 	plan := schema.StripeLocalMigrations()
 	var publish worker.SettlementPlan
 	if events {
-		mode = "events"
 		plan = schema.StripeEventsMigrations()
 		publish = settlement()
 	}
 	roleConfig := func(role string) postgres.Config {
 		t.Helper()
-		raw, err := os.ReadFile(filepath.Join(mode, role+".json"))
+		raw, err := os.ReadFile(filepath.Join("db", role+".json"))
 		check(t, err)
 		var cfg postgres.Config
 		check(t, json.Unmarshal(raw, &cfg))
 		return cfg
 	}
-	plan.Config = roleConfig("migrator")
-	_, err := migrate.Run(ctx, plan)
-	check(t, err)
-	adminDSN, err := os.ReadFile(filepath.Join(mode, "admin.dsn"))
+	adminDSN, err := os.ReadFile(filepath.Join("db", "admin.dsn"))
 	check(t, err)
 	db, err := pgx.Connect(ctx, string(adminDSN))
 	check(t, err)
 	defer func() { check(t, db.Close(ctx)) }()
+	if events {
+		_, err = db.Exec(ctx, `DROP SCHEMA app, migrations CASCADE;
+			CREATE SCHEMA app;
+			CREATE SCHEMA migrations;
+			REVOKE ALL ON SCHEMA app, migrations FROM PUBLIC;
+			GRANT USAGE, CREATE ON SCHEMA app, migrations TO paystripe_migrator;
+			GRANT USAGE ON SCHEMA app TO paystripe_app, paystripe_worker, paystripe_webhook`)
+		check(t, err)
+	}
+	plan.Config = roleConfig("migrator")
+	_, err = migrate.Run(ctx, plan)
+	check(t, err)
 	const account = "acct_rental"
 	_, err = db.Exec(ctx, "INSERT INTO app.stripe_profile(account_id) VALUES($1)", account)
 	check(t, err)

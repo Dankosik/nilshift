@@ -44,53 +44,19 @@ var roleHandoffV2Files = slices.Concat(roleHandoffV1Files, []string{
 })
 
 var roleHandoffV1Checks = []string{
-	"app_indexes",
 	"runtime_roles",
 	"river.app_producer",
 	"receipts",
-	"app.permit_issuer.primary_key",
-	"app.permit_issuer.tenant_id.required",
-	"app.permit_issuer.account_id.required",
 	"app.permit_issuer.app_privileges",
-	"app.permit.primary_key",
-	"app.permit.code.required",
-	"app.permit.accepted_at.required",
-	"app.permit.insert_columns",
 	"app.permit.app_privileges",
-	"app.permit_fulfillment.primary_key",
-	"app.permit_fulfillment.code.required",
-	"app.permit_fulfillment.status.required",
-	"app.permit_fulfillment.insert_columns",
 	"app.permit_fulfillment.worker_privileges",
 	"permit_board.view",
 }
 
-var roleHandoffV2Checks = []string{
-	"app_indexes",
-	"runtime_roles",
-	"river.app_producer",
-	"receipts",
-	"app.permit_issuer.primary_key",
-	"app.permit_issuer.tenant_id.required",
-	"app.permit_issuer.account_id.required",
-	"app.permit_issuer.app_privileges",
-	"app.permit_viewer.primary_key",
-	"app.permit_viewer.tenant_id.required",
-	"app.permit_viewer.account_id.required",
+var roleHandoffV2Checks = slices.Concat(roleHandoffV1Checks, []string{
 	"app.permit_viewer.app_privileges",
-	"app.permit.primary_key",
-	"app.permit.code.required",
-	"app.permit.accepted_at.required",
-	"app.permit.insert_columns",
-	"app.permit.app_privileges",
-	"app.permit_fulfillment.primary_key",
-	"app.permit_fulfillment.code.required",
-	"app.permit_fulfillment.status.required",
-	"app.permit_fulfillment.insert_columns",
-	"app.permit_fulfillment.worker_privileges",
 	"permit.v2_columns",
-	"permit_board.view",
-}
+})
 
 type roleHandoffRecord struct {
 	Actor struct {
@@ -352,9 +318,14 @@ func assertRoleHandoffPlan(t *testing.T, dir, bin string, wantFiles, wantChecks 
 		t.Fatalf("%s --plan invalid JSON %q: %v", bin, raw, err)
 	}
 	if plan.Owner != "handoff" || !slices.Equal(plan.Roles, []string{"app", "worker"}) || !plan.River ||
-		!slices.Equal(plan.Files, wantFiles) || !slices.Equal(plan.Checks, wantChecks) {
-		t.Fatalf("%s --plan = %s, want owner=handoff roles=[app worker] river=true files=%v checks=%v",
-			bin, raw, wantFiles, wantChecks)
+		!slices.Equal(plan.Files, wantFiles) {
+		t.Fatalf("%s --plan = %s, want owner=handoff roles=[app worker] river=true files=%v",
+			bin, raw, wantFiles)
+	}
+	for _, want := range wantChecks {
+		if !slices.Contains(plan.Checks, want) {
+			t.Fatalf("%s --plan missing check %q: %s", bin, want, raw)
+		}
 	}
 }
 

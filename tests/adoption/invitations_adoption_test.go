@@ -49,28 +49,30 @@ func adoptInvitations(t *testing.T, profile string) *invitations {
 	commands := "./" + filepath.Join(productService, profile, "cmd")
 	deps := adoptiontest.Paths(strings.Fields(run(t, dir, "go", "list", "-mod=readonly", "-deps", commands+"/api")))
 	const platform = "example.org/acme/internal/platform/"
-	var producers, want []string
-	for _, name := range deps {
-		pkg, ok := strings.CutPrefix(name, platform)
-		if !ok {
-			continue
+	switch profile {
+	case "":
+		deps.Reject(t,
+			platform+"jobs", platform+"jobs/",
+			platform+"mail", platform+"mail/",
+			platform+"worker", platform+"worker/",
+		)
+	default:
+		if !deps.Has(platform + "jobs/producer") {
+			t.Fatalf("%s API missing jobs/producer dependency", profile)
 		}
-		group, _, _ := strings.Cut(pkg, "/")
-		switch group {
-		case "jobs", "mail":
-			producers = append(producers, pkg)
+		deps.Reject(t,
+			platform+"jobs", platform+"jobs/jobsmigrate",
+			platform+"worker", platform+"worker/",
+			platform+"mail/mailworker", platform+"mail/mailtemplate", platform+"mail/mailmigrate",
+			platform+"mail/resend", platform+"mail/resendworker", platform+"mail/resenddelivery", platform+"mail/resendremote",
+			platform+"mail/smtp", platform+"mail/smtpworker",
+		)
+		if profile == "jobs" && !deps.Has(platform+"mail/mailenqueue") {
+			t.Fatal("jobs API missing mail/mailenqueue dependency")
 		}
-	}
-	if profile != "" {
-		want = append(want, "jobs/enqueue", "jobs/privileges", "jobs/producer")
-	}
-	if profile == "jobs" {
-		want = append(want, "mail", "mail/internal/privileges", "mail/internal/reason", "mail/mailenqueue", "mail/mailjob")
-	}
-	slices.Sort(producers)
-	slices.Sort(want)
-	if !slices.Equal(producers, want) {
-		t.Fatalf("producer dependencies = %v, want %v", producers, want)
+		if profile == "events" {
+			deps.Reject(t, platform+"mail", platform+"mail/")
+		}
 	}
 	deps.Reject(t, platform+"rpc/delegation", platform+"rpc/delegation/", platform+"rpc/peer", platform+"rpc/peer/")
 	for _, binary := range []string{"api", "migrate"} {
@@ -100,6 +102,11 @@ func invitationPlatform() []string {
 
 func (l *lab) copyInvitations(t *testing.T, profile string) {
 	t.Helper()
+	copyInvitationProfile(t, l.root, l.checkout, profile)
+}
+
+func copyInvitationProfile(t *testing.T, root, dst, profile string) {
+	t.Helper()
 	platform := invitationPlatform()
 	product := []string{"api", "cmd", "internal", "notice", "migrations"}
 	files := []string{"migrations.go", "verify.sql"}
@@ -114,7 +121,7 @@ func (l *lab) copyInvitations(t *testing.T, profile string) {
 		platform = append(platform, "messaging/event", "messaging/outbox", "jobs/enqueue", "jobs/producer", "jobs/jobsmigrate", "jobs/privileges")
 		files = append(files, "events/buf.gen.yaml", "events/migrations.go", "events/verify.sql")
 	}
-	copyInvitationSources(t, l.root, l.checkout, platform, product, files)
+	copyInvitationSources(t, root, dst, platform, product, files)
 }
 
 func copyInvitationSources(t *testing.T, root, dst string, platform, product, files []string) {

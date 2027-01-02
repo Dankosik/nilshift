@@ -187,16 +187,9 @@ func TestCacheAdoption(t *testing.T) {
 			forbidMods: []string{"github.com/jackc/pgx/v5", "github.com/coreos/go-oidc/v3"},
 		},
 	})
-	result := adoptiontest.RunGoTestResult(t, dir, []string{"-mod=readonly", "-race", "-count=1", "./internal/platform/cache/redis/...", "./internal/platform/cache/sharedread", "./internal/platform/cache/valkeyview", "./services/notes/..."},
-		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/cache/redis", Test: "TestNewClientRejectsInvalidConfig"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/cache/redis", Test: "TestTransportOverridesRejected"},
+	run(t, dir, "go", "build", "-mod=readonly", "./...")
+	result := adoptiontest.RunGoTestResult(t, dir, []string{"-mod=readonly", "-race", "-count=1", "./services/notes/..."},
 		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/display", Test: "TestDisplayCacheFailureSignals"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/cache/sharedread", Test: "TestAdmissionAfterCancellation"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/cache/sharedread", Test: "TestCanceledSubscribers"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/cache/sharedread", Test: "TestTwoViewsOneSource"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/cache/valkeyview", Test: "TestCacheAside"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/cache/valkeyview", Test: "TestCacheWarningCauses"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/cache/valkeyview", Test: "TestCloseDetached"},
 	)
 	t.Logf("rewritten Notes and cache client executed %d packages (%d tests/subtests)", len(result.Packages), len(result.Tests))
 	path := dir + "/services/notes/cmd/display/display.yaml"

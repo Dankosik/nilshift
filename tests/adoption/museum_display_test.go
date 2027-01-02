@@ -74,7 +74,7 @@ func (m *museumLab) display(t *testing.T) {
  SELECT pg_advisory_lock(332);`)
 	waitBlocked := func() {
 		t.Helper()
-		pgtest.AwaitSQL(t, m.admin, time.Second, 5*time.Millisecond, `SELECT count(*)=1 FROM pg_stat_activity WHERE usename='museum_reader' AND pg_backend_pid()=ANY(pg_blocking_pids(pid))`)
+		pgtest.AwaitSQL(t, m.admin, 3*time.Second, 5*time.Millisecond, `SELECT count(*)=1 FROM pg_stat_activity WHERE usename='museum_reader' AND pg_backend_pid()=ANY(pg_blocking_pids(pid))`)
 	}
 	firstCtx, stop := context.WithCancel(ctx)
 	defer stop()

@@ -124,6 +124,10 @@ func (i *invitations) relayFault(t *testing.T, binary, name string) string {
 	waitLog(t, client, "database endpoint ready")
 	cfg := i.baseConfig
 	cfg.Postgres.Address = "127.0.0.1:55432"
+	if name == "TestInvitationsDelayedRead" {
+		cfg.Postgres.LockTimeoutMillis = 1000
+		cfg.Postgres.StatementTimeoutMillis = 1500
+	}
 	app := i.startApp(t, binary, "service.yaml", cfg)
 	result(t, client, name)
 	stop(t, app)

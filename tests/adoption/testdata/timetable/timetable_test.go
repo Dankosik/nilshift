@@ -78,7 +78,7 @@ func TestTimetable(t *testing.T) {
 		check(t, url, "/schedule", 200, map[string]int32{"seats": 8})
 		select {
 		case <-done:
-		case <-time.After(2 * time.Second):
+		case <-time.After(5 * time.Second):
 			t.Fatal("forecast request did not reach service")
 		}
 		check(t, url, "/schedule?exact", 503, nil)

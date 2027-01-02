@@ -105,9 +105,7 @@ func pending(t *testing.T, control *pgx.Conn, employee estimates.Employee, revie
 	return number, job
 }
 
-func TestApproval(t *testing.T) {
-	db := postgrestest.Start(t, "../cmd/migrate")
-	control := db.MigratorConn(t)
+func testApproval(t *testing.T, db *postgrestest.Database, control *pgx.Conn) {
 	service, pool := open(t, db.App, nil)
 	t.Run("approval and read", func(t *testing.T) {
 		cfg := db.App
