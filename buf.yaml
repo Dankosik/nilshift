@@ -1,5 +1,7 @@
 version: v2
 modules:
+  - path: internal/platform/messaging/event/api
+  # Remove the examples/ and tests/ modules below after deleting those directories.
   - path: tests/contract/rpc/api/proto
   - path: examples/audit/api/events
   - path: examples/invitations/integration/api/proto
@@ -9,7 +11,6 @@ modules:
   - path: tests/integration/booking/rpc/api/proto
   - path: tests/integration/payments/events/api/events
   - path: tests/integration/shipments/api/proto
-  - path: internal/platform/messaging/event/api
 lint:
   use:
     - STANDARD

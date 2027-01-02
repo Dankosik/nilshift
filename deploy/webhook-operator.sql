@@ -1,6 +1,7 @@
 DO $$
 DECLARE
     login text := current_database() || '_operator';
+    tbl record;
 BEGIN
     EXECUTE format('ALTER ROLE %I IN DATABASE %I SET search_path = app, pg_temp', login, current_database());
     EXECUTE format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), login);
@@ -19,11 +20,12 @@ BEGIN
             scheduled_at, state, tags, unique_key, unique_states),
         UPDATE (kind, state, max_attempts, finalized_at, metadata, scheduled_at) ON app.river_job TO %I', login);
 
-    IF current_database() = 'paystripe' THEN
-        EXECUTE format('REVOKE SELECT, INSERT, UPDATE ON app.stripe_profile, app.stripe_intents,
-            app.payment_facts, app.payment_disputes, app.payments FROM %I', login);
-    ELSIF current_database() = 'invitations' THEN
-        EXECUTE format('REVOKE SELECT, UPDATE ON app.resend_bindings, app.mail_delivered,
-            app.resend_attempts, app.mail_deliveries FROM %I', login);
-    END IF;
+    FOR tbl IN
+        SELECT tablename
+        FROM pg_catalog.pg_tables
+        WHERE schemaname = 'app'
+          AND tablename NOT IN ('webhook_operators', 'webhook_actions', 'webhook_events', 'webhook_conflicts', 'river_job')
+    LOOP
+        EXECUTE format('REVOKE SELECT, INSERT, UPDATE, DELETE ON app.%I FROM %I', tbl.tablename, login);
+    END LOOP;
 END $$;

@@ -8,3 +8,8 @@ output-options:
   user-templates:
     server-handler.tmpl: ../../dev/generate/bearer.tmpl
   name-normalizer: ToCamelCaseWithInitialisms
+  type-mapping:
+    string:
+      formats:
+        email:
+          type: string
