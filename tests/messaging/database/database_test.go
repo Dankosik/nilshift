@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -23,7 +22,6 @@ import (
 
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
-	"example.com/backend/internal/platform/telemetry/correlation"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/worker"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -305,12 +303,10 @@ func testPanicReleasesSlot(t *testing.T, c *pgtest.Cluster) {
 	}
 
 	t.Run("acquire_diagnostic", func(t *testing.T) {
+		oteltest.SetLogOutput(t, panickingLogWriter{})
 		observer := postgres.Observer{Pool: base, Message: "database postgres"}
 		var caught any
 		func() {
-			prev := slog.Default()
-			defer slog.SetDefault(prev)
-			slog.SetDefault(correlation.NewLogger(panickingLogWriter{}))
 			defer func() { caught = recover() }()
 			conn, err := observer.Acquire(ctx, time.Second, 0)
 			check(t, err)
