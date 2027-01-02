@@ -58,10 +58,14 @@ func (s *Service) lockMember(ctx context.Context, tx pgx.Tx, account string) err
 }
 
 func Checks(pool *pgxpool.Pool) postgres.Checks {
-	insertColumns := []string{"id", "team_id", "created_by", "email"}
+	invitationsAccess := postgres.TableAccess{
+		Table:         "app.invitations",
+		SelectColumns: []string{"id", "team_id", "created_by", "access_revoked", "email"},
+		InsertColumns: []string{"id", "team_id", "created_by", "email"},
+	}
 	return command.WithReceipts(observer(pool), postgres.Checks{
 		Schema: func(ctx context.Context) error {
-			if err := postgres.CheckInsertColumns(ctx, pool, "app.invitations", insertColumns...); err != nil {
+			if err := postgres.CheckInsertColumns(ctx, pool, invitationsAccess.Table, invitationsAccess.InsertColumns...); err != nil {
 				return err
 			}
 			_, err := pool.Exec(ctx, `EXPLAIN INSERT INTO app.invitations(id,team_id,created_by,email) VALUES ($1,$2,$3,$4)`, nil, nil, nil, nil)
@@ -76,9 +80,7 @@ func Checks(pool *pgxpool.Pool) postgres.Checks {
 			if _, err := pool.Exec(ctx, lockSQL+" LIMIT 0", nil, nil); err != nil {
 				return err
 			}
-			return postgres.CheckWriteAccess(ctx, pool,
-				`(SELECT bool_and(has_column_privilege('app.invitations', col, 'INSERT')) FROM unnest($1::text[]) AS col)`,
-				insertColumns)
+			return invitationsAccess.CheckAccess(ctx, pool)
 		},
 	})
 }
