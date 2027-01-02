@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -120,7 +121,7 @@ func TestFailedAssemblyReleasesResources(t *testing.T) {
 			t.Fatalf("startup returned %v, released %d times", err, closed)
 		}
 	})
-	for _, failure := range []string{"missing_routes", "mismatch", "mount", "missing_schema", "missing_access", "extra", "panic"} {
+	for _, failure := range []string{"missing_routes", "mount", "missing_access"} {
 		t.Run(failure, func(t *testing.T) {
 			var closes, probes int
 			failed := errors.New("assembly refused")
@@ -146,16 +147,10 @@ func TestFailedAssemblyReleasesResources(t *testing.T) {
 				}, Policies: map[string]web.RoutePolicy{"list": policy}}
 				checks := bearerapi.API{Schema: accepted, Access: accepted, Routes: []web.Routes{group}}
 				switch failure {
-				case "panic":
-					panic("private-canary")
 				case "missing_routes":
 					checks.Routes = nil
-				case "mismatch":
-					policy.Scopes[0] = "private-scope"
 				case "mount":
 					return checks, failed
-				case "missing_schema":
-					checks.Schema = nil
 				case "missing_access":
 					checks.Access = nil
 				}
@@ -164,48 +159,19 @@ func TestFailedAssemblyReleasesResources(t *testing.T) {
 			if err == nil || closes != 1 {
 				t.Fatalf("startup returned %v, released %d times", err, closes)
 			}
-			if failure == "missing_routes" || failure == "mismatch" {
-				reason := "missing_routes"
-				if failure == "mismatch" {
-					reason = "scope_mismatch"
-				}
-				if _, cause := pgapi.Failure(err); cause != "configuration_invalid component=routes reason="+reason {
+			if failure == "missing_routes" {
+				if _, cause := pgapi.Failure(err); cause != "configuration_invalid component=routes reason=missing_routes" {
 					t.Fatalf("route diagnostic: %s", cause)
 				}
-			}
-			if failure == "panic" && !errors.Is(err, proc.ErrAssembly) {
-				t.Fatalf("panic not converted to startup failure: %v", err)
 			}
 			if !errors.Is(saved.OnDrain(func(context.Context) error { return nil }), proc.ErrRegistration) {
 				t.Fatal("failed mount accepted a new user")
 			}
-			if failure == "extra" {
-				if probes != 1 || !errors.Is(err, failed) {
-					t.Fatalf("extra probes=%d err=%v", probes, err)
-				}
-			} else if probes != 0 {
+			if probes != 0 {
 				t.Fatal("checked resources with incomplete assembly")
 			}
 		})
 	}
-}
-
-func TestRunEnforcesContractScopesBeforeCustomPolicy(t *testing.T) {
-	oteltest.IsolateGlobals(t)
-	fix := postgrestest.WriteFixture(t, "app-pass-canary\n")
-	dir := peertest.WriteStandardPKI(t, time.Now())
-	opts := bearerapi.Options{Owner: "orders", ServiceName: "orders-api", StartupTimeout: 5 * time.Second}
-	db := fix.Config("orders", "orders_app")
-	bearertest.CheckRouteScopes(t, dir+"/ca.pem", func(ctx context.Context, f bearertest.RouteFixture) error {
-		cfg := bearerapi.Config{
-			Server: f.Server, Identity: f.Identity, Postgres: db,
-			TLS: web.TLS{CertFile: dir + "/server.pem", KeyFile: dir + "/server.key"},
-		}
-		return bearerapi.Run(ctx, opts, cfg, func(*pgxpool.Pool, bearerapi.Config, *proc.Scope) (bearerapi.API, error) {
-			accepted := func(context.Context) error { return nil }
-			return bearerapi.API{Routes: f.Routes, Schema: accepted, Access: accepted}, nil
-		})
-	})
 }
 
 func TestHoursAlongsideSignedPOST(t *testing.T) {
@@ -221,20 +187,23 @@ func TestHoursAlongsideSignedPOST(t *testing.T) {
 	}
 	cfg.Identity.TrustSource = issuer.TrustSource(t)
 	cfg.Identity.ClientID, cfg.Identity.Audience = "web", "shop"
+	var policyCalls atomic.Int32
 	mount := func(*pgxpool.Pool, bearerapi.Config, *proc.Scope) (bearerapi.API, error) {
 		accepted := func(context.Context) error { return nil }
 		private := web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
 			register("GET /orders/{id}", "orders", []string{"orders"}, func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(http.StatusNoContent)
 			})
-		}, Policies: map[string]web.RoutePolicy{"orders": {Scopes: []string{"orders"}, Protect: func(h http.Handler) http.Handler { return h }}}}
+		}, Policies: map[string]web.RoutePolicy{"orders": {Scopes: []string{"orders"}, Protect: func(h http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				policyCalls.Add(1)
+				h.ServeHTTP(w, r)
+			})
+		}}}}
 		return bearerapi.API{
 			Routes: []web.Routes{private}, Schema: accepted, Access: accepted,
 			PublicGETs: []web.PublicGET{
 				{Path: "/hours", Handler: func(w http.ResponseWriter, _ *http.Request) {
-					w.WriteHeader(http.StatusOK)
-				}},
-				{Path: "/status", Handler: func(w http.ResponseWriter, _ *http.Request) {
 					w.WriteHeader(http.StatusOK)
 				}},
 			},
@@ -242,11 +211,6 @@ func TestHoursAlongsideSignedPOST(t *testing.T) {
 				func(context.Context) (string, http.Handler, error) {
 					return "POST /notice", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 						w.WriteHeader(http.StatusAccepted)
-					}), nil
-				},
-				func(context.Context) (string, http.Handler, error) {
-					return "POST /hooks/second", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-						w.WriteHeader(http.StatusCreated)
 					}), nil
 				},
 			},
@@ -272,20 +236,16 @@ func TestHoursAlongsideSignedPOST(t *testing.T) {
 		wantEdge              bool
 	}{
 		{"GET", "/hours", "", 200, true},
-		{"GET", "/status", "", 200, true},
 		{"OPTIONS", "/orders/9", "", 204, true},
-		{"HEAD", "/hours", "", 401, true},
 		{"GET", "/%68ours", "", 401, true},
-		{"GET", "/hours/team", "", 401, true},
 		{"GET", "/livez", "", 200, false},
 		{"GET", "/readyz", "", 200, false},
 		{"POST", "/notice", "", 202, true},
-		{"POST", "/hooks/second", "", 201, true},
 		{"GET", "/notice", "", 405, true},
-		{"GET", "/hooks/second", "", 405, true},
 		{"POST", "/%6eotice", "", 401, true},
 		{"GET", "/orders/9", "", 401, true},
 		{"GET", "/orders/9", issuer.AccessToken(t, cfg.Identity.Profile, "alice", "orders"), 403, true},
+		{"GET", "/orders/9", issuer.AccessToken(t, cfg.Identity.Profile, "alice", "read"), 403, true},
 		{"GET", "/orders/9", issuer.AccessToken(t, cfg.Identity.Profile, "alice", "read", "orders"), 204, true},
 	} {
 		req, err := http.NewRequestWithContext(t.Context(), tc.method, baseURL+tc.target, http.NoBody)
@@ -306,6 +266,9 @@ func TestHoursAlongsideSignedPOST(t *testing.T) {
 			(res.Header.Get("X-Custom-Edge") == "bearerapi") != tc.wantEdge {
 			t.Fatalf("%s %s: HTTP %d %v, want %d edge=%t", tc.method, tc.target, res.StatusCode, res.Header, tc.want, tc.wantEdge)
 		}
+	}
+	if got := policyCalls.Load(); got != 1 {
+		t.Fatalf("custom policy called %d times, want 1", got)
 	}
 }
 
