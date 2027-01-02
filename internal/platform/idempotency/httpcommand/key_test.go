@@ -1,10 +1,12 @@
-package httpcommand
+package httpcommand_test
 
 import (
 	"errors"
 	"net/http"
 	"strings"
 	"testing"
+
+	"example.com/backend/internal/platform/idempotency/httpcommand"
 )
 
 func TestKey(t *testing.T) {
@@ -23,12 +25,12 @@ func TestKey(t *testing.T) {
 		{`"8e03978e-40d5-43e8-bc93-6894a57f932x"`},
 		{strings.ReplaceAll(key, "-", "")},
 	} {
-		if _, err := Key(http.Header{"Idempotency-Key": values}); !errors.Is(err, ErrKey) {
+		if _, err := httpcommand.Key(http.Header{"Idempotency-Key": values}); !errors.Is(err, httpcommand.ErrKey) {
 			t.Errorf("expected malformed key error, got %v", err)
 		}
 	}
 	for _, value := range []string{key, strings.ToUpper(key)} {
-		got, err := Key(http.Header{"Idempotency-Key": {value}})
+		got, err := httpcommand.Key(http.Header{"Idempotency-Key": {value}})
 		if err != nil || got != id {
 			t.Fatalf("UUID normalization failed: %v", err)
 		}
