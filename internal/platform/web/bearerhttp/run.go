@@ -13,22 +13,18 @@ import (
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
-	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/internal/platform/web/managedhttp"
 )
 
 // Config is the base YAML configuration for a stateless bearer-authenticated
-// HTTPS API. Embed Config in product configs to satisfy Settings.
+// HTTPS API. Embed Config in product configs to satisfy Settings; HTTPS and
+// telemetry validation is inherited from the embedded managedhttp.HTTPSConfig.
 type Config struct {
-	// Server configures listener, timeout, payload, concurrency, and shutdown bounds.
-	service.Server `yaml:",inline"`
-	// TLS supplies PEM server certificate and private key paths.
-	TLS web.TLS `yaml:"TLS"`
+	// HTTPSConfig supplies HTTP server, TLS, and optional telemetry settings.
+	managedhttp.HTTPSConfig `yaml:",inline"`
 	// Identity configures OIDC/JWT bearer token verification.
 	Identity identity.BearerConfig `yaml:"Identity"`
-	// Telemetry optionally configures OTLP/HTTPS trace and metric export.
-	Telemetry *telemetry.Config `yaml:"Telemetry"`
 }
 
 // Options configures service identity, optional default configuration path,
@@ -50,18 +46,6 @@ type Settings interface {
 }
 
 func (c Config) base() Config { return c }
-
-// Validate checks HTTPS server shutdown bounds and, when present, Telemetry
-// settings syntax without reading TLS or CA files from disk.
-func (c Config) Validate() error {
-	if err := web.ValidateHTTPS(c.Server); err != nil {
-		return err
-	}
-	if c.Telemetry != nil {
-		return c.Telemetry.ValidateSettings()
-	}
-	return nil
-}
 
 // API describes the protected route groups, optional unauthenticated GET
 // routes, and optional HTTP middleware mounted by a bearerhttp runner.
@@ -118,10 +102,12 @@ func runValidated[C Settings](ctx context.Context, opts Options, c C, mount Moun
 	if err := base.Identity.Validate(); err != nil {
 		return err
 	}
-	return managedhttp.RunProtectedHTTPS(ctx, managedhttp.Options{
-		ServiceName: opts.ServiceName, StartupTimeout: opts.StartupTimeout,
-		Server: base.Server, TLS: base.TLS, Telemetry: base.Telemetry,
-	}, func(start context.Context, life *proc.Scope) (managedhttp.Protected, error) {
+	httpsOpts := managedhttp.Options{
+		HTTPSConfig:    base.HTTPSConfig,
+		ServiceName:    opts.ServiceName,
+		StartupTimeout: opts.StartupTimeout,
+	}
+	return managedhttp.RunProtectedHTTPS(ctx, httpsOpts, func(start context.Context, life *proc.Scope) (managedhttp.Protected, error) {
 		auth, err := bearerassembly.Attach(life, base.Identity, "")
 		if err != nil {
 			return managedhttp.Protected{}, err
@@ -130,10 +116,15 @@ func runValidated[C Settings](ctx context.Context, opts Options, c C, mount Moun
 		if err != nil {
 			return managedhttp.Protected{}, err
 		}
-		mux, middleware, err := auth.Protect(api.Routes, api.PublicGETs)
+		protected, err := auth.Protect(api.Routes, api.PublicGETs)
 		if err != nil {
 			return managedhttp.Protected{}, err
 		}
-		return managedhttp.Protected{Mux: mux, Middleware: middleware, OuterMiddleware: api.Middleware, TrustReady: auth.Ready}, nil
+		return managedhttp.Protected{
+			Mux:             protected.Mux,
+			Middleware:      protected.Middleware,
+			OuterMiddleware: api.Middleware,
+			TrustReady:      auth.Ready,
+		}, nil
 	})
 }

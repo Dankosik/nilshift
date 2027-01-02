@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
@@ -88,6 +89,21 @@ func TestFailedAssemblyReleasesResources(t *testing.T) {
 	cfg.Identity.ClientID, cfg.Identity.Audience = "orders-web", "orders-api"
 	issuer := bearertest.NewIssuer(t)
 	cfg.Identity.TrustSource = issuer.TrustSource(t)
+	if err := bearerapi.Run[bearerapi.Config](t.Context(), opts, bearerapi.Config{}, nil); !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("nil mount = %v, want ErrAssembly", err)
+	}
+	if err := bearerapi.RunPrepared[bearerapi.Config](t.Context(), opts, bearerapi.Config{}, nil); !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("nil prepare = %v, want ErrAssembly", err)
+	}
+	badIdentity := cfg
+	badIdentity.Identity.Audience = ""
+	badIdentity.Postgres = postgres.Config{}
+	if err := bearerapi.Run(t.Context(), opts, badIdentity, func(*pgxpool.Pool, bearerapi.Config, *proc.Scope) (bearerapi.API, error) {
+		t.Fatal("invalid identity reached mount")
+		return bearerapi.API{}, nil
+	}); !errors.Is(err, identity.ErrConfig) {
+		t.Fatalf("invalid identity = %v, want identity.ErrConfig", err)
+	}
 	for name, mutate := range map[string]func(*bearerapi.Options){
 		"scope":        func(o *bearerapi.Options) { o.Scope = "orders.read orders.write" },
 		"service":      func(o *bearerapi.Options) { o.ServiceName = "invalid name" },

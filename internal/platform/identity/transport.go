@@ -26,13 +26,25 @@ func newTrustTransport(roots *x509.CertPool, timeout time.Duration) *http.Transp
 }
 
 type trustTransport struct {
-	ctx      context.Context //nolint:containedctx // Trust lifecycle context checked during RoundTrip
+	closed   <-chan struct{}
 	base     *http.Transport
 	maxBytes int64
 }
 
+func (t trustTransport) isClosed() bool {
+	if t.closed == nil {
+		return true
+	}
+	select {
+	case <-t.closed:
+		return true
+	default:
+		return false
+	}
+}
+
 func (t trustTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	if t.ctx == nil || t.ctx.Err() != nil {
+	if t.isClosed() {
 		httpscheck.CloseBody(r.Body)
 		return nil, ErrUnavailable
 	}
@@ -51,7 +63,7 @@ func (t trustTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func fetchError(ctx context.Context, err error) error {
-	if timeout, ok := errors.AsType[net.Error](err); ok && timeout.Timeout() || ctx.Err() == context.DeadlineExceeded {
+	if timeout, ok := errors.AsType[net.Error](err); ok && timeout.Timeout() || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return errSourceTimeout
 	}
 	return ErrUnavailable
@@ -71,7 +83,7 @@ func (t *Trust) httpClient(timeout time.Duration, maxBytes int64) *http.Client {
 	}
 	if t.initialized() && t.ctx.Err() == nil {
 		client.Timeout = timeout
-		client.Transport = trustTransport{ctx: t.ctx, base: t.transport, maxBytes: maxBytes}
+		client.Transport = trustTransport{closed: t.ctx.Done(), base: t.transport, maxBytes: maxBytes}
 	}
 	return client
 }

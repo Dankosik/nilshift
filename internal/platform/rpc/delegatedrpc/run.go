@@ -68,7 +68,7 @@ func Run(ctx context.Context, cfg Config, opts Options, readinessCheck pgpeer.Ch
 	}
 	var guard *delegation.Server
 	build := func(life *proc.Scope, register func(*grpc.Server), serverOpts ...peer.ServerOption) (*peer.Server, error) {
-		trust, err := trustassembly.AttachTrust(life, cfg.Trust)
+		trust, err := trustassembly.Attach(life, cfg.Trust)
 		if err != nil {
 			return nil, err
 		}

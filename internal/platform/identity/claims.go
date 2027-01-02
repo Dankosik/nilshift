@@ -29,7 +29,7 @@ type tokenClaims struct {
 	payload []byte
 }
 
-func (t *Trust) verifyClaims(ctx context.Context, raw, tokenType, audience string) (*tokenClaims, error) {
+func (t *Trust) verifyClaims(ctx context.Context, raw string, tokenType jwtType, audience string) (*tokenClaims, error) {
 	payload, err := t.verifyJWS(ctx, raw, tokenType)
 	if err != nil {
 		return nil, err
@@ -43,12 +43,26 @@ func (t *Trust) verifyClaims(ctx context.Context, raw, tokenType, audience strin
 	return &claims, nil
 }
 
-func stringClaim(raw jsontext.Value) string {
-	var s string
-	if raw.Kind() != '"' || json.Unmarshal(raw, &s) != nil {
-		return ""
+func stringClaim(raw jsontext.Value) (string, bool) {
+	if raw.Kind() != '"' {
+		return "", false
 	}
-	return s
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return "", false
+	}
+	return s, true
+}
+
+func optionalStringClaim(raw jsontext.Value, valid func(string) bool) (string, bool) {
+	if raw == nil {
+		return "", true
+	}
+	s, ok := stringClaim(raw)
+	if !ok || !valid(s) {
+		return "", false
+	}
+	return s, true
 }
 
 func timeClaim(raw jsontext.Value) (time.Time, bool) {

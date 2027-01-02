@@ -395,7 +395,11 @@ func TestBearerChecksContractScopesBeforeCustomPolicy(t *testing.T) {
 	if d, ok := configerr.Details(err); mux != nil || !ok || d.Component != "routes" || d.Reason != "invalid_pattern" {
 		t.Fatalf("conflicting documents: mux present=%t, diagnostic=%v", mux != nil, d)
 	}
-	mux, err = bearer.Protect(cancel("cancel"))
+	mux, err = bearer.ProtectWithReservedPaths([]string{"/cancel"}, cancel("cancel"))
+	if d, ok := configerr.Details(err); mux != nil || !ok || d.Component != "routes" || d.Reason != "reserved_path" {
+		t.Fatalf("reserved path collision: mux present=%t, diagnostic=%v", mux != nil, d)
+	}
+	mux, err = bearer.ProtectWithReservedPaths([]string{"/hours"}, cancel("cancel"))
 	if err != nil {
 		t.Fatal(err)
 	}

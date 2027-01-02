@@ -42,19 +42,28 @@ func Protect(routes ...web.Routes) (*http.ServeMux, error) {
 // non-empty path in reserved from route registration. Every declared non-empty
 // scope is validated with identity.ValidScope before registration.
 func ProtectWithReservedPaths(reserved []string, routes ...web.Routes) (*http.ServeMux, error) {
+	if err := validateRouteScopes(routes); err != nil {
+		return nil, err
+	}
+	return web.ProtectWithReservedPaths(checkCallerScopes, reserved, routes...)
+}
+
+func validateRouteScopes(routes []web.Routes) error {
 	for _, group := range routes {
 		for _, policy := range group.Policies {
 			for _, scope := range policy.Scopes {
 				if scope != "" && !identity.ValidScope(scope) {
-					return nil, identity.ErrConfig.Field("Scope", configerr.Invalid)
+					return identity.ErrConfig.Field("Scope", configerr.Invalid)
 				}
 			}
 		}
 	}
-	return web.ProtectWithReservedPaths(func(ctx context.Context, scopes []string) error {
-		_, err := scopedCaller(ctx, scopes)
-		return err
-	}, reserved, routes...)
+	return nil
+}
+
+func checkCallerScopes(ctx context.Context, required []string) error {
+	_, err := scopedCaller(ctx, required)
+	return err
 }
 
 func scopedCaller(ctx context.Context, required []string) (identity.Access, error) {
@@ -107,6 +116,25 @@ func ActorPolicy[A any](scopes []string, authorize func(context.Context, identit
 	}
 }
 
+type wwwChallenge uint8
+
+const (
+	challengeNone wwwChallenge = iota
+	challengeBare
+	challengeInvalid
+)
+
+func (c wwwChallenge) header() string {
+	switch c {
+	case challengeBare:
+		return "Bearer"
+	case challengeInvalid:
+		return `Bearer error="invalid_token"`
+	default:
+		return ""
+	}
+}
+
 // Bearer returns middleware that verifies an RFC 9068 bearer token against
 // trust and profile, requires scope, sets Cache-Control: no-store, and attaches
 // identity.SubjectToken to the request context. Rejects ambiguous requests
@@ -115,7 +143,7 @@ func Bearer(trust *identity.Trust, profile identity.Profile, scope string) (func
 	if !identity.ValidScope(scope) {
 		return nil, identity.ErrConfig.Field("Scope", configerr.Invalid)
 	}
-	return bearer(trust, profile, scope)
+	return newMiddleware(trust, profile, scope)
 }
 
 // BearerForRoutes returns middleware that verifies an RFC 9068 bearer token
@@ -123,10 +151,10 @@ func Bearer(trust *identity.Trust, profile identity.Profile, scope string) (func
 // identity.SubjectToken to the request context, leaving per-route scope checks
 // to Protect or ProtectWithReservedPaths.
 func BearerForRoutes(trust *identity.Trust, profile identity.Profile) (func(http.Handler) http.Handler, error) {
-	return bearer(trust, profile, "")
+	return newMiddleware(trust, profile, "")
 }
 
-func bearer(trust *identity.Trust, profile identity.Profile, scope string) (func(http.Handler) http.Handler, error) {
+func newMiddleware(trust *identity.Trust, profile identity.Profile, scope string) (func(http.Handler) http.Handler, error) {
 	if trust.Issuer() == "" {
 		return nil, fmt.Errorf("bearer requires a trust source: %w", configerr.ErrAssembly)
 	}
@@ -135,20 +163,19 @@ func bearer(trust *identity.Trust, profile identity.Profile, scope string) (func
 	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			auth, respond := authenticateBearer(r, trust, profile, scope)
+			res, respond := authenticateBearer(r, trust, profile, scope)
 			if !respond {
 				return
 			}
 			ctx := r.Context()
-			slog.LogAttrs(ctx, slog.LevelInfo, "bearer authentication", slog.String("outcome", auth.outcome))
-			trace.SpanFromContext(ctx).AddEvent("bearer authentication", trace.WithAttributes(attribute.String("outcome", auth.outcome)))
+			slog.LogAttrs(ctx, slog.LevelInfo, "bearer authentication", slog.String("outcome", res.outcome))
+			trace.SpanFromContext(ctx).AddEvent("bearer authentication", trace.WithAttributes(attribute.String("outcome", res.outcome)))
 			w.Header().Set("Cache-Control", "no-store")
-			if auth.status != http.StatusOK {
-				auth.reject(w, r)
+			if res.status != http.StatusOK {
+				res.reject(w, r)
 				return
 			}
-			ctx = auth.subject.Context(ctx)
-			web.ServeWithContext(ctx, next, w, r)
+			web.ServeWithContext(res.subject.Context(ctx), next, w, r)
 		})
 	}, nil
 }
@@ -167,59 +194,57 @@ func RequestBearer(r *http.Request) (string, identity.BearerStatus) {
 	return token, status
 }
 
-type bearerAuth struct {
-	invalidToken bool
+type authResult struct {
 	subject      identity.SubjectToken
 	outcome      string
 	status       int
+	challenge    wwwChallenge
+	sourceReason identity.AuthSourceReason
 }
 
-func (auth bearerAuth) reject(w http.ResponseWriter, r *http.Request) {
+func (res authResult) reject(w http.ResponseWriter, r *http.Request) {
 	web.CloseUnread(w, r)
-	switch auth.status {
-	case http.StatusUnauthorized:
-		challenge := "Bearer"
-		if auth.invalidToken {
-			challenge = `Bearer error="invalid_token"`
-		}
+	if challenge := res.challenge.header(); challenge != "" {
 		w.Header().Set("WWW-Authenticate", challenge)
-	case http.StatusServiceUnavailable:
-		identity.RecordAuthSourceError(r.Context(), identity.AuthSourceReason(auth.outcome))
+	}
+	if res.sourceReason != "" {
+		identity.RecordAuthSourceError(r.Context(), res.sourceReason)
 		web.DependencyUnavailable(w)
 		return
 	}
-	web.Problem(w, auth.status)
+	web.Problem(w, res.status)
 }
 
-func authenticateBearer(r *http.Request, trust *identity.Trust, profile identity.Profile, scope string) (auth bearerAuth, respond bool) {
-	token, bearerStatus := RequestBearer(r)
-	switch {
-	case bearerStatus == identity.BearerMissing:
-		return bearerAuth{outcome: "missing", status: http.StatusUnauthorized}, true
-	case bearerStatus == identity.BearerAmbiguous:
-		return bearerAuth{outcome: "ambiguous", status: http.StatusUnauthorized}, true
-	case bearerStatus != identity.BearerValid:
-		return bearerAuth{outcome: "invalid", status: http.StatusUnauthorized}, true
+func authenticateBearer(r *http.Request, trust *identity.Trust, profile identity.Profile, scope string) (authResult, bool) {
+	token, status := RequestBearer(r)
+	switch status {
+	case identity.BearerMissing:
+		return authResult{outcome: "missing", status: http.StatusUnauthorized, challenge: challengeBare}, true
+	case identity.BearerAmbiguous:
+		return authResult{outcome: "ambiguous", status: http.StatusUnauthorized, challenge: challengeBare}, true
+	case identity.BearerInvalid:
+		return authResult{outcome: "invalid", status: http.StatusUnauthorized, challenge: challengeBare}, true
+	case identity.BearerValid:
+	default:
+		return authResult{outcome: "invalid", status: http.StatusUnauthorized, challenge: challengeBare}, true
 	}
+
 	subject, err := trust.VerifySubject(r.Context(), token, profile)
 	sourceFailure := identity.AuthSourceFailure(err)
 	switch {
 	case r.Context().Err() == context.Canceled && errors.Is(err, context.Canceled):
-		return bearerAuth{}, false
+		return authResult{}, false
 	case errors.Is(err, context.DeadlineExceeded):
-		return bearerAuth{outcome: "request_timeout", status: http.StatusGatewayTimeout}, true
+		return authResult{outcome: "request_timeout", status: http.StatusGatewayTimeout}, true
 	case sourceFailure != "":
-		return bearerAuth{outcome: string(sourceFailure), status: http.StatusServiceUnavailable}, true
+		return authResult{outcome: string(sourceFailure), status: http.StatusServiceUnavailable, sourceReason: sourceFailure}, true
 	case errors.Is(err, identity.ErrExpired):
-		return bearerAuth{outcome: "expired", status: http.StatusUnauthorized, invalidToken: true}, true
+		return authResult{outcome: "expired", status: http.StatusUnauthorized, challenge: challengeInvalid}, true
 	case err != nil:
-		return bearerAuth{outcome: "invalid", status: http.StatusUnauthorized, invalidToken: true}, true
+		return authResult{outcome: "invalid", status: http.StatusUnauthorized, challenge: challengeInvalid}, true
 	case scope != "" && !subject.Access().HasScope(scope):
-		return bearerAuth{outcome: "insufficient_scope", status: http.StatusForbidden}, true
+		return authResult{outcome: "insufficient_scope", status: http.StatusForbidden}, true
+	default:
+		return authResult{subject: subject, outcome: "accepted", status: http.StatusOK}, true
 	}
-	return bearerAuth{
-		subject: subject,
-		outcome: "accepted",
-		status:  http.StatusOK,
-	}, true
 }
