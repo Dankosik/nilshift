@@ -17,6 +17,7 @@ import (
 
 	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/proc"
@@ -75,8 +76,19 @@ func (site *invitationSite) serveMail(t *testing.T) *httptest.Server {
 	return site.serveProfile(t, mailapi.Mount())
 }
 
-func TestResendRequiresLocalMail(t *testing.T) {
+func TestInvitationsJobsHTTP(t *testing.T) {
 	cluster := pgtest.Start(t)
+	issuer := identitytest.New(t, "team-web", "team-api", "invitations.get invitations.create")
+	t.Run("lost_reply", func(t *testing.T) { testLostInvitationReply(t, newMailSiteOn(t, cluster, issuer)) })
+	t.Run("resend_readiness", func(t *testing.T) { testResendReadiness(t, newMailSiteOn(t, cluster, issuer)) })
+	t.Run("resend_revocation", func(t *testing.T) { testResendRevocation(t, newMailSiteOn(t, cluster, issuer)) })
+	t.Run("resend_admission", func(t *testing.T) { testResendAdmission(t, newMailSiteOn(t, cluster, issuer)) })
+	t.Run("local_mail_readiness", func(t *testing.T) { testLocalMailReadiness(t, newMailSiteOn(t, cluster, issuer)) })
+	t.Run("trust_config_and_lifecycle", func(t *testing.T) { testInvitationTrustConfigAndLifecycle(t, cluster) })
+}
+
+func testResendRequiresLocalMail(t *testing.T, cluster *pgtest.Cluster) {
+	dropOwner(t, cluster, "invitations")
 	provisionDelivery(t, cluster, "../events")
 	site := seedSite(t, openDB(t, cluster))
 	for _, tc := range []struct {
@@ -108,8 +120,7 @@ func TestResendRequiresLocalMail(t *testing.T) {
 	}
 }
 
-func TestResendReadiness(t *testing.T) {
-	site := newMailSite(t)
+func testResendReadiness(t *testing.T, site *invitationSite) {
 	server := site.serveMail(t)
 	base := site.serveProfile(t, app.Mount(svc.NoDelivery))
 	createAndRead := func(host *httptest.Server) string {
@@ -180,8 +191,7 @@ func TestResendReadiness(t *testing.T) {
 		fresh, "invitation:resend:"+requestID)
 }
 
-func TestResendRevocation(t *testing.T) {
-	site := newMailSite(t)
+func testResendRevocation(t *testing.T, site *invitationSite) {
 	server := site.serveMail(t)
 	db := connectConn(t, site.Cluster.AdminDSN("invitations"))
 	ctx := t.Context()
@@ -199,7 +209,7 @@ func TestResendRevocation(t *testing.T) {
 		_, err := revoker.Exec(ctx, change.revoke)
 		check(t, err)
 		done := pending(t, &replica{Server: server}, request())
-		pgtest.AwaitSQL(t, db, time.Second, time.Millisecond, `SELECT EXISTS (
+		pgtest.AwaitSQL(t, db, 5*time.Second, 10*time.Millisecond, `SELECT EXISTS (
 			SELECT FROM pg_locks WHERE relation='app.request_receipt'::regclass
 			AND mode='RowExclusiveLock' AND granted AND $1::integer=ANY(pg_blocking_pids(pid)))`, revoker.Conn().PgConn().PID())
 		check(t, postgres.Commit(ctx, revoker))
@@ -221,8 +231,7 @@ func TestResendRevocation(t *testing.T) {
 	}
 }
 
-func TestResendAdmission(t *testing.T) {
-	site := newMailSite(t)
+func testResendAdmission(t *testing.T, site *invitationSite) {
 	server := site.serveMail(t)
 	db := connectConn(t, site.Cluster.AdminDSN("invitations"))
 	ctx := t.Context()

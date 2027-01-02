@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -22,6 +23,7 @@ import (
 
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
+	"example.com/backend/internal/platform/telemetry/correlation"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/worker"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -240,6 +242,88 @@ func testPoolAndTransactions(t *testing.T, c *pgtest.Cluster) {
 	t.Run("external_app_pool", func(t *testing.T) { testExternalAppPool(t, c) })
 	t.Run("pool_primary_write_requirements", func(t *testing.T) { testPoolPrimaryWriteRequirements(t, c) })
 	t.Run("readiness_under_database_pressure", func(t *testing.T) { testReadinessUnderDatabasePressure(t, c) })
+	t.Run("panic_releases_slot", func(t *testing.T) { testPanicReleasesSlot(t, c) })
+}
+
+type rollbackPanicTracer struct{}
+
+func (rollbackPanicTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
+	if q.SQL == "rollback" {
+		panic("rollback tracer")
+	}
+	return ctx
+}
+
+func (rollbackPanicTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+type panickingLogWriter struct{}
+
+func (panickingLogWriter) Write([]byte) (int, error) { panic("synthetic_log_panic") }
+
+func testPanicReleasesSlot(t *testing.T, c *pgtest.Cluster) {
+	c.Prepare(t, "panicslot", "app")
+	cfg := c.Config("panicslot_app")
+	cfg.MaxConns = 1
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	base, err := postgres.NewPool(ctx, "panicslot", cfg)
+	check(t, err)
+	defer base.Close()
+
+	for _, tc := range []struct {
+		name string
+		run  func(context.Context, *pgxpool.Pool)
+	}{
+		{"write", func(ctx context.Context, pool *pgxpool.Pool) {
+			db := postgres.Operation{Pool: pool, AcquireTimeout: time.Second}
+			_, _ = db.Write(ctx, nil, func(context.Context, pgx.Tx) (int, postgres.Decision, error) {
+				return 0, postgres.ReturnExisting, nil
+			})
+		}},
+		{"transact", func(ctx context.Context, pool *pgxpool.Pool) {
+			_ = postgres.Transact(ctx, pool, func(pgx.Tx) error { return errors.New("reject write") })
+		}},
+	} {
+		t.Run("rollback_"+tc.name, func(t *testing.T) {
+			pCfg := base.Config()
+			pCfg.ConnConfig.Tracer = rollbackPanicTracer{}
+			pool, err := pgxpool.NewWithConfig(ctx, pCfg)
+			check(t, err)
+			defer func() { check(t, postgres.ClosePool(ctx, pool)) }()
+			var caught any
+			func() {
+				defer func() { caught = recover() }()
+				tc.run(ctx, pool)
+			}()
+			if caught != "rollback tracer" {
+				t.Fatalf("rollback panic = %v, want rollback tracer", caught)
+			}
+			if err := pool.Ping(ctx); err != nil {
+				t.Fatalf("could not reuse single-slot pool after rollback panic: %T", err)
+			}
+		})
+	}
+
+	t.Run("acquire_diagnostic", func(t *testing.T) {
+		observer := postgres.Observer{Pool: base, Message: "database postgres"}
+		var caught any
+		func() {
+			prev := slog.Default()
+			defer slog.SetDefault(prev)
+			slog.SetDefault(correlation.NewLogger(panickingLogWriter{}))
+			defer func() { caught = recover() }()
+			conn, err := observer.Acquire(ctx, time.Second, 0)
+			check(t, err)
+			conn.Release()
+		}()
+		if got := base.Stat().AcquiredConns(); got != 0 {
+			t.Fatalf("acquire diagnostic panic leaked %d connections", got)
+		}
+		if caught != "synthetic_log_panic" {
+			t.Fatalf("unexpected panic from acquire diagnostic: %v", caught)
+		}
+		check(t, base.Ping(ctx))
+	})
 }
 
 func testWorkerTransactionRetryAfterRollback(t *testing.T, c *pgtest.Cluster) {

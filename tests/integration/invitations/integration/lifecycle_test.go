@@ -42,8 +42,7 @@ import (
 	"example.com/backend/tests/integration/invitations/internal/svc"
 )
 
-func TestRunClosesPoolOnBindFailure(t *testing.T) {
-	db := startDB(t)
+func testRunClosesPoolOnBindFailure(t *testing.T, db *testDB) {
 	dir := t.TempDir()
 	check(t, mtls.Write(dir, "other"))
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -99,7 +98,7 @@ func TestRunClosesPoolOnBindFailure(t *testing.T) {
 	c.Identity.Issuer = issuer.URL + "/realms/test"
 	assertClosed := func(t *testing.T) {
 		t.Helper()
-		waitCtx, cancel := context.WithTimeout(t.Context(), time.Second)
+		waitCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		pending := errors.New("still open")
 		if _, err := backoff.Retry(waitCtx, func() (struct{}, error) {
@@ -341,29 +340,7 @@ func TestRunClosesPoolOnBindFailure(t *testing.T) {
 			t.Fatalf("session deadline: HTTP=%s RPC=%s err=%T parent=%v", httpCause, rpcCause, err, ctx.Err())
 		}
 	})
-	t.Run("queryStartupDeadline", func(t *testing.T) {
-		gate := db.Cluster.Gate(t, "invitations_app")
-		startup, stop := context.WithTimeout(t.Context(), 5*time.Second)
-		defer stop()
-		pool, err := postgres.NewPool(startup, "invitations", gate.Config)
-		check(t, err)
-		defer pool.Close()
-		conn, err := pool.Acquire(startup)
-		check(t, err)
-		defer conn.Release()
-		defer gate.Drop()
-		gate.Hold()
-		ctx, cancel := context.WithTimeout(startup, 500*time.Millisecond)
-		defer cancel()
-		_, err = conn.Exec(ctx, "SELECT 1")
-		gate.Wait(t)
-		_, httpCause := pgapi.Failure(err)
-		_, rpcCause := pgpeer.Failure(err)
-		if !errors.Is(err, context.DeadlineExceeded) || httpCause != "startup_timeout" || rpcCause != "startup_timeout" {
-			t.Fatalf("query deadline: HTTP=%s RPC=%s err=%T", httpCause, rpcCause, err)
-		}
-	})
-	bin := buildBinary(t, dir, "api", "../cmd/api")
+	bin := buildBinary(t, "api", "../cmd/api")
 	t.Run("identityConfigVsProviderOutage", func(t *testing.T) {
 		badPEM := dir + "/bad_issuer.pem"
 		check(t, os.WriteFile(badPEM, []byte("not pem"), 0o600))

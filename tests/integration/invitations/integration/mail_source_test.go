@@ -25,10 +25,10 @@ import (
 	invmailv1 "example.com/backend/tests/integration/invitations/rpc/gen/invitationsmailv1"
 )
 
-func TestMailSourceReadOnlyPrimary(t *testing.T) {
+func testMailSourceReadOnlyPrimary(t *testing.T, cluster *pgtest.Cluster) {
 	dir := t.TempDir()
-	bin := buildBinary(t, dir, "mail-source", "../events/cmd/mail-source")
-	cluster := pgtest.Start(t)
+	bin := buildBinary(t, "mail-source", "../events/cmd/mail-source")
+	dropOwner(t, cluster, "invitations")
 	provisionDelivery(t, cluster, "../events")
 	cluster.ProvisionReader(t, "invitations", "invitation_mail_source")
 	db := openDB(t, cluster)

@@ -149,12 +149,11 @@ func (s *dispatchSuite) testDiagnosticsLostDuringDispatch(t *testing.T) {
 	check(t, rebound.Close())
 }
 
-func TestLocalMailReadiness(t *testing.T) {
-	site := newMailSite(t)
+func testLocalMailReadiness(t *testing.T, site *invitationSite) {
 	api := site.serveMail(t)
 	provider := startResendStub(t)
 	dir := t.TempDir()
-	bin := buildBinary(t, dir, "local-mail", "../jobs/cmd/worker")
+	bin := buildBinary(t, "local-mail", "../jobs/cmd/worker")
 	admin := connectConn(t, site.Cluster.AdminDSN("invitations"))
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()

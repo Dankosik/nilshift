@@ -18,8 +18,7 @@ import (
 	"example.com/backend/tests/integration/invitations/internal/svc"
 )
 
-func TestMembershipRevocation(t *testing.T) {
-	db := startDB(t)
+func testMembershipRevocation(t *testing.T, db *testDB) {
 	check(t, svc.CheckMembership(t.Context(), db.App))
 	if _, err := db.App.Exec(t.Context(), "UPDATE app.team_members SET can_invite=true"); !postgres.IsInsufficientPrivilege(err) {
 		t.Fatalf("membership lock privilege admitted a permission change: %v", err)

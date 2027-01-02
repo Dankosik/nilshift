@@ -40,11 +40,21 @@ import (
 	relayworker "example.com/backend/tests/integration/invitations/events/worker"
 )
 
-func TestInvitationRelayRunnerLifecycle(t *testing.T) {
+func TestInvitationsEventsCore(t *testing.T) {
+	cluster := pgtest.Start(t)
+	t.Run("resend_requires_local_mail", func(t *testing.T) { testResendRequiresLocalMail(t, cluster) })
+	t.Run("mail_source_reader", func(t *testing.T) { testMailSourceReader(t, cluster) })
+	t.Run("mail_source_read_only_primary", func(t *testing.T) { testMailSourceReadOnlyPrimary(t, cluster) })
+	t.Run("mail_match_read_committed_and_conflict_admission", func(t *testing.T) { testMailMatchReadCommittedAndConflictAdmission(t, cluster) })
+	t.Run("relay_runner_lifecycle", func(t *testing.T) { testInvitationRelayRunnerLifecycle(t, cluster) })
+}
+
+func testInvitationRelayRunnerLifecycle(t *testing.T, cluster *pgtest.Cluster) {
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
 
-	cluster := pgtest.Start(t)
+	dropOwner(t, cluster, "invitations")
+	dropOwner(t, cluster, "audit")
 	provisionDelivery(t, cluster, "../events")
 
 	cluster.Prepare(t, "audit", "worker")
@@ -269,7 +279,7 @@ func TestInvitationRelayRunnerLifecycle(t *testing.T) {
 	})
 
 	t.Run("real_binary_telemetry_and_flag_redaction", func(t *testing.T) {
-		bin := buildBinary(t, t.TempDir(), "invitations-relay", "../events/cmd/worker")
+		bin := buildBinary(t, "invitations-relay", "../events/cmd/worker")
 
 		var sawTraces, sawMetrics, sawRiverSpan, sawPublishSpan, sawPoolMetric, sawAttemptMetric atomic.Bool
 		srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {

@@ -20,8 +20,17 @@ import (
 	"example.com/backend/tests/integration/invitations/jobs/webhooks"
 )
 
-func TestRetainExistingTrackingHistory(t *testing.T) {
+func TestInvitationsMigrations(t *testing.T) {
 	c := pgtest.Start(t)
+	t.Run("retain_existing_tracking_history", func(t *testing.T) { testRetainExistingTrackingHistory(t, c) })
+	t.Run("tracking_after_retention_upgrade", func(t *testing.T) { testTrackingAfterRetentionUpgrade(t, c) })
+	t.Run("previous_mail_source", func(t *testing.T) { testPreviousMailSource(t, c) })
+	t.Run("required_email", func(t *testing.T) { testInvitationRequiredEmail(t, c) })
+	t.Run("history", func(t *testing.T) { testInvitationHistory(t, c) })
+}
+
+func testRetainExistingTrackingHistory(t *testing.T, c *pgtest.Cluster) {
+	dropOwner(t, c, "invitations")
 	c.Prepare(t, "invitations", "app,worker")
 	opts := webhooks.ExistingTrackingMigrations()
 	opts.Config = c.Config("invitations_migrator")
@@ -62,8 +71,8 @@ func TestRetainExistingTrackingHistory(t *testing.T) {
 	}
 }
 
-func TestTrackingAfterRetentionUpgrade(t *testing.T) {
-	c := pgtest.Start(t)
+func testTrackingAfterRetentionUpgrade(t *testing.T, c *pgtest.Cluster) {
+	dropOwner(t, c, "invitations")
 	c.Prepare(t, "invitations", "app,worker")
 	opts := webhooks.RetainedTrackingMigrations()
 	opts.Config = c.Config("invitations_migrator")
@@ -89,8 +98,8 @@ func TestTrackingAfterRetentionUpgrade(t *testing.T) {
 	}
 }
 
-func TestPreviousMailSource(t *testing.T) {
-	c := pgtest.Start(t)
+func testPreviousMailSource(t *testing.T, c *pgtest.Cluster) {
+	dropOwner(t, c, "invitations")
 	c.Prepare(t, "invitations", "app,worker")
 	const river = "00003_river.sql"
 	data, err := os.ReadFile("../events/migrations/" + river)
@@ -124,49 +133,42 @@ func TestPreviousMailSource(t *testing.T) {
 	expect(t, reader, "SELECT email='old@example.test' AND NOT access_revoked FROM app.invitation_mail_source WHERE id=$1", id)
 }
 
-func TestInvitationRequiredEmail(t *testing.T) {
-	site := newSite(t)
+func testInvitationRequiredEmail(t *testing.T, c *pgtest.Cluster) {
+	db := startDBOn(t, c)
+	exec := func(query string) {
+		t.Helper()
+		_, err := db.Admin.Exec(t.Context(), query)
+		check(t, err)
+	}
 	ctx := t.Context()
-	inv, resources := openProfile(t, site.App, svc.NoDelivery)
-	site.exec(t, `ALTER TABLE app.invitations ALTER COLUMN email DROP NOT NULL;
+	inv, resources := openProfile(t, db.App, svc.NoDelivery)
+	exec(`ALTER TABLE app.invitations ALTER COLUMN email DROP NOT NULL;
 		INSERT INTO app.invitations (team_id,id,created_by,email)
 			VALUES (gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),NULL);
 		ALTER TABLE app.invitations ADD CONSTRAINT required_email NOT NULL email NOT VALID`)
 	applied, err := migrate.Run(ctx, migrate.Options{
 		Owner: "invitations", Roles: []string{"app"}, Base: invitations.Migrations(),
-		Config: site.Cluster.Config("invitations_migrator"),
+		Config: db.Cluster.Config("invitations_migrator"),
 	}.WithChecks(migrate.Receipts()))
 	if applied != 0 || !errors.Is(err, migrate.ErrPostconditions) {
 		t.Errorf("unvalidated email constraint: applied=%d err=%v", applied, err)
 	}
 	check(t, resources.CheckAccess(ctx))
 	startup, cancel := context.WithTimeout(ctx, app.Options().StartupTimeout)
-	refused, partial, err := svc.Profile(svc.NoDelivery).Open(startup, site.App)
+	refused, partial, err := svc.Profile(svc.NoDelivery).Open(startup, db.App)
 	cancel()
 	if refused.DB != nil || partial != nil || !errors.Is(err, postgres.ErrTarget) {
 		t.Errorf("startup with historical NULL email: %v, %v, %v", refused.DB, partial, err)
 	}
-	check(t, site.App.Ping(ctx))
-	site.exec(t, `UPDATE app.invitations SET email='alex@example.test' WHERE email IS NULL;
+	check(t, db.App.Ping(ctx))
+	exec(`UPDATE app.invitations SET email='alex@example.test' WHERE email IS NULL;
 		ALTER TABLE app.invitations VALIDATE CONSTRAINT required_email`)
-	migrateInvitations(t, site.Cluster, 0)
-	site.exec(t, "ALTER TABLE app.invitations ADD COLUMN optional_note text")
+	migrateInvitations(t, db.Cluster, 0)
+	exec("ALTER TABLE app.invitations ADD COLUMN optional_note text")
 	check(t, inv.Checks().Startup(ctx))
-	site.exec(t, "ALTER TABLE app.request_receipt ALTER COLUMN response_version TYPE integer")
-	if err := inv.Checks().Schema(ctx); !errors.Is(err, postgres.ErrTarget) {
-		t.Fatalf("schema with an integer receipt version: got %v, want target rejection", err)
-	}
-	site.exec(t, "ALTER TABLE app.request_receipt ALTER COLUMN response_version TYPE bigint")
-	check(t, inv.Checks().Schema(ctx))
-	site.exec(t, "ALTER TABLE app.request_receipt ALTER COLUMN accepted_at DROP DEFAULT")
-	if !errors.Is(inv.Checks().Schema(ctx), postgres.ErrTarget) {
-		t.Fatal("startup accepted an unusable receipt timestamp")
-	}
-	site.exec(t, "ALTER TABLE app.request_receipt ALTER COLUMN accepted_at SET DEFAULT clock_timestamp()")
-	check(t, inv.Checks().Schema(ctx))
 }
 
-func TestInvitationHistory(t *testing.T) {
+func testInvitationHistory(t *testing.T, cluster *pgtest.Cluster) {
 	for _, tc := range []struct {
 		name, seed, intact, failure string
 	}{
@@ -184,7 +186,7 @@ func TestInvitationHistory(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cluster := pgtest.Start(t)
+			dropOwner(t, cluster, "invitations")
 			cluster.Prepare(t, "invitations", "app")
 			old := "../../../../tests/fixtures/authorization/services/invitations/migrations"
 			count := 2

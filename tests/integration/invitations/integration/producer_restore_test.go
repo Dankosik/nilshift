@@ -142,8 +142,7 @@ func (s *eventMailSuite) resetRestoreState(t *testing.T) {
 	check(t, err)
 }
 
-func TestEventMailIndependentRestore(t *testing.T) {
-	s := newEventMailSuite(t)
+func (s *eventMailSuite) testEventMailIndependentRestore(t *testing.T) {
 	reopen := func() { s.reopenRuntime(t) }
 	t.Run("producerAfterMailApplied", func(sub *testing.T) {
 		s.testInvitationsRestoreAfterMailApplied(sub, reopen)
@@ -207,6 +206,7 @@ func (s *eventMailSuite) testInvitationsRestoreAfterMailApplied(t *testing.T, re
 
 func (s *eventMailSuite) testMailRestoreAfterProviderAcceptance(t *testing.T, reopen func()) {
 	ctx := t.Context()
+	callsBefore := s.mailSrv.callsTotal()
 	const recipient = "mail-restore@example.test"
 	id, eventID, seq := s.publishInvitation(t, uuid.New().String(), recipient)
 	s.consumeThrough(t, seq)
@@ -256,7 +256,7 @@ func (s *eventMailSuite) testMailRestoreAfterProviderAcceptance(t *testing.T, re
 		JOIN saved_job j ON j.id=d.river_job_id AND j.args->>'delivery_id'=d.delivery_id::text`,
 		s.generation, seq, eventID, mailsub.LogicalConsumer, delivery)
 	accepted, ok := s.mailSrv.byKey(delivery)
-	if !ok || accepted.ID == "" || len(accepted.To) != 1 || accepted.To[0] != recipient || s.mailSrv.callsTotal() != 1 {
+	if !ok || accepted.ID == "" || len(accepted.To) != 1 || accepted.To[0] != recipient || s.mailSrv.callsTotal() != callsBefore+1 {
 		t.Fatal("Mail owner cannot confirm the original delivery")
 	}
 	check(t, pgx.BeginFunc(ctx, s.mailAdmin, func(tx pgx.Tx) error {
@@ -300,7 +300,7 @@ func (s *eventMailSuite) testMailRestoreAfterProviderAcceptance(t *testing.T, re
 	s.runMailWorkerUntil(t, 2, "SELECT status='sent' FROM app.mail_deliveries WHERE source_id=$1", nextID)
 	nextDelivery := s.deliveryIDFor(t, nextID)
 	if _, ok := s.mailSrv.byKey(nextDelivery); !ok || nextDelivery == delivery ||
-		s.mailSrv.callsTotal() != 2 || s.mailSrv.callsFor(delivery) != 1 {
+		s.mailSrv.callsTotal() != callsBefore+2 || s.mailSrv.callsFor(delivery) != 1 {
 		t.Fatal("Mail recovery repeated the old send or lost the new one")
 	}
 	expect(t, s.mailAdmin, reconciled, eventID, delivery, deadline, accepted.ID)
@@ -328,7 +328,7 @@ func (s *eventMailSuite) testRestoreExpiredInvitationPublication(t *testing.T) {
 	s.fenceRuntime(t)
 
 	cfg := stream.CachedInfo().Config
-	cfg.MaxAge, cfg.Duplicates = time.Second, 500*time.Millisecond
+	cfg.MaxAge, cfg.Duplicates = 300*time.Millisecond, 150*time.Millisecond
 	_, err = provisioner.JS.UpdateStream(ctx, cfg)
 	check(t, err)
 	timeout, cancel := context.WithTimeout(ctx, 10*time.Second)

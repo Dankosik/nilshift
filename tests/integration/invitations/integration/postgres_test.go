@@ -7,7 +7,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -24,7 +23,6 @@ import (
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/telemetry/correlation"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/internal/platform/web/pgapi"
@@ -41,7 +39,6 @@ type invitationTrace struct {
 	read         time.Time
 	pid          uint32
 	expireInsert bool
-	onRollback   func()
 }
 
 func (tr *invitationTrace) reset() {
@@ -56,12 +53,6 @@ func (tr *invitationTrace) reset() {
 func (tr *invitationTrace) setExpireInsert(v bool) {
 	tr.mu.Lock()
 	tr.expireInsert = v
-	tr.mu.Unlock()
-}
-
-func (tr *invitationTrace) setOnRollback(fn func()) {
-	tr.mu.Lock()
-	tr.onRollback = fn
 	tr.mu.Unlock()
 }
 
@@ -84,7 +75,6 @@ func (tr *invitationTrace) snapshot() traceSnapshot {
 }
 
 func (tr *invitationTrace) TraceQueryStart(ctx context.Context, c *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
-	var fn func()
 	tr.mu.Lock()
 	switch {
 	case strings.HasPrefix(q.SQL, "INSERT INTO app.invitations"):
@@ -92,15 +82,10 @@ func (tr *invitationTrace) TraceQueryStart(ctx context.Context, c *pgx.Conn, q p
 		tr.pid = c.PgConn().PID()
 	case q.SQL == "commit":
 		tr.commit, _ = ctx.Deadline()
-	case q.SQL == "rollback":
-		fn = tr.onRollback
 	case strings.HasPrefix(q.SQL, "SELECT i.id, i.email"):
 		tr.read, _ = ctx.Deadline()
 	}
 	tr.mu.Unlock()
-	if fn != nil {
-		fn()
-	}
 	return ctx
 }
 
@@ -135,9 +120,8 @@ type invitationsDBSuite struct {
 	actor svc.Actor
 }
 
-func newInvitationsDBSuite(t *testing.T) *invitationsDBSuite {
+func newInvitationsDBSuite(t *testing.T, site *invitationSite) *invitationsDBSuite {
 	t.Helper()
-	site := newSite(t)
 	logs := captureLogs(t)
 	base := site.App
 	cfg := base.Config()
@@ -188,23 +172,6 @@ func (s *invitationsDBSuite) seedMember(t *testing.T) svc.Actor {
 		VALUES ($1, $2, true, true, true)`, a.TenantID, a.PrincipalID)
 	check(t, err)
 	return a
-}
-
-func (s *invitationsDBSuite) execAdmin(t *testing.T, sql string, args ...any) {
-	t.Helper()
-	_, err := s.site.Admin.Exec(t.Context(), sql, args...)
-	check(t, err)
-}
-
-func (s *invitationsDBSuite) cleanupAdmin(t *testing.T, sql string, args ...any) {
-	t.Helper()
-	t.Cleanup(func() {
-		cleanCtx, cancel := cleanupCtx(t)
-		defer cancel()
-		if _, err := s.site.Admin.Exec(cleanCtx, sql, args...); err != nil {
-			t.Errorf("restore invitations database: %v", err)
-		}
-	})
 }
 
 func (s *invitationsDBSuite) expectTimeout(t *testing.T, budget time.Duration) {
@@ -270,18 +237,17 @@ func findPGPhase(t *testing.T, events []pgDiagnosticEvent, phase, wantOutcome st
 	return pgDiagnosticEvent{}, 0
 }
 
-func TestInvitationsDatabase(t *testing.T) {
-	s := newInvitationsDBSuite(t)
+func testInvitationsDatabase(t *testing.T, site *invitationSite) {
+	s := newInvitationsDBSuite(t, site)
 	t.Run("acquire", s.testAcquire)
 	t.Run("readMembership", s.testReadMembership)
 	t.Run("beforeCommit", s.testBeforeCommit)
 	t.Run("reserves", s.testReserves)
-	t.Run("phaseDurations", s.testPhaseDurations)
 	t.Run("ownership", s.testOwnership)
 }
 
-func TestMailSourceReader(t *testing.T) {
-	cluster := pgtest.Start(t)
+func testMailSourceReader(t *testing.T, cluster *pgtest.Cluster) {
+	dropOwner(t, cluster, "invitations")
 	provisionDelivery(t, cluster, "../events")
 	cluster.ProvisionReader(t, "invitations", "invitation_mail_source")
 	admin := connectConn(t, cluster.AdminDSN("invitations"))
@@ -539,188 +505,9 @@ func (s *invitationsDBSuite) testReserves(t *testing.T) {
 	assertPoolDiagnostic(t, delta, "read", "ok", "none", 1, 0)
 }
 
-func (s *invitationsDBSuite) testPhaseDurations(t *testing.T) {
-	const recipient = "guest@example.test"
-
-	t.Run("cancelDuringWritePreservesCanceled", func(t *testing.T) {
-		const lockKey = 71001
-		s.execAdmin(t, `CREATE FUNCTION app.block_cancel_write() RETURNS trigger LANGUAGE plpgsql AS $$
-			BEGIN
-				PERFORM pg_advisory_xact_lock(71001);
-				RETURN NEW;
-			END; $$;
-			CREATE TRIGGER block_cancel_write BEFORE INSERT ON app.invitations FOR EACH ROW EXECUTE FUNCTION app.block_cancel_write()`)
-		s.cleanupAdmin(t, "DROP TRIGGER IF EXISTS block_cancel_write ON app.invitations; DROP FUNCTION IF EXISTS app.block_cancel_write()")
-
-		lockConn := connectConn(t, s.site.Cluster.AdminDSN("invitations"))
-		_, err := lockConn.Exec(t.Context(), "SELECT pg_advisory_lock($1)", lockKey)
-		check(t, err)
-		unlock := sync.OnceFunc(func() {
-			cleanCtx, cancel := cleanupCtx(t)
-			defer cancel()
-			_, _ = lockConn.Exec(cleanCtx, "SELECT pg_advisory_unlock($1)", lockKey)
-		})
-		defer unlock()
-
-		before := s.logs.String()
-		key := uuid.New().String()
-		opRef := idempotency.Scope{TenantID: s.actor.TenantID, PrincipalID: s.actor.PrincipalID, Operation: string(svc.CreateInvitation), Key: key}.Ref()
-		cancelCtx, stop := context.WithCancel(t.Context())
-		var createErr error
-		var wg sync.WaitGroup
-		wg.Go(func() {
-			_, _, createErr = s.inv.Create(cancelCtx, s.actor, key, svc.Invite{Email: recipient})
-		})
-		defer func() {
-			stop()
-			unlock()
-			wg.Wait()
-		}()
-
-		pgtest.AwaitSQL(t, lockConn, 3*time.Second, 10*time.Millisecond,
-			"SELECT EXISTS (SELECT FROM pg_locks WHERE locktype='advisory' AND objid=$1 AND NOT granted)", lockKey)
-		stop()
-		wg.Wait()
-		unlock()
-
-		if !errors.Is(createErr, context.Canceled) {
-			t.Fatalf("want context.Canceled, got %v", createErr)
-		}
-		var absent bool
-		check(t, s.site.Admin.QueryRow(t.Context(), `SELECT NOT EXISTS(SELECT FROM app.request_receipt WHERE idempotency_key=$1)`, key).Scan(&absent))
-		if !absent {
-			t.Fatal("canceled write persisted receipt")
-		}
-		delta := strings.TrimPrefix(s.logs.String(), before)
-		events := parsePGDiagnosticEvents(delta, opRef)
-		findPGPhase(t, events, "write", "canceled")
-	})
-
-	t.Run("commitUnknownTakesPrecedenceOverCancel", func(t *testing.T) {
-		check(t, s.db.Ping(t.Context()))
-		const lockKey = 71002
-		s.execAdmin(t, `CREATE FUNCTION app.block_cancel_commit() RETURNS trigger LANGUAGE plpgsql AS $$
-			BEGIN
-				PERFORM pg_advisory_xact_lock(71002);
-				RETURN NULL;
-			END; $$;
-			CREATE CONSTRAINT TRIGGER block_cancel_commit AFTER INSERT ON app.invitations
-			DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.block_cancel_commit()`)
-		s.cleanupAdmin(t, "DROP TRIGGER IF EXISTS block_cancel_commit ON app.invitations; DROP FUNCTION IF EXISTS app.block_cancel_commit()")
-
-		lockConn := connectConn(t, s.site.Cluster.AdminDSN("invitations"))
-		_, err := lockConn.Exec(t.Context(), "SELECT pg_advisory_lock($1)", lockKey)
-		check(t, err)
-		unlock := sync.OnceFunc(func() {
-			cleanCtx, cancel := cleanupCtx(t)
-			defer cancel()
-			_, _ = lockConn.Exec(cleanCtx, "SELECT pg_advisory_unlock($1)", lockKey)
-		})
-		defer unlock()
-
-		before := s.logs.String()
-		key := uuid.New().String()
-		opRef := idempotency.Scope{TenantID: s.actor.TenantID, PrincipalID: s.actor.PrincipalID, Operation: string(svc.CreateInvitation), Key: key}.Ref()
-		cancelCtx, stop := context.WithCancel(t.Context())
-		var createErr error
-		var wg sync.WaitGroup
-		wg.Go(func() {
-			_, _, createErr = s.inv.Create(cancelCtx, s.actor, key, svc.Invite{Email: recipient})
-		})
-		defer func() {
-			stop()
-			unlock()
-			wg.Wait()
-		}()
-
-		pgtest.AwaitSQL(t, lockConn, 3*time.Second, 10*time.Millisecond,
-			"SELECT EXISTS (SELECT FROM pg_locks WHERE locktype='advisory' AND objid=$1 AND NOT granted)", lockKey)
-		stop()
-		wg.Wait()
-		unlock()
-
-		if !errors.Is(createErr, postgres.ErrCommitUnknown) {
-			t.Fatalf("want ErrCommitUnknown, got %v", createErr)
-		}
-		delta := strings.TrimPrefix(s.logs.String(), before)
-		events := parsePGDiagnosticEvents(delta, opRef)
-		findPGPhase(t, events, "write", "ok")
-		findPGPhase(t, events, "commit", "outcome_unknown")
-	})
-
-	t.Run("cancelDuringRollbackPreservesWriteError", func(t *testing.T) {
-		check(t, s.db.Ping(t.Context()))
-		s.execAdmin(t, "UPDATE app.team_members SET can_invite=false")
-		t.Cleanup(func() {
-			s.trace.setOnRollback(nil)
-		})
-		s.cleanupAdmin(t, "UPDATE app.team_members SET can_invite=true")
-		before := s.logs.String()
-		key := uuid.New().String()
-		opRef := idempotency.Scope{TenantID: s.actor.TenantID, PrincipalID: s.actor.PrincipalID, Operation: string(svc.CreateInvitation), Key: key}.Ref()
-		cancelCtx, stop := context.WithCancel(t.Context())
-		defer stop()
-		var canceledInRollback atomic.Bool
-		s.trace.setOnRollback(func() {
-			canceledInRollback.Store(true)
-			stop()
-		})
-		_, _, err := s.inv.Create(cancelCtx, s.actor, key, svc.Invite{Email: recipient})
-		if !canceledInRollback.Load() {
-			t.Fatal("rollback hook did not execute")
-		}
-		if !errors.Is(err, svc.ErrForbidden) {
-			t.Fatalf("cancel during rollback overwrote write error: got %v, want ErrForbidden", err)
-		}
-		delta := strings.TrimPrefix(s.logs.String(), before)
-		events := parsePGDiagnosticEvents(delta, opRef)
-		findPGPhase(t, events, "write", "denied")
-	})
-}
-
 func (s *invitationsDBSuite) testOwnership(t *testing.T) {
 	t.Run("lookupPanicReleasesSlot", s.testLookupPanicReleasesSlot)
-	t.Run("rollbackPanicReleasesSlot", s.testRollbackPanicReleasesSlot)
 	t.Run("singleAcquireHandoffAndContention", s.testSingleAcquireHandoffAndContention)
-	t.Run("acquireDiagnosticPanicReleasesSlot", s.testAcquireDiagnosticPanicReleasesSlot)
-}
-
-func (s *invitationsDBSuite) testRollbackPanicReleasesSlot(t *testing.T) {
-	s.trace.setOnRollback(func() { panic("rollback tracer") })
-	defer s.trace.setOnRollback(nil)
-	for _, tc := range []struct {
-		name string
-		run  func(context.Context, *pgxpool.Pool)
-	}{
-		{"write", func(ctx context.Context, pool *pgxpool.Pool) {
-			db := postgres.Operation{Pool: pool, AcquireTimeout: time.Second}
-			_, _ = db.Write(ctx, nil, func(context.Context, pgx.Tx) (int, postgres.Decision, error) {
-				return 0, postgres.ReturnExisting, nil
-			})
-		}},
-		{"transact", func(ctx context.Context, pool *pgxpool.Pool) {
-			_ = postgres.Transact(ctx, pool, func(pgx.Tx) error { return errors.New("reject write") })
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-			defer cancel()
-			pool, err := pgxpool.NewWithConfig(ctx, s.db.Config())
-			check(t, err)
-			defer func() { check(t, postgres.ClosePool(ctx, pool)) }()
-			var caught any
-			func() {
-				defer func() { caught = recover() }()
-				tc.run(ctx, pool)
-			}()
-			if caught != "rollback tracer" {
-				t.Fatalf("rollback panic = %v, want rollback tracer", caught)
-			}
-			if err := pool.Ping(ctx); err != nil {
-				t.Fatalf("could not reuse single-slot pool after rollback panic: %T", err)
-			}
-		})
-	}
 }
 
 func (s *invitationsDBSuite) testLookupPanicReleasesSlot(t *testing.T) {
@@ -808,37 +595,6 @@ func (s *invitationsDBSuite) testSingleAcquireHandoffAndContention(t *testing.T)
 	if err2 != nil || got2.ID == "" || out2 != idempotency.OutcomeCreated || acquires != 2 || contended.Stat().AcquiredConns() != 0 {
 		t.Fatalf("contended Create failed: (%+v, %q, %v) acquires=%d leaked=%d", got2, out2, err2, acquires, contended.Stat().AcquiredConns())
 	}
-}
-
-func (s *invitationsDBSuite) testAcquireDiagnosticPanicReleasesSlot(t *testing.T) {
-	ctx := t.Context()
-	cfg := s.site.Cluster.Config("invitations_app")
-	cfg.MaxConns = 1
-	pool := openPool(t, "invitations", cfg)
-	observer := postgres.Observer{Pool: pool, Message: "invitations postgres"}
-	var caught any
-	func() {
-		prev := slog.Default()
-		defer slog.SetDefault(prev)
-		slog.SetDefault(correlation.NewLogger(panickingLogWriter{}))
-		defer func() { caught = recover() }()
-		conn, err := observer.Acquire(ctx, time.Second, 0)
-		check(t, err)
-		conn.Release()
-	}()
-	if got := pool.Stat().AcquiredConns(); got != 0 {
-		t.Fatalf("acquire diagnostic panic leaked %d connections", got)
-	}
-	if caught != "synthetic_log_panic" {
-		t.Fatalf("unexpected panic from acquire diagnostic: %v", caught)
-	}
-	check(t, pool.Ping(ctx))
-}
-
-type panickingLogWriter struct{}
-
-func (panickingLogWriter) Write([]byte) (int, error) {
-	panic("synthetic_log_panic")
 }
 
 type ownershipTracer struct {

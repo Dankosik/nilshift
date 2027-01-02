@@ -47,9 +47,9 @@ type webhookFlow struct {
 	cfg  receiver.Config
 }
 
-func newWebhookFlow(t *testing.T) *webhookFlow {
+func newWebhookFlowOn(t *testing.T, cluster *pgtest.Cluster) *webhookFlow {
 	t.Helper()
-	s := newDispatchSuite(t)
+	s := newDispatchSuiteOn(t, cluster)
 	s.assertSQL(t, "SELECT to_regclass('app.webhook_events') IS NULL")
 	if out, err := s.cluster.Migration(t, "../jobs/webhooks", "invitations").CombinedOutput(); err != nil {
 		t.Fatalf("migrate: %v %s", err, out)
@@ -73,7 +73,7 @@ func newWebhookFlow(t *testing.T) *webhookFlow {
 	raw, err := yaml.Marshal(cfg)
 	check(t, err)
 	check(t, os.WriteFile(dir+"/api.yaml", raw, 0o600))
-	api := probe.StartProcess(t, probe.ProcessConfig{}, buildBinary(t, dir, "receiver", "../jobs/webhooks/cmd/api"),
+	api := probe.StartProcess(t, probe.ProcessConfig{}, buildBinary(t, "receiver", "../jobs/webhooks/cmd/api"),
 		"-f", dir+"/api.yaml")
 	roots, err := tlsroots.LoadFile(dir + "/ca.pem")
 	check(t, err)
@@ -240,8 +240,8 @@ func trackedWorkerConfig(t *testing.T, s *dispatchSuite, source resendhook.Sourc
 	}
 }
 
-func TestResendWebhook(t *testing.T) {
-	f := newWebhookFlow(t)
+func testResendWebhook(t *testing.T, cluster *pgtest.Cluster) {
+	f := newWebhookFlowOn(t, cluster)
 	t.Run("receipt_access", func(t *testing.T) {
 		f.exec(t, "REVOKE INSERT (provider_event_id) ON app.webhook_events FROM invitations_app")
 		f.send(t, f.request(t, "GET", "/readyz", ""), 503, "unavailable")
@@ -252,7 +252,7 @@ func TestResendWebhook(t *testing.T) {
 	dir := t.TempDir()
 	cfg := f.trackedConfig(t)
 	cfg.Mail.RequestTimeoutMillis = 6500
-	bin := buildBinary(t, dir, "worker", "../jobs/webhooks/cmd/worker")
+	bin := buildBinary(t, "worker", "../jobs/webhooks/cmd/worker")
 	config := writeJSONFile(t, dir, "worker.yaml", cfg)
 	start := func(t *testing.T) *probe.Process {
 		t.Helper()
