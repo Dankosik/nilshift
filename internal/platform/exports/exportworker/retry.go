@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
 	"example.com/backend/internal/platform/exports/exportjob"
@@ -20,29 +21,42 @@ var ErrRetryConflict = errors.New("export_retry_conflict")
 // ExhaustedAttempt identifies an attempts_exhausted export run and its
 // discarded River job attempt to requeue.
 type ExhaustedAttempt struct {
-	Owner    exportjob.Actor
+	// Owner is the tenant and user owning the export run.
+	Owner exportjob.Actor
+	// ExportID is the UUID of the failed export run.
 	ExportID string
-	JobID    int64
-	Attempt  int
+	// JobID is the River job ID bound to the export run.
+	JobID int64
+	// Attempt is the reviewed exhausted attempt count that must match the discarded River job.
+	Attempt int
 }
 
 func (a ExhaustedAttempt) valid() bool {
-	return strict.ValidUUID(a.Owner.TenantID) && strict.ValidUUID(a.Owner.UserID) &&
-		strict.ValidUUID(a.ExportID) && a.JobID > 0 && a.Attempt > 0
+	return a.Owner.Valid() && strict.ValidUUID(a.ExportID) && a.JobID > 0 && a.Attempt > 0
 }
 
-const lockExhausted = generationInput + `
-		AND e.tenant_id=@tenant AND e.user_id=@user
-		AND e.status='failed' AND e.failure_code='attempts_exhausted'
-		AND j.state='discarded' AND j.attempt=j.max_attempts
-	FOR UPDATE OF e, j`
+const (
+	lockExhaustedSQL = generationInputSQL + `
+			AND e.tenant_id = @tenant AND e.user_id = @user
+			AND e.status = '` + exportjob.StateFailed + `' AND e.failure_code = '` + exportjob.FailureAttemptsExhausted + `'
+			AND j.state = 'discarded' AND j.attempt = j.max_attempts
+		FOR UPDATE OF e, j`
+
+	reopenRunSQL = `UPDATE app.export_runs
+		SET status = '` + exportjob.StatePending + `', failure_code = NULL, finalized_at = NULL
+		WHERE export_id = $1 AND river_job_id = $2`
+)
 
 // RetryExhausted atomically verifies target's failed/discarded state, rechecks
 // LockPermission and approveSnapshot, grants River one additional attempt, and
 // resets the run to pending. It returns ErrRetryConflict on state mismatch and
 // ErrAccessRevoked when permission is denied.
-func (w Workers[T]) RetryExhausted(ctx context.Context, target ExhaustedAttempt, approveSnapshot func(context.Context, pgx.Tx, T) error) error {
-	if !w.Profile.Valid() || w.LockPermission == nil || approveSnapshot == nil || !target.valid() {
+func (w Workers[T]) RetryExhausted(
+	ctx context.Context,
+	target ExhaustedAttempt,
+	approveSnapshot func(ctx context.Context, tx pgx.Tx, filter T) error,
+) error {
+	if !w.canRetry() || approveSnapshot == nil || !target.valid() {
 		return postgres.ErrTarget
 	}
 	client, err := enqueue.NewInserter()
@@ -50,15 +64,7 @@ func (w Workers[T]) RetryExhausted(ctx context.Context, target ExhaustedAttempt,
 		return err
 	}
 	return postgres.TransactWithWriteTimeouts(ctx, w.Pool, func(tx pgx.Tx) error {
-		row := tx.QueryRow(ctx, lockExhausted, pgx.StrictNamedArgs{
-			"kind": exportjob.GenerateArgs{}.Kind(), "queue": w.Profile.Queue,
-			"export": target.ExportID, "job": target.JobID, "attempt": target.Attempt,
-			"tenant": target.Owner.TenantID, "user": target.Owner.UserID,
-		})
-		run, err := w.readGeneration(row)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrRetryConflict
-		}
+		run, err := w.lockExhaustedRun(ctx, tx, target)
 		if err != nil {
 			return err
 		}
@@ -72,19 +78,41 @@ func (w Workers[T]) RetryExhausted(ctx context.Context, target ExhaustedAttempt,
 		if err := approveSnapshot(ctx, tx, run.filter); err != nil {
 			return err
 		}
-
-		job, err := client.JobRetryTx(ctx, tx, target.JobID)
-		if err != nil {
-			return err
-		}
-		if job.ID != target.JobID || job.State != rivertype.JobStateAvailable || job.MaxAttempts != target.Attempt+1 {
-			return ErrRetryConflict
-		}
-		tag, err := tx.Exec(ctx, `UPDATE app.export_runs SET status='pending', failure_code=NULL, finalized_at=NULL
-			WHERE export_id=$1 AND river_job_id=$2`, target.ExportID, target.JobID)
-		if err == nil && tag.RowsAffected() != 1 {
-			return ErrRetryConflict
-		}
-		return err
+		return requeueExhaustedRun(ctx, tx, client, target)
 	})
+}
+
+func (w Workers[T]) lockExhaustedRun(ctx context.Context, tx pgx.Tx, target ExhaustedAttempt) (generation[T], error) {
+	row := tx.QueryRow(ctx, lockExhaustedSQL, pgx.StrictNamedArgs{
+		"kind":    exportjob.GenerateArgs{}.Kind(),
+		"queue":   w.Profile.Queue,
+		"export":  target.ExportID,
+		"job":     target.JobID,
+		"attempt": target.Attempt,
+		"tenant":  target.Owner.TenantID,
+		"user":    target.Owner.UserID,
+	})
+	run, err := w.readGeneration(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return generation[T]{}, ErrRetryConflict
+	}
+	return run, err
+}
+
+func requeueExhaustedRun(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], target ExhaustedAttempt) error {
+	job, err := client.JobRetryTx(ctx, tx, target.JobID)
+	if err != nil {
+		return err
+	}
+	if job == nil || job.ID != target.JobID || job.State != rivertype.JobStateAvailable || job.MaxAttempts != target.Attempt+1 {
+		return ErrRetryConflict
+	}
+	tag, err := tx.Exec(ctx, reopenRunSQL, target.ExportID, target.JobID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrRetryConflict
+	}
+	return nil
 }

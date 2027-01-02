@@ -39,22 +39,25 @@ func TestSnapshotRejectsPartialResults(t *testing.T) {
 		extra, revoked      bool
 	}{
 		{name: "limit", data: "abcd"},
-		{name: "overflow", failure: "result_too_large", extra: true},
-		{name: "revoked_after_overflow", failure: "access_revoked", extra: true, revoked: true},
+		{name: "overflow", failure: exportjob.FailureResultTooLarge, extra: true},
+		{name: "revoked_after_overflow", failure: exportjob.FailureAccessRevoked, extra: true, revoked: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			snapshot := func(_ context.Context, owner exportjob.Actor, filter string, dst io.Writer) (time.Time, error) {
 				if owner != actor || filter != "filter" {
 					t.Fatalf("snapshot got owner %+v and filter %q", owner, filter)
 				}
-				if _, err := io.WriteString(dst, "abcd"); err != nil {
+				if _, err := io.WriteString(dst, "ab"); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := io.WriteString(dst, "cd"); err != nil {
 					t.Fatal(err)
 				}
 				if tc.extra {
-					if n, err := io.WriteString(dst, "!"); n != 0 || err == nil {
+					if n, err := io.WriteString(dst, "!"); n != 0 || !errors.Is(err, io.ErrShortWrite) {
 						t.Fatalf("overflow returned %d, %v", n, err)
 					}
-					if _, err := dst.Write(nil); err == nil {
+					if _, err := dst.Write(nil); !errors.Is(err, io.ErrShortWrite) {
 						t.Fatal("writer forgot previous overflow")
 					}
 				}
@@ -64,11 +67,23 @@ func TestSnapshotRejectsPartialResults(t *testing.T) {
 				return time.Now(), nil
 			}
 			got, err := run.capture(t.Context(), snapshot, 4)
-			if err != nil || string(got.data) != tc.data || got.failure != tc.failure || (got.at == nil) != (tc.failure != "") {
+			if err != nil || string(got.data) != tc.data || got.failureCode != tc.failure || (got.snapshotAt == nil) != (tc.failure != "") {
 				t.Fatalf("result %+v, %v", got, err)
 			}
 		})
 	}
+	t.Run("lazy_allocation_for_small_snapshot", func(t *testing.T) {
+		got, err := run.capture(t.Context(), func(_ context.Context, _ exportjob.Actor, _ string, dst io.Writer) (time.Time, error) {
+			_, err := io.WriteString(dst, "ok\n")
+			return time.Now(), err
+		}, 1<<20)
+		if err != nil || string(got.data) != "ok\n" || got.failureCode != "" {
+			t.Fatalf("capture = (%+v, %v), want ok payload", got, err)
+		}
+		if cap(got.data) >= 1<<20 {
+			t.Fatalf("small snapshot eagerly allocated cap=%d for 1 MiB limit", cap(got.data))
+		}
+	})
 	interrupted := errors.New("source interrupted")
 	_, err := run.capture(t.Context(), func(context.Context, exportjob.Actor, string, io.Writer) (time.Time, error) {
 		return time.Time{}, interrupted
@@ -93,7 +108,7 @@ func TestSnapshotRequiresTimeAndData(t *testing.T) {
 				return tc.at, err
 			}
 			got, err := generation[string]{}.capture(t.Context(), snapshot, 16)
-			if !errors.Is(err, postgres.ErrTarget) || got.data != nil || got.at != nil || got.failure != "" {
+			if !errors.Is(err, postgres.ErrTarget) || got.data != nil || got.snapshotAt != nil || got.failureCode != "" {
 				t.Fatalf("incomplete snapshot = %+v, %v", got, err)
 			}
 		})
