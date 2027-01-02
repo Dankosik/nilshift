@@ -526,8 +526,10 @@ func TestCheckGoComments(t *testing.T) {
 
 func TestCheckGoTree(t *testing.T) {
 	dir := t.TempDir()
-	writeTestFile(t, dir, "pkg/clean.go", "// Package pkg provides clean helpers.\npackage pkg\n\n// Ok succeeds.\nfunc Ok() {}\n")
-	writeTestFile(t, dir, "pkg/clean_test.go", "//go:build integration\n\npackage pkg\n")
+	writeTestFile(t, dir, "internal/platform/web/clean.go", "// Package web provides clean helpers.\npackage web\n\n// Ok succeeds.\nfunc Ok() {}\n")
+	writeTestFile(t, dir, "internal/platform/web/clean_test.go", "//go:build integration\n\npackage web\n")
+	writeTestFile(t, dir, "services/approvals/approvals.go", "package approvals\n\n// Product inline comments are allowed in copied repositories.\nfunc decide() bool {\n\t// Explain a domain rule.\n\treturn true\n}\n")
+	writeTestFile(t, dir, "services/approvals/approvals_test.go", "package approvals\n\n// Test comments are allowed in product packages.\nfunc helper() {}\n")
 	writeTestFile(t, dir, ".hidden/ignored.go", "package ignored\n\n// comment inside hidden dir\n")
 	writeTestFile(t, dir, "vendor/ignored.go", "package ignored\n\n// comment inside vendor dir\n")
 
@@ -541,9 +543,24 @@ func TestCheckGoTree(t *testing.T) {
 		t.Fatalf("clean tree rejected: %v", err)
 	}
 
-	writeTestFile(t, dir, "pkg/clean.go", "package pkg\n\n// Unexported comment not allowed.\nfunc ok() {}\n")
-	err = checkGoTree(root)
-	if err == nil || !strings.Contains(err.Error(), "pkg/clean.go:3: non-directive comment not allowed in handwritten Go") {
-		t.Fatalf("checkGoTree() = %v, want comment rejection for pkg/clean.go:3", err)
+	for _, governed := range []string{
+		"internal/platform/web/clean.go",
+		"examples/demo/clean.go",
+		"tests/demo/clean.go",
+		"dev/demo/clean.go",
+	} {
+		t.Run(governed, func(t *testing.T) {
+			d := t.TempDir()
+			writeTestFile(t, d, governed, "package demo\n\n// Unexported comment not allowed.\nfunc ok() {}\n")
+			r, err := os.OpenRoot(d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = r.Close() })
+			err = checkGoTree(r)
+			if err == nil || !strings.Contains(err.Error(), governed+":3: non-directive comment not allowed in handwritten Go") {
+				t.Fatalf("checkGoTree() = %v, want comment rejection for %s:3", err, governed)
+			}
+		})
 	}
 }

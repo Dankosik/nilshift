@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/rpc/peer/peertest"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
@@ -366,5 +368,91 @@ func TestCleanupSharesOneDeadline(t *testing.T) {
 		}
 	case <-time.After(2 * web.CleanupTimeout):
 		t.Fatal("cleanup waited beyond shutdown budget")
+	}
+}
+
+type httpsOrdersConfig struct {
+	pgapi.Config
+	Region string
+}
+
+func (c httpsOrdersConfig) Validate() error {
+	if c.Region == "" {
+		return configerr.New("orders").Field("Region", configerr.Required)
+	}
+	return nil
+}
+
+func TestRunPublicHTTPSValidationBeforePool(t *testing.T) {
+	profile := pgapi.Profile{Owner: "orders", ServiceName: "orders-api", StartupTimeout: time.Second, Role: pgapi.App}
+	cfg := httpsOrdersConfig{
+		ListenOn: "127.0.0.1:8443", TimeoutMillis: 1000, ShutdownWaitMillis: 5000, MaxBytes: 4096, MaxConcurrent: 2,
+		Region: "eu",
+	}
+	mount := func(*http.ServeMux, *pgxpool.Pool, httpsOrdersConfig, *proc.Scope) (postgres.Checks, error) {
+		t.Fatal("invalid HTTPS configuration reached mount")
+		return postgres.Checks{}, nil
+	}
+	badRegion := cfg
+	badRegion.Region = ""
+	if d, ok := configerr.Details(pgapi.RunPublicHTTPS(t.Context(), profile, badRegion, mount)); !ok || d.Component != "orders" || d.Field != "Region" {
+		t.Fatalf("invalid product field = %+v", d)
+	}
+	badShutdown := cfg
+	badShutdown.ShutdownWaitMillis = 4500
+	if d, ok := configerr.Details(pgapi.RunPublicHTTPS(t.Context(), profile, badShutdown, mount)); !ok || d.Field != "ShutdownWaitMillis" {
+		t.Fatalf("invalid shutdown = %+v", d)
+	}
+	badTel := cfg
+	badTel.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "bad"}
+	if err := pgapi.RunPublicHTTPS(t.Context(), profile, badTel, mount); !errors.Is(err, telemetry.ErrConfig) {
+		t.Fatalf("invalid telemetry = %v, want telemetry.ErrConfig", err)
+	}
+	if err := pgapi.RunPublicHTTPS[httpsOrdersConfig](t.Context(), profile, cfg, nil); !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("RunPublicHTTPS nil mount = %v, want ErrAssembly", err)
+	}
+	if err := pgapi.RunPublicHTTPSPrepared[httpsOrdersConfig](t.Context(), profile, cfg, nil); !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("RunPublicHTTPSPrepared nil prepare = %v, want ErrAssembly", err)
+	}
+	badReader := profile
+	badReader.Role = pgapi.Reader
+	if d, ok := configerr.Details(pgapi.RunPublicHTTPS(t.Context(), badReader, cfg, mount)); !ok || d.Field != "ReaderView" {
+		t.Fatalf("reader profile without view before TLS = %+v", d)
+	}
+	badWrites := profile
+	badWrites.Writes = []postgres.WriteBudget{postgres.DefaultWriteBudget()}
+	shortTimeout := cfg
+	shortTimeout.TimeoutMillis = 200
+	if d, ok := configerr.Details(pgapi.RunPublicHTTPS(t.Context(), badWrites, shortTimeout, mount)); !ok || d.Field != "TimeoutMillis" {
+		t.Fatalf("write budget conflict before TLS = %+v", d)
+	}
+	if d, ok := configerr.Details(pgapi.RunPublicHTTPS(t.Context(), profile, cfg, mount)); !ok || d.Field != "CertFile" {
+		t.Fatalf("missing TLS = %+v", d)
+	}
+
+	pki := peertest.WriteStandardPKI(t, time.Now())
+	fix := postgrestest.WriteFixture(t, "app-pass\n")
+	withTLS := cfg
+	withTLS.TLS = web.TLS{CertFile: filepath.Join(pki, "server.pem"), KeyFile: filepath.Join(pki, "server.key")}
+	withTLS.Postgres = fix.Config("orders", "orders_app")
+	withTLS.Postgres.PasswordFile = ""
+	if err := pgapi.RunPublicHTTPS(t.Context(), profile, withTLS, mount); !errors.Is(err, postgres.ErrConfig) {
+		t.Fatalf("RunPublicHTTPS past TLS with invalid postgres = %v, want postgres.ErrConfig", err)
+	}
+
+	withTLS.Postgres = fix.Config("orders", "orders_app")
+	prepErr := errors.New("prepare failed")
+	unwound := false
+	err := pgapi.RunPublicHTTPSPrepared(t.Context(), profile, withTLS, func(c httpsOrdersConfig, life *proc.Scope) (pgapi.BuildAPI, error) {
+		if c.Region != "eu" {
+			t.Fatalf("Region = %q, want eu", c.Region)
+		}
+		if err := life.OnClose(func(context.Context) error { unwound = true; return nil }); err != nil {
+			return nil, err
+		}
+		return nil, prepErr
+	})
+	if !errors.Is(err, prepErr) || !unwound {
+		t.Fatalf("RunPublicHTTPSPrepared unwind: err=%v unwound=%t", err, unwound)
 	}
 }

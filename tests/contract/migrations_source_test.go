@@ -193,6 +193,12 @@ func TestMigrationsScriptContract(t *testing.T) {
 		}},
 		{"jobs_worker", []string{"jobs-worker"}, []string{"00001_river.sql"}},
 		{"jobs_app", []string{"jobs-app"}, []string{"00001_river.sql", "00002_enqueue_app.sql"}},
+		{"mail_status", []string{"mail-status"}, []string{"00001_mail.sql", "00002_mail_status.sql"}},
+		{"webhooks", []string{"webhooks"}, []string{"00001_river.sql", "00002_enqueue_app.sql", "00003_webhooks.sql", "00004_webhook_redrive.sql"}},
+		{"mail_resend_delivery", []string{"mail-resend-delivery"}, []string{
+			"00001_river.sql", "00002_enqueue_app.sql", "00003_mail.sql", "00004_mail_app.sql",
+			"00005_webhooks.sql", "00006_webhook_redrive.sql", "00007_resend_delivery.sql", "00008_resend_delivery_status.sql",
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -244,6 +250,11 @@ func TestMigrationsScriptContract(t *testing.T) {
 			{"jobs-app", "enqueue_app", "jobs/jobsmigrate/enqueue_app.sql"},
 			{"mail-app", "mail_app", "mail/mailenqueue/enqueue_app.sql"},
 			{"mail-worker", "mail_worker", "mail/mailenqueue/enqueue_worker.sql"},
+			{"mail-status", "mail_status", "mail/mailstate/acceptance.sql"},
+			{"webhooks", "webhooks", "webhook/ingest/schema.sql"},
+			{"webhooks", "webhook_redrive", "webhook/ingest/redrive.sql"},
+			{"mail-resend-delivery", "resend_delivery", "mail/resenddelivery/schema/schema.sql"},
+			{"mail-resend-delivery", "resend_delivery_status", "mail/resenddelivery/schema/status.sql"},
 		} {
 			t.Run(tc.feature, func(t *testing.T) {
 				t.Parallel()
@@ -276,6 +287,24 @@ func TestMigrationsScriptContract(t *testing.T) {
 		}
 		if got := listFiles(t, dir); !slices.Equal(got, []string{"00001_river.sql", "00002_mail.sql", "00003_mail_worker.sql", "00004_enqueue_app.sql", "00005_mail_app.sql"}) {
 			t.Fatalf("unexpected history: %v", got)
+		}
+	})
+
+	t.Run("upgrade_mail_status_to_resend_delivery", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		for _, feature := range []string{"mail-app", "mail-status", "mail-resend-delivery"} {
+			if out, err := runScript(t, "add", dir, feature); err != nil {
+				t.Fatalf("add %s: %v\n%s", feature, err, out)
+			}
+		}
+		want := []string{
+			"00001_river.sql", "00002_enqueue_app.sql", "00003_mail.sql", "00004_mail_app.sql",
+			"00005_mail_status.sql", "00006_webhooks.sql", "00007_webhook_redrive.sql",
+			"00008_resend_delivery.sql", "00009_resend_delivery_status.sql",
+		}
+		if got := listFiles(t, dir); !slices.Equal(got, want) {
+			t.Fatalf("unexpected history: %v, want %v", got, want)
 		}
 	})
 

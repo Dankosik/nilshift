@@ -105,10 +105,17 @@ func (s authSuite) testSiteBodyLimits(t *testing.T) {
 		},
 	}
 	c := service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 2000, MaxBytes: 256, MaxConcurrent: 8}
-	api, err := browserapi.Local(c, f.cfg, f.trust(t), f.pool, site)
+	api, apiRes, err := browserapi.Local(c, f.cfg, f.trust(t), f.pool, site)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		cleanup, cancel := proc.CleanupContext(t.Context(), time.Time{}, time.Second)
+		defer cancel()
+		if err := apiRes.Close(cleanup); err != nil {
+			t.Errorf("close browserapi resources: %v", err)
+		}
+	})
 	expect(t, api, get("/"), 401)
 	sessionCookie := f.idp.Login(t, api, origin, "employee", "device-a")
 	loginAllowed = false
@@ -122,10 +129,17 @@ func (s authSuite) testSiteBodyLimits(t *testing.T) {
 		t.Fatal("server cannot clean up the authenticated upload")
 	}
 	c.MaxBytes = 128 << 10
-	large, err := browserapi.Local(c, f.cfg, f.trust(t), f.pool, site)
+	large, largeRes, err := browserapi.Local(c, f.cfg, f.trust(t), f.pool, site)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		cleanup, cancel := proc.CleanupContext(t.Context(), time.Time{}, time.Second)
+		defer cancel()
+		if err := largeRes.Close(cleanup); err != nil {
+			t.Errorf("close browserapi resources: %v", err)
+		}
+	})
 	payload := strings.Repeat("x", 128<<10)
 	expect(t, large, post("/data", sessionCookie, payload), http.StatusNoContent)
 	expect(t, large, post("/data", sessionCookie, payload+"x"), http.StatusRequestEntityTooLarge)

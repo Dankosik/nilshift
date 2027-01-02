@@ -40,7 +40,7 @@ snapshot() {
 }
 
 add_snapshots() {
-  local receipts=false sessions=false inbox=false river=false app=false mail=false sender=false subscriber=false exports=false
+  local receipts=false sessions=false inbox=false river=false app=false mail=false sender=false subscriber=false mail_status=false exports=false webhooks=false resend_delivery=false
   local feature i target
   for feature in "$@"; do
     case "$feature" in
@@ -63,10 +63,27 @@ add_snapshots() {
         mail=true
         subscriber=true
         ;;
+      mail-status)
+        mail=true
+        mail_status=true
+        ;;
+      mail-resend-delivery)
+        river=true
+        app=true
+        mail=true
+        sender=true
+        webhooks=true
+        resend_delivery=true
+        ;;
       exports)
         river=true
         app=true
         exports=true
+        ;;
+      webhooks)
+        river=true
+        app=true
+        webhooks=true
         ;;
       *) die "Unknown feature: $feature" ;;
     esac
@@ -84,6 +101,15 @@ add_snapshots() {
   if $mail; then snapshot mail mail/mailenqueue/schema.sql; fi
   if $sender; then snapshot mail_app mail/mailenqueue/enqueue_app.sql mail; fi
   if $subscriber; then snapshot mail_worker mail/mailenqueue/enqueue_worker.sql mail; fi
+  if $mail_status; then snapshot mail_status mail/mailstate/acceptance.sql mail; fi
+  if $webhooks; then
+    snapshot webhooks webhook/ingest/schema.sql enqueue_app
+    snapshot webhook_redrive webhook/ingest/redrive.sql webhooks
+  fi
+  if $resend_delivery; then
+    snapshot resend_delivery mail/resenddelivery/schema/schema.sql mail
+    snapshot resend_delivery_status mail/resenddelivery/schema/status.sql resend_delivery
+  fi
   if $exports; then snapshot exports exports/exportjob/schema.sql; fi
   ((${#names[@]} > 0)) || die "All requested snapshots are already present."
   ((last + ${#names[@]} <= 99999)) || die "Migration version exhausted"
@@ -143,6 +169,6 @@ case "${1:-}" in
     find "$@" -name '.*' -prune -o -type f -name '*.sql' -print0 | lint_files
     ;;
   *)
-    die "Usage: bash dev/migrations.sh add DIR {receipts|sessions|inbox|jobs-worker|jobs-app|mail-app|mail-worker|exports}... | check DIR"
+    die "Usage: bash dev/migrations.sh add DIR {receipts|sessions|inbox|jobs-worker|jobs-app|mail-app|mail-worker|mail-status|mail-resend-delivery|webhooks|exports}... | check DIR"
     ;;
 esac

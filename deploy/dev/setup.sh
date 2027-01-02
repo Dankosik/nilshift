@@ -41,6 +41,7 @@ usage() {
 Usage:
   bash deploy/dev/setup.sh [owner [roles]]
   bash deploy/dev/setup.sh seed-invitations
+  bash deploy/dev/setup.sh oidc
   bash deploy/dev/setup.sh down | --down | teardown
 
 Local loopback development setup ONLY. Never use generated certs or credentials
@@ -420,6 +421,27 @@ Seeded local development invitations member (idempotent):
 EOF
 }
 
+run_local_oidc() {
+  validate_env_overrides
+  require_cmd go
+  if [[ ! -f "$certs_dir/server.crt" || ! -f "$certs_dir/server.key" ]]; then
+    printf 'Local dev TLS certificates are missing. Run "bash deploy/dev/setup.sh invitations app,worker" first.\n' >&2
+    exit 1
+  fi
+  mkdir -p "$secrets_dir"
+  chmod 0700 "$local_dir" "$secrets_dir"
+  exec go -C "$repo_root" run ./dev/localoidc \
+    -listen "127.0.0.1:${oidc_port}" \
+    -cert "$certs_dir/server.crt" \
+    -key "$certs_dir/server.key" \
+    -issuer "${invitations_issuer}" \
+    -audience "${invitations_audience}" \
+    -client-id "${invitations_client_id}" \
+    -subject "${invitations_subject}" \
+    -scope "${invitations_scope}" \
+    -token-file "$secrets_dir/invitations.token"
+}
+
 main() {
   trap cleanup EXIT
 
@@ -441,6 +463,9 @@ main() {
         seed-invitations)
           seed_invitations
           exit 0
+          ;;
+        oidc)
+          run_local_oidc
           ;;
         *)
           owner="$1"
@@ -576,17 +601,8 @@ Generated local invitations API config: deploy/dev/.local/invitations.yaml
 Seed the local dev member after migrations:
 bash deploy/dev/setup.sh seed-invitations
 
-Start the local loopback OIDC issuer (writes 0600 Bearer token):
-go run ./dev/localoidc \\
-  -listen 127.0.0.1:${oidc_port} \\
-  -cert deploy/dev/.local/certs/server.crt \\
-  -key deploy/dev/.local/certs/server.key \\
-  -issuer ${invitations_issuer} \\
-  -audience ${invitations_audience} \\
-  -client-id ${invitations_client_id} \\
-  -subject ${invitations_subject} \\
-  -scope "${invitations_scope}" \\
-  -token-file deploy/dev/.local/secrets/invitations.token
+Start the local loopback OIDC issuer (writes 0600 Bearer token to deploy/dev/.local/secrets/invitations.token):
+bash deploy/dev/setup.sh oidc
 
 Start examples/invitations/cmd/api in another terminal:
 go run ./examples/invitations/cmd/api -f deploy/dev/.local/invitations.yaml

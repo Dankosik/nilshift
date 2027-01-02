@@ -21,7 +21,7 @@ import (
 )
 
 func main() {
-	pgapi.Command("estimates", run)
+	pgapi.Command("estimates", "", run)
 }
 
 func run(ctx context.Context, c pgapi.LocalConfig) error {

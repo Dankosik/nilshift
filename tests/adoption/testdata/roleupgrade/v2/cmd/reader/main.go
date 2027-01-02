@@ -22,11 +22,12 @@ func main() {
 	profile := pgapi.Profile{
 		Owner:          "handoff",
 		ServiceName:    "handoff-reader",
+		ConfigFile:     "etc/reader.yaml",
 		StartupTimeout: 5 * time.Second,
 		Role:           pgapi.Reader,
 		ReaderView:     "permit_board",
 	}
-	pgapi.MainLocal(profile, "etc/reader.yaml", func(mux *http.ServeMux, pool *pgxpool.Pool, _ pgapi.LocalConfig, _ *proc.Scope) (postgres.Checks, error) {
+	pgapi.MainLocal(profile, func(mux *http.ServeMux, pool *pgxpool.Pool, _ pgapi.LocalConfig, _ *proc.Scope) (postgres.Checks, error) {
 		mux.HandleFunc("GET /v1/permits/{tenant}/{id}", func(w http.ResponseWriter, r *http.Request) {
 			if !web.RequirePathOnly(w, r) {
 				return

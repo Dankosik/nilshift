@@ -71,8 +71,11 @@ func (c Config) Validate() error {
 type Subscriber[C Settings] struct {
 	Owner       string
 	ServiceName string
-	Stream      string
-	Subject     string
+	// ConfigFile optionally sets the default YAML config path for [Subscriber.Main]
+	// (overridable via -f). When empty, -f is required.
+	ConfigFile string
+	Stream     string
+	Subject    string
 	// CheckAccess verifies product-specific database privileges on startup and readiness probes.
 	CheckAccess func(context.Context, *pgxpool.Pool) error
 	// Apply constructs the inbox.Handler after the worker PostgreSQL pool is
@@ -88,10 +91,10 @@ func Fixed[C Settings](handler inbox.Handler) func(context.Context, *pgxpool.Poo
 	return func(context.Context, *pgxpool.Pool, C, *proc.Scope) (inbox.Handler, error) { return handler, nil }
 }
 
-// Main runs the subscriber process CLI using defaultConfig and exits with the
-// resulting process code.
-func (s Subscriber[C]) Main(defaultConfig string) {
-	s.command(defaultConfig, defaultStartupTimeout).Main()
+// Main runs the subscriber process CLI using s.ConfigFile (overridable via -f;
+// required when empty) and exits with the resulting process code.
+func (s Subscriber[C]) Main() {
+	s.command(s.ConfigFile, defaultStartupTimeout).Main()
 }
 
 // Run validates s and cfg (including service.ValidateConfig and embedded Config

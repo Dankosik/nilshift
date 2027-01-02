@@ -36,13 +36,17 @@ type Config struct {
 	Identity identity.BearerConfig `yaml:"Identity"`
 }
 
-// Options configures process identity, optional global bearer scope, startup
-// timeout, and write timeout budgets for Main and Run.
+// Options configures process identity, optional default configuration path,
+// optional global bearer scope, startup timeout, and write timeout budgets for
+// Main and Run.
 type Options struct {
 	// Owner identifies the binary in stderr lifecycle diagnostics.
 	Owner string
 	// ServiceName is the OpenTelemetry service name (validated by telemetry.ValidServiceName).
 	ServiceName string
+	// ConfigFile optionally sets the default YAML config path for Main and
+	// MainPrepared (overridable via -f). When empty, -f is required.
+	ConfigFile string
 	// Scope is an optional global bearer scope required across protected routes;
 	// when non-empty it must satisfy identity.ValidScope.
 	Scope string
@@ -74,8 +78,9 @@ type BuildAPI func(pool *pgxpool.Pool) (API, error)
 type Prepare[C Settings] func(config C, life *proc.Scope) (BuildAPI, error)
 
 // Main is the CLI entry point for a bearer-authenticated PostgreSQL HTTPS API.
-// It loads strict YAML configuration C via -f, handles SIGINT/SIGTERM, and
-// writes redacted failure diagnostics to stderr on error.
+// It loads strict YAML configuration C (defaulting to opts.ConfigFile when
+// non-empty, overridable via -f), handles SIGINT/SIGTERM, and writes redacted
+// failure diagnostics to stderr on error.
 func Main[C Settings](opts Options, mount Mount[C]) {
 	MainPrepared(opts, mount.prepare())
 }
@@ -83,7 +88,7 @@ func Main[C Settings](opts Options, mount Mount[C]) {
 // MainPrepared behaves like Main but separates pre-pool preparation on
 // *proc.Scope from post-pool API construction.
 func MainPrepared[C Settings](opts Options, prepareBeforePool Prepare[C]) {
-	pgapi.Command(opts.Owner, func(ctx context.Context, c C) error { return runPrepared(ctx, opts, c, prepareBeforePool) })
+	pgapi.Command(opts.Owner, opts.ConfigFile, func(ctx context.Context, c C) error { return runPrepared(ctx, opts, c, prepareBeforePool) })
 }
 
 func (opts Options) validate(c Config) error {

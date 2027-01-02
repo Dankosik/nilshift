@@ -18,7 +18,7 @@ import (
 
 func TestConfirmRequiresTimeForWork(t *testing.T) {
 	c := service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", MaxConcurrent: 1, MaxBytes: 256, TimeoutMillis: 600}
-	_, err := browserconfirm.New(c, browser.Config{}, nil, nil)
+	_, _, err := browserconfirm.New(c, browser.Config{}, nil, nil)
 	if detail, ok := configerr.Details(err); !ok || detail.Field != "TimeoutMillis" || detail.Reason != string(configerr.Conflict) {
 		t.Fatalf("confirmation without time to write: got %v", err)
 	}

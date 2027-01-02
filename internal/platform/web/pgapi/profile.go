@@ -72,19 +72,30 @@ func (c LocalConfig) Validate() error {
 	return nil
 }
 
+// Settings constrains configuration types accepted by MainPublicHTTPS,
+// MainPublicHTTPSPrepared, RunPublicHTTPS, and RunPublicHTTPSPrepared. Embed
+// Config in a product config struct to satisfy it.
+type Settings interface {
+	base() Config
+}
+
 // LocalSettings constrains configuration types accepted by MainLocal and
 // RunLocal. Embed LocalConfig in a product config struct to satisfy it.
 type LocalSettings interface {
 	local() LocalConfig
 }
 
-// Profile defines the database role, reader view requirement, and write
-// timeout budgets enforced by Profile-based runners.
+// Profile defines the database role, reader view requirement, optional default
+// configuration file path, and write timeout budgets enforced by Profile-based
+// runners.
 type Profile struct {
 	// Owner identifies the binary in stderr lifecycle diagnostics.
 	Owner string
 	// ServiceName is the OpenTelemetry service name.
 	ServiceName string
+	// ConfigFile optionally sets the default YAML config path for Main runners
+	// (overridable via -f). When empty, -f is required.
+	ConfigFile string
 	// StartupTimeout bounds startup assembly, pool opening, and checks; must be positive.
 	StartupTimeout time.Duration
 	// Role selects App, Webhook, or Reader pool privileges.
@@ -169,29 +180,64 @@ func (mount Mount[C]) prepare() Prepare[C] {
 }
 
 // MainPublicHTTPS is the CLI entry point for an unauthenticated TLS 1.3 HTTPS
-// service backed by PostgreSQL. Product configs satisfy the constraint by
-// embedding Config.
-func MainPublicHTTPS[C interface{ base() Config }](profile Profile, mount Mount[C]) {
+// service backed by PostgreSQL. Product configs satisfy Settings by embedding
+// Config. Uses profile.ConfigFile as the default config path when non-empty
+// (overridable via -f).
+func MainPublicHTTPS[C Settings](profile Profile, mount Mount[C]) {
 	MainPublicHTTPSPrepared(profile, mount.prepare())
 }
 
 // MainPublicHTTPSPrepared behaves like MainPublicHTTPS while running
 // prepareBeforePool before opening the PostgreSQL pool.
-func MainPublicHTTPSPrepared[C interface{ base() Config }](profile Profile, prepareBeforePool Prepare[C]) {
-	Command(profile.Owner, func(ctx context.Context, c C) error {
-		cfg := c.base()
-		tls, err := httpassembly.PrepareHTTPS(cfg.Server, cfg.TLS)
-		if err != nil {
-			return err
-		}
-		return serve(ctx, profile, cfg, c, prepareBeforePool, tls)
+func MainPublicHTTPSPrepared[C Settings](profile Profile, prepareBeforePool Prepare[C]) {
+	Command(profile.Owner, profile.ConfigFile, func(ctx context.Context, c C) error {
+		return publicHTTPS(ctx, profile, c, prepareBeforePool)
 	})
 }
 
+// RunPublicHTTPS validates c (including service.ValidateConfig and embedded
+// Config checks) and profile, prepares TLS 1.3 certificates, opens the
+// PostgreSQL pool, runs startup checks, and serves HTTPS until ctx is canceled
+// or an error occurs.
+func RunPublicHTTPS[C Settings](ctx context.Context, profile Profile, c C, mount Mount[C]) error {
+	return RunPublicHTTPSPrepared(ctx, profile, c, mount.prepare())
+}
+
+// RunPublicHTTPSPrepared behaves like RunPublicHTTPS while running
+// prepareBeforePool before opening the PostgreSQL pool.
+func RunPublicHTTPSPrepared[C Settings](ctx context.Context, profile Profile, c C, prepareBeforePool Prepare[C]) error {
+	if prepareBeforePool == nil {
+		return configerr.ErrAssembly
+	}
+	if err := service.ValidateConfig(&c); err != nil {
+		return err
+	}
+	return publicHTTPS(ctx, profile, c, prepareBeforePool)
+}
+
+func publicHTTPS[C Settings](ctx context.Context, profile Profile, c C, prepareBeforePool Prepare[C]) error {
+	if prepareBeforePool == nil {
+		return configerr.ErrAssembly
+	}
+	cfg := c.base()
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	if err := profile.validate(cfg.TimeoutMillis); err != nil {
+		return err
+	}
+	tls, err := httpassembly.PrepareHTTPS(cfg.Server, cfg.TLS)
+	if err != nil {
+		return err
+	}
+	return serve(ctx, profile, cfg, c, prepareBeforePool, tls)
+}
+
 // MainLocal is the CLI entry point for a loopback-only HTTP service backed by
-// PostgreSQL, loading YAML config C (defaulting to file, overridable via -f).
-func MainLocal[C LocalSettings](profile Profile, file string, mount Mount[C]) {
-	command(profile.Owner, file, func(ctx context.Context, c C) error {
+// PostgreSQL, loading YAML config C (defaulting to profile.ConfigFile when
+// non-empty, overridable via -f).
+func MainLocal[C LocalSettings](profile Profile, mount Mount[C]) {
+	Command(profile.Owner, profile.ConfigFile, func(ctx context.Context, c C) error {
 		return local(ctx, profile, c, mount)
 	})
 }

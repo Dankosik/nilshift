@@ -207,7 +207,7 @@ func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
 		SelectColumns: []string{"id", "status", "release_count"},
 		Update:        []string{"status", "release_count", "released_at"},
 	}
-	return jobs.RequiredAccessError(holdsAccess.CheckAccess(ctx, pool))
+	return holdsAccess.CheckAccess(ctx, pool)
 }
 
 // Registry constructs a [jobs.Registry] running [ApplyRelease]

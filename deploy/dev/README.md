@@ -36,20 +36,13 @@ Loopback-only local development harness for running a fail-closed TLS 1.3 + SCRA
    bash deploy/dev/setup.sh seed-invitations
    ```
 
-4. Start the loopback-only TLS 1.3 OIDC + JWKS issuer in a terminal. It refuses non-loopback listen addresses, serves `/.well-known/openid-configuration` (under `/realms/local`) and `/jwks.json` over TLS 1.3, and writes a signed RFC 9068 `at+jwt` Bearer token with `0600` permissions:
+4. Start the loopback-only TLS 1.3 OIDC + JWKS issuer in a terminal. It refuses non-loopback listen addresses, serves `/.well-known/openid-configuration` (under `/realms/local`) and `/jwks.json` over TLS 1.3, and writes a signed RFC 9068 `at+jwt` Bearer token to `deploy/dev/.local/secrets/invitations.token` with `0600` permissions:
 
    ```bash
-   go run ./dev/localoidc \
-     -listen 127.0.0.1:9443 \
-     -cert deploy/dev/.local/certs/server.crt \
-     -key deploy/dev/.local/certs/server.key \
-     -issuer https://127.0.0.1:9443/realms/local \
-     -audience invitations \
-     -client-id invitations-local \
-     -subject alice \
-     -scope "invitations.get invitations.create" \
-     -token-file deploy/dev/.local/secrets/invitations.token
+   bash deploy/dev/setup.sh oidc
    ```
+
+   Pass custom flags directly via `go run ./dev/localoidc` when testing custom issuers, subjects, or scopes.
 
 5. Start `examples/invitations/cmd/api` in another terminal using the generated local config:
 

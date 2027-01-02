@@ -22,12 +22,26 @@ import (
 	"example.com/backend/internal/platform/web/bearerhttp"
 )
 
+type productBearerConfig struct {
+	bearerhttp.Config `yaml:",inline"`
+	Region            string `yaml:"Region"`
+}
+
+func (c productBearerConfig) Validate() error {
+	if c.Region == "" {
+		return configerr.New("quotes").Field("Region", configerr.Required)
+	}
+	return nil
+}
+
 func TestRefuseInvalidIdentityBeforeMount(t *testing.T) {
 	opts := bearerhttp.Options{ServiceName: "portal", StartupTimeout: time.Second}
-	if err := bearerhttp.Run(t.Context(), opts, bearerhttp.Config{}, nil); !errors.Is(err, configerr.ErrAssembly) {
+	if err := bearerhttp.Run[bearerhttp.Config](t.Context(), opts, bearerhttp.Config{}, nil); !errors.Is(err, configerr.ErrAssembly) {
 		t.Fatalf("nil mount = %v, want ErrAssembly", err)
 	}
-	err := bearerhttp.Run(t.Context(), opts, bearerhttp.Config{}, func(context.Context, *proc.Scope, *identity.Trust) (bearerhttp.API, error) {
+	err := bearerhttp.Run(t.Context(), opts, bearerhttp.Config{
+		ListenOn: "127.0.0.1:8443", TimeoutMillis: 2000, MaxConcurrent: 8, MaxBytes: 4096, ShutdownWaitMillis: 5000,
+	}, func(context.Context, bearerhttp.Config, *proc.Scope, *identity.Trust) (bearerhttp.API, error) {
 		t.Fatal("mount ran with missing trust")
 		return bearerhttp.API{}, nil
 	})
@@ -41,6 +55,12 @@ func TestRefuseInvalidIdentityBeforeMount(t *testing.T) {
 		TLS:      web.TLS{CertFile: dir + "/server.pem", KeyFile: dir + "/server.key"},
 		Identity: identity.BearerConfig{TrustSource: issuer.TrustSource(t), ClientID: "web", Audience: "portal"},
 	}
+	if d, ok := configerr.Details(bearerhttp.Run(t.Context(), opts, productBearerConfig{Config: valid}, func(context.Context, productBearerConfig, *proc.Scope, *identity.Trust) (bearerhttp.API, error) {
+		t.Fatal("invalid product config reached mount")
+		return bearerhttp.API{}, nil
+	})); !ok || d.Component != "quotes" || d.Field != "Region" {
+		t.Fatalf("invalid product config = %+v", d)
+	}
 	for _, tc := range []struct {
 		field string
 		opts  bearerhttp.Options
@@ -48,7 +68,7 @@ func TestRefuseInvalidIdentityBeforeMount(t *testing.T) {
 		{"StartupTimeout", bearerhttp.Options{ServiceName: "portal"}},
 		{"ServiceName", bearerhttp.Options{StartupTimeout: time.Second}},
 	} {
-		err := bearerhttp.Run(t.Context(), tc.opts, valid, func(context.Context, *proc.Scope, *identity.Trust) (bearerhttp.API, error) {
+		err := bearerhttp.Run(t.Context(), tc.opts, valid, func(context.Context, bearerhttp.Config, *proc.Scope, *identity.Trust) (bearerhttp.API, error) {
 			t.Fatalf("mount ran with invalid %s", tc.field)
 			return bearerhttp.API{}, nil
 		})
@@ -67,7 +87,7 @@ func TestRefuseInvalidIdentityBeforeMount(t *testing.T) {
 	private := web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
 		register("GET /shop/orders", "orders", []string{"read"}, func(http.ResponseWriter, *http.Request) {})
 	}, Policies: map[string]web.RoutePolicy{"orders": {Scopes: []string{"read"}, Protect: func(h http.Handler) http.Handler { return h }}}}
-	nilMW := bearerhttp.Run(t.Context(), opts, valid, func(context.Context, *proc.Scope, *identity.Trust) (bearerhttp.API, error) {
+	nilMW := bearerhttp.Run(t.Context(), opts, valid, func(context.Context, bearerhttp.Config, *proc.Scope, *identity.Trust) (bearerhttp.API, error) {
 		return bearerhttp.API{
 			Routes:     []web.Routes{private},
 			Middleware: func(http.Handler) http.Handler { return nil },
@@ -80,10 +100,23 @@ func TestRefuseInvalidIdentityBeforeMount(t *testing.T) {
 
 func TestCommandDiagnostics(t *testing.T) {
 	if mode := os.Getenv("BEARER_HTTP_TEST_MODE"); mode != "" {
-		os.Args = []string{"quotes", "-f", os.Getenv("BEARER_HTTP_TEST_CONFIG")}
+		if mode == "default_file" {
+			os.Args = []string{"quotes"}
+		} else {
+			os.Args = []string{"quotes", "-f", os.Getenv("BEARER_HTTP_TEST_CONFIG")}
+		}
 		switch mode {
 		case "missing_policy":
-			bearerhttp.Main(bearerhttp.Options{ServiceName: "quotes", StartupTimeout: 5 * time.Second}, func(c bearerhttp.Config, _ *proc.Scope) (bearerhttp.API, error) {
+			bearerhttp.Main(bearerhttp.Options{ServiceName: "quotes", StartupTimeout: 5 * time.Second}, func(_ context.Context, c bearerhttp.Config, _ *proc.Scope, _ *identity.Trust) (bearerhttp.API, error) {
+				if c.Identity.ClientID != "web" || c.Identity.Audience != "quotes" {
+					t.Fatal("missing profile")
+				}
+				return bearerhttp.API{Routes: []web.Routes{{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+					register("GET /private-canary", "list", []string{"read"}, func(http.ResponseWriter, *http.Request) {})
+				}}}}, nil
+			})
+		case "default_file":
+			bearerhttp.Main(bearerhttp.Options{ServiceName: "quotes", ConfigFile: os.Getenv("BEARER_HTTP_TEST_CONFIG"), StartupTimeout: 5 * time.Second}, func(_ context.Context, c bearerhttp.Config, _ *proc.Scope, _ *identity.Trust) (bearerhttp.API, error) {
 				if c.Identity.ClientID != "web" || c.Identity.Audience != "quotes" {
 					t.Fatal("missing profile")
 				}
@@ -95,7 +128,7 @@ func TestCommandDiagnostics(t *testing.T) {
 			bearerhttp.Main[bearerhttp.Config](bearerhttp.Options{ServiceName: "quotes", StartupTimeout: 5 * time.Second}, nil)
 		case "startup_timeout":
 			p := web.RoutePolicy{Scopes: []string{"read"}, Protect: func(h http.Handler) http.Handler { return h }}
-			bearerhttp.Main(bearerhttp.Options{ServiceName: "quotes", StartupTimeout: 150 * time.Millisecond}, func(bearerhttp.Config, *proc.Scope) (bearerhttp.API, error) {
+			bearerhttp.Main(bearerhttp.Options{ServiceName: "quotes", StartupTimeout: 150 * time.Millisecond}, func(context.Context, bearerhttp.Config, *proc.Scope, *identity.Trust) (bearerhttp.API, error) {
 				return bearerhttp.API{Routes: []web.Routes{{
 					Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
 						register("GET /quotes", "list", []string{"read"}, func(http.ResponseWriter, *http.Request) {})
@@ -127,6 +160,7 @@ Identity: {Issuer: %q, CAFile: %q, ClientID: web, Audience: quotes}
 		stall      bool
 	}{
 		{"missing_policy", "quotes configuration_invalid component=routes reason=missing_policy", false},
+		{"default_file", "quotes configuration_invalid component=routes reason=missing_policy", false},
 		{"nil_mount", "quotes assembly_invalid", false},
 		{"startup_timeout", "quotes startup_timeout", true},
 	} {
@@ -176,7 +210,7 @@ func TestPublicHours(t *testing.T) {
 	baseURL := "https://" + cfg.ListenOn
 	client := bearertest.ReadyClient(t, dir+"/ca.pem", baseURL, func(ctx context.Context) error {
 		opts := bearerhttp.Options{ServiceName: "shop", StartupTimeout: 5 * time.Second}
-		return bearerhttp.Run(ctx, opts, cfg, func(context.Context, *proc.Scope, *identity.Trust) (bearerhttp.API, error) {
+		return bearerhttp.Run(ctx, opts, cfg, func(context.Context, bearerhttp.Config, *proc.Scope, *identity.Trust) (bearerhttp.API, error) {
 			return bearerhttp.API{
 				Routes: []web.Routes{private},
 				PublicGETs: []web.PublicGET{

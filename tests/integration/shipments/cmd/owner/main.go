@@ -6,5 +6,7 @@ import (
 )
 
 func main() {
-	delegatedrpc.Main("shipments.yaml", owner.Options(), owner.Check, owner.Mount)
+	opts := owner.Options()
+	opts.ConfigFile = "shipments.yaml"
+	delegatedrpc.Main(opts, owner.Check, owner.Mount)
 }

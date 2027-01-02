@@ -31,15 +31,19 @@ type Config struct {
 	Telemetry *telemetry.Config `yaml:"Telemetry"`
 }
 
-// Options configures service identity and startup timeout for Main and Run.
+// Options configures service identity, optional default configuration path,
+// and startup timeout for Main and Run.
 type Options struct {
 	// ServiceName identifies the executable in diagnostics and telemetry.
 	ServiceName string
+	// ConfigFile optionally sets the default YAML config path for Main
+	// (overridable via -f). When empty, -f is required.
+	ConfigFile string
 	// StartupTimeout bounds startup assembly and initial trust checks; must be positive.
 	StartupTimeout time.Duration
 }
 
-// Settings constrains configuration types accepted by Main.
+// Settings constrains configuration types accepted by Main and Run.
 // Embed Config in a product configuration struct to satisfy Settings.
 type Settings interface {
 	base() Config
@@ -74,41 +78,55 @@ type API struct {
 	Middleware func(http.Handler) http.Handler
 }
 
+// Mount builds the API using the startup context, validated configuration C,
+// *proc.Scope, and initialized *identity.Trust (which may also be shared with
+// outbound delegation clients).
+type Mount[C Settings] func(context.Context, C, *proc.Scope, *identity.Trust) (API, error)
+
 // Main is the CLI entry point for a stateless bearer-authenticated HTTPS API.
-// It requires a YAML config path via -f, handles SIGINT/SIGTERM, and runs
-// until shutdown or failure.
-func Main[C Settings](opts Options, mount func(C, *proc.Scope) (API, error)) {
-	httpassembly.Command(opts.ServiceName, "", func(ctx context.Context, c C) error {
-		if mount == nil {
-			return configerr.ErrAssembly
-		}
-		return Run(ctx, opts, c.base(), func(_ context.Context, life *proc.Scope, _ *identity.Trust) (API, error) {
-			return mount(c, life)
-		})
+// It loads strict YAML configuration C (defaulting to opts.ConfigFile when
+// non-empty, overridable via -f), handles SIGINT/SIGTERM, and runs until
+// shutdown or failure.
+func Main[C Settings](opts Options, mount Mount[C]) {
+	httpassembly.Command(opts.ServiceName, opts.ConfigFile, func(ctx context.Context, c C) error {
+		return runValidated(ctx, opts, c, mount)
 	})
 }
 
-// Mount builds the API using the startup context, *proc.Scope, and initialized
-// *identity.Trust (which may also be shared with outbound delegation clients).
-type Mount func(context.Context, *proc.Scope, *identity.Trust) (API, error)
-
-// Run validates c.Identity and serves the bearer-protected HTTPS API via
-// managedhttp.RunProtectedHTTPS until ctx is canceled or an error occurs.
-func Run(ctx context.Context, opts Options, c Config, mount Mount) error {
+// Run validates c (including service.ValidateConfig, HTTPS shutdown bounds,
+// optional telemetry, and c.Identity) and serves the bearer-protected HTTPS
+// API via managedhttp.RunProtectedHTTPS until ctx is canceled or an error
+// occurs.
+func Run[C Settings](ctx context.Context, opts Options, c C, mount Mount[C]) error {
 	if mount == nil {
 		return configerr.ErrAssembly
 	}
-	if err := c.Identity.Validate(); err != nil {
+	if err := service.ValidateConfig(&c); err != nil {
+		return err
+	}
+	return runValidated(ctx, opts, c, mount)
+}
+
+func runValidated[C Settings](ctx context.Context, opts Options, c C, mount Mount[C]) error {
+	if mount == nil {
+		return configerr.ErrAssembly
+	}
+	base := c.base()
+	if err := base.Validate(); err != nil {
+		return err
+	}
+	if err := base.Identity.Validate(); err != nil {
 		return err
 	}
 	return managedhttp.RunProtectedHTTPS(ctx, managedhttp.Options{
-		ServiceName: opts.ServiceName, StartupTimeout: opts.StartupTimeout, Server: c.Server, TLS: c.TLS, Telemetry: c.Telemetry,
+		ServiceName: opts.ServiceName, StartupTimeout: opts.StartupTimeout,
+		Server: base.Server, TLS: base.TLS, Telemetry: base.Telemetry,
 	}, func(start context.Context, life *proc.Scope) (managedhttp.Protected, error) {
-		auth, err := bearerassembly.Attach(life, c.Identity, "")
+		auth, err := bearerassembly.Attach(life, base.Identity, "")
 		if err != nil {
 			return managedhttp.Protected{}, err
 		}
-		api, err := mount(start, life, auth.Trust)
+		api, err := mount(start, c, life, auth.Trust)
 		if err != nil {
 			return managedhttp.Protected{}, err
 		}

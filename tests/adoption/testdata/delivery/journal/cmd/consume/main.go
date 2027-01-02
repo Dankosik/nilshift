@@ -18,8 +18,8 @@ func appendMove(ctx context.Context, tx pgx.Tx, _ inbox.Delivery, id event.Ident
 }
 
 func main() {
-	runner.Subscriber[runner.Config]{Owner: "journal", ServiceName: "journal", Stream: "SHIPMENTS", Subject: string(delivery.Move),
+	runner.Subscriber[runner.Config]{Owner: "journal", ServiceName: "journal", ConfigFile: "subscriber.yaml", Stream: "SHIPMENTS", Subject: string(delivery.Move),
 		CheckAccess: journal.Moves.CheckAccess,
 		Apply:       runner.Fixed[runner.Config](inbox.Handle("journal", delivery.Decode, appendMove)),
-	}.Main("subscriber.yaml")
+	}.Main()
 }

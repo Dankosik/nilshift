@@ -32,8 +32,9 @@ Choose one access policy per unary gRPC method:
 ```go
 func main() {
 	opts := pgpeer.Options{
-		Name:     "inventory",
-		Database: pgpeer.Application(postgres.DefaultWriteBudget()),
+		Name:       "inventory",
+		ConfigFile: "cmd/rpc/inventory.yaml",
+		Database:   pgpeer.Application(postgres.DefaultWriteBudget()),
 		Methods: func(peerDNS string) ([]string, bool) {
 			switch peerDNS {
 			case "checkout.internal":
@@ -46,7 +47,7 @@ func main() {
 		},
 		Preflight: inventory.CheckSchema,
 	}
-	pgpeer.Main("cmd/rpc/inventory.yaml", opts, inventory.CheckAccess, mountInventory)
+	pgpeer.Main(opts, inventory.CheckAccess, mountInventory)
 }
 ```
 
@@ -64,14 +65,20 @@ Attach one process-owned `*grpc.ClientConn` per destination and trust profile on
 Serve HTTP directly from the data owner when one binary owns both the API contract and PostgreSQL. Introduce a [delegated HTTP portal](../architecture/delegated-portals.md) (`internal/platform/rpc/delegation/portal`) and delegated RPC owner (`internal/platform/rpc/delegatedrpc`) only when an edge service must publish a subset of operations without direct database access. Workload-only calls need no delegation.
 
 ```go
-p := portal.Portal[reservationsv1.ReservationServiceClient]{
-	ServiceName:    "reservations-portal",
-	StartupTimeout: 5 * time.Second,
-	Writes:         budget.DefaultWrite(),
-	NewClient:      reservationsv1.NewReservationServiceClient,
-	Routes:         mountPortalRoutes,
+func main() {
+	p := portal.Portal[reservationsv1.ReservationServiceClient]{
+		ServiceName:    "reservations-portal",
+		ConfigFile:     "cmd/portal/portal.yaml",
+		StartupTimeout: 5 * time.Second,
+		Writes:         budget.DefaultWrite(),
+		NewClient:      reservationsv1.NewReservationServiceClient,
+		Routes:         mountPortalRoutes,
+	}
+	p.Main()
 }
 ```
+
+Use `portal.Config` for strict YAML configuration loaded by `Portal.Main()`, or invoke `Portal.Run(ctx, bearerCfg, exchangeCfg, endpoint)` directly in tests.
 
 Follow five rules across portal and owner:
 

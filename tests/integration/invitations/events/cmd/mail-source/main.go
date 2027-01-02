@@ -6,5 +6,7 @@ import (
 )
 
 func main() {
-	pgpeer.Main("tests/integration/invitations/events/cmd/mail-source/source.yaml", mailserver.Options(), mailserver.CheckAccess, mailserver.Mount)
+	opts := mailserver.Options()
+	opts.ConfigFile = "tests/integration/invitations/events/cmd/mail-source/source.yaml"
+	pgpeer.Main(opts, mailserver.CheckAccess, mailserver.Mount)
 }

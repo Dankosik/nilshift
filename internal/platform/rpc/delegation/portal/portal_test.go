@@ -1,10 +1,15 @@
 package portal_test
 
 import (
+	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -117,5 +122,66 @@ func TestPortalEnforcesOwnerBudgetBeforeReadingCredentials(t *testing.T) {
 	endpoint := portal.Endpoint{Peer: service.Peer{Target: "127.0.0.1:8444", TimeoutMillis: 901}}
 	if detail, ok := configerr.Details(p.Run(t.Context(), cfg, portal.ExchangeConfig{}, endpoint)); !ok || detail.Field != "MaxConcurrent" {
 		t.Fatalf("invalid server reached credentials: %+v", detail)
+	}
+}
+
+func TestPortalMainLoadsStrictYAMLConfig(t *testing.T) {
+	if file := os.Getenv("PORTAL_MAIN_TEST_CONFIG"); file != "" {
+		os.Args = []string{"portal"}
+		portal.Portal[grpc.ClientConnInterface]{
+			ServiceName:    "portal",
+			ConfigFile:     file,
+			StartupTimeout: time.Second,
+			Writes:         budget.DefaultWrite(),
+			NewClient:      func(conn grpc.ClientConnInterface) grpc.ClientConnInterface { return conn },
+			Routes: func(*unary.Target[grpc.ClientConnInterface], int64) web.Routes {
+				return web.Routes{}
+			},
+		}.Main()
+		return
+	}
+	dir := peertest.WriteStandardPKI(t, time.Now(), "portal.test")
+	cfgPath := filepath.Join(dir, "portal.yaml")
+	yamlBody := fmt.Sprintf(`ListenOn: 127.0.0.1:8443
+TimeoutMillis: 4000
+ShutdownWaitMillis: 8000
+MaxBytes: 4096
+MaxConcurrent: 4
+TLS:
+  CertFile: %q
+  KeyFile: %q
+Identity:
+  Issuer: "https://127.0.0.1:9443"
+  CAFile: %q
+  ClientID: web
+  Audience: portal
+Exchange:
+  ClientID: portal
+  ClientSecretFile: %q
+  Timeout: 1s
+  MaxBytes: 4096
+Endpoint:
+  Name: owner
+  Audience: owner-rpc
+  ServerName: server.test
+  Peer:
+    Target: 127.0.0.1:1
+    TimeoutMillis: 3000
+  TLS:
+    CAFile: %q
+    CertFile: %q
+    KeyFile: %q
+`, dir+"/server.pem", dir+"/server.key", dir+"/ca.pem", dir, dir+"/ca.pem", dir+"/portal.test.pem", dir+"/portal.test.key")
+	if err := os.WriteFile(cfgPath, []byte(yamlBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestPortalMainLoadsStrictYAMLConfig$")
+	cmd.Env = append(os.Environ(), "PORTAL_MAIN_TEST_CONFIG="+cfgPath)
+	out, err := cmd.CombinedOutput()
+	if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 1 ||
+		!strings.Contains(string(out), "portal configuration_invalid component=identity field=ClientSecretFile reason=not_regular") {
+		t.Fatalf("portal.Main returned %v, output %q", err, out)
 	}
 }

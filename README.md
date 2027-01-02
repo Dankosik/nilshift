@@ -14,16 +14,27 @@
 
 Click [Create a repository](https://github.com/Dankosik/nilshift/generate), clone your new repo, and run this Day-0 checklist before your first feature commit:
 
-1. **Rename the Go module** and rewrite template imports:
-   - Run `go mod edit -module=<your-module>` (for example, `github.com/acme/billing`).
-   - Replace `example.com/backend` across all Go files, generator configs, scripts, and dotfiles (especially `.golangci.yml` and `internal/platform/messaging/event/buf.gen.yaml`).
-2. **Remove nilshift's verification suite and template-only files:**
-   - Delete `tests/` — nilshift's cross-service, adoption, and fault-injection suites are isolated in their own `tests/go.mod`, so the root `go.mod` carries zero test-harness dependencies.
-   - Delete `examples/` once you no longer need the reference services, trim `buf.yaml` down to `internal/platform/messaging/event/api` (plus your own proto modules), delete `.github/CODEOWNERS` and nilshift's `.github/workflows/` (which include repository-specific cron jobs), and replace `AGENTS.md` with your product's agent instructions.
-   - Run `go mod tidy` (and delete any unused `internal/platform/<domain>` directories if you prefer a smaller dependency set). `just test`, `just boundaries`, `just check-migrations`, and `just build-linux` work directly once `tests/` and `examples/` are removed.
+1. **Rename the Go module** and remove nilshift's template-only suites and files:
+
+   ```sh
+   MODULE="github.com/acme/billing"
+   go mod edit -module="${MODULE}"
+   rm -rf tests examples .github/CODEOWNERS .github/workflows .github/ISSUE_TEMPLATE .github/pull_request_template.md
+   git grep -lz 'example.com/backend' | xargs -0 perl -pi -e "s|example\\.com/backend|${MODULE}|g"
+   ```
+
+   - Trim `buf.yaml` down to `internal/platform/messaging/event/api` (plus your own proto modules), replace `AGENTS.md` with your product's agent instructions, and run `go mod tidy`.
+   - `tests/` lives in its own `tests/go.mod`, so the root `go.mod` carries zero test-harness dependencies. Once `tests/` and `examples/` are removed, `just test`, `just boundaries`, `just check-migrations`, and `just build-linux` work directly.
+   - `dev/checkboundaries` enforces Layer 1 / Layer 2 boundaries across the repository and restricts handwritten Go comments only inside `internal/platform/` and `dev/`, so product packages and tests may use ordinary comments freely.
+
+2. **Optionally trim unused platform domains:**
+
+   - Each binary already links zero bytes for unimported packages. If you also want a smaller `go.mod`, delete any unused `internal/platform/<domain>` directory (for example, `payments`, `messaging`, `rpc`, `files`, `exports`, `cache`, or `mail` for a plain REST + PostgreSQL service) and run `go mod tidy`.
+
 3. **Wire build and developer tooling to your services:**
+
    - Update `ARG TARGET` in `build/Dockerfile` to your service binary path (`.dockerignore` includes product Go/SQL/template sources automatically regardless of top-level directory).
-   - Keep `dev/generate/` (OpenAPI and Protobuf contract generation with product auto-discovery via `just generate`), `dev/migrations.sh` (migration linting and checks), `dev/localoidc/` (optional loopback dev OIDC issuer), and `deploy/postgres.sql` (least-privilege PostgreSQL role provisioning).
+   - Keep `dev/generate/` (OpenAPI and Protobuf contract generation with product auto-discovery via `just generate`), `dev/migrations.sh` (migration linting and platform SQL snapshots), `dev/localoidc/` (optional loopback dev OIDC issuer), and `deploy/postgres.sql` (least-privilege PostgreSQL role provisioning).
 
 Next, follow the [Quickstart](docs/quickstart.md) or boot the local TLS PostgreSQL stack in [`deploy/dev/`](deploy/dev/README.md).
 
@@ -56,10 +67,24 @@ go doc ./internal/platform/web
 go doc ./internal/platform/idempotency/command
 ```
 
+## Architecture at a glance
+
+```mermaid
+flowchart LR
+  Client["HTTP / gRPC / Broker"] --> Edge["Layer 2 Runners & Transport Edge (bearerapi, browserapi, pgpeer, jobs, inbox/runner)"]
+  Edge --> Op["Product Operation (plain Go method: ctx, actor, key, input)"]
+  Op --> L1["Layer 1 Components (postgres, idempotency, jobs/enqueue, outbox, web, rpc/peer)"]
+  Host["Existing Host (for example Kratos)"] -. "direct call or mounted net/http" .-> Op
+```
+
+**When nilshift fits:** backends that need recoverable keyed writes, atomic state + River job/outbox commits, strict OIDC/mTLS boundaries, least-privilege PostgreSQL roles, and safe rolling upgrades without framework lock-in.
+
+**When plain `net/http` is enough:** throwaway prototypes, WebSocket/streaming gateways, or services that do not need strict configuration files, transactional recovery, or least-privilege multi-role PostgreSQL.
+
 ## Design posture
 
-- **Strict YAML and secret files (not environment variables).** Configuration is decoded strictly from mounted regular YAML files (exact-case keys; unknown, duplicate, and merge keys are rejected) and credentials are read from regular secret files replaced atomically. Ambient `PG*` and `OTEL_EXPORTER_OTLP_*` variables are rejected by default. On platforms that supply settings via environment variables, render the config and secret files in your container entrypoint before starting the service.
-- **Fail-closed local development.** Local development matches production transport and role posture instead of disabling TLS or auth. [`deploy/dev/`](deploy/dev/README.md) starts a loopback TLS 1.3 + SCRAM-SHA-256 PostgreSQL 18 instance (and optional mTLS NATS JetStream broker) with least-privilege roles matching [`deploy/postgres.sql`](deploy/postgres.sql), paired with `dev/localoidc` for local RFC 9068 Bearer tokens.
+- **Strict YAML and secret files (not environment variables).** Configuration is decoded strictly from mounted regular YAML files (exact-case keys; unknown, duplicate, and merge keys are rejected) and credentials are read from regular secret files replaced atomically. Ambient `PG*` and `OTEL_EXPORTER_OTLP_*` variables are rejected by default. On PaaS platforms that supply settings via environment variables (Cloud Run, Fly.io, Render, Railway), adapt the reference [`deploy/entrypoint-env.sh`](deploy/entrypoint-env.sh) script to render `0600` config and secret files before `exec`ing `/app` (requires a runtime base image with `bash`, or a small Go wrapper for the distroless `build/Dockerfile`).
+- **Fail-closed local development.** Local development matches production transport and role posture instead of disabling TLS or auth. [`deploy/dev/`](deploy/dev/README.md) starts a loopback TLS 1.3 + SCRAM-SHA-256 PostgreSQL 18 instance (and optional mTLS NATS JetStream broker) with least-privilege roles matching [`deploy/postgres.sql`](deploy/postgres.sql), paired with `bash deploy/dev/setup.sh oidc` (`dev/localoidc`) for local RFC 9068 Bearer tokens.
 - **Copy-and-own beta stability (`v0.1.0-beta.1`).** Products own their copy of the source ([ADR 003](docs/decisions/003-distribution.md)); nilshift is not imported as an external versioned module. While in `0.1.0-beta.*`, package ergonomics, helpers, and guides may still evolve before `1.0`. Review [`CHANGELOG.md`](CHANGELOG.md) to port fixes selectively.
 
 ## Verify the checkout
@@ -79,4 +104,4 @@ With `mise` shims, prefix integration commands with `mise exec --` to preserve p
 
 - [Quickstart](docs/quickstart.md) · [Building a service](docs/building-a-service.md) · [Existing hosts](docs/guides/existing-hosts.md) · [Local dev stack](deploy/dev/README.md) · [Examples](examples/README.md)
 - [Product vision](docs/vision.md) · [Architecture](docs/architecture/README.md) · [Roadmap](docs/roadmap.md) · [Technology stack](docs/technology.md) · [Architecture decisions](docs/decisions/README.md) · [Distributed systems patterns](docs/patterns/README.md)
-- [Operations and recovery](docs/operations/README.md) · [Security](SECURITY.md) · [Contributing](docs/development/contributing.md) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)
+- [Operations and recovery](docs/operations/README.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)

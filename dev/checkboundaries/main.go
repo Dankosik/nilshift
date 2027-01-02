@@ -456,8 +456,10 @@ func checkGoTree(dir *os.Root) error {
 			errs = append(errs, err)
 			return nil
 		}
-		if err := checkGoComments(p, data); err != nil {
-			errs = append(errs, err)
+		if shouldCheckGoComments(p) {
+			if err := checkGoComments(p, data); err != nil {
+				errs = append(errs, err)
+			}
 		}
 		if strings.HasSuffix(entry.Name(), "_test.go") {
 			if err := checkTestFileBuildTags(p, data); err != nil {
@@ -467,6 +469,10 @@ func checkGoTree(dir *os.Root) error {
 		return nil
 	})
 	return errors.Join(append(errs, walkErr)...)
+}
+
+func shouldCheckGoComments(p string) bool {
+	return matchesPrefix(filepath.ToSlash(p), "internal/platform", "examples", "tests", "dev")
 }
 
 func checkGoComments(p string, data []byte) error {

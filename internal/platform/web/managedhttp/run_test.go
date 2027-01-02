@@ -92,6 +92,27 @@ func TestProfileValidationAndPartialStartup(t *testing.T) {
 	if err := badHTTPSTel.Validate(); !errors.Is(err, telemetry.ErrConfig) {
 		t.Fatalf("invalid HTTPSConfig telemetry = %v, want telemetry.ErrConfig", err)
 	}
+	if err := managedhttp.RunPublicHTTPS[managedhttp.HTTPSConfig](t.Context(), "schedule", time.Second, httpsCfg, nil); !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("RunPublicHTTPS nil mount = %v, want ErrAssembly", err)
+	}
+	if err := managedhttp.RunPublicHTTPS(t.Context(), "schedule", time.Second, badHTTPSTel, func(*http.ServeMux, managedhttp.HTTPSConfig, *proc.Scope) error {
+		t.Fatal("RunPublicHTTPS mounted with invalid telemetry")
+		return nil
+	}); !errors.Is(err, telemetry.ErrConfig) {
+		t.Fatalf("RunPublicHTTPS invalid telemetry = %v, want telemetry.ErrConfig", err)
+	}
+	type httpsProduct struct {
+		managedhttp.HTTPSConfig
+		Limit int
+	}
+	badProduct := httpsProduct{HTTPSConfig: httpsCfg}
+	badProduct.ShutdownWaitMillis = 4500
+	if d, ok := configerr.Details(managedhttp.RunPublicHTTPS(t.Context(), "schedule", time.Second, badProduct, func(*http.ServeMux, httpsProduct, *proc.Scope) error {
+		t.Fatal("RunPublicHTTPS mounted with invalid shutdown")
+		return nil
+	})); !ok || d.Field != "ShutdownWaitMillis" {
+		t.Fatalf("RunPublicHTTPS invalid shutdown = %+v", d)
+	}
 	stopped, stop := context.WithCancel(t.Context())
 	stop()
 	if err := managedhttp.RunLocal(stopped, "schedule", c, mount); !errors.Is(err, context.Canceled) || mounted {
@@ -229,6 +250,79 @@ func TestPublicHTTPS(t *testing.T) {
 		if err != nil || status != tc.status {
 			t.Fatalf("%s: status=%d err=%v", tc.path, status, err)
 		}
+	}
+}
+
+type httpsProductConfig struct {
+	managedhttp.HTTPSConfig
+	Path string
+}
+
+func (c httpsProductConfig) Validate() error {
+	if !strings.HasPrefix(c.Path, "/") {
+		return configerr.New("catalog").Field("Path", configerr.Invalid)
+	}
+	return nil
+}
+
+func TestRunPublicHTTPSServesValidatedProductConfig(t *testing.T) {
+	dir := peertest.WriteStandardPKI(t, time.Now())
+	roots, err := tlsroots.LoadFile(filepath.Join(dir, "ca.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
+		RootCAs: roots, ServerName: "server.test", MinVersion: tls.VersionTLS13,
+	}}}
+	defer client.CloseIdleConnections()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := listener.Addr().String()
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cfg := httpsProductConfig{
+		ListenOn: addr, TimeoutMillis: 1000, ShutdownWaitMillis: 5000, MaxBytes: 4096, MaxConcurrent: 2,
+		TLS:  web.TLS{CertFile: filepath.Join(dir, "server.pem"), KeyFile: filepath.Join(dir, "server.key")},
+		Path: "missing-slash",
+	}
+	if d, ok := configerr.Details(managedhttp.RunPublicHTTPS(t.Context(), "catalog", time.Second, cfg, func(*http.ServeMux, httpsProductConfig, *proc.Scope) error {
+		t.Fatal("invalid product config reached mount")
+		return nil
+	})); !ok || d.Component != "catalog" || d.Field != "Path" {
+		t.Fatalf("invalid product config = %+v", d)
+	}
+	cfg.Path = "/items"
+	serveCtx, stopServe := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		done <- managedhttp.RunPublicHTTPS(serveCtx, "catalog", time.Second, cfg, func(mux *http.ServeMux, c httpsProductConfig, _ *proc.Scope) error {
+			mux.HandleFunc("GET "+c.Path, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNoContent)
+			})
+			return nil
+		})
+	}()
+	reqCtx, cancelReq := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancelReq()
+	status, err := backoff.Retry(reqCtx, func() (int, error) {
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, "https://"+addr+"/items", http.NoBody)
+		if err != nil {
+			return 0, err
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return 0, err
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode, nil
+	}, backoff.WithBackOff(backoff.NewConstantBackOff(20*time.Millisecond)))
+	stopServe()
+	serveErr := <-done
+	if err != nil || status != http.StatusNoContent || serveErr != nil {
+		t.Fatalf("RunPublicHTTPS: status=%d reqErr=%v serveErr=%v", status, err, serveErr)
 	}
 }
 

@@ -62,7 +62,7 @@ func (c Config) Validate() error {
 
 // Main runs the test-mode Stripe webhook receiver CLI for the paystripe owner.
 func Main(serviceName string) {
-	pgapi.Command(paymentstate.StripeOwner, func(ctx context.Context, c Config) error {
+	pgapi.Command(paymentstate.StripeOwner, "", func(ctx context.Context, c Config) error {
 		return run(ctx, serviceName, c)
 	})
 }

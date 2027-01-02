@@ -9,11 +9,11 @@ import (
 	"example.com/backend/internal/platform/service"
 )
 
-// Main loads YAML [Config] from file (or CLI flags) and runs a PostgreSQL peer
-// service via [Run], terminating the process on failure with structured phase
-// diagnostics.
-func Main(file string, opts Options, readinessCheck Check, mount Mount) {
-	MainConfig(file, opts.Name, func(ctx context.Context, c Config) error {
+// Main loads YAML [Config] using opts.ConfigFile (overridable via -f; required
+// when empty) and runs a PostgreSQL peer service via [Run], terminating the
+// process on failure with structured phase diagnostics.
+func Main(opts Options, readinessCheck Check, mount Mount) {
+	MainConfig(opts.ConfigFile, opts.Name, func(ctx context.Context, c Config) error {
 		return Run(ctx, c, opts, readinessCheck, mount)
 	})
 }

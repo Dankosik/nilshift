@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc"
 
 	"example.com/backend/internal/platform/identity"
+	"example.com/backend/internal/platform/internal/httpassembly"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/rpc/delegation"
 	"example.com/backend/internal/platform/rpc/delegation/unary"
@@ -26,11 +27,14 @@ import (
 // ExchangeConfig configures the portal's OAuth 2.0 client credentials and
 // limits for RFC 8693 token exchange.
 type ExchangeConfig struct {
-	ClientID string
+	// ClientID is the portal's OAuth 2.0 client identifier.
+	ClientID string `yaml:"ClientID"`
 	// ClientSecretFile is the path to the secret file read at startup.
-	ClientSecretFile string
-	Timeout          time.Duration
-	MaxBytes         int64
+	ClientSecretFile string `yaml:"ClientSecretFile"`
+	// Timeout bounds each outbound RFC 8693 token exchange request.
+	Timeout time.Duration `yaml:"Timeout"`
+	// MaxBytes caps the token exchange response body size in bytes.
+	MaxBytes int64 `yaml:"MaxBytes"`
 }
 
 func (c ExchangeConfig) load(endpoint Endpoint) (delegation.ExchangerConfig, error) {
@@ -50,24 +54,53 @@ func (c ExchangeConfig) load(endpoint Endpoint) (delegation.ExchangerConfig, err
 // Endpoint identifies the downstream owner gRPC service and delegated token
 // audience called by a [Portal].
 type Endpoint struct {
-	Name       string
-	Audience   string
-	Peer       rpcclient.Target
-	TLS        rpctls.TLS
-	ServerName string
+	// Name labels the owner peer in diagnostics and telemetry.
+	Name string `yaml:"Name"`
+	// Audience is the target RFC 8693 token audience for the owner service.
+	Audience string `yaml:"Audience"`
+	// Peer configures the owner's gRPC target address and call timeout.
+	Peer rpcclient.Target `yaml:"Peer"`
+	// TLS supplies the portal's mTLS CA bundle and client certificate/key paths.
+	TLS rpctls.TLS `yaml:"TLS"`
+	// ServerName is the expected lowercase DNS SAN of the owner gRPC server.
+	ServerName string `yaml:"ServerName"`
+}
+
+// Config is the strict YAML configuration loaded by [Portal.Main].
+type Config struct {
+	// Config supplies HTTPS server, TLS, bearer identity, and optional telemetry settings.
+	bearerhttp.Config `yaml:",inline"`
+	// Exchange configures RFC 8693 client credentials and limits.
+	Exchange ExchangeConfig `yaml:"Exchange"`
+	// Endpoint identifies the downstream owner gRPC service and mTLS credentials.
+	Endpoint Endpoint `yaml:"Endpoint"`
 }
 
 // Portal defines an isolated HTTP portal that forwards authenticated requests
 // to a single owner service through a delegated [*unary.Target].
 type Portal[C any] struct {
-	ServiceName    string
+	// ServiceName identifies the executable in diagnostics and telemetry.
+	ServiceName string
+	// ConfigFile optionally sets the default YAML config path for [Portal.Main]
+	// (overridable via -f). When empty, -f is required.
+	ConfigFile string
+	// StartupTimeout bounds startup assembly, trust discovery, and peer health checks.
 	StartupTimeout time.Duration
 	// Writes bounds the owner write budget and sets MinWriteBudget to
 	// Writes.Reserve() on the delegated RPC target.
-	Writes    budget.Write
+	Writes budget.Write
+	// NewClient wraps the attached gRPC connection with a generated client stub.
 	NewClient func(grpc.ClientConnInterface) C
 	// Routes mounts HTTP handlers using the attached target and max body bytes.
 	Routes func(*unary.Target[C], int64) web.Routes
+}
+
+// Main loads strict YAML [Config] (defaulting to p.ConfigFile when non-empty,
+// overridable via -f), handles SIGINT/SIGTERM, and runs the portal via [Portal.Run].
+func (p Portal[C]) Main() {
+	httpassembly.Command(p.ServiceName, p.ConfigFile, func(ctx context.Context, c Config) error {
+		return p.Run(ctx, c.Config, c.Exchange, c.Endpoint)
+	})
 }
 
 // Run validates HTTP, write-budget, and peer settings, loads the exchange
@@ -100,7 +133,7 @@ func (p Portal[C]) Run(ctx context.Context, c bearerhttp.Config, exchange Exchan
 		MinWriteBudget: p.Writes.Reserve(),
 	}
 	opts := bearerhttp.Options{ServiceName: p.ServiceName, StartupTimeout: p.StartupTimeout}
-	return bearerhttp.Run(ctx, opts, c, func(start context.Context, life *proc.Scope, trust *identity.Trust) (bearerhttp.API, error) {
+	return bearerhttp.Run(ctx, opts, c, func(start context.Context, _ bearerhttp.Config, life *proc.Scope, trust *identity.Trust) (bearerhttp.API, error) {
 		owner, err := unary.Attach(start, life, trust, exchangeConfig, destination, p.NewClient)
 		if errors.Is(err, identity.ErrUnavailable) {
 			return bearerhttp.API{}, web.ErrTrust

@@ -65,9 +65,10 @@ func adoptInvitations(t *testing.T, profile string) *invitations {
 		want = append(want, "jobs/enqueue", "jobs/privileges", "jobs/producer")
 	}
 	if profile == "jobs" {
-		want = append(want, "mail", "mail/mailenqueue", "mail/internal/privileges", "mail/internal/reason", "mail/mailjob")
+		want = append(want, "mail", "mail/internal/privileges", "mail/internal/reason", "mail/mailenqueue", "mail/mailjob")
 	}
 	slices.Sort(producers)
+	slices.Sort(want)
 	if !slices.Equal(producers, want) {
 		t.Fatalf("producer dependencies = %v, want %v", producers, want)
 	}

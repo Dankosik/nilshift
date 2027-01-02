@@ -23,6 +23,7 @@ import (
 	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/browser"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
 	browserconfirm "example.com/backend/tests/authentication/confirm"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -35,6 +36,7 @@ const (
 
 type replica struct {
 	http.Handler
+	resources *proc.Resources
 	trust     *identity.Trust
 	pool      *pgxpool.Pool
 	closeOnce sync.Once
@@ -42,6 +44,11 @@ type replica struct {
 
 func (app *replica) close() {
 	app.closeOnce.Do(func() {
+		if app.resources != nil {
+			cleanup, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			_ = app.resources.Close(cleanup)
+		}
 		app.trust.Close()
 		app.pool.Close()
 	})
@@ -100,13 +107,13 @@ func (c *replicaCluster) mount(t *testing.T, k *realm, db *pgxpool.Pool, key []b
 		AttemptTTL: time.Minute, TokenTimeout: 1800 * time.Millisecond,
 	}
 	localCfg := service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 2000, MaxConcurrent: 32, MaxBytes: 4096}
-	server, err := browserconfirm.New(localCfg, cfg, trust, pool)
+	server, resources, err := browserconfirm.New(localCfg, cfg, trust, pool)
 	if err != nil {
 		trust.Close()
 		pool.Close()
 		check(t, err)
 	}
-	r := &replica{Handler: server, trust: trust, pool: pool}
+	r := &replica{Handler: server, resources: resources, trust: trust, pool: pool}
 	c.mu.Lock()
 	c.owned = append(c.owned, r)
 	c.mu.Unlock()

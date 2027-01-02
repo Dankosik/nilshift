@@ -12,7 +12,7 @@ Find dashboards, alerts and read-only SQL views in `deploy/` outside `docs/`. En
 
 ## Runtime and probes
 
-* **Startup.** Invalid configuration, trust, certificates or database rights block listening and intake. Keep healthy predecessors serving until replacements are ready.
+* **Startup.** Invalid configuration, trust, certificates or database rights block listening and intake. Keep healthy predecessors serving until replacements are ready. On PaaS platforms that inject configuration through environment variables, render `0600` YAML and secret files in the container entrypoint and unset ambient `PG*` and `OTEL_EXPORTER_OTLP_*` variables before `exec`ing the binary (see [`deploy/entrypoint-env.sh`](../../deploy/entrypoint-env.sh)).
 * **Probes.** Liveness checks responsiveness through drain without admission. Readiness requires open admission, usable trust, authoritative database access and required peers. Exclude optional caches and collectors.
 * **Drain.** On termination withdraw readiness and refuse work. For an [embedded service](../decisions/012-runtime.md#host-ownership), verify that the host has closed admission. Drain admitted work within budget. Only after all users have stopped, close owned clients, flush telemetry and let the pool owner close pools last. Allow supervisor grace beyond ingress withdrawal plus shutdown.
 * **Rotation.** Roll mounted certificates, roots, passwords and API keys with overlapping trust. Verify fresh connections per role before retiring credentials. Drain provider calls before closing trust. Restart after discovery address changes.

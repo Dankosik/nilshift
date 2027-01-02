@@ -1,7 +1,11 @@
 package contract_test
 
 import (
+	"context"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,8 +18,10 @@ import (
 	"example.com/backend/internal/platform/payments/payworker"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/rpc/peer/peertest"
 	"example.com/backend/internal/platform/rpc/pgpeer"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/web"
 	"example.com/backend/internal/platform/web/bearerapi"
 	"example.com/backend/internal/platform/web/pgapi"
 )
@@ -77,4 +83,108 @@ func checkExampleConfig[T any](t *testing.T, rel string) {
 			t.Fatal(err)
 		}
 	})
+}
+
+func TestEntrypointEnvScriptContract(t *testing.T) {
+	t.Parallel()
+	pkiDir := peertest.WriteStandardPKI(t, time.Now())
+	readPEM := func(name string) string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(pkiDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	script, err := filepath.Abs(filepath.Join("..", "..", "deploy", "entrypoint-env.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := t.TempDir()
+	cfgPathFile := filepath.Join(tmp, "cfg-path.txt")
+	envDumpFile := filepath.Join(tmp, "env-dump.txt")
+	stubBin := filepath.Join(tmp, "stub-app.sh")
+	stub := "#!/usr/bin/env bash\nset -euo pipefail\nprintf '%s\\n' \"$2\" >\"$CAPTURE_CFG\"\nenv >\"$CAPTURE_ENV\"\n"
+	if err := os.WriteFile(stubBin, []byte(stub), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	workTmp := filepath.Join(tmp, "dir with spaces #1")
+	if err := os.MkdirAll(workTmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	baseEnv := []string{
+		"PATH=" + os.Getenv("PATH"),
+		"TMPDIR=" + workTmp,
+		"CAPTURE_CFG=" + cfgPathFile,
+		"CAPTURE_ENV=" + envDumpFile,
+		"APP_BIN=" + stubBin,
+		"APP_LISTEN_ON=[::]:8443",
+		"APP_TLS_CERT_PEM=" + readPEM("server.pem"),
+		"APP_TLS_KEY_PEM=" + readPEM("server.key"),
+		"APP_PG_ADDRESS=[::1]:5432",
+		"APP_PG_DATABASE=orders",
+		"APP_PG_USER=orders_app",
+		"APP_PG_PASSWORD=secret-pass\n",
+		"APP_PG_CA_PEM=" + readPEM("ca.pem"),
+		"PGHOST=ambient.invalid",
+		"PGPASSWORD=leaked-pg",
+		"OTEL_EXPORTER_OTLP_ENDPOINT=https://ambient.invalid",
+	}
+
+	cmd := exec.CommandContext(t.Context(), "bash", script)
+	cmd.Env = baseEnv
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("entrypoint-env.sh failed: %v\n%s", err, out)
+	}
+	cfgPathBytes, err := os.ReadFile(cfgPathFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := strings.TrimSpace(string(cfgPathBytes))
+	cfg, err := service.Load[pgapi.Config](cfgPath)
+	if err != nil {
+		t.Fatalf("service.Load rendered config: %v", err)
+	}
+	if cfg.ListenOn != "[::]:8443" || cfg.Postgres.Address != "[::1]:5432" || cfg.Postgres.Database != "orders" || cfg.Postgres.User != "orders_app" {
+		t.Fatalf("decoded config = %+v", cfg)
+	}
+	if err := web.ValidateHTTPS(cfg.Server); err != nil {
+		t.Fatalf("web.ValidateHTTPS: %v", err)
+	}
+	if _, err := web.PrepareTLS(cfg.TLS); err != nil {
+		t.Fatalf("web.PrepareTLS: %v", err)
+	}
+	prepCtx, cancelPrep := context.WithTimeout(t.Context(), 5*time.Second)
+	_, prepErr := postgres.PreparePool(prepCtx, "orders", cfg.Postgres)
+	cancelPrep()
+	if prepErr != nil {
+		t.Fatalf("postgres.PreparePool: %v", prepErr)
+	}
+
+	envDump, err := os.ReadFile(envDumpFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range []string{"PGHOST=", "PGPASSWORD=", "OTEL_EXPORTER_OTLP_ENDPOINT=", "APP_TLS_CERT_PEM=", "APP_TLS_KEY_PEM=", "APP_PG_PASSWORD=", "APP_PG_CA_PEM="} {
+		if strings.Contains(string(envDump), forbidden) {
+			t.Fatalf("child environment leaked %s", forbidden)
+		}
+	}
+
+	for _, tc := range []struct {
+		name     string
+		override string
+	}{
+		{"newline_injection", "APP_PG_USER=app_user\nMaxConns: 99"},
+		{"non_integer_timeout", "APP_TIMEOUT_MILLIS=2000;evil"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			bad := exec.CommandContext(t.Context(), "bash", script)
+			bad.Env = append(append([]string(nil), baseEnv...), tc.override)
+			if out, err := bad.CombinedOutput(); err == nil {
+				t.Fatalf("expected failure for %s, succeeded:\n%s", tc.name, out)
+			}
+		})
+	}
 }
