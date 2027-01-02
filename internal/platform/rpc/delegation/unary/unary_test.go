@@ -102,6 +102,7 @@ func TestOpen(t *testing.T) {
 			{"equal_timeout", 600, 600 * time.Millisecond, false},
 			{"subms_above_timeout", 600, 600*time.Millisecond + time.Nanosecond, false},
 			{"timeout_overflow", math.MaxInt64/int64(time.Millisecond) + 1, 0, false},
+			{"timeout_underflow", math.MinInt64/int64(time.Millisecond) - 1, 0, false},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				cand := d
@@ -136,8 +137,8 @@ func TestOpen(t *testing.T) {
 			}
 		})
 	})
-	if _, _, err := unary.Open(ex, d, func(grpc.ClientConnInterface) health.HealthClient { return nil }); err == nil {
-		t.Fatal("accepted missing client")
+	if _, _, err := unary.Open(ex, d, func(grpc.ClientConnInterface) health.HealthClient { return nil }); !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("missing client = %v, want ErrAssembly", err)
 	}
 	t.Run("constructor_panic", func(t *testing.T) {
 		var opened *grpc.ClientConn
@@ -178,6 +179,16 @@ func TestOpen(t *testing.T) {
 			return err
 		}); err == nil {
 			t.Fatal("Attach accepted invalid destination")
+		}
+		emptyNameCfg := cfg
+		emptyNameCfg.Name = ""
+		if _, err := proc.Assemble(func(life *proc.Scope) error {
+			_, err := unary.Attach(t.Context(), life, iss.Trust(t), emptyNameCfg, d, health.NewHealthClient)
+			return err
+		}); err == nil {
+			t.Fatal("Attach accepted empty target name")
+		} else if detail, ok := configerr.Details(err); !ok || detail.Component != "rpc" || detail.Field != "PeerName" || detail.Reason != string(configerr.Invalid) {
+			t.Fatalf("Attach with empty name = %v (detail=%+v), want rpc PeerName invalid", err, detail)
 		}
 		var failedConn *grpc.ClientConn
 		failedRes, err := proc.Assemble(func(life *proc.Scope) error {
@@ -407,6 +418,16 @@ func TestPortalRejectsNonDelegablePolicies(t *testing.T) {
 	var nilCallErr *unary.CallError
 	if nilCallErr.Error() != "<nil>" || nilCallErr.Unwrap() != nil {
 		t.Fatalf("nil CallError = (%q, %v), want (<nil>, nil)", nilCallErr.Error(), nilCallErr.Unwrap())
+	}
+	w := httptest.NewRecorder()
+	unary.Policy("create").Problem(t.Context(), w, nilCallErr)
+	assertProblem(t, w, 500, "internal")
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	canceledW := httptest.NewRecorder()
+	unary.Policy("create").Problem(canceledCtx, canceledW, errors.Join(nilCallErr, context.Canceled))
+	if canceledW.Body.Len() != 0 {
+		t.Fatalf("canceled typed-nil CallError wrote response: %s", canceledW.Body.String())
 	}
 	for _, scopes := range [][]string{nil, {"read", "openid"}, {"read", "offline_access"}} {
 		_, err := bearer.Protect(web.Routes{
@@ -754,6 +775,7 @@ func TestReceiverAndExpirySnapshot(t *testing.T) {
 		_, err := unary.Write(f.ctx, target, []string{"create"}, health.HealthClient.Check, &health.HealthCheckRequest{Service: name}, serving)
 		return err
 	}
+	now := f.iss.Clock.Load()
 	target := f.open(t, nil)
 	liveErr := call(target, "unauthorized")
 	expiredErr := call(f.open(t, func(context.Context) { f.iss.Clock.Add(61) }), "late")
@@ -765,6 +787,14 @@ func TestReceiverAndExpirySnapshot(t *testing.T) {
 	checkProblem(t, r, liveErr, 503, "dependency_unavailable")
 	f.iss.Clock.Add(600)
 	checkProblem(t, r, expiredErr, 503, "dependency_unavailable")
+
+	f.iss.Clock.Store(now)
+	subjectExpiredErr := call(f.open(t, func(context.Context) { f.iss.Clock.Add(631) }), "subject_late")
+	subFailure, ok := errors.AsType[*unary.CallError](subjectExpiredErr)
+	if !ok || subFailure.Stage != unary.StageRPC || !subFailure.Expired || status.Code(subjectExpiredErr) != codes.Unauthenticated || f.received.Load() != 3 || f.calls.Load() != 1 {
+		t.Fatalf("RPC with expired subject = %v, received=%d calls=%d", subjectExpiredErr, f.received.Load(), f.calls.Load())
+	}
+	checkProblem(t, r, subjectExpiredErr, 401, "unauthorized")
 }
 
 func TestMountedCancellation(t *testing.T) {

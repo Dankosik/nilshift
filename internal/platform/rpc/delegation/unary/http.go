@@ -39,6 +39,7 @@ func writeExchangeProblem(w http.ResponseWriter, err error) {
 
 func (rejections Rejections) problem(ctx context.Context, w http.ResponseWriter, err error) {
 	f, ok := errors.AsType[*CallError](err)
+	ok = ok && f != nil
 	if ctx.Err() == context.Canceled && (errors.Is(err, context.Canceled) || status.Code(err) == codes.Canceled) {
 		if ok && f.Stage == StageRPC && f.Kind == OperationWrite && !f.OwnerConfirmedUncommitted {
 			trace.SpanFromContext(ctx).SetStatus(otelcodes.Error, "outcome_unknown")

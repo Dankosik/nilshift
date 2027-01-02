@@ -86,6 +86,7 @@ func TestWriteRPCProblems(t *testing.T) {
 	}{
 		{"write/invalid_arg", OperationWrite, codes.InvalidArgument, none, 400, "invalid_request"},
 		{"write/denied", OperationWrite, codes.PermissionDenied, none, 403, "forbidden"},
+		{"write/not_found", OperationWrite, codes.NotFound, none, 500, "outcome_unknown"},
 		{"write/unspecified_already_exists", OperationWrite, codes.AlreadyExists, none, 500, "outcome_unknown"},
 		{"write/unspecified_precondition", OperationWrite, codes.FailedPrecondition, none, 500, "outcome_unknown"},
 		{"write/unauth_live", OperationWrite, codes.Unauthenticated, none, 503, "dependency_unavailable"},

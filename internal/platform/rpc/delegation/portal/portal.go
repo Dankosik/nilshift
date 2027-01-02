@@ -54,7 +54,8 @@ func (c ExchangeConfig) load(endpoint Endpoint) (delegation.ExchangerConfig, err
 // Endpoint identifies the downstream owner gRPC service and delegated token
 // audience called by a [Portal].
 type Endpoint struct {
-	// Name labels the owner peer in diagnostics and telemetry.
+	// Name labels the owner peer in diagnostics and telemetry (lowercase ASCII
+	// starting with a letter, up to 32 characters).
 	Name string `yaml:"Name"`
 	// Audience is the target RFC 8693 token audience for the owner service.
 	Audience string `yaml:"Audience"`

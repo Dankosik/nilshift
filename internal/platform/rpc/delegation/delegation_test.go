@@ -174,12 +174,23 @@ func TestNewServerAndExchangerValidation(t *testing.T) {
 			}
 		})
 	}
-	if _, err := delegation.NewServer(nil, delegation.ServerConfig{
+	validCfg := delegation.ServerConfig{
 		Scopes:   map[string][]string{"/svc/Write": {"items.write"}},
 		Audience: "invitations-rpc",
 		Peers:    map[string]delegation.PeerPolicy{"portal.test": {ClientID: "portal-api", Methods: []string{"/svc/Write"}}},
-	}); err == nil {
-		t.Fatal("accepted RequiresUser without trust source")
+	}
+	for _, tc := range []struct {
+		name  string
+		trust *identity.Trust
+		cfg   delegation.ServerConfig
+	}{
+		{"nil_trust", nil, validCfg},
+		{"zero_trust", &identity.Trust{}, validCfg},
+		{"nil_trust_precedes_config", nil, delegation.ServerConfig{}},
+	} {
+		if _, err := delegation.NewServer(tc.trust, tc.cfg); !errors.Is(err, configerr.ErrAssembly) {
+			t.Fatalf("NewServer(%s) = %v, want ErrAssembly", tc.name, err)
+		}
 	}
 }
 

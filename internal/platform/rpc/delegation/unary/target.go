@@ -6,6 +6,7 @@ package unary
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"example.com/backend/internal/platform/rpc/peer/rpcclient"
 	"example.com/backend/internal/platform/rpc/peer/rpctls"
 	"example.com/backend/internal/platform/rpc/peerclient"
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 // Destination configures the mutual TLS peer endpoint and write budget for a
@@ -53,8 +55,13 @@ type Target[C any] struct {
 }
 
 // Open opens a mutual TLS gRPC connection to d, wraps it with newClient, and
-// binds ex. The caller owns closing the returned [*grpc.ClientConn].
+// binds ex. The exchanger name must satisfy the peer client identifier rule
+// (lowercase ASCII starting with a letter, up to 32 characters). The caller
+// owns closing the returned [*grpc.ClientConn].
 func Open[C any](ex *delegation.Exchanger, d Destination, newClient func(grpc.ClientConnInterface) C) (*Target[C], *grpc.ClientConn, error) {
+	if ex.Name() == "" {
+		return nil, nil, errors.New("delegation requires a configured target")
+	}
 	target, conn, err := openClient(ex.Name(), d, newClient)
 	if err != nil {
 		return nil, nil, err
@@ -64,9 +71,6 @@ func Open[C any](ex *delegation.Exchanger, d Destination, newClient func(grpc.Cl
 }
 
 func openClient[C any](name string, d Destination, newClient func(grpc.ClientConnInterface) C) (*Target[C], *grpc.ClientConn, error) {
-	if name == "" {
-		return nil, nil, errors.New("delegation requires a configured target")
-	}
 	if newClient == nil {
 		return nil, nil, errors.New("delegation requires a client constructor")
 	}
@@ -85,7 +89,7 @@ func openClient[C any](name string, d Destination, newClient func(grpc.ClientCon
 	}()
 	client := newClient(conn)
 	if any(client) == nil {
-		return nil, nil, errors.New("missing delegated RPC client")
+		return nil, nil, fmt.Errorf("missing delegated RPC client: %w", configerr.ErrAssembly)
 	}
 	owned = false
 	return &Target[C]{client: client, minWriteBudget: d.MinWriteBudget, maxBytes: int(d.Caller.MaxBytes)}, conn, nil
