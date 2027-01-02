@@ -117,8 +117,7 @@ func (r *Registry) access(ctx context.Context, pool *pgxpool.Pool) error {
 		}
 	}
 	if r.guardAttempts {
-		if err := CheckAccess(ctx, pool, `SELECT EXISTS (SELECT FROM pg_trigger
-			WHERE tgrelid='app.river_job'::regclass AND tgname='job_attempt_guard' AND tgenabled IN ('O','A'))`); err != nil {
+		if err := CheckAccess(ctx, pool, "SELECT "+enqueue.AttemptGuardSQL); err != nil {
 			return RequiredAccessError(err)
 		}
 	}

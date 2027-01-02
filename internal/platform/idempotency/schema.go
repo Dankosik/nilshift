@@ -1,16 +1,14 @@
 package idempotency
 
+import "example.com/backend/internal/platform/internal/tablecheck"
+
 // ReceiptShapeSQL is a SQL predicate verifying the exact columns, types,
 // validated NOT NULL constraints, and accepted_at clock_timestamp() default of app.request_receipt.
 const ReceiptShapeSQL = `(
     SELECT array_agg(attname || ' ' || atttypid::regtype ORDER BY attnum) = ARRAY[
         'tenant_id uuid', 'principal_id uuid', 'operation text', 'idempotency_key uuid', 'comparison_version bigint',
         'intent jsonb', 'response_version bigint', 'http_status bigint', 'response jsonb', 'accepted_at timestamp with time zone']
-        AND bool_and(attnotnull AND EXISTS (
-            SELECT FROM pg_catalog.pg_constraint
-            WHERE conrelid = attrelid AND conkey = ARRAY[attnum]
-                AND contype = 'n' AND conenforced AND convalidated
-        ) AND CASE WHEN attname = 'accepted_at'
+        AND bool_and(attnotnull AND ` + tablecheck.ValidatedNotNullSQL + ` AND CASE WHEN attname = 'accepted_at'
             THEN pg_get_expr(adbin, adrelid) IS NOT DISTINCT FROM 'clock_timestamp()'
             ELSE NOT atthasdef AND attidentity <> 'a' END)
     FROM pg_catalog.pg_attribute

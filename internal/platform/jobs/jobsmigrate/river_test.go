@@ -9,6 +9,7 @@ import (
 	"testing"
 	"unicode"
 
+	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/jobs/jobsmigrate"
 	"example.com/backend/internal/platform/jobs/privileges"
 	pgmigrate "example.com/backend/internal/platform/postgres/migrate"
@@ -78,5 +79,10 @@ func TestVerifyRolesSQLMatchesRiverMigrations(t *testing.T) {
 	leaderInsertVerify := parseCols(cutBetween(t, verifySQL, "WHEN 'app.river_leader'::regclass THEN worker AND attname IN (", ")"))
 	if !slices.Equal(leaderInsertSchema, leaderInsertVerify) {
 		t.Errorf("river_leader INSERT mismatch: schema=%v verify=%v", leaderInsertSchema, leaderInsertVerify)
+	}
+
+	if !strings.Contains(schemaSQL, "CREATE TRIGGER "+enqueue.AttemptGuardTrigger+" BEFORE UPDATE OF metadata ON app.river_job") ||
+		!strings.Contains(schemaSQL, "NEW.metadata ? '"+enqueue.AttemptGuardKey+"'") {
+		t.Errorf("schema.sql attempt guard must match enqueue constants trigger=%q key=%q", enqueue.AttemptGuardTrigger, enqueue.AttemptGuardKey)
 	}
 }

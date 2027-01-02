@@ -164,15 +164,20 @@ func validateBase(cfg service.Server, handler http.Handler, hasTLS bool) error {
 			return ErrConfig.Field("TLS", configerr.Required)
 		}
 	}
-	if missingHandler(handler) {
+	if MissingHandler(handler) {
 		return fmt.Errorf("HTTP server requires a handler: %w", configerr.ErrAssembly)
 	}
 	return nil
 }
 
-func missingHandler(h http.Handler) bool {
+// MissingHandler reports whether h is nil or a typed-nil http.HandlerFunc.
+func MissingHandler(h http.Handler) bool {
 	f, ok := h.(http.HandlerFunc)
 	return h == nil || ok && f == nil
+}
+
+func missingHandler(h http.Handler) bool {
+	return MissingHandler(h)
 }
 
 func checkAuthStartup(ctx context.Context, middleware func(http.Handler) http.Handler, ready func(context.Context) bool) error {
@@ -208,7 +213,7 @@ func applyMiddlewares(handler http.Handler, middlewares []func(http.Handler) htt
 	wrapped := trackRouted(handler)
 	for _, mw := range slices.Backward(middlewares) {
 		wrapped = mw(wrapped)
-		if missingHandler(wrapped) {
+		if MissingHandler(wrapped) {
 			return nil, configerr.ErrAssembly
 		}
 	}
@@ -252,7 +257,7 @@ func NewWithAuth(
 	}
 	o.ready = append([]func(context.Context) bool{ready}, o.ready...)
 	protected := middleware(trackRouted(handler))
-	if missingHandler(protected) {
+	if MissingHandler(protected) {
 		return nil, configerr.ErrAssembly
 	}
 	wrapped, err := applyMiddlewares(protected, o.middlewares)

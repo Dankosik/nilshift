@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"example.com/backend/internal/platform/idempotency/command"
+	"example.com/backend/internal/platform/internal/tablecheck"
 	"example.com/backend/internal/platform/payments/paymentstate"
 	"example.com/backend/internal/platform/postgres"
 )
@@ -31,11 +32,7 @@ const paymentSchemaSQL = `WITH required(col, kind) AS (VALUES
 	JOIN required r ON r.col = a.attname AND r.kind = a.atttypid
 	WHERE a.attrelid = 'app.payments'::regclass AND NOT a.attisdropped
 		AND (a.attname IN ('payment_token','last_error_code','finalized_at')
-			OR EXISTS (
-				SELECT FROM pg_catalog.pg_constraint
-				WHERE conrelid = a.attrelid AND conkey = ARRAY[a.attnum]
-					AND contype = 'n' AND conenforced AND convalidated
-			)
+			OR ` + tablecheck.ValidatedNotNullSQL + `
 		)`
 
 // CheckSchema verifies app.payments columns, defaults, NOT NULL constraints,

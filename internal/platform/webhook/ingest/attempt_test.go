@@ -3,6 +3,7 @@ package ingest_test
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
@@ -27,5 +28,12 @@ func TestLoadForAttemptRequiresRunningAttempt(t *testing.T) {
 		if _, err := ingest.LoadForAttempt(t.Context(), nil, job); !errors.Is(err, ingest.ErrAttempt) {
 			t.Fatalf("LoadForAttempt without attempt = %v", err)
 		}
+	}
+	started := time.Now()
+	active := &river.Job[ingest.Args]{JobRow: &rivertype.JobRow{
+		ID: 1, Kind: ingest.Kind, Attempt: 1, AttemptedAt: &started, State: rivertype.JobStateRunning,
+	}}
+	if _, err := ingest.LoadForAttempt(t.Context(), nil, active); err == nil || errors.Is(err, ingest.ErrAttempt) {
+		t.Fatalf("LoadForAttempt outside worker context = %v, want river metadata error", err)
 	}
 }

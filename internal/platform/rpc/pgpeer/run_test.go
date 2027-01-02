@@ -204,6 +204,64 @@ func TestCollectorTimeoutLeavesTimeToClosePool(t *testing.T) {
 	}
 }
 
+func TestCleanupIncludesTelemetryFlushReserve(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		telemetry bool
+	}{
+		{"without_telemetry", false},
+		{"with_telemetry", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var collector *telemetry.Config
+			if tc.telemetry {
+				collector = collectorConfig(t, func(w http.ResponseWriter, r *http.Request) {
+					_, _ = io.Copy(io.Discard, r.Body)
+					w.WriteHeader(http.StatusOK)
+				})
+			}
+			dir := peertest.WriteStandardPKI(t, time.Now(), "worker.test")
+			cfg := pgpeer.Config{
+				Telemetry: collector,
+				Postgres:  postgrestest.WriteFixture(t, "db-password").Config("schedule", "schedule_app"),
+				RPC: peerapi.Config{
+					Server:       service.Server{ListenOn: "127.0.0.1:8802", TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 2, ShutdownWaitMillis: 4000},
+					AllowedPeers: []string{"worker.test"}, TLS: peertest.TLSFiles(dir, "server"),
+				},
+			}
+			opts := pgpeer.Options{Name: "schedule", Database: pgpeer.Application(postgres.DefaultWriteBudget()), Methods: peerapi.Allow()}
+			var remaining time.Duration
+			var hasDeadline bool
+			err := pgpeer.Run(t.Context(), cfg, opts, func(_ context.Context, p *pgxpool.Pool) error {
+				t.Cleanup(p.Close)
+				return postgres.ErrTarget
+			}, func(_ *pgxpool.Pool, life *proc.Scope) (func(*grpc.Server), error) {
+				if err := life.OnClose(func(closeCtx context.Context) error {
+					deadline, ok := closeCtx.Deadline()
+					hasDeadline = ok
+					if ok {
+						remaining = time.Until(deadline)
+					}
+					return nil
+				}); err != nil {
+					return nil, err
+				}
+				return func(*grpc.Server) {}, nil
+			})
+			if !errors.Is(err, postgres.ErrTarget) || !hasDeadline {
+				t.Fatalf("err=%v hasDeadline=%t", err, hasDeadline)
+			}
+			if tc.telemetry {
+				if remaining <= time.Second+200*time.Millisecond || remaining > 1600*time.Millisecond {
+					t.Fatalf("telemetry cleanup budget = %s, want >1.2s and <=1.6s", remaining)
+				}
+			} else if remaining > time.Second || remaining < 500*time.Millisecond {
+				t.Fatalf("non-telemetry cleanup budget = %s, want in [500ms, 1s]", remaining)
+			}
+		})
+	}
+}
+
 func TestLocalMaterialBeforeDatabase(t *testing.T) {
 	dir := peertest.WriteStandardPKI(t, time.Now(), "worker.test")
 	files := peertest.TLSFiles(dir, "server")

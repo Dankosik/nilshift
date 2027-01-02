@@ -18,18 +18,12 @@ const RuntimeRolesSQL = `WITH roles AS (
 )
 `
 
-const appOnlyTable = tablecheck.OwnedSQL + `
-    AND NOT EXISTS (SELECT FROM aclexplode(c.relacl)
-        WHERE grantee <> c.relowner AND (grantee <> (current_database() || '_app')::regrole OR is_grantable))
-    AND NOT EXISTS (SELECT FROM pg_catalog.pg_attribute, aclexplode(attacl)
-        WHERE attrelid = c.oid AND (grantee <> (current_database() || '_app')::regrole OR is_grantable))`
-
 const verifyReceiptSQL = RuntimeRolesSQL + `
 SELECT ` + idempotency.ReceiptShapeSQL + `
 AND ` + idempotency.ReceiptConstraintsSQL + `
 AND EXISTS (
     SELECT FROM pg_catalog.pg_class c
-    WHERE c.oid = 'app.request_receipt'::regclass AND ` + appOnlyTable + `)
+    WHERE c.oid = 'app.request_receipt'::regclass AND ` + tablecheck.RestrictedSQL + `)
 AND bool_or(NOT worker) AND bool_and(scoped
     AND NOT has_table_privilege(login, 'app.request_receipt', 'DELETE,TRUNCATE,TRIGGER,MAINTAIN')
     AND NOT has_any_column_privilege(login, 'app.request_receipt', 'UPDATE,REFERENCES')
@@ -40,10 +34,7 @@ FROM rights`
 
 // ValidatedNotNullSQL is a SQL predicate verifying that the current
 // pg_attribute column has a validated, enforced NOT NULL constraint.
-const ValidatedNotNullSQL = `EXISTS (
-    SELECT FROM pg_catalog.pg_constraint
-    WHERE conrelid = attrelid AND conkey = ARRAY[attnum]
-        AND contype = 'n' AND convalidated AND conenforced)`
+const ValidatedNotNullSQL = tablecheck.ValidatedNotNullSQL
 
 const sessionColumnSQL = tablecheck.WritableColumnSQL + ` AND ` + ValidatedNotNullSQL + `
             AND (atttypid <> 'timestamptz'::regtype OR atttypmod IN (-1, 6))`
@@ -51,7 +42,7 @@ const sessionColumnSQL = tablecheck.WritableColumnSQL + ` AND ` + ValidatedNotNu
 const verifySessionsSQL = RuntimeRolesSQL + `
 SELECT (SELECT count(*) = 2 FROM pg_catalog.pg_class c
     WHERE c.oid IN ('app.identity_sessions'::regclass, 'app.identity_session_revocations'::regclass)
-        AND ` + appOnlyTable + `)
+        AND ` + tablecheck.RestrictedSQL + `)
 AND EXISTS (
     SELECT FROM pg_catalog.pg_constraint
     WHERE conrelid = 'app.identity_session_revocations'::regclass AND contype = 'p' AND convalidated AND NOT condeferrable
@@ -92,7 +83,7 @@ const workerTableSQL = tablecheck.OwnedSQL + `
     AND NOT EXISTS (SELECT FROM aclexplode(c.relacl)
         WHERE grantee <> c.relowner AND (grantee <> (current_database() || '_worker')::regrole OR is_grantable))
     AND NOT EXISTS (SELECT FROM pg_catalog.pg_attribute, aclexplode(attacl)
-        WHERE attrelid = c.oid AND (grantee = 0 OR is_grantable
+        WHERE attrelid = c.oid AND attnum > 0 AND NOT attisdropped AND (grantee = 0 OR is_grantable
             OR (grantee <> (current_database() || '_worker')::regrole AND privilege_type <> 'SELECT')))`
 
 const verifyInboxSQL = RuntimeRolesSQL + `

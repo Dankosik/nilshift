@@ -283,13 +283,16 @@ func runProcess(ctx context.Context, opts Options, borrowed *pgxpool.Pool, prepa
 	if confirmations == 1 {
 		return err
 	}
-	if managed && ctx.Err() == nil && startup.Err() == context.DeadlineExceeded {
-		return errors.Join(ErrStartupTimeout, err)
+	if err == nil {
+		err = startup.Err()
 	}
-	if cause := proc.CheckStartup(startup, err); cause != nil {
-		return cause
+	if err == nil {
+		return configerr.ErrAssembly
 	}
-	return configerr.ErrAssembly
+	if managed {
+		return classifyStartupError(ctx, startup, err)
+	}
+	return proc.CheckStartup(startup, err)
 }
 
 func classifyStartupError(parent, startup context.Context, err error) error {

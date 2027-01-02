@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"math"
 	"regexp"
 	"time"
 
@@ -27,7 +26,6 @@ import (
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/service/configerr"
-	"example.com/backend/internal/platform/service/endpoint"
 )
 
 const maxHeaderBytes = 8 << 10
@@ -128,11 +126,8 @@ func ConnectWorkerTLS(peerName string, maxBytes int64, target Target, files rpct
 	if err := service.ValidateMaxBytes(maxBytes); err != nil {
 		return nil, err
 	}
-	if _, _, err := endpoint.Target(target.Target); err != nil {
-		return nil, rpctls.ErrConfig.Field("Target", configerr.Invalid)
-	}
-	if target.TimeoutMillis <= 0 || target.TimeoutMillis > math.MaxInt64/int64(time.Millisecond) {
-		return nil, rpctls.ErrConfig.Field("TimeoutMillis", configerr.OutOfRange)
+	if err := target.ValidateTarget(); err != nil {
+		return nil, err
 	}
 	return client.connectTLS(maxBytes, target, files, serverName)
 }

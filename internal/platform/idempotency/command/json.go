@@ -100,23 +100,16 @@ func (j JSON[I, T]) Do(ctx context.Context, db postgres.Operation, a Attempt[I, 
 			return a.ApplyTx(ctx, tx, a.Intent, candidate, acceptedAt)
 		},
 		Replay: func(ctx context.Context, q idempotency.RowQuerier, saved idempotency.Receipt) (T, error) {
-			var zero T
-			savedResponse, err := j.Format.DecodeResponse(saved)
-			if err != nil {
-				return zero, err
-			}
-			original, err := a.LoadAuthorizedIntent(ctx, q, savedResponse)
-			if err != nil {
-				return zero, err
-			}
-			savedIntent, err := j.Format.DecodeIntent(saved)
-			if err != nil || !j.Equal(savedIntent, original) {
-				return zero, idempotency.ErrUnresolved
-			}
-			if !j.Equal(savedIntent, a.Intent) {
-				return zero, idempotency.ErrMismatch
-			}
-			return savedResponse, nil
+			return j.Format.Replay(saved,
+				func(savedResponse T) (func(I) bool, error) {
+					original, err := a.LoadAuthorizedIntent(ctx, q, savedResponse)
+					if err != nil {
+						return nil, err
+					}
+					return func(savedIntent I) bool { return j.Equal(savedIntent, original) }, nil
+				},
+				func(savedIntent I) bool { return j.Equal(savedIntent, a.Intent) },
+			)
 		},
 	})
 	if err != nil {

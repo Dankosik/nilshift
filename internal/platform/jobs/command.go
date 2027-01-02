@@ -9,7 +9,6 @@ import (
 
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/worker"
 )
@@ -64,16 +63,11 @@ func (c Command[C]) valid() bool {
 // Main loads strict YAML configuration and runs the worker through
 // [service.Main], printing redacted startup diagnostics on failure.
 func (c Command[C]) Main() {
-	service.Main(c.execute)
+	c.cli().Main()
 }
 
 func (c Command[C]) execute(ctx context.Context, args []string, stderr io.Writer) int {
-	err := c.serve(ctx, args)
-	reason := c.FailureReason
-	if reason == nil {
-		reason = StartupReason
-	}
-	return worker.ReportFailure(stderr, worker.CommandLabel(c.ServiceName, c.Owner+" jobs"), err, reason)
+	return c.cli().Execute(ctx, args, stderr)
 }
 
 func (c Command[C]) serviceName() string {
@@ -83,37 +77,33 @@ func (c Command[C]) serviceName() string {
 	return c.Owner + "-jobs"
 }
 
+func (c Command[C]) cli() worker.Command[C] {
+	reason := c.FailureReason
+	if reason == nil {
+		reason = StartupReason
+	}
+	return worker.Command[C]{
+		Label:          worker.CommandLabel(c.ServiceName, c.Owner+" jobs"),
+		ConfigFile:     c.ConfigFile,
+		StartupTimeout: c.StartupTimeout,
+		Validate: func() error {
+			if !c.valid() {
+				return ErrRegistry
+			}
+			return nil
+		},
+		FailureReason: reason,
+		RunValidated:  c.runValidated,
+	}
+}
+
 func (c Command[C]) serve(ctx context.Context, args []string) error {
-	if !c.valid() {
-		return ErrRegistry
-	}
-	ctx = worker.WithStartupBudget(ctx, c.StartupTimeout)
-	startup, cancel := worker.StartupContext(ctx)
-	defer cancel()
-	cfg, err := worker.LoadConfig[C](startup, c.ConfigFile, args)
-	if err != nil {
-		return err
-	}
-	if err := startup.Err(); err != nil {
-		return err
-	}
-	cancel()
-	return c.runValidated(ctx, cfg)
+	return c.cli().Serve(ctx, args)
 }
 
 // Run validates cfg and runs the managed River worker until ctx is canceled.
 func (c Command[C]) Run(ctx context.Context, cfg C) error {
-	if !c.valid() {
-		return ErrRegistry
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	ctx = worker.WithStartupBudget(ctx, c.StartupTimeout)
-	if err := service.ValidateConfig(&cfg); err != nil {
-		return worker.ConfigError(err)
-	}
-	return c.runValidated(ctx, cfg)
+	return c.cli().Run(ctx, cfg)
 }
 
 func (c Command[C]) runValidated(ctx context.Context, cfg C) error {

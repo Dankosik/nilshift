@@ -401,20 +401,32 @@ func TestClientValidationRejectsAddressMismatchAndInvalidInputs(t *testing.T) {
 		maxBytes   int64
 		target     Target
 		serverName string
+		want       configerr.Detail
 	}{
-		{"badName", "Bad", 4096, Target{Target: "rates.test:8444", TimeoutMillis: 500}, "server.test"},
-		{"smallBytes", "invitations", 128, Target{Target: "rates.test:8444", TimeoutMillis: 500}, "server.test"},
-		{"largeBytes", "invitations", 2 << 20, Target{Target: "rates.test:8444", TimeoutMillis: 500}, "server.test"},
-		{"badTarget", "invitations", 4096, Target{Target: "not-an-endpoint", TimeoutMillis: 500}, "server.test"},
-		{"zeroTimeout", "invitations", 4096, Target{Target: "rates.test:8444", TimeoutMillis: 0}, "server.test"},
-		{"overflowTimeout", "invitations", 4096, Target{Target: "rates.test:8444", TimeoutMillis: math.MaxInt64/int64(time.Millisecond) + 1}, "server.test"},
-		{"wildcardServer", "invitations", 4096, Target{Target: "rates.test:8444", TimeoutMillis: 500}, "*.test"},
+		{"badName", "Bad", 4096, Target{Target: "rates.test:8444", TimeoutMillis: 500}, "server.test", configerr.Detail{Component: "rpc", Field: "PeerName", Reason: "invalid"}},
+		{"smallBytes", "invitations", 128, Target{Target: "rates.test:8444", TimeoutMillis: 500}, "server.test", configerr.Detail{Component: "server", Field: "MaxBytes", Reason: "out_of_range"}},
+		{"largeBytes", "invitations", 2 << 20, Target{Target: "rates.test:8444", TimeoutMillis: 500}, "server.test", configerr.Detail{Component: "server", Field: "MaxBytes", Reason: "out_of_range"}},
+		{"badTarget", "invitations", 4096, Target{Target: "not-an-endpoint", TimeoutMillis: 500}, "server.test", configerr.Detail{Component: "peer", Field: "Target", Reason: "invalid"}},
+		{"zeroTimeout", "invitations", 4096, Target{Target: "rates.test:8444", TimeoutMillis: 0}, "server.test", configerr.Detail{Component: "peer", Field: "TimeoutMillis", Reason: "out_of_range"}},
+		{"belowFloorTimeout", "invitations", 4096, Target{Target: "rates.test:8444", TimeoutMillis: 24}, "server.test", configerr.Detail{Component: "peer", Field: "TimeoutMillis", Reason: "out_of_range"}},
+		{"overflowTimeout", "invitations", 4096, Target{Target: "rates.test:8444", TimeoutMillis: math.MaxInt64/int64(time.Millisecond) + 1}, "server.test", configerr.Detail{Component: "peer", Field: "TimeoutMillis", Reason: "out_of_range"}},
+		{"wildcardServer", "invitations", 4096, Target{Target: "rates.test:8444", TimeoutMillis: 500}, "*.test", configerr.Detail{Component: "rpc", Field: "ServerName", Reason: "invalid"}},
 	} {
 		t.Run("worker/"+tc.name, func(t *testing.T) {
 			conn, err := ConnectWorkerTLS(tc.peerName, tc.maxBytes, tc.target, files, tc.serverName)
 			assertDialRejected(t, "ConnectWorkerTLS "+tc.name, conn, err)
+			if detail, ok := configerr.Details(err); !ok || detail != tc.want {
+				t.Fatalf("ConnectWorkerTLS %s = (%v, detail=%+v), want %+v", tc.name, err, detail, tc.want)
+			}
 		})
 	}
+	t.Run("worker/floorTimeout", func(t *testing.T) {
+		conn, err := ConnectWorkerTLS("invitations", 4096, Target{Target: "rates.test:8444", TimeoutMillis: 25}, files, "server.test")
+		if err != nil || conn == nil {
+			t.Fatalf("ConnectWorkerTLS at 25ms floor = (%v, %v), want valid conn", conn, err)
+		}
+		_ = conn.Close()
+	})
 
 	t.Run("nil_option", func(t *testing.T) {
 		conn, err := ConnectLocal("rates", validLocal, validTarget, nil)

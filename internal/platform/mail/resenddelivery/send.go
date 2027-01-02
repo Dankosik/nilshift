@@ -18,6 +18,7 @@ import (
 	"example.com/backend/internal/platform/mail/resend"
 	"example.com/backend/internal/platform/mail/resenddelivery/internal/privileges"
 	"example.com/backend/internal/platform/webhook/resendhook"
+	"example.com/backend/internal/platform/worker"
 )
 
 // Tracker authorizes outbound Resend attempts using HMAC recipient/request
@@ -43,30 +44,32 @@ type Local struct {
 	CheckAccess   func(context.Context, *pgxpool.Pool) error
 	PrepareTx     func(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error)
 	OnDeliveredTx func(context.Context, pgx.Tx, Delivered) error
+	BeforeIntake  worker.BeforeIntake
 }
 
-func (t Tracker) outgoing(pool *pgxpool.Pool, source Local, sender *resend.Client) *mailworker.Worker {
-	return &mailworker.Worker{
-		Pool: pool, Sender: sender, SendTimeout: sender.Timeout(),
-		Source: mailworker.TxSource(func(ctx context.Context, tx pgx.Tx, d mailworker.Delivery) (mailworker.Prepared, error) {
-			prepared, err := source.PrepareTx(ctx, tx, d)
-			if err != nil || !prepared.IsReady() {
-				return prepared, err
-			}
-			msg, err := prepared.Message(d)
-			if err != nil {
-				return mailworker.Prepared{}, mailtemplate.ErrInvalid
-			}
-			return t.authorize(ctx, tx, prepared, sender.ApplySenderDefaults(msg))
-		}),
-		RecordSentTx: t.recordResponseTx,
+func (l Local) source() mailworker.LocalSource {
+	return mailworker.LocalSource{
+		CheckAccess:  l.CheckAccess,
+		PrepareTx:    l.PrepareTx,
+		BeforeIntake: l.BeforeIntake,
 	}
 }
 
-func (l Local) checkAccess(ctx context.Context, pool *pgxpool.Pool) error {
-	if err := l.CheckAccess(ctx, pool); err != nil {
-		return err
+func (t Tracker) prepareTx(prepare func(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error), sender *resend.Client) func(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error) {
+	return func(ctx context.Context, tx pgx.Tx, d mailworker.Delivery) (mailworker.Prepared, error) {
+		prepared, err := prepare(ctx, tx, d)
+		if err != nil || !prepared.IsReady() {
+			return prepared, err
+		}
+		msg, err := prepared.Message(d)
+		if err != nil {
+			return mailworker.Prepared{}, mailtemplate.ErrInvalid
+		}
+		return t.authorize(ctx, tx, prepared, sender.ApplySenderDefaults(msg))
 	}
+}
+
+func checkDeliveryAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	return jobs.CheckAccessFor(ctx, pool, "resend_delivery", `SELECT has_table_privilege('app.resend_attempts','SELECT')
 		AND has_column_privilege('app.resend_attempts','hold_reason','UPDATE')
 		AND (SELECT bool_and(has_column_privilege('app.resend_attempts',col,'INSERT'))

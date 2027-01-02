@@ -65,11 +65,7 @@ func (e safeTokenError) Error() string { return string(e) }
 var reasonPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
 func guardAttempt(ctx context.Context, job *rivertype.JobRow, next func(context.Context) error) error {
-	if job.AttemptedAt == nil {
-		return ErrAttempt
-	}
-	marker := [2]int64{int64(job.Attempt), job.AttemptedAt.UnixMicro()}
-	if err := river.MetadataSet(ctx, "nilshift_attempt", marker); err != nil {
+	if err := enqueue.GuardAttempt(ctx, job); err != nil {
 		return err
 	}
 	return next(ctx)

@@ -740,6 +740,78 @@ func TestManagedLaunchCancelledBeforeStartup(t *testing.T) {
 	}
 }
 
+func TestManagedLaunchBeforeStartedClassifiesStartupErrors(t *testing.T) {
+	isolateTelemetry(t)
+	opts := offlineWorker(postgrestest.WriteFixture(t, "valid-test-password\n"))
+
+	t.Run("dependency_context_error_while_active_becomes_startup_error", func(t *testing.T) {
+		for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+			err := worker.RunManaged(t.Context(), opts, func(context.Context, *proc.Scope) (worker.Assemble, error) {
+				return func(context.Context, *pgxpool.Pool, *proc.Scope) (worker.Launch, error) {
+					return func(context.Context, func()) error { return cause }, nil
+				}, nil
+			})
+			if !errors.Is(err, worker.ErrStartup) || errors.Is(err, worker.ErrStartupTimeout) || errors.Is(err, cause) {
+				t.Errorf("launch returned %v while active, got %v", cause, err)
+			}
+		}
+	})
+
+	t.Run("internal_startup_timeout_does_not_leak_deadline_exceeded", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			timedOpts := opts
+			timedOpts.StartupTimeout = time.Second
+			err := worker.RunManaged(t.Context(), timedOpts, func(context.Context, *proc.Scope) (worker.Assemble, error) {
+				return func(startup context.Context, _ *pgxpool.Pool, _ *proc.Scope) (worker.Launch, error) {
+					return func(context.Context, func()) error {
+						<-startup.Done()
+						return startup.Err()
+					}, nil
+				}, nil
+			})
+			if !errors.Is(err, worker.ErrStartupTimeout) || errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("internal launch timeout = %v, want ErrStartupTimeout without DeadlineExceeded", err)
+			}
+		})
+	})
+
+	t.Run("internal_startup_timeout_preserves_domain_failure", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			timedOpts := opts
+			timedOpts.StartupTimeout = time.Second
+			refused := errors.New("broker unavailable")
+			err := worker.RunManaged(t.Context(), timedOpts, func(context.Context, *proc.Scope) (worker.Assemble, error) {
+				return func(startup context.Context, _ *pgxpool.Pool, _ *proc.Scope) (worker.Launch, error) {
+					return func(context.Context, func()) error {
+						<-startup.Done()
+						return refused
+					}, nil
+				}, nil
+			})
+			if !errors.Is(err, refused) || !errors.Is(err, worker.ErrStartupTimeout) || errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("timed out refusal = %v, want refused + ErrStartupTimeout", err)
+			}
+		})
+	})
+
+	t.Run("parent_cancel_preserves_domain_failure", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		refused := errors.New("broker unavailable")
+		err := worker.RunManaged(ctx, opts, func(context.Context, *proc.Scope) (worker.Assemble, error) {
+			return func(context.Context, *pgxpool.Pool, *proc.Scope) (worker.Launch, error) {
+				return func(context.Context, func()) error {
+					cancel()
+					return refused
+				}, nil
+			}, nil
+		})
+		if !errors.Is(err, refused) || !errors.Is(err, context.Canceled) {
+			t.Fatalf("parent cancel with refusal = %v, want refused + context.Canceled", err)
+		}
+	})
+}
+
 func TestManagedCleanupFailurePreservesLaunchPhase(t *testing.T) {
 	isolateTelemetry(t)
 	fix := postgrestest.WriteFixture(t, "valid-test-password\n")

@@ -3,6 +3,7 @@ package exportjob_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 )
 
 func TestAttachCommandValidationAndInvalidFilter(t *testing.T) {
@@ -39,6 +41,7 @@ func TestAttachCommandValidationAndInvalidFilter(t *testing.T) {
 	valid := exportjob.Command[filter]{
 		Profile: profile, Operation: "shipping.statement", Equal: command.EqualValues[filter],
 		LockAccess: lockAccess, AuthorizeReplay: authorizeReplay,
+		Observation: command.Observation{LogMessage: "export statement"},
 	}
 
 	if fn, err := exportjob.AttachCommand(nil, db, valid); fn != nil || !errors.Is(err, proc.ErrRegistration) {
@@ -110,9 +113,15 @@ func TestAttachCommandValidationAndInvalidFilter(t *testing.T) {
 	if err := submit(t.Context(), nil, runID, actor, filter{}); !errors.Is(err, postgres.ErrTarget) {
 		t.Fatalf("submit invalid filter = %v, want %v", err, postgres.ErrTarget)
 	}
+	logs := oteltest.CaptureLogs(t)
 	id, outcome, err := start(t.Context(), actor, runID, filter{})
 	if id != "" || outcome != "" || !errors.Is(err, command.ErrInvalid) || authCalled {
 		t.Fatalf("invalid filter = (%q, %q, %v) authCalled=%v, want %v", id, outcome, err, authCalled, command.ErrInvalid)
+	}
+	if !strings.Contains(logs.String(), `"msg":"export statement"`) ||
+		!strings.Contains(logs.String(), `"operation":"shipping.statement"`) ||
+		!strings.Contains(logs.String(), `"op_outcome":"failed"`) {
+		t.Fatalf("invalid filter bypassed Observe log: %s", logs.String())
 	}
 
 	matches := func(filter) bool { return true }

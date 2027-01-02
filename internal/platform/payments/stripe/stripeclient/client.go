@@ -94,12 +94,22 @@ func validTestKey(value string) bool {
 
 // Client is an authenticated, test-mode-only Stripe SDK client pinned to
 // https://api.stripe.com with 5s timeout, 1 MiB response cap, and zero SDK
-// retries. Call CloseIdleConnections on shutdown.
+// retries. Call CloseIdleConnections on shutdown. Its formatted and logged
+// representations are redacted.
 type Client struct {
 	sdk   *stripe.Client
 	http  *http.Client
 	write bool
 }
+
+// String redacts Client when formatted.
+func (Client) String() string { return "[redacted]" }
+
+// GoString redacts Client in %#v formatting.
+func (Client) GoString() string { return "stripeclient.Client{[redacted]}" }
+
+// LogValue redacts Client in structured logs.
+func (*Client) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 func transportClient(transport http.RoundTripper) (*http.Client, error) {
 	origin := url.URL{Scheme: "https", Host: "api.stripe.com"}

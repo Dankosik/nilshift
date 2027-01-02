@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/identity"
-	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/internal/bearerassembly"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
@@ -28,7 +27,8 @@ import (
 var ErrConfig = pgapi.ErrConfig
 
 // Config is the base YAML configuration for a bearer-authenticated PostgreSQL
-// HTTPS API. Embed Config in product configuration structs to satisfy Settings.
+// HTTPS API. Embed Config in product configuration structs to satisfy Settings;
+// HTTPS and telemetry validation is inherited from the embedded pgapi.Config.
 type Config struct {
 	// Config supplies HTTP server, TLS, PostgreSQL, and optional telemetry settings.
 	pgapi.Config `yaml:",inline"`
@@ -60,12 +60,6 @@ type Settings interface {
 }
 
 func (c Config) base() Config { return c }
-
-// Validate checks HTTPS server shutdown bounds and, when present, Telemetry
-// settings syntax without reading TLS, PostgreSQL, or CA files from disk.
-func (c Config) Validate() error {
-	return c.Config.Validate()
-}
 
 // Mount constructs the API routes and database checks after the PostgreSQL
 // pool has been opened.
@@ -180,21 +174,15 @@ func runPrepared[C Settings](ctx context.Context, opts Options, c C, prepareBefo
 }
 
 func (api API) server(ctx context.Context, cfg service.Server, auth bearerassembly.Bearer, tls web.Option) (*web.Server, error) {
-	mux, authenticate, err := auth.Protect(api.Routes, api.PublicGETs)
+	protected, err := auth.ProtectRoutes(api.Routes, api.PublicGETs)
 	if err != nil {
 		return nil, err
 	}
 	if err := api.Startup(ctx); err != nil {
 		return nil, err
 	}
-	protected, signedPaths, err := api.withSignedPOSTs(ctx, authenticate)
-	if err != nil {
+	if err := api.mountSignedPOSTs(ctx, &protected); err != nil {
 		return nil, err
 	}
-	if len(signedPaths) > 0 {
-		if _, err := bearer.ProtectWithReservedPaths(signedPaths, api.Routes...); err != nil {
-			return nil, err
-		}
-	}
-	return web.NewWithAuth(ctx, cfg, mux, protected, auth.Ready, tls, web.WithReady(api.Ready), web.WithMiddleware(api.Middleware))
+	return web.NewWithAuth(ctx, cfg, protected.Mux, protected.Middleware, auth.Ready, tls, web.WithReady(api.Ready), web.WithMiddleware(api.Middleware))
 }

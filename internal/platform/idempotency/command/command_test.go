@@ -298,6 +298,10 @@ func TestChecksRejectNilPool(t *testing.T) {
 	if !errors.Is(checks.Startup(t.Context()), postgres.ErrTarget) || checks.Ready(t.Context()) {
 		t.Fatal("product checks hid the missing receipt pool")
 	}
+	standalone := command.ReceiptChecks(postgres.Observer{})
+	if !errors.Is(standalone.Startup(t.Context()), postgres.ErrTarget) || standalone.Ready(t.Context()) {
+		t.Fatal("standalone receipt checks hid the missing receipt pool")
+	}
 	if err := command.CheckSchema(t.Context(), nil); !errors.Is(err, postgres.ErrTarget) {
 		t.Fatalf("CheckSchema(nil) = %v, want ErrTarget", err)
 	}

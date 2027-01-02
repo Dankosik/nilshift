@@ -1,6 +1,7 @@
 package bearerassembly_test
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -141,6 +142,165 @@ func TestPublicGETRegistration(t *testing.T) {
 		middleware(mux).ServeHTTP(w, req)
 		if w.Code != tc.want || req.Pattern != tc.wantPattern {
 			t.Fatalf("%s %s: got %d pattern=%q, want %d pattern=%q", tc.method, tc.target, w.Code, req.Pattern, tc.want, tc.wantPattern)
+		}
+	}
+}
+
+func TestMissingHandler(t *testing.T) {
+	if !web.MissingHandler(nil) {
+		t.Fatal("MissingHandler(nil) = false, want true")
+	}
+	if !web.MissingHandler(http.HandlerFunc(nil)) {
+		t.Fatal("MissingHandler(http.HandlerFunc(nil)) = false, want true")
+	}
+	if web.MissingHandler(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})) {
+		t.Fatal("MissingHandler(non-nil HandlerFunc) = true, want false")
+	}
+	if web.MissingHandler(http.NotFoundHandler()) {
+		t.Fatal("MissingHandler(NotFoundHandler) = true, want false")
+	}
+}
+
+func TestProtectRoutesAndMountPOSTs(t *testing.T) {
+	errTest := configerr.New("api")
+	fail := func(r configerr.Reason) error { return errTest.Field("SignedPOSTs", r) }
+	type builder = func(context.Context) (string, http.Handler, error)
+	postOK := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusAccepted) })
+	getOK := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
+
+	if _, err := (bearerassembly.Bearer{}).ProtectRoutes(nil, nil); !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("zero Bearer.ProtectRoutes = %v, want ErrAssembly", err)
+	}
+	var zeroProtected bearerassembly.Protected
+	for _, err := range []error{
+		bearerassembly.MountPOSTs[builder](t.Context(), nil, nil, fail),
+		bearerassembly.MountPOSTs[builder](t.Context(), &zeroProtected, nil, fail),
+	} {
+		if !errors.Is(err, configerr.ErrAssembly) {
+			t.Fatalf("uninitialized Protected MountPOSTs = %v, want ErrAssembly", err)
+		}
+	}
+
+	var registerCalls, protectCalls int
+	policy := web.RoutePolicy{
+		Scopes: []string{"read"},
+		Protect: func(h http.Handler) http.Handler {
+			protectCalls++
+			return h
+		},
+	}
+	routes := []web.Routes{{
+		Register: func(add web.RegisterRoute, _ web.BindingErrorHandler) {
+			registerCalls++
+			add("GET /a/{x}", "getA", policy.Scopes, func(http.ResponseWriter, *http.Request) {})
+			add("DELETE /{y}/b", "deleteB", policy.Scopes, func(http.ResponseWriter, *http.Request) {})
+			add("GET /orders/{id}", "getOrder", policy.Scopes, func(http.ResponseWriter, *http.Request) {})
+			add("POST /orders/{id}", "postOrder", policy.Scopes, func(http.ResponseWriter, *http.Request) {})
+			add("/shared/item/{id}", "shared", policy.Scopes, func(http.ResponseWriter, *http.Request) {})
+		},
+		Policies: map[string]web.RoutePolicy{
+			"getA":      policy,
+			"deleteB":   policy,
+			"getOrder":  policy,
+			"postOrder": policy,
+			"shared":    policy,
+		},
+	}}
+	auth := bearerassembly.Bearer{
+		Middleware: func(http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusUnauthorized)
+			})
+		},
+	}
+	protected, err := auth.ProtectRoutes(routes, []web.PublicGET{{Path: "/hours", Handler: getOK}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bearerassembly.MountPOSTs[builder](t.Context(), &protected, nil, nil); !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("nil fail callback = %v, want ErrAssembly", err)
+	}
+
+	secondCalled := false
+	err = bearerassembly.MountPOSTs(t.Context(), &protected, []builder{
+		func(context.Context) (string, http.Handler, error) { return "GET /bad", postOK, nil },
+		func(context.Context) (string, http.Handler, error) {
+			secondCalled = true
+			return "POST /good", postOK, nil
+		},
+	}, fail)
+	if d, ok := configerr.Details(err); !ok || d.Component != "api" || d.Field != "SignedPOSTs" || d.Reason != "invalid" || secondCalled {
+		t.Fatalf("fail-fast invalid POST: err=%v detail=%+v secondCalled=%t", err, d, secondCalled)
+	}
+
+	boom := errors.New("builder boom")
+	if err := bearerassembly.MountPOSTs(t.Context(), &protected, []builder{
+		func(context.Context) (string, http.Handler, error) { return "", nil, boom },
+	}, fail); !errors.Is(err, boom) {
+		t.Fatalf("builder error = %v, want %v", err, boom)
+	}
+
+	for _, colliding := range []string{"POST /a/1", "POST /1/b", "POST /orders/9", "POST /shared/item/9"} {
+		err := bearerassembly.MountPOSTs(t.Context(), &protected, []builder{
+			func(context.Context) (string, http.Handler, error) { return "POST /notice", postOK, nil },
+			func(context.Context) (string, http.Handler, error) { return colliding, postOK, nil },
+		}, fail)
+		if d, ok := configerr.Details(err); !ok || d.Component != "routes" || d.Reason != "reserved_path" {
+			t.Fatalf("colliding %q: err=%v detail=%+v", colliding, err, d)
+		}
+	}
+
+	if err := bearerassembly.MountPOSTs(t.Context(), &protected, []builder{
+		func(context.Context) (string, http.Handler, error) { return "POST /notice", postOK, nil },
+	}, fail); err != nil {
+		t.Fatalf("valid MountPOSTs after failed attempt = %v", err)
+	}
+	if err := bearerassembly.MountPOSTs(t.Context(), &protected, []builder{
+		func(context.Context) (string, http.Handler, error) { return "POST /notice", postOK, nil },
+	}, fail); !errors.Is(err, errTest) {
+		t.Fatalf("duplicate across MountPOSTs calls = %v, want conflict", err)
+	}
+	if err := bearerassembly.MountPOSTs(t.Context(), &protected, []builder{
+		func(context.Context) (string, http.Handler, error) { return "POST /hours", postOK, nil },
+	}, fail); !errors.Is(err, errTest) {
+		t.Fatalf("MountPOSTs overlapping prior PublicGET = %v, want conflict", err)
+	}
+	if registerCalls != 1 || protectCalls != 5 {
+		t.Fatalf("single-pass violated: registerCalls=%d protectCalls=%d, want 1 and 5", registerCalls, protectCalls)
+	}
+
+	noPublic, err := auth.ProtectRoutes(routes, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bearerassembly.MountPOSTs(t.Context(), &noPublic, []builder{
+		func(context.Context) (string, http.Handler, error) { return "POST /notice", postOK, nil },
+	}, fail); err != nil {
+		t.Fatalf("MountPOSTs without PublicGETs = %v", err)
+	}
+	if err := bearerassembly.MountPOSTs(t.Context(), &noPublic, []builder{
+		func(context.Context) (string, http.Handler, error) { return "POST /notice", postOK, nil },
+	}, fail); !errors.Is(err, errTest) {
+		t.Fatalf("duplicate MountPOSTs without PublicGETs = %v, want conflict", err)
+	}
+
+	handler := protected.Middleware(protected.Mux)
+	for _, tc := range []struct {
+		method, target string
+		want           int
+		wantAllow      string
+	}{
+		{"GET", "/hours", 204, ""},
+		{"HEAD", "/hours", 401, ""},
+		{"POST", "/notice", 202, ""},
+		{"GET", "/notice", 405, "POST"},
+		{"POST", "/%6eotice", 401, ""},
+	} {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequestWithContext(t.Context(), tc.method, tc.target, http.NoBody)
+		handler.ServeHTTP(w, req)
+		if w.Code != tc.want || w.Header().Get("Allow") != tc.wantAllow {
+			t.Fatalf("%s %s = %d Allow=%q, want %d Allow=%q", tc.method, tc.target, w.Code, w.Header().Get("Allow"), tc.want, tc.wantAllow)
 		}
 	}
 }

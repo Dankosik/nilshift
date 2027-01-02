@@ -143,31 +143,32 @@ func (i Intent) prepare(context.Context, pgx.Tx) (Accepted, idempotency.Receipt,
 }
 
 func (s Start) replay(ctx context.Context, db idempotency.RowQuerier, saved idempotency.Receipt) (Accepted, error) {
-	accepted, err := receipt.DecodeResponse(saved)
-	if err != nil || !strict.ValidUUID(accepted.PaymentID) || !strict.ValidUUID(accepted.ReservationID) ||
-		accepted.Status != paymentstate.StatusPending || accepted.OrderID != "" && !strict.ValidUUID(accepted.OrderID) {
-		return Accepted{}, idempotency.ErrUnresolved
-	}
-	var payment Intent
-	err = db.QueryRow(ctx, paymentstate.OwnedTermsSQL,
-		accepted.PaymentID, s.Scope.TenantID, s.Scope.PrincipalID).Scan(
-		&payment.ReservationID, &payment.OrderID, &payment.AmountMinor, &payment.Currency)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Accepted{}, ErrForbidden
-	}
-	if err != nil {
-		return Accepted{}, err
-	}
-	if err := s.AuthorizeReplay(ctx, db, payment); err != nil {
-		return Accepted{}, err
-	}
-	original, err := receipt.DecodeIntent(saved)
-	if err != nil || original.ReservationID != accepted.ReservationID || original.OrderID != accepted.OrderID ||
-		!validAmount(original.AmountMinor, original.Currency) || !original.matchesPayment(payment) {
-		return Accepted{}, idempotency.ErrUnresolved
-	}
-	if original != s.Intent {
-		return Accepted{}, idempotency.ErrMismatch
-	}
-	return accepted, nil
+	return receipt.Replay(saved,
+		func(accepted Accepted) (func(Intent) bool, error) {
+			if !strict.ValidUUID(accepted.PaymentID) || !strict.ValidUUID(accepted.ReservationID) ||
+				accepted.Status != paymentstate.StatusPending || accepted.OrderID != "" && !strict.ValidUUID(accepted.OrderID) {
+				return nil, idempotency.ErrUnresolved
+			}
+			var payment Intent
+			err := db.QueryRow(ctx, paymentstate.OwnedTermsSQL,
+				accepted.PaymentID, s.Scope.TenantID, s.Scope.PrincipalID).Scan(
+				&payment.ReservationID, &payment.OrderID, &payment.AmountMinor, &payment.Currency)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil, ErrForbidden
+			}
+			if err != nil {
+				return nil, err
+			}
+			if err := s.AuthorizeReplay(ctx, db, payment); err != nil {
+				return nil, err
+			}
+			return func(original Intent) bool {
+				return original.ReservationID == accepted.ReservationID &&
+					original.OrderID == accepted.OrderID &&
+					validAmount(original.AmountMinor, original.Currency) &&
+					original.matchesPayment(payment)
+			}, nil
+		},
+		func(original Intent) bool { return original == s.Intent },
+	)
 }

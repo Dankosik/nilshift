@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	resendapi "github.com/resend/resend-go/v4"
 
@@ -150,7 +149,7 @@ func (c *Client) ApplySenderDefaults(msg mail.Message) mail.Message {
 }
 
 func validMessage(msg mail.Message) bool {
-	return msg.ValidDeliveryHeaders() && utf8.ValidString(msg.Text) && utf8.ValidString(msg.HTML) &&
+	return msg.ValidDeliveryHeaders() && msg.ValidUTF8Bodies() &&
 		(msg.From == "" || mail.ParseSender(msg.From) != nil) &&
 		(msg.ReplyTo == "" || mail.ParseSender(msg.ReplyTo) != nil)
 }

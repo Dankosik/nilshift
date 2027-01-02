@@ -1,9 +1,11 @@
 package stripeclient_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -245,5 +247,59 @@ func TestScopedTestKeys(t *testing.T) {
 	}
 	if calls.Load() != 3 {
 		t.Fatalf("POST count= %d", calls.Load())
+	}
+}
+
+func TestClientRedaction(t *testing.T) {
+	const secret = "rk_test_canary_7319_secret_value"
+	file := filepath.Join(t.TempDir(), "write.key")
+	if err := os.WriteFile(file, []byte(secret+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	key, err := stripeclient.LoadWriteKey(stripe.Source{AccountID: "acct_shop"}, file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawAuth atomic.Bool
+	transport := testTransport(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/account" && r.Header.Get("Authorization") == "Bearer "+secret {
+			sawAuth.Store(true)
+		}
+		_, _ = fmt.Fprint(w, `{"object":"account","id":"acct_shop"}`)
+	})
+	client, err := key.Open(t.Context(), "acct_shop", transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.CloseIdleConnections)
+	if !sawAuth.Load() {
+		t.Fatal("open did not authenticate with the configured canary key")
+	}
+
+	var logBuf bytes.Buffer
+	slog.New(slog.NewJSONHandler(&logBuf, nil)).Info("stripe", "client", client, "nil_client", (*stripeclient.Client)(nil))
+
+	if got := fmt.Sprint(any(client)); got != "[redacted]" {
+		t.Errorf("fmt.Sprint(client) = %q, want [redacted]", got)
+	}
+	if got := fmt.Sprintf("%+v", client); got != "[redacted]" {
+		t.Errorf("fmt.Sprintf(%%+v, client) = %q, want [redacted]", got)
+	}
+	if got := fmt.Sprintf("%#v", client); got != "stripeclient.Client{[redacted]}" {
+		t.Errorf("fmt.Sprintf(%%#v, client) = %q, want stripeclient.Client{[redacted]}", got)
+	}
+	if got := fmt.Sprint(any(*client)); got != "[redacted]" {
+		t.Errorf("fmt.Sprint(*client) = %q, want [redacted]", got)
+	}
+	if got := fmt.Sprintf("%#v", *client); got != "stripeclient.Client{[redacted]}" {
+		t.Errorf("fmt.Sprintf(%%#v, *client) = %q, want stripeclient.Client{[redacted]}", got)
+	}
+	logs := logBuf.String()
+	if !strings.Contains(logs, `"client":"[redacted]"`) || !strings.Contains(logs, `"nil_client":"[redacted]"`) {
+		t.Errorf("slog output did not redact client: %s", logs)
+	}
+	combined := fmt.Sprintf("%v %+v %#v %v %#v %s", client, client, client, *client, *client, logs)
+	if strings.Contains(combined, secret) {
+		t.Fatalf("secret canary leaked in diagnostics: %s", combined)
 	}
 }

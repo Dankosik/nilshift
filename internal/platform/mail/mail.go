@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"example.com/backend/internal/platform/mail/internal/reason"
 	"example.com/backend/internal/platform/service/strict"
@@ -61,6 +62,11 @@ type Message struct {
 func (m Message) ValidDeliveryHeaders() bool {
 	return strict.CleanBounded(m.DeliveryID, 256) && strict.ValidBareEmail(m.To) &&
 		m.Subject != "" && strict.CleanText(m.Subject)
+}
+
+// ValidUTF8Bodies reports whether Text and HTML contain valid UTF-8.
+func (m Message) ValidUTF8Bodies() bool {
+	return utf8.ValidString(m.Text) && utf8.ValidString(m.HTML)
 }
 
 // ParseSender parses a single RFC 5322 sender address after rejecting control

@@ -10,6 +10,23 @@ import (
 	"example.com/backend/internal/platform/postgres"
 )
 
+// ReceiptChecks returns observed startup and readiness checks for
+// app.request_receipt schema and runtime privileges.
+func ReceiptChecks(db postgres.Observer) postgres.Checks {
+	return postgres.Checks{
+		Schema: func(ctx context.Context) error {
+			start := time.Now()
+			err := CheckSchema(ctx, db.Pool)
+			return postgres.RequiredAccessError(ctx, db.Observe(ctx, "schema", start, err))
+		},
+		Access: func(ctx context.Context) error {
+			start := time.Now()
+			err := CheckAccess(ctx, db.Pool)
+			return postgres.RequiredAccessError(ctx, db.Observe(ctx, "ready", start, err))
+		},
+	}
+}
+
 // WithReceipts wraps product startup and readiness checks so app.request_receipt
 // schema and privileges are verified and observed before product checks run.
 // Returns the zero postgres.Checks if product.Schema or product.Access is nil.

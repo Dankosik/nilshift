@@ -67,6 +67,41 @@ func (f JSON[I, T]) DecodeIntent(saved Receipt) (I, error) {
 	return decode[I](saved.Intent)
 }
 
+// Replay verifies a saved JSON receipt in fail-closed security order: decode
+// saved.Response, call authorize to load authoritative state and recheck caller
+// access before inspecting incoming intent, decode saved.Intent, confirm
+// authoritative consistency (returning ErrUnresolved on failure), and compare
+// against incoming intent via matchIncoming (returning ErrMismatch on difference).
+func (f JSON[I, T]) Replay(
+	saved Receipt,
+	authorize func(T) (matchAuthoritative func(I) bool, err error),
+	matchIncoming func(I) bool,
+) (T, error) {
+	var zero T
+	if authorize == nil || matchIncoming == nil {
+		return zero, ErrUnresolved
+	}
+	savedResponse, err := f.DecodeResponse(saved)
+	if err != nil {
+		return zero, err
+	}
+	matchAuthoritative, err := authorize(savedResponse)
+	if err != nil {
+		return zero, err
+	}
+	if matchAuthoritative == nil {
+		return zero, ErrUnresolved
+	}
+	savedIntent, err := f.DecodeIntent(saved)
+	if err != nil || !matchAuthoritative(savedIntent) {
+		return zero, ErrUnresolved
+	}
+	if !matchIncoming(savedIntent) {
+		return zero, ErrMismatch
+	}
+	return savedResponse, nil
+}
+
 func decode[T any](raw jsontext.Value) (T, error) {
 	var value T
 	if raw.Kind() == jsontext.KindNull || json.Unmarshal(raw, &value, json.RejectUnknownMembers(true)) != nil {

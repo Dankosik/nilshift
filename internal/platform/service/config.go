@@ -20,6 +20,7 @@ import (
 
 const (
 	minTimeoutMillis      = 100
+	minPeerTimeoutMillis  = 25
 	maxLocalTimeoutMillis = 2000
 	shutdownReserveMillis = 2000
 	maxDurationMillis     = math.MaxInt64 / int64(time.Millisecond)
@@ -194,6 +195,24 @@ func (p Peer) validateLocalTarget(listenOn string, timeoutMillis int64) error {
 	return p.validateTimeout(timeoutMillis)
 }
 
+// ValidateTarget checks that p.Target is a valid non-wildcard host:port target
+// and that p.TimeoutMillis is at least 25 ms and representable as time.Duration.
+// Returned errors wrap configerr.ErrInvalid under component "peer".
+func (p Peer) ValidateTarget() error {
+	if _, _, err := p.parseTarget(); err != nil {
+		return err
+	}
+	return p.validateTimeoutBounds(maxDurationMillis)
+}
+
+func (p Peer) parseTarget() (string, uint16, error) {
+	host, port, err := endpoint.Target(p.Target)
+	if err != nil {
+		return "", 0, errPeer.Field("Target", configerr.Invalid)
+	}
+	return host, port, nil
+}
+
 // ValidateCaller validates c and checks that p.Target is a valid non-wildcard
 // target host:port that does not alias c.ListenOn (including localhost and
 // unspecified-address collisions on the same port) and leaves at least
@@ -203,9 +222,9 @@ func (p Peer) ValidateCaller(c Caller) error {
 	if err != nil {
 		return err
 	}
-	host, port, err := endpoint.Target(p.Target)
+	host, port, err := p.parseTarget()
 	if err != nil {
-		return errPeer.Field("Target", configerr.Invalid)
+		return err
 	}
 	if conflictsWithListener(listen, host, port) {
 		return errPeer.Field("Target", configerr.Conflict)
@@ -225,7 +244,11 @@ func conflictsWithListener(listen netip.AddrPort, host string, port uint16) bool
 }
 
 func (p Peer) validateTimeout(callerMillis int64) error {
-	if p.TimeoutMillis < 25 || p.TimeoutMillis > callerMillis-budget.CallerReserve.Milliseconds() {
+	return p.validateTimeoutBounds(callerMillis - budget.CallerReserve.Milliseconds())
+}
+
+func (p Peer) validateTimeoutBounds(maxMillis int64) error {
+	if p.TimeoutMillis < minPeerTimeoutMillis || p.TimeoutMillis > maxMillis {
 		return errPeer.Field("TimeoutMillis", configerr.OutOfRange)
 	}
 	return nil

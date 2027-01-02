@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -38,6 +39,7 @@ import (
 	"example.com/backend/internal/platform/rpc/peer/rpcclient"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/budget"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/web"
 )
@@ -86,6 +88,53 @@ func TestOpen(t *testing.T) {
 		if target, conn, err := unary.Open[health.HealthClient](ex, noTLS, nil); err == nil || err.Error() != want || target != nil || conn != nil {
 			t.Fatalf("Open with missing constructor = %v, want %q and nil handles", err, want)
 		}
+	})
+	t.Run("write_budget_bounds", func(t *testing.T) {
+		const want = "delegation requires time for the owner operation"
+		for _, tc := range []struct {
+			name    string
+			timeout int64
+			budget  time.Duration
+			valid   bool
+		}{
+			{"negative_subms", 600, -time.Nanosecond, false},
+			{"subms_positive_window", 600, 600*time.Millisecond - time.Nanosecond, true},
+			{"equal_timeout", 600, 600 * time.Millisecond, false},
+			{"subms_above_timeout", 600, 600*time.Millisecond + time.Nanosecond, false},
+			{"timeout_overflow", math.MaxInt64/int64(time.Millisecond) + 1, 0, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				cand := d
+				cand.Peer.TimeoutMillis = tc.timeout
+				cand.MinWriteBudget = tc.budget
+				target, conn, err := unary.Open(ex, cand, health.NewHealthClient)
+				if conn != nil {
+					_ = conn.Close()
+				}
+				if tc.valid {
+					if err != nil || target == nil || conn == nil {
+						t.Fatalf("Open(%s) = (%v, %v, %v), want valid target", tc.name, target, conn, err)
+					}
+					return
+				}
+				if err == nil || err.Error() != want || target != nil || conn != nil {
+					t.Fatalf("Open(%s) = (%v, %v, %v), want %q", tc.name, target, conn, err, want)
+				}
+			})
+		}
+		t.Run("max_duration_reaches_peer_validation", func(t *testing.T) {
+			cand := d
+			cand.Peer.TimeoutMillis = math.MaxInt64 / int64(time.Millisecond)
+			cand.MinWriteBudget = 0
+			target, conn, err := unary.Open(ex, cand, health.NewHealthClient)
+			if conn != nil {
+				_ = conn.Close()
+			}
+			detail, ok := configerr.Details(err)
+			if target != nil || conn != nil || !ok || detail.Component != "peer" || detail.Field != "TimeoutMillis" || detail.Reason != "out_of_range" {
+				t.Fatalf("Open(max duration) = (%v, %v, %v, detail=%+v), want peer TimeoutMillis out_of_range", target, conn, err, detail)
+			}
+		})
 	})
 	if _, _, err := unary.Open(ex, d, func(grpc.ClientConnInterface) health.HealthClient { return nil }); err == nil {
 		t.Fatal("accepted missing client")

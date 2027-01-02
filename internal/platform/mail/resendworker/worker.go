@@ -35,27 +35,22 @@ type Prepared struct {
 
 // Local binds local transactional mail preparation to a Resend mail worker.
 type Local struct {
-	CheckAccess func(context.Context, *pgxpool.Pool) error
-	PrepareTx   func(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error)
-	// Register optionally adds extra River workers or checks to the assembled registry.
-	Register     func(context.Context, *jobs.Registry, int) error
+	CheckAccess  func(context.Context, *pgxpool.Pool) error
+	PrepareTx    func(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error)
 	BeforeIntake worker.BeforeIntake
 }
 
-func (l Local) valid() bool {
-	return l.CheckAccess != nil && l.PrepareTx != nil
+func (l Local) source() mailworker.LocalSource {
+	return mailworker.LocalSource{
+		CheckAccess:  l.CheckAccess,
+		PrepareTx:    l.PrepareTx,
+		BeforeIntake: l.BeforeIntake,
+	}
 }
 
 // Command returns a managed jobs.Command that runs the Resend mail worker.
 func (l Local) Command(owner, configFile string) jobs.Command[Config] {
-	cmd := jobs.Command[Config]{
-		Owner: owner, ConfigFile: configFile,
-		BeforeIntake: l.BeforeIntake,
-	}
-	if l.valid() {
-		cmd.Prepare = l.Prepare
-	}
-	return cmd
+	return mailworker.LocalCommand(owner, configFile, l.source(), l.PrepareRegistration)
 }
 
 // Prepare resolves worker concurrency, opens the Resend client, and registers
@@ -75,50 +70,47 @@ func (c Config) Prepare(life *proc.Scope) (Prepared, error) {
 	return Prepared{Sender: sender, WorkerCount: count}, nil
 }
 
-// Prepare validates l and cfg, opens the Resend sender owned by life, and
+// PrepareRegistration validates l and cfg, opens the Resend sender owned by
+// life, and returns a jobs.Registration capping MaxDeliveryAge to
+// resend.IdempotencyWindow.
+func (l Local) PrepareRegistration(cfg Config, life *proc.Scope) (jobs.Registration, error) {
+	return mailworker.PrepareLocalRegistration(l.source(), func() (mailworker.LocalWorker, error) {
+		prepared, err := cfg.Prepare(life)
+		if err != nil {
+			return mailworker.LocalWorker{}, err
+		}
+		return mailworker.LocalWorker{
+			Sender:         prepared.Sender,
+			MaxWorkers:     prepared.WorkerCount,
+			SendTimeout:    prepared.Sender.Timeout(),
+			MaxDeliveryAge: resend.IdempotencyWindow,
+		}, nil
+	})
+}
+
+// Prepare validates l, ctx, and cfg, opens the Resend sender owned by life, and
 // returns a jobs.Assemble function capping MaxDeliveryAge to
 // resend.IdempotencyWindow.
-func (l Local) Prepare(_ context.Context, cfg Config, life *proc.Scope) (jobs.Assemble, error) {
-	if !l.valid() {
-		return nil, jobs.ErrRegistry
-	}
-	prepared, err := cfg.Prepare(life)
-	if err != nil {
-		return nil, err
-	}
-	return l.assemble(prepared.Sender, prepared.WorkerCount, prepared.Sender.Timeout()), nil
+func (l Local) Prepare(ctx context.Context, cfg Config, life *proc.Scope) (jobs.Assemble, error) {
+	return mailworker.PrepareLocalAssemble(ctx, l.source(), func() (jobs.Registration, error) {
+		return l.PrepareRegistration(cfg, life)
+	})
 }
 
 // RunWithConfig runs the Resend mail worker directly against pool using cfg.
 func (l Local) RunWithConfig(ctx context.Context, pool *pgxpool.Pool, cfg Config) error {
-	if !l.valid() {
-		return jobs.ErrRegistry
-	}
-	runner := jobs.Runner{BeforeIntake: l.BeforeIntake}
-	return runner.RunWithPool(ctx, pool, jobs.Prepared(func(startup context.Context, life *proc.Scope) (jobs.Assemble, error) {
-		return l.Prepare(startup, cfg, life)
-	}))
+	return mailworker.RunLocalWithConfig(ctx, pool, l.source(), func(life *proc.Scope) (jobs.Registration, error) {
+		return l.PrepareRegistration(cfg, life)
+	})
 }
 
 // Run runs the mail worker against pool with a caller-supplied Sender, worker
 // count, and sendTimeout, capping MaxDeliveryAge to resend.IdempotencyWindow.
 func (l Local) Run(ctx context.Context, pool *pgxpool.Pool, sender mailworker.Sender, maxWorkers int, sendTimeout time.Duration) error {
-	runner := jobs.Runner{BeforeIntake: l.BeforeIntake}
-	return runner.RunWithPool(ctx, pool, l.assemble(sender, maxWorkers, sendTimeout))
-}
-
-func (l Local) assemble(sender mailworker.Sender, maxWorkers int, sendTimeout time.Duration) jobs.Assemble {
-	return func(ctx context.Context, pool *pgxpool.Pool, _ *proc.Scope) (*jobs.Registry, error) {
-		if !l.valid() {
-			return nil, jobs.ErrRegistry
-		}
-		w := &mailworker.Worker{
-			Pool:           pool,
-			Sender:         sender,
-			Source:         mailworker.TxSource(l.PrepareTx),
-			MaxDeliveryAge: resend.IdempotencyWindow,
-			SendTimeout:    sendTimeout,
-		}
-		return mailworker.Assemble(ctx, w, maxWorkers, l.CheckAccess, l.Register)
-	}
+	return mailworker.RunLocal(ctx, pool, l.source(), mailworker.LocalWorker{
+		Sender:         sender,
+		MaxWorkers:     maxWorkers,
+		SendTimeout:    sendTimeout,
+		MaxDeliveryAge: resend.IdempotencyWindow,
+	})
 }

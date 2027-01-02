@@ -9,6 +9,7 @@ import (
 	"github.com/riverqueue/river"
 
 	"example.com/backend/internal/platform/jobs"
+	"example.com/backend/internal/platform/mail/mailworker"
 	"example.com/backend/internal/platform/mail/resendworker"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/webhook/ingest"
@@ -26,55 +27,49 @@ type Config struct {
 // Command returns a managed jobs.Command that runs both tracked outbound Resend
 // delivery and inbound webhook reconciliation workers.
 func (l Local) Command(owner, configFile string) jobs.Command[Config] {
-	return jobs.Command[Config]{
-		Owner: owner, ConfigFile: configFile,
-		Prepare: l.prepare,
-	}
+	return mailworker.LocalCommand(owner, configFile, l.source(), l.PrepareRegistration)
 }
 
 // Run runs the tracked Resend outbound and webhook workers directly against
 // pool using c.
 func (l Local) Run(ctx context.Context, pool *pgxpool.Pool, c Config) error {
-	return (jobs.Runner{}).RunWithPool(ctx, pool, jobs.Prepared(func(startup context.Context, life *proc.Scope) (jobs.Assemble, error) {
-		return l.prepare(startup, c, life)
-	}))
-}
-
-func (l Local) prepare(_ context.Context, c Config, life *proc.Scope) (jobs.Assemble, error) {
-	register, err := l.PrepareRegistration(c, life)
-	if err != nil {
-		return nil, err
-	}
-	return register.Assemble, nil
+	return mailworker.RunLocalWithConfig(ctx, pool, l.source(), func(life *proc.Scope) (jobs.Registration, error) {
+		return l.PrepareRegistration(c, life)
+	})
 }
 
 // PrepareRegistration opens the recipient-witness source and Resend sender
 // owned by life and returns a jobs.Registration that registers both outbound
 // mail delivery and webhook ingest workers along with their privilege checks.
 func (l Local) PrepareRegistration(c Config, life *proc.Scope) (jobs.Registration, error) {
-	if l.CheckAccess == nil || l.PrepareTx == nil {
-		return nil, jobs.ErrRegistry
-	}
-	recipients, err := c.Source.Open()
-	if err != nil {
-		return nil, resendhook.SourceConfigError(err, jobs.ErrConfig)
-	}
-	prepared, err := c.Prepare(life)
-	if err != nil {
-		return nil, err
-	}
-	tracker := Tracker{Recipients: recipients, OnDeliveredTx: l.OnDeliveredTx}
-	return func(r *jobs.Registry, pool *pgxpool.Pool) error {
-		w := tracker.outgoing(pool, l, prepared.Sender)
-		if err := w.Register(r, prepared.WorkerCount, l.checkAccess); err != nil {
-			return err
+	return mailworker.PrepareLocalRegistration(l.source(), func() (mailworker.LocalWorker, error) {
+		recipients, err := c.Source.Open()
+		if err != nil {
+			return mailworker.LocalWorker{}, resendhook.SourceConfigError(err, jobs.ErrConfig)
 		}
-		jobs.RegisterWorker(r, prepared.WorkerCount, &subscriber{pool: pool, tracker: tracker})
-		r.Require(func(check context.Context) error {
-			return jobs.CheckAccessFor(check, pool, "webhook_ingest", "SELECT "+schema.WorkerAccessSQL)
-		})
-		return nil
-	}, nil
+		prepared, err := c.Prepare(life)
+		if err != nil {
+			return mailworker.LocalWorker{}, err
+		}
+		tracker := Tracker{Recipients: recipients, OnDeliveredTx: l.OnDeliveredTx}
+		return mailworker.LocalWorker{
+			Sender:       prepared.Sender,
+			MaxWorkers:   prepared.WorkerCount,
+			SendTimeout:  prepared.Sender.Timeout(),
+			PrepareTx:    tracker.prepareTx(l.PrepareTx, prepared.Sender),
+			RecordSentTx: tracker.recordResponseTx,
+			Register: func(r *jobs.Registry, pool *pgxpool.Pool) error {
+				r.Require(func(check context.Context) error {
+					return checkDeliveryAccess(check, pool)
+				})
+				jobs.RegisterWorker(r, prepared.WorkerCount, &subscriber{pool: pool, tracker: tracker})
+				r.Require(func(check context.Context) error {
+					return jobs.CheckAccessFor(check, pool, "webhook_ingest", "SELECT "+schema.WorkerAccessSQL)
+				})
+				return nil
+			},
+		}, nil
+	})
 }
 
 type subscriber struct {

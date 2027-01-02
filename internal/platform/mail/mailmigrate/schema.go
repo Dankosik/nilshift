@@ -1,5 +1,7 @@
 package mailmigrate
 
+import "example.com/backend/internal/platform/internal/tablecheck"
+
 // VerifySchemaSQL is a PostgreSQL verification query asserting the required
 // columns, types, defaults, NOT NULL constraints, unique indexes, and CHECK
 // invariants of app.mail_deliveries.
@@ -20,14 +22,13 @@ const VerifySchemaSQL = `WITH required(col,typ,mandatory,def) AS (VALUES
     ('created_at','timestamptz',true,'now()'),
     ('finalized_at','timestamptz',false,NULL)
 ), constraints AS (
-    SELECT contype, conkey, pg_get_constraintdef(oid) AS definition
+    SELECT pg_get_constraintdef(oid) AS definition
     FROM pg_catalog.pg_constraint
     WHERE conrelid='app.mail_deliveries'::regclass AND convalidated AND conenforced AND NOT condeferrable
 )
 SELECT EXISTS (
-    SELECT FROM pg_catalog.pg_class WHERE oid='app.mail_deliveries'::regclass
-        AND relkind='r' AND relpersistence='p' AND NOT relrowsecurity
-        AND relowner=(current_database() || '_migrator')::regrole
+    SELECT FROM pg_catalog.pg_class c WHERE c.oid='app.mail_deliveries'::regclass
+        AND ` + tablecheck.OwnedSQL + `
 )
 AND NOT EXISTS (
     SELECT FROM pg_catalog.pg_attribute
@@ -44,7 +45,7 @@ AND NOT EXISTS (
         OR (col='send_by' AND a.atttypmod NOT IN (-1, 6))
         OR attidentity<>'' OR attgenerated<>''
         OR pg_get_expr(adbin,adrelid) IS DISTINCT FROM def
-        OR (mandatory AND NOT EXISTS (SELECT FROM constraints WHERE contype='n' AND conkey=ARRAY[a.attnum]))
+        OR (mandatory AND NOT ` + tablecheck.ValidatedNotNullSQL + `)
 )
 AND (SELECT count(*) FROM pg_catalog.pg_index
     WHERE indrelid='app.mail_deliveries'::regclass AND (indisunique OR indisexclusion))=2

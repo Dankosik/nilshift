@@ -27,6 +27,8 @@ import (
 // during startup preflight.
 var ErrTrust = service.ErrTrust
 
+const poolCloseTimeout = time.Second
+
 // Config configures a PostgreSQL-backed mutual TLS peer gRPC service.
 type Config struct {
 	Telemetry *telemetry.Config `yaml:"Telemetry"`
@@ -235,7 +237,7 @@ func (p *process) open(ctx context.Context, opts ServerOptions) error {
 }
 
 func (p *process) cleanup(ctx context.Context) error {
-	cleanup, done := proc.CleanupContext(ctx, p.shutdownDeadline, time.Second)
+	cleanup, done := proc.CleanupContext(ctx, p.shutdownDeadline, poolCloseTimeout+p.db.FlushReserve())
 	defer done()
 	result := p.db.Close(cleanup, p.resources.Close(cleanup))
 	if result.TelemetryFailed {

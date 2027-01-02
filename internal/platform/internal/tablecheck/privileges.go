@@ -25,6 +25,11 @@ const RestrictedSQL = OwnedSQL + `
         WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
             AND (is_grantable OR NOT EXISTS (SELECT FROM rights WHERE login = grantee)))`
 
+const ValidatedNotNullSQL = `EXISTS (
+    SELECT FROM pg_catalog.pg_constraint
+    WHERE conrelid = attrelid AND conkey = ARRAY[attnum]
+        AND contype = 'n' AND convalidated AND conenforced AND NOT condeferrable)`
+
 func ValidNames(names ...string) bool {
 	for _, name := range names {
 		if name == "" || strings.TrimSpace(name) != name {
