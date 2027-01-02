@@ -1,12 +1,11 @@
 package sharedread_test
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"log/slog"
 	"maps"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -66,8 +65,13 @@ type result struct {
 func TestConfiguration(t *testing.T) {
 	s, r := source(t, 1)
 	var empty sharedread.View[int, int]
-	if value, err := empty.Get(t.Context(), 1); !errors.Is(err, sharedread.ErrUnavailable) || value != 0 {
-		t.Fatal("empty view granted access")
+	for _, uninitialized := range []*sharedread.View[int, int]{nil, &empty} {
+		if value, err := uninitialized.Get(t.Context(), 1); !errors.Is(err, sharedread.ErrUnavailable) || value != 0 {
+			t.Fatalf("uninitialized view (nil=%t) granted access: %d, %v", uninitialized == nil, value, err)
+		}
+	}
+	if _, err := sharedread.Attach(nil, 1); !errors.Is(err, sharedread.ErrConfig) {
+		t.Fatal("nil scope accepted")
 	}
 	if _, err := sharedread.Attach(new(proc.Scope), 1); !errors.Is(err, proc.ErrRegistration) {
 		t.Fatal("unowned source")
@@ -83,6 +87,7 @@ func TestConfiguration(t *testing.T) {
 	}
 	for _, bad := range []func(*sharedread.Projection[int, int]){
 		func(p *sharedread.Projection[int, int]) { p.Name = "" },
+		func(p *sharedread.Projection[int, int]) { p.Name = "   " },
 		func(p *sharedread.Projection[int, int]) { p.Participants = 0 },
 		func(p *sharedread.Projection[int, int]) { p.LoadTimeout = -1 },
 		func(p *sharedread.Projection[int, int]) { p.AuthorizeDelivery = nil },
@@ -102,6 +107,16 @@ func TestConfiguration(t *testing.T) {
 	} else if detail, ok := configerr.Details(err); !ok || detail != (configerr.Detail{Component: "sharedread", Field: "KeyParts", Reason: "required"}) {
 		t.Fatalf("missing key parts diagnostic: %v", err)
 	}
+	type mutableKey struct{ Ptr *int }
+	if _, err := sharedread.New(s, sharedread.Projection[mutableKey, int]{
+		Name: "mutable_key", Participants: 1, LoadTimeout: time.Second,
+		KeyParts:          func(mutableKey) []string { return []string{"k"} },
+		AuthorizeDelivery: func(context.Context, mutableKey) error { return nil },
+		Load:              func(context.Context, mutableKey) (int, error) { return 1, nil },
+		Validate:          func(mutableKey, int) error { return nil },
+	}, nil); !errors.Is(err, sharedread.ErrConfig) {
+		t.Fatal("shared a mutable key type")
+	}
 	type mutable struct{ Buffer [1][]byte }
 	if _, err := sharedread.New(s, sharedread.Projection[int, mutable]{
 		Name: "mutable", Participants: 1, LoadTimeout: time.Second, KeyParts: projection().KeyParts, AuthorizeDelivery: projection().AuthorizeDelivery,
@@ -109,6 +124,21 @@ func TestConfiguration(t *testing.T) {
 		Validate: func(int, mutable) error { return nil },
 	}, nil); !errors.Is(err, sharedread.ErrConfig) {
 		t.Fatal("shared a mutable buffer")
+	}
+	type immutableComposite struct {
+		ID     [16]byte
+		Active bool
+		Score  float64
+		Label  string
+	}
+	if _, err := sharedread.New(s, sharedread.Projection[immutableComposite, immutableComposite]{
+		Name: "composite", Participants: 1, LoadTimeout: time.Second,
+		KeyParts:          func(k immutableComposite) []string { return []string{k.Label} },
+		AuthorizeDelivery: func(context.Context, immutableComposite) error { return nil },
+		Load:              func(_ context.Context, k immutableComposite) (immutableComposite, error) { return k, nil },
+		Validate:          func(immutableComposite, immutableComposite) error { return nil },
+	}, nil); err != nil {
+		t.Fatalf("valid immutable composite rejected: %v", err)
 	}
 	v := view(t, s, projection())
 	if value, err := v.Get(t.Context(), 1); err != nil || value != 1 {
@@ -146,6 +176,124 @@ func TestCopiesConfiguration(t *testing.T) {
 	}
 }
 
+type stubCopies struct {
+	get func(context.Context, string, func(int) error) (int, sharedread.Lookup)
+	set func(context.Context, string, int)
+}
+
+func (*stubCopies) Check(time.Duration) error { return nil }
+
+func (c *stubCopies) Get(ctx context.Context, key string, validate func(int) error) (int, sharedread.Lookup) {
+	return c.get(ctx, key, validate)
+}
+
+func (c *stubCopies) Set(ctx context.Context, key string, value int) {
+	c.set(ctx, key, value)
+}
+
+func TestCopies(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, r := source(t, 1)
+		defer func() {
+			if err := r.Close(t.Context()); err != nil {
+				t.Error(err)
+			}
+		}()
+
+		var loads, writes atomic.Int32
+		var expireLoad, returnInvalid bool
+		p := projection()
+		p.LoadTimeout = 100 * time.Millisecond
+		p.Load = func(ctx context.Context, id int) (int, error) {
+			loads.Add(1)
+			if expireLoad {
+				<-ctx.Done()
+			}
+			if returnInvalid {
+				return id + 1, nil
+			}
+			return id, nil
+		}
+
+		var status sharedread.Lookup
+		var cached int
+		var expireGet bool
+		var lastGetKey, lastSetKey string
+		var lastSetVal int
+		copies := &stubCopies{
+			get: func(ctx context.Context, key string, validate func(int) error) (int, sharedread.Lookup) {
+				lastGetKey = key
+				if expireGet {
+					<-ctx.Done()
+				}
+				if status == sharedread.Hit {
+					if err := validate(cached); err != nil {
+						return 0, sharedread.Refill
+					}
+					return cached, sharedread.Hit
+				}
+				return 0, status
+			},
+			set: func(_ context.Context, key string, value int) {
+				lastSetKey = key
+				lastSetVal = value
+				writes.Add(1)
+			},
+		}
+		v, err := sharedread.New(s, p, copies)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		status, cached = sharedread.Hit, 7
+		if got, err := v.Get(t.Context(), 7); err != nil || got != 7 || lastGetKey != "7" || loads.Load() != 0 || writes.Load() != 0 {
+			t.Fatalf("hit = (%d, %v), key=%q loads=%d writes=%d", got, err, lastGetKey, loads.Load(), writes.Load())
+		}
+
+		status, cached = sharedread.Hit, 999
+		if got, err := v.Get(t.Context(), 7); err != nil || got != 7 || lastSetKey != "7" || lastSetVal != 7 || loads.Load() != 1 || writes.Load() != 1 {
+			t.Fatalf("invalid hit = (%d, %v), set=(%q, %d) loads=%d writes=%d", got, err, lastSetKey, lastSetVal, loads.Load(), writes.Load())
+		}
+
+		status = sharedread.Refill
+		if got, err := v.Get(t.Context(), 8); err != nil || got != 8 || lastSetKey != "8" || lastSetVal != 8 || loads.Load() != 2 || writes.Load() != 2 {
+			t.Fatalf("refill = (%d, %v), set=(%q, %d) loads=%d writes=%d", got, err, lastSetKey, lastSetVal, loads.Load(), writes.Load())
+		}
+
+		status, returnInvalid = sharedread.Refill, true
+		if got, err := v.Get(t.Context(), 13); err == nil || got != 0 || loads.Load() != 3 || writes.Load() != 2 {
+			t.Fatalf("invalid source load = (%d, %v), loads=%d writes=%d", got, err, loads.Load(), writes.Load())
+		}
+		returnInvalid = false
+
+		for _, nonRefill := range []sharedread.Lookup{sharedread.Bypass, sharedread.Lookup(99)} {
+			status = nonRefill
+			prevLoads := loads.Load()
+			if got, err := v.Get(t.Context(), 9); err != nil || got != 9 || loads.Load() != prevLoads+1 || writes.Load() != 2 {
+				t.Fatalf("lookup %d = (%d, %v), loads=%d writes=%d", nonRefill, got, err, loads.Load(), writes.Load())
+			}
+		}
+
+		status, expireGet = sharedread.Refill, true
+		prevLoads := loads.Load()
+		if got, err := v.Get(t.Context(), 10); !errors.Is(err, context.DeadlineExceeded) || got != 0 || loads.Load() != prevLoads || writes.Load() != 2 {
+			t.Fatalf("expired get = (%d, %v), loads=%d writes=%d", got, err, loads.Load(), writes.Load())
+		}
+		expireGet = false
+
+		status, expireLoad = sharedread.Refill, true
+		if got, err := v.Get(t.Context(), 11); err != nil || got != 11 || writes.Load() != 2 {
+			t.Fatalf("expired load = (%d, %v), writes=%d", got, err, writes.Load())
+		}
+		expireLoad = false
+
+		r.Stop()
+		if got, err := v.Get(t.Context(), 12); err != nil || got != 12 || writes.Load() != 2 {
+			t.Fatalf("stopping = (%d, %v), writes=%d", got, err, writes.Load())
+		}
+	})
+}
+
 func read(ctx context.Context, v *sharedread.View[int, int], key int) <-chan result {
 	done := make(chan result, 1)
 	go func() { value, err := v.Get(ctx, key); done <- result{value, err} }()
@@ -154,6 +302,7 @@ func read(ctx context.Context, v *sharedread.View[int, int], key int) <-chan res
 
 func TestAdmissionAfterCancellation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		reader := oteltest.RecordMetrics(t)
 		s, _ := source(t, 1)
 		p := projection()
 		var calls atomic.Int32
@@ -197,6 +346,9 @@ func TestAdmissionAfterCancellation(t *testing.T) {
 			if got := <-live; got != (result{11, nil}) || int(calls.Load()) != round+1 {
 				t.Fatalf("live %+v, calls %d", got, calls.Load())
 			}
+		}
+		if got := displayCounts(t, oteltest.CollectMetrics(t, reader))["view_rejected"]; got != 2 {
+			t.Fatalf("view_rejected count = %d, want 2", got)
 		}
 	})
 }
@@ -329,9 +481,7 @@ func TestDelivery(t *testing.T) {
 	for _, test := range []string{"revoked", "missing", "cancel", "panic", "invalid"} {
 		t.Run(test, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				var logs bytes.Buffer
-				defer slog.SetDefault(slog.Default())
-				slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+				logs := oteltest.CaptureLogs(t)
 				s, _ := source(t, 1)
 				p := projection()
 				denied, missing := errors.New("access denied"), errors.New("not found")
@@ -398,7 +548,7 @@ func TestDelivery(t *testing.T) {
 					if b.err == nil || b.value != 0 {
 						t.Fatal("bad result exposed")
 					}
-					if test == "panic" && (!bytes.Contains(logs.Bytes(), []byte("panic")) || bytes.Contains(logs.Bytes(), []byte("private-"))) {
+					if test == "panic" && (!strings.Contains(logs.String(), "panic") || strings.Contains(logs.String(), "private-")) {
 						t.Fatal("missing redacted panic diagnostic")
 					}
 				}

@@ -3,8 +3,11 @@ package valkeyview_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +18,7 @@ import (
 	"example.com/backend/internal/platform/cache/valkeyview"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 )
 
 func config(t *testing.T) *redis.Config {
@@ -42,6 +46,8 @@ func TestAttach(t *testing.T) {
 			field    string
 		}{
 			{valkeyview.Timeouts{}, "Get"},
+			{valkeyview.Timeouts{Get: -1, Write: time.Second}, "Get"},
+			{valkeyview.Timeouts{Get: time.Second, Write: 0}, "Write"},
 			{valkeyview.Timeouts{Get: time.Second, Write: -1}, "Write"},
 		} {
 			_, err := valkeyview.AttachWithTimeouts(life, c, tc.timeouts)
@@ -81,5 +87,42 @@ func TestAttach(t *testing.T) {
 	defer cancel()
 	if err := client.Raw().Ping(ctx).Err(); !errors.Is(err, goredis.ErrClosed) {
 		t.Fatalf("after close: %v", err)
+	}
+}
+
+func TestZeroClientAndRedaction(t *testing.T) {
+	logs := oteltest.CaptureLogs(t)
+	zero := new(valkeyview.Client)
+	copies := valkeyview.JSON[int](zero, time.Second)
+	if got, lookup := copies.Get(t.Context(), "k", func(int) error { return nil }); got != 0 || lookup != sharedread.Bypass {
+		t.Fatalf("zero client Get = (%d, %v), want (0, Bypass)", got, lookup)
+	}
+	copies.Set(t.Context(), "k", 42)
+	if logs.String() != "" {
+		t.Fatalf("zero client emitted unexpected log: %s", logs.String())
+	}
+
+	var client *valkeyview.Client
+	r, err := proc.Assemble(func(life *proc.Scope) error {
+		var err error
+		client, err = valkeyview.Attach(life, config(t))
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := r.Close(t.Context()); err != nil {
+			t.Error(err)
+		}
+	}()
+	for _, c := range []*valkeyview.Client{nil, zero, client} {
+		logs.Reset()
+		slog.Info("cache", slog.Any("client", c))
+		for _, out := range []string{c.String(), fmt.Sprintf("%+v", c), fmt.Sprintf("%#v", c), logs.String()} {
+			if strings.Contains(out, "test-secret") || strings.Contains(out, "127.0.0.1") || !strings.Contains(out, "[redacted]") {
+				t.Fatalf("client formatting leaked internal state: %q", out)
+			}
+		}
 	}
 }

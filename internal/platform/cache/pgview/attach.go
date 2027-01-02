@@ -24,6 +24,9 @@ func Attach(life *proc.Scope, pool *pgxpool.Pool, reserve int32) (*sharedread.So
 	if reserve < 0 {
 		return nil, errors.Join(sharedread.ErrConfig, configuration.Field("Reserve", configerr.OutOfRange))
 	}
-	capacity := pool.Stat().MaxConns()
-	return sharedread.Attach(life, int(max(1, capacity-reserve)))
+	limit := 1
+	if capacity := pool.Stat().MaxConns(); capacity > reserve {
+		limit = int(capacity - reserve)
+	}
+	return sharedread.Attach(life, limit)
 }

@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"log/slog"
 	"sync/atomic"
 	"time"
 
@@ -20,7 +21,11 @@ import (
 	"example.com/backend/internal/platform/service/configerr"
 )
 
-var configuration = configerr.New("valkeyview")
+var (
+	configuration   = configerr.New("valkeyview")
+	defaultTimeouts = Timeouts{Get: 120 * time.Millisecond, Write: 90 * time.Millisecond}
+	errCodecPanic   = errors.New("codec panic")
+)
 
 // Timeouts configures per-command deadlines for Valkey cache reads and fills.
 type Timeouts struct {
@@ -30,8 +35,20 @@ type Timeouts struct {
 	Write time.Duration
 }
 
+func (t Timeouts) check() error {
+	switch {
+	case t.Get <= 0:
+		return errors.Join(sharedread.ErrConfig, configuration.Field("Get", configerr.OutOfRange))
+	case t.Write <= 0:
+		return errors.Join(sharedread.ErrConfig, configuration.Field("Write", configerr.OutOfRange))
+	default:
+		return nil
+	}
+}
+
 // Client manages a process-owned Valkey/Redis connection for fail-open shared
-// read copies and tracks outage warning suppression.
+// read copies and tracks outage warning suppression. Its formatted and logged
+// representations are redacted.
 type Client struct {
 	raw          *goredis.Client
 	timeouts     Timeouts
@@ -39,11 +56,33 @@ type Client struct {
 	lookupOutage atomic.Bool
 }
 
+// String redacts Client when formatted.
+func (*Client) String() string { return "[redacted]" }
+
+// GoString redacts Client in %#v formatting.
+func (*Client) GoString() string { return "valkeyview.Client{[redacted]}" }
+
+// LogValue redacts Client in structured logs.
+func (*Client) LogValue() slog.Value { return slog.StringValue("[redacted]") }
+
+func (c *Client) ready() bool {
+	return c != nil && c.raw != nil
+}
+
+func (c *Client) isStopping() bool {
+	select {
+	case <-c.stopping:
+		return true
+	default:
+		return false
+	}
+}
+
 // Attach connects a Valkey Client with default timeouts (120ms Get, 90ms Write)
 // and registers cleanup on life. If cfg is nil, Attach returns (nil, nil) to
 // disable remote copies while keeping source and participant limits active.
 func Attach(life *proc.Scope, cfg *redis.Config) (*Client, error) {
-	return AttachWithTimeouts(life, cfg, Timeouts{Get: 120 * time.Millisecond, Write: 90 * time.Millisecond})
+	return AttachWithTimeouts(life, cfg, defaultTimeouts)
 }
 
 // AttachWithTimeouts connects a Valkey Client using explicit command timeouts
@@ -52,11 +91,8 @@ func AttachWithTimeouts(life *proc.Scope, cfg *redis.Config, timeouts Timeouts) 
 	if cfg == nil {
 		return nil, nil //nolint:nilnil // An omitted cache disables remote copies.
 	}
-	if timeouts.Get <= 0 {
-		return nil, errors.Join(sharedread.ErrConfig, configuration.Field("Get", configerr.OutOfRange))
-	}
-	if timeouts.Write <= 0 {
-		return nil, errors.Join(sharedread.ErrConfig, configuration.Field("Write", configerr.OutOfRange))
+	if err := timeouts.check(); err != nil {
+		return nil, err
 	}
 	raw, err := redis.NewClient(*cfg)
 	if err != nil {
@@ -85,11 +121,15 @@ func JSON[V any](c *Client, ttl time.Duration) sharedread.Copies[V] {
 	return copies[V]{client: c, ttl: ttl}
 }
 
+func validTTL(ttl time.Duration) bool {
+	return ttl >= time.Millisecond && ttl%time.Millisecond == 0
+}
+
 func (c copies[V]) Check(loadTimeout time.Duration) error {
-	if c.client.raw == nil {
+	if !c.client.ready() {
 		return sharedread.ErrConfig
 	}
-	if c.ttl < time.Millisecond || c.ttl%time.Millisecond != 0 {
+	if !validTTL(c.ttl) {
 		return errors.Join(sharedread.ErrConfig, configuration.Field("TTL", configerr.Invalid))
 	}
 	if c.client.timeouts.Get >= loadTimeout {
@@ -99,6 +139,14 @@ func (c copies[V]) Check(loadTimeout time.Duration) error {
 }
 
 func (c copies[V]) Get(parent context.Context, key string, validate func(V) error) (V, sharedread.Lookup) {
+	var zero V
+	if !c.client.ready() {
+		return zero, sharedread.Bypass
+	}
+	if validate == nil {
+		warn(parent, cmdGet, cacheSignal{outcome: outcomeError, cause: causeValidation})
+		return zero, sharedread.Bypass
+	}
 	ctx, cancel := context.WithTimeout(parent, c.client.timeouts.Get)
 	defer cancel()
 
@@ -106,57 +154,68 @@ func (c copies[V]) Get(parent context.Context, key string, validate func(V) erro
 	data, err := c.client.raw.Get(ctx, key).Bytes()
 	elapsed := time.Since(start)
 
-	value, lookup, signal := getResult(data, err, validate)
-	c.client.recordCommand(parent, "get", elapsed, signal)
+	value, lookup, signal := decodeResult(data, err, validate)
+	c.client.recordCommand(parent, cmdGet, elapsed, signal)
 	return value, lookup
 }
 
-func getResult[V any](data []byte, err error, validate func(V) error) (value V, lookup sharedread.Lookup, signal cacheSignal) {
+func decodeResult[V any](data []byte, err error, validate func(V) error) (V, sharedread.Lookup, cacheSignal) {
+	var zero V
 	switch {
 	case errors.Is(err, goredis.Nil):
-		return value, sharedread.Refill, cacheSignal{outcome: "miss"}
+		return zero, sharedread.Refill, cacheSignal{outcome: outcomeMiss}
 	case err != nil:
-		return value, sharedread.Bypass, commandOutcome(err)
+		return zero, sharedread.Bypass, commandOutcome(err)
 	}
 
+	decoded, decodeErr := decodeCopy[V](data)
+	switch {
+	case errors.Is(decodeErr, errCodecPanic):
+		return zero, sharedread.Bypass, cacheSignal{outcome: outcomeError, cause: causeCodec}
+	case decodeErr != nil:
+		return zero, sharedread.Refill, cacheSignal{outcome: outcomeInvalid, cause: causeDecode}
+	case validate(decoded) != nil:
+		return zero, sharedread.Refill, cacheSignal{outcome: outcomeInvalid, cause: causeValidation}
+	default:
+		return decoded, sharedread.Hit, cacheSignal{outcome: outcomeHit}
+	}
+}
+
+func decodeCopy[V any](data []byte) (decoded V, err error) {
 	defer func() {
 		if recover() != nil {
-			lookup = sharedread.Bypass
-			signal = cacheSignal{outcome: cacheError, cause: "codec"}
+			var zero V
+			decoded, err = zero, errCodecPanic
 		}
 	}()
-	var decoded V
-	if json.Unmarshal(data, &decoded, json.RejectUnknownMembers(true)) != nil {
-		return value, sharedread.Refill, cacheSignal{outcome: cacheInvalid, cause: "decode"}
-	}
-	if validate(decoded) != nil {
-		return value, sharedread.Refill, cacheSignal{outcome: cacheInvalid, cause: "validation"}
-	}
-	return decoded, sharedread.Hit, cacheSignal{outcome: "hit"}
+	err = json.Unmarshal(data, &decoded, json.RejectUnknownMembers(true))
+	return decoded, err
+}
+
+func encodeCopy[V any](value V) (data []byte, ok bool) {
+	defer func() {
+		if recover() != nil {
+			data = nil
+			ok = false
+		}
+	}()
+	encoded, err := json.Marshal(value)
+	return encoded, err == nil
 }
 
 func (c copies[V]) Set(parent context.Context, key string, value V) {
-	ctx, cancel := context.WithTimeout(parent, c.client.timeouts.Write)
-	defer cancel()
-	defer func() {
-		if recover() != nil {
-			warn(parent, "set", cacheSignal{outcome: cacheError, cause: "codec"})
-		}
-	}()
-	data, err := json.Marshal(value)
-	if err != nil {
-		warn(parent, "set", cacheSignal{outcome: cacheError, cause: "codec"})
+	if !c.client.ready() || !validTTL(c.ttl) || c.client.isStopping() || parent.Err() != nil {
 		return
 	}
-	select {
-	case <-c.client.stopping:
+	data, ok := encodeCopy(value)
+	if !ok {
+		warn(parent, cmdSet, cacheSignal{outcome: outcomeError, cause: causeCodec})
 		return
-	case <-ctx.Done():
-		return
-	default:
 	}
 
+	ctx, cancel := context.WithTimeout(parent, c.client.timeouts.Write)
+	defer cancel()
 	start := time.Now()
-	err = c.client.raw.Set(ctx, key, data, c.ttl).Err()
-	c.client.recordCommand(parent, "set", time.Since(start), commandOutcome(err))
+	err := c.client.raw.Set(ctx, key, data, c.ttl).Err()
+	c.client.recordCommand(parent, cmdSet, time.Since(start), commandOutcome(err))
 }
