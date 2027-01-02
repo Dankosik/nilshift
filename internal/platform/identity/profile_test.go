@@ -1,27 +1,40 @@
 package identity_test
 
 import (
+	"errors"
 	"testing"
 
 	"example.com/backend/internal/platform/identity"
 )
 
 func TestProfileNames(t *testing.T) {
-	for _, name := range []string{"", " app", "app ", "a\nb", "a\xff"} {
-		if (identity.Profile{ClientID: name, Audience: "api"}).Validate() == nil ||
-			(identity.DelegatedProfile{DelegatorClientID: name, Audience: "api"}).Validate() == nil {
-			t.Errorf("accepted invalid identity %q", name)
+	t.Parallel()
+	for _, name := range []string{"", " ", " app", "app ", "a\nb", "a\xff"} {
+		if err := (identity.Profile{ClientID: name, Audience: "api"}).Validate(); !errors.Is(err, identity.ErrConfig) {
+			t.Errorf("Profile accepted invalid ClientID %q: %v", name, err)
+		}
+		if err := (identity.Profile{ClientID: "web", Audience: name}).Validate(); !errors.Is(err, identity.ErrConfig) {
+			t.Errorf("Profile accepted invalid Audience %q: %v", name, err)
+		}
+		if err := (identity.DelegatedProfile{DelegatorClientID: name, Audience: "api"}).Validate(); !errors.Is(err, identity.ErrConfig) {
+			t.Errorf("DelegatedProfile accepted invalid DelegatorClientID %q: %v", name, err)
+		}
+		if err := (identity.DelegatedProfile{DelegatorClientID: "portal", Audience: name}).Validate(); !errors.Is(err, identity.ErrConfig) {
+			t.Errorf("DelegatedProfile accepted invalid Audience %q: %v", name, err)
 		}
 	}
 	if err := (identity.Profile{ClientID: "tenant app", Audience: "my api"}).Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if (identity.DelegatedProfile{DelegatorClientID: "tenant app", Audience: "api"}).Validate() == nil {
-		t.Fatal("accepted a space in a delegator token")
+	for _, badDelegator := range []string{"tenant app", "tenant\u00a0app"} {
+		if err := (identity.DelegatedProfile{DelegatorClientID: badDelegator, Audience: "api"}).Validate(); !errors.Is(err, identity.ErrConfig) {
+			t.Fatalf("DelegatedProfile accepted whitespace in %q: %v", badDelegator, err)
+		}
 	}
 }
 
 func TestScopeTokenAlphabet(t *testing.T) {
+	t.Parallel()
 	if !identity.ValidScope("!orders:read~") {
 		t.Fatal("rejected permitted scope punctuation")
 	}

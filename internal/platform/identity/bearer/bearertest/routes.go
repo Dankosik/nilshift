@@ -6,15 +6,10 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	"example.com/backend/internal/platform/identity"
-	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/tlsroots"
-	"example.com/backend/internal/platform/web"
 )
 
 // LoopbackAddress reserves and immediately releases an ephemeral 127.0.0.1 TCP
@@ -30,84 +25,6 @@ func LoopbackAddress(t testing.TB) string {
 		t.Fatal(err)
 	}
 	return addr
-}
-
-// RouteFixture holds the server, bearer identity config, and protected route
-// group passed to CheckRouteScopes runners.
-type RouteFixture struct {
-	Server   service.Server
-	Identity identity.BearerConfig
-	Routes   []web.Routes
-}
-
-// CheckRouteScopes starts run with a multi-scope protected route and verifies
-// missing token (401), partial scope (403), and full scopes (204).
-func CheckRouteScopes(t *testing.T, caFile string, run func(context.Context, RouteFixture) error) {
-	t.Helper()
-	issuer := NewIssuer(t)
-	auth := identity.BearerConfig{
-		TrustSource: issuer.TrustSource(t),
-		ClientID:    "orders-web",
-		Audience:    "orders-api",
-	}
-	server := service.Server{
-		ListenOn: LoopbackAddress(t), TimeoutMillis: 2000, ShutdownWaitMillis: 5000, MaxBytes: 4096, MaxConcurrent: 8,
-	}
-	var calls atomic.Int32
-	policy := web.RoutePolicy{
-		Scopes: []string{"orders.read", "orders.cancel"},
-		Protect: func(next http.Handler) http.Handler {
-			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				calls.Add(1)
-				next.ServeHTTP(w, r)
-			})
-		},
-	}
-	routes := []web.Routes{{
-		Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
-			register("POST /orders/cancel", "cancel", []string{"orders.cancel", "orders.read"}, func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(http.StatusNoContent)
-			})
-		},
-		Policies: map[string]web.RoutePolicy{"cancel": policy},
-	}}
-	baseURL := "https://" + server.ListenOn
-	client := ReadyClient(t, caFile, baseURL, func(ctx context.Context) error {
-		return run(ctx, RouteFixture{Server: server, Identity: auth, Routes: routes})
-	})
-	for _, tc := range []struct {
-		name      string
-		token     string
-		wantCode  int
-		wantCalls int32
-	}{
-		{"missing_token", "", http.StatusUnauthorized, 0},
-		{"missing_scope", issuer.AccessToken(t, auth.Profile, "alice", "orders.read"), http.StatusForbidden, 0},
-		{"all_scopes", issuer.AccessToken(t, auth.Profile, "alice", "orders.read", "orders.cancel"), http.StatusNoContent, 1},
-	} {
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, baseURL+"/orders/cancel", http.NoBody)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if tc.token != "" {
-			req.Header.Set("Authorization", "Bearer "+tc.token)
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			t.Fatalf("%s: %v", tc.name, err)
-		}
-		body, err := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		if err != nil {
-			t.Fatalf("%s: %v", tc.name, err)
-		}
-		if resp.StatusCode != tc.wantCode || calls.Load() != tc.wantCalls {
-			t.Fatalf("%s: status=%d calls=%d body=%s", tc.name, resp.StatusCode, calls.Load(), body)
-		}
-		if tc.wantCode == http.StatusForbidden && !strings.Contains(string(body), `"code":"forbidden"`) {
-			t.Fatalf("%s: body=%s", tc.name, body)
-		}
-	}
 }
 
 // ReadyClient starts run in a background goroutine, polls baseURL+"/readyz"

@@ -1,6 +1,7 @@
 package identity_test
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -10,6 +11,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"io"
+	"log/slog"
 	"maps"
 	"math/big"
 	"net"
@@ -31,9 +33,11 @@ import (
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/service/regfile"
 	"example.com/backend/internal/platform/service/tlsroots"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 )
 
 func TestTrustRejectsIncompleteSettings(t *testing.T) {
+	t.Parallel()
 	iss := bearertest.NewIssuer(t)
 	baseCfg := identity.Config{
 		Issuer:          iss.URL,
@@ -52,16 +56,14 @@ func TestTrustRejectsIncompleteSettings(t *testing.T) {
 		t.Fatalf("valid trust limits rejected: %v", err)
 	}
 	atLimit.Close()
-	t.Run("clock_skew_above_limit", func(t *testing.T) {
-		cfg := edge
-		cfg.ClockSkew += time.Nanosecond
-		trust, err := identity.NewTrust(cfg)
-		if trust != nil {
-			trust.Close()
-			t.Fatal("NewTrust accepted clock skew 1ns above 2m")
-		}
+	aboveLimit := edge
+	aboveLimit.ClockSkew += time.Nanosecond
+	if trust, err := identity.NewTrust(aboveLimit); trust != nil {
+		trust.Close()
+		t.Fatal("NewTrust accepted clock skew 1ns above 2m")
+	} else {
 		assertClockSkewError(t, err, "ClockSkew")
-	})
+	}
 	for _, issuer := range []string{
 		"", "http://host/oidc", "https://host/tenant/", "https://host/a/../b",
 		"https://host/oidc?override", "https://host/oidc#fragment",
@@ -113,16 +115,6 @@ func TestTrustRejectsIncompleteSettings(t *testing.T) {
 			t.Errorf("incomplete trust settings: got (%v, %v), want nil and ErrConfig", trust, err)
 		}
 	}
-	for _, p := range []identity.Profile{{Audience: "api"}, {ClientID: "web"}, {ClientID: " ", Audience: "api"}} {
-		if err := p.Validate(); !errors.Is(err, identity.ErrConfig) {
-			t.Errorf("incomplete profile %+v = %v, want ErrConfig", p, err)
-		}
-	}
-	for _, p := range []identity.DelegatedProfile{{Audience: "invitations"}, {DelegatorClientID: "portal"}, {DelegatorClientID: " ", Audience: "invitations"}} {
-		if err := p.Validate(); !errors.Is(err, identity.ErrConfig) {
-			t.Errorf("incomplete delegated profile %+v = %v, want ErrConfig", p, err)
-		}
-	}
 	if iss.JWKSRequests.Load() != 0 {
 		t.Fatal("setup contacted provider")
 	}
@@ -151,6 +143,7 @@ func TestDiscoveryArbitraryIssuerPaths(t *testing.T) {
 }
 
 func TestDiscoveryRequiresUnambiguousSigningMetadata(t *testing.T) {
+	t.Parallel()
 	iss := bearertest.NewIssuer(t)
 	for _, doc := range []string{
 		`{"issuer":"` + iss.URL + `","jwks_uri":"https://other.example/keys","jwks_uri":"` + iss.JWKSURL + `"}`,
@@ -175,6 +168,7 @@ func TestDiscoveryRequiresUnambiguousSigningMetadata(t *testing.T) {
 }
 
 func TestDiscoveryPreservesOAuthEndpoints(t *testing.T) {
+	t.Parallel()
 	iss := bearertest.NewIssuer(t)
 	want := identity.Endpoints{
 		AuthURL:  iss.URL + "/authorize?tenant=staff%20account",
@@ -205,9 +199,11 @@ func TestDiscoveryPreservesOAuthEndpoints(t *testing.T) {
 }
 
 func TestDiscoveryOnlyRequiresSigningMetadataForBearer(t *testing.T) {
-	iss := bearertest.NewIssuer(t)
+	t.Parallel()
 	for _, field := range []string{"revocation_endpoint", "token_endpoint", "authorization_endpoint", "end_session_endpoint"} {
 		t.Run(field, func(t *testing.T) {
+			t.Parallel()
+			iss := bearertest.NewIssuer(t)
 			doc := map[string]string{
 				"issuer": iss.URL, "jwks_uri": iss.JWKSURL, "token_endpoint": iss.TokenURL,
 				"authorization_endpoint": iss.URL + "/auth", "end_session_endpoint": iss.EndSessionURL,
@@ -242,9 +238,10 @@ func TestDiscoveryOnlyRequiresSigningMetadataForBearer(t *testing.T) {
 }
 
 func TestKeyRotationReplacesWarmSnapshots(t *testing.T) {
+	t.Parallel()
 	iss := bearertest.NewIssuer(t)
 	trust := iss.Trust(t)
-	k1, k2 := bearertest.NewRSAKey(t, "first"), bearertest.NewRSAKey(t, "second")
+	k1, k2 := bearertest.DefaultRSAKey("first"), bearertest.NewRSAKey(t, "second")
 	p := identity.Profile{ClientID: "web", Audience: "api"}
 	dp := identity.DelegatedProfile{DelegatorClientID: "portal", Audience: "rpc"}
 
@@ -286,6 +283,7 @@ func TestKeyRotationReplacesWarmSnapshots(t *testing.T) {
 }
 
 func TestReadyAtRefreshBoundary(t *testing.T) {
+	t.Parallel()
 	iss := bearertest.NewIssuer(t)
 	var ticking atomic.Bool
 	trust := iss.Trust(t, func(c *identity.Config) {
@@ -314,10 +312,11 @@ func TestReadyAtRefreshBoundary(t *testing.T) {
 }
 
 func TestKeyOutageHasBoundedTrustAndColdRecovery(t *testing.T) {
+	t.Parallel()
 	iss := bearertest.NewIssuer(t)
 	iss.SetCertsHandler(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) })
 	trust := iss.Trust(t)
-	k := bearertest.NewRSAKey(t, "known")
+	k := iss.Key
 	raw := k.Sign(t, "at+jwt", iss.Claims("at+jwt"))
 	p := identity.Profile{ClientID: "web", Audience: "api"}
 	check := func(want error) {
@@ -370,11 +369,12 @@ func TestKeyOutageHasBoundedTrustAndColdRecovery(t *testing.T) {
 }
 
 func TestJWKSRequiresUsableSigningKeys(t *testing.T) {
+	t.Parallel()
 	iss := bearertest.NewIssuer(t)
 	trust := iss.Trust(t, func(c *identity.Config) {
 		c.AllowedAlgs = []string{"RS256"}
 	})
-	goodKey := bearertest.NewRSAKey(t, "signing")
+	goodKey := iss.Key
 	goodBytes, err := json.Marshal(goodKey.Public)
 	if err != nil {
 		t.Fatal(err)
@@ -461,6 +461,7 @@ func TestJWKSRequiresUsableSigningKeys(t *testing.T) {
 }
 
 func TestJWKSRejectsRedirect(t *testing.T) {
+	t.Parallel()
 	iss := bearertest.NewIssuer(t)
 	trust := iss.Trust(t, func(c *identity.Config) { c.MaxBytes = 4096 })
 	iss.SetCertsHandler(func(w http.ResponseWriter, r *http.Request) {
@@ -472,6 +473,7 @@ func TestJWKSRejectsRedirect(t *testing.T) {
 }
 
 func TestTrustRejectsOversizeHeadersWithoutWaitingForBody(t *testing.T) {
+	t.Parallel()
 	iss := bearertest.NewIssuer(t)
 	release := make(chan struct{})
 	defer close(release)
@@ -494,7 +496,7 @@ func TestTrustRejectsOversizeHeadersWithoutWaitingForBody(t *testing.T) {
 func TestTrustBoundsDiscoveryAndJWKSResponses(t *testing.T) {
 	const limit = 1024
 	iss := bearertest.NewIssuer(t)
-	key := bearertest.NewRSAKey(t, "signing")
+	key := iss.Key
 	jwks, err := json.Marshal(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{key.Public}})
 	if err != nil {
 		t.Fatal(err)
@@ -551,8 +553,9 @@ func TestTrustBoundsDiscoveryAndJWKSResponses(t *testing.T) {
 }
 
 func TestTrustFreezesTheConfiguredRoots(t *testing.T) {
+	t.Parallel()
 	iss := bearertest.NewIssuer(t)
-	key := bearertest.NewRSAKey(t, "key")
+	key := iss.Key
 	iss.PublishKeys(key.Public)
 	rsaPriv, ok := key.Private.(*rsa.PrivateKey)
 	if !ok {
@@ -587,9 +590,10 @@ func TestTrustFreezesTheConfiguredRoots(t *testing.T) {
 }
 
 func TestConcurrentMissesShareOneBoundedFetch(t *testing.T) {
+	t.Parallel()
 	iss := bearertest.NewIssuer(t)
 	trust := iss.Trust(t)
-	key := bearertest.NewRSAKey(t, "known")
+	key := iss.Key
 	iss.PublishKeys(key.Public)
 	if err := trust.Ready(t.Context()); err != nil {
 		t.Fatal(err)
@@ -671,12 +675,13 @@ func (b *redirectBody) Close() error {
 }
 
 func TestTrustClientRejectsPlainHTTP(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		calls.Add(1)
 	}))
 	defer server.Close()
-	client := bearertest.NewIssuer(t).Trust(t).Client(time.Second)
+	client := bearertest.NewTrustServer(t, http.NotFound).Client(time.Second)
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL, http.NoBody)
 	if err != nil {
 		t.Fatal(err)
@@ -691,6 +696,7 @@ func TestTrustClientRejectsPlainHTTP(t *testing.T) {
 }
 
 func TestClientClosesDeclinedRedirectBody(t *testing.T) {
+	t.Parallel()
 	iss := bearertest.NewIssuer(t)
 	iss.SetTokenHandler(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/next", http.StatusTemporaryRedirect)
@@ -718,6 +724,7 @@ func TestClientClosesDeclinedRedirectBody(t *testing.T) {
 }
 
 func TestClientPreservesRequestCancellation(t *testing.T) {
+	t.Parallel()
 	iss := bearertest.NewIssuer(t)
 	trust := iss.Trust(t)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -746,13 +753,14 @@ func TestClientPreservesRequestCancellation(t *testing.T) {
 }
 
 func TestTokenResponseUsesCallerBudget(t *testing.T) {
+	t.Parallel()
 	issuer := bearertest.NewIssuer(t)
-	trust := issuer.Trust(t, func(c *identity.Config) { c.Timeout = 200 * time.Millisecond })
+	trust := issuer.Trust(t, func(c *identity.Config) { c.Timeout = 30 * time.Millisecond })
 	issuer.SetTokenHandler(func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
-		case <-time.After(400 * time.Millisecond):
-			w.WriteHeader(http.StatusNoContent)
+		case <-time.After(80 * time.Millisecond):
+			_, _ = io.WriteString(w, "ok")
 		}
 	})
 	ctx, stop := context.WithTimeout(t.Context(), 2*time.Second)
@@ -765,15 +773,16 @@ func TestTokenResponseUsesCallerBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	body, readErr := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusNoContent {
-		t.Fatal(resp.StatusCode)
+	if readErr != nil || resp.StatusCode != http.StatusOK || string(body) != "ok" {
+		t.Fatalf("got status=%d body=%q err=%v", resp.StatusCode, body, readErr)
 	}
 }
 
 func TestTrustBoundsTLSHandshake(t *testing.T) {
-	iss := bearertest.NewIssuer(t)
-	trust := iss.Trust(t, func(c *identity.Config) { c.Timeout = 200 * time.Millisecond })
+	t.Parallel()
+	trust := bearertest.NewTrustServer(t, http.NotFound, func(c *identity.Config) { c.Timeout = 50 * time.Millisecond })
 	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
@@ -807,47 +816,62 @@ func TestTrustBoundsTLSHandshake(t *testing.T) {
 }
 
 func TestShutdownAndTimeoutCancelProviderRequest(t *testing.T) {
-	for _, stop := range []bool{false, true} {
-		iss := bearertest.NewIssuer(t)
-		timeout := 2 * time.Second
-		if !stop {
-			timeout = 200 * time.Millisecond
-		}
-		trust := iss.Trust(t, func(c *identity.Config) { c.Timeout = timeout })
-		started, ended := make(chan struct{}), make(chan struct{})
-		iss.SetCertsHandler(func(w http.ResponseWriter, r *http.Request) {
-			_ = http.NewResponseController(w).Flush()
-			close(started)
-			<-r.Context().Done()
-			close(ended)
-		})
-		result := make(chan error, 1)
-		go func() { result <- trust.Ready(t.Context()) }()
-		select {
-		case <-started:
-		case <-time.After(2 * time.Second):
-			t.Fatal("provider never contacted")
-		}
-		if stop {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		stop bool
+	}{
+		{"timeout", false},
+		{"shutdown", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			iss := bearertest.NewIssuer(t)
+			timeout := 2 * time.Second
+			if !tc.stop {
+				timeout = 50 * time.Millisecond
+			}
+			trust := iss.Trust(t, func(c *identity.Config) { c.Timeout = timeout })
+			started, ended := make(chan struct{}), make(chan struct{})
+			iss.SetCertsHandler(func(w http.ResponseWriter, r *http.Request) {
+				_ = http.NewResponseController(w).Flush()
+				close(started)
+				<-r.Context().Done()
+				close(ended)
+			})
+			result := make(chan error, 1)
+			go func() { result <- trust.Ready(t.Context()) }()
+			select {
+			case <-started:
+			case <-time.After(2 * time.Second):
+				t.Fatal("provider never contacted")
+			}
+			if tc.stop {
+				trust.Close()
+			}
+			select {
+			case <-ended:
+			case <-time.After(time.Second):
+				t.Fatal("provider request did not stop")
+			}
+			err := <-result
+			if !errors.Is(err, identity.ErrUnavailable) {
+				t.Fatalf("unavailable keys = %v", err)
+			}
+			if !tc.stop && identity.AuthSourceFailure(err) != identity.AuthSourceTimeout {
+				t.Fatalf("timeout source failure = %q, want %q", identity.AuthSourceFailure(err), identity.AuthSourceTimeout)
+			}
 			trust.Close()
-		}
-		select {
-		case <-ended:
-		case <-time.After(time.Second):
-			t.Fatal("provider request did not stop")
-		}
-		if err := <-result; !errors.Is(err, identity.ErrUnavailable) {
-			t.Fatalf("unavailable keys = %v", err)
-		}
-		trust.Close()
-		iss.Clock.Add(60)
-		if err := trust.Ready(t.Context()); !errors.Is(err, identity.ErrUnavailable) || iss.JWKSRequests.Load() != 1 {
-			t.Fatalf("closed trust = %v, requests = %d", err, iss.JWKSRequests.Load())
-		}
+			iss.Clock.Add(60)
+			if err := trust.Ready(t.Context()); !errors.Is(err, identity.ErrUnavailable) || iss.JWKSRequests.Load() != 1 {
+				t.Fatalf("closed trust = %v, requests = %d", err, iss.JWKSRequests.Load())
+			}
+		})
 	}
 }
 
 func TestZeroTrustFailsClosed(t *testing.T) {
+	t.Parallel()
 	var hits atomic.Int32
 	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hits.Add(1)
@@ -865,6 +889,7 @@ func TestZeroTrustFailsClosed(t *testing.T) {
 		{"nil", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			if resp, err := tc.trust.Client(time.Second).Get(srv.URL); !errors.Is(err, identity.ErrUnavailable) || hits.Load() != 0 {
 				if resp != nil {
 					_ = resp.Body.Close()
@@ -887,11 +912,20 @@ func TestZeroTrustFailsClosed(t *testing.T) {
 			if _, err := tc.trust.DelegatedAccess(t.Context(), "a.b.c", identity.DelegatedProfile{DelegatorClientID: "portal", Audience: "invitations"}); !errors.Is(err, identity.ErrUnavailable) {
 				t.Fatalf("DelegatedAccess() = %v, want ErrUnavailable", err)
 			}
+			if _, err := tc.trust.VerifyLoginID(t.Context(), "a.b.c", identity.IDBinding{ClientID: "web", Nonce: "nonce"}); !errors.Is(err, identity.ErrUnavailable) {
+				t.Fatalf("VerifyLoginID() = %v, want ErrUnavailable", err)
+			}
+			if _, err := tc.trust.VerifyLogout(t.Context(), "a.b.c", "web"); !errors.Is(err, identity.ErrUnavailable) {
+				t.Fatalf("VerifyLogout() = %v, want ErrUnavailable", err)
+			}
 		})
 	}
 
 	iss := bearertest.NewIssuer(t)
 	trust := iss.Trust(t)
+	if _, err := trust.Endpoints(t.Context()); err != nil {
+		t.Fatalf("warm Endpoints() = %v", err)
+	}
 	clientBeforeClose := trust.Client(0)
 	if _, mutable := clientBeforeClose.Transport.(*http.Transport); mutable {
 		t.Fatal("Trust.Client() exposed mutable *http.Transport")
@@ -903,6 +937,12 @@ func TestZeroTrustFailsClosed(t *testing.T) {
 		t.Fatalf("Trust.Client(2s).Timeout = %v, want 2s", c.Timeout)
 	}
 	trust.Close()
+	if _, err := trust.Endpoints(t.Context()); !errors.Is(err, identity.ErrUnavailable) {
+		t.Fatalf("Endpoints() after Close() = %v, want ErrUnavailable", err)
+	}
+	if _, err := trust.TokenEndpoint(t.Context()); !errors.Is(err, identity.ErrUnavailable) {
+		t.Fatalf("TokenEndpoint() after Close() = %v, want ErrUnavailable", err)
+	}
 	for name, client := range map[string]*http.Client{"existing": clientBeforeClose, "fresh": trust.Client(time.Second)} {
 		body := &redirectBody{Reader: strings.NewReader("grant")}
 		if resp, err := client.Post(iss.TokenURL, "text/plain", body); !errors.Is(err, identity.ErrUnavailable) {
@@ -921,11 +961,11 @@ func TestZeroTrustFailsClosed(t *testing.T) {
 }
 
 func TestTrustRequiresTLS13(t *testing.T) {
-	key := bearertest.NewRSAKey(t, "k")
+	t.Parallel()
 	var hits atomic.Int32
 	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hits.Add(1)
-		_ = json.MarshalWrite(w, jose.JSONWebKeySet{Keys: []jose.JSONWebKey{key.Public}})
+		w.WriteHeader(http.StatusOK)
 	}))
 	srv.TLS = &tls.Config{MaxVersion: tls.VersionTLS12}
 	srv.StartTLS()
@@ -1053,14 +1093,13 @@ func TestOpenTrustDistinguishesConfigFromProviderOutageAndSupportsSystemCA(t *te
 		t.Fatalf("Ready during 503 outage = %v, want ErrUnavailable", err)
 	}
 
-	key := bearertest.NewRSAKey(t, "k1")
-	iss.PublishKeys(key.Public)
+	iss.PublishKeys(iss.Key.Public)
 	healthy, err := identity.OpenTrust(valid)
 	if err != nil {
 		t.Fatalf("OpenTrust failed: %v", err)
 	}
 	defer healthy.Close()
-	access, err := healthy.Access(t.Context(), key.Sign(t, "at+jwt", iss.Claims("at+jwt")), identity.Profile{ClientID: "web", Audience: "api"})
+	access, err := healthy.Access(t.Context(), iss.Key.Sign(t, "at+jwt", iss.Claims("at+jwt")), identity.Profile{ClientID: "web", Audience: "api"})
 	if err != nil || access.Subject != "user" || !access.HasScope("read") {
 		t.Fatalf("Access = (%+v, %v)", access, err)
 	}
@@ -1085,6 +1124,7 @@ func assertClockSkewError(t *testing.T, err error, field string) {
 }
 
 func TestTrustSourceReportsSigningAlgorithmConfigErrors(t *testing.T) {
+	t.Parallel()
 	const canary = "unexpected-algorithm-config-secret"
 	src := identity.TrustSource{
 		Issuer:      "https://auth.example.com",
@@ -1104,6 +1144,7 @@ func TestTrustSourceReportsSigningAlgorithmConfigErrors(t *testing.T) {
 		{"first_error", []string{"RS256", "RS256", canary}, "duplicate identity signing algorithm"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			cfg := src
 			cfg.AllowedAlgs = tc.allowedAlgs
 			err := cfg.Validate()
@@ -1119,6 +1160,7 @@ func TestTrustSourceReportsSigningAlgorithmConfigErrors(t *testing.T) {
 
 func TestTrustIgnoresAmbientProxy(t *testing.T) {
 	if os.Getenv("TEST_IDENTITY_NO_PROXY") == "" {
+		t.Parallel()
 		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTrustIgnoresAmbientProxy$")
 		cmd.Env = append(os.Environ(), "TEST_IDENTITY_NO_PROXY=1")
 		if out, err := cmd.CombinedOutput(); err != nil {
@@ -1183,5 +1225,80 @@ func TestTrustIgnoresAmbientProxy(t *testing.T) {
 	}
 	if proxyHits.Load() != 1 || dnsHits.Load() == 0 {
 		t.Fatalf("Trust did not bypass proxy for direct resolution: proxy=%d dns=%d", proxyHits.Load(), dnsHits.Load())
+	}
+}
+
+func TestTrustSourceTelemetryAndRedaction(t *testing.T) {
+	reader := oteltest.RecordMetrics(t)
+	logs := oteltest.CaptureLogs(t)
+	iss := bearertest.NewIssuer(t)
+	trust := iss.Trust(t, func(c *identity.Config) { c.MaxAge = time.Hour })
+
+	var nilTrust *identity.Trust
+	slog.Info("trust_check",
+		slog.Any("access", identity.Access{Subject: "private-subject", SID: "private-session"}),
+		slog.Any("principal", identity.Principal{Subject: "private-subject", SID: "private-session"}),
+		slog.Any("trust", trust),
+		slog.Any("nil_trust", nilTrust),
+		slog.Any("source", identity.TrustSource{Issuer: iss.URL, CAFile: "/private/ca.pem"}),
+	)
+	out := logs.String()
+	for _, want := range []string{`"access":"[redacted]"`, `"principal":"[redacted]"`, `"trust":"[redacted]"`, `"nil_trust":"[redacted]"`, `"source":"[redacted]"`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing redacted log field %s in %s", want, out)
+		}
+	}
+	if strings.Contains(out, "private-") || strings.Contains(out, "/private/ca.pem") {
+		t.Fatalf("slog leaked private identity details: %s", out)
+	}
+
+	if got := identity.AuthSourceFailure(identity.ErrInvalid); got != "" {
+		t.Fatalf("AuthSourceFailure(ErrInvalid) = %q, want empty", got)
+	}
+	if got := identity.AuthSourceFailure(identity.ErrUnavailable); got != identity.AuthSourceUnavailable {
+		t.Fatalf("AuthSourceFailure(ErrUnavailable) = %q, want %q", got, identity.AuthSourceUnavailable)
+	}
+	identity.RecordAuthSourceError(t.Context(), "invalid_reason")
+	identity.RecordAuthSourceError(t.Context(), identity.AuthSourceUnavailable)
+	points := oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, reader), "auth_source_errors_total")
+	if len(points) != 1 || points[0].Value != 1 {
+		t.Fatalf("auth_source_errors_total = %+v, want single point with value 1", points)
+	}
+	if reason, ok := points[0].Attributes.Value("access.reason"); !ok || reason.AsString() != string(identity.AuthSourceUnavailable) {
+		t.Fatalf("access.reason = (%v, %t), want %q", reason, ok, identity.AuthSourceUnavailable)
+	}
+
+	if err := trust.Ready(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	iss.SetCertsHandler(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "private-jwks-error", http.StatusServiceUnavailable)
+	})
+	pipe, writer := io.Pipe()
+	defer pipe.Close()
+	defer writer.Close()
+	oteltest.SetLogOutput(t, writer)
+	iss.Clock.Add(61)
+	probe, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	stop := context.AfterFunc(probe, func() { _ = pipe.Close() })
+	defer stop()
+	if err := trust.Ready(probe); err != nil {
+		t.Fatalf("warm trust failed or blocked on diagnostic sink: %v", err)
+	}
+	refreshLog, err := bufio.NewReader(pipe).ReadString('\n')
+	if err != nil ||
+		!strings.Contains(refreshLog, `"level":"WARN"`) ||
+		!strings.Contains(refreshLog, `"msg":"identity trust refresh"`) ||
+		!strings.Contains(refreshLog, `"outcome":"source_unavailable"`) ||
+		strings.Contains(refreshLog, iss.URL) || strings.Contains(refreshLog, "private-jwks-error") {
+		t.Fatalf("unexpected refresh telemetry: %s (%v)", refreshLog, err)
+	}
+	afterLogs := oteltest.CaptureLogs(t)
+	if err := trust.Ready(t.Context()); err != nil {
+		t.Fatalf("cached trust failed during refresh cooldown: %v", err)
+	}
+	if strings.Contains(afterLogs.String(), "identity trust refresh") {
+		t.Fatal("cached readiness repeated the refresh warning")
 	}
 }

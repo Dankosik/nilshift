@@ -33,12 +33,10 @@ func (p *Provider) Login(t testing.TB, site http.Handler, origin, subject, sid s
 	t.Helper()
 	w := httptest.NewRecorder()
 	site.ServeHTTP(w, p.Callback(t, site, origin, subject, sid))
-	return SessionCookie(t, w.Result())
+	return sessionCookie(t, w.Result())
 }
 
-// SessionCookie asserts a 303 See Other redirect to "/" and extracts the
-// non-empty identity.SessionCookie from response.
-func SessionCookie(t testing.TB, response *http.Response) *http.Cookie {
+func sessionCookie(t testing.TB, response *http.Response) *http.Cookie {
 	t.Helper()
 	if response.StatusCode != http.StatusSeeOther || response.Header.Get("Location") != "/" {
 		t.Fatalf("callback: HTTP %d, want redirect to home", response.StatusCode)
