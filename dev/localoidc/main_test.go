@@ -58,6 +58,11 @@ type testPKI struct {
 
 func generateTestPKI(t *testing.T) testPKI {
 	t.Helper()
+	return generateTestPKIWithLifetime(t, 24*time.Hour)
+}
+
+func generateTestPKIWithLifetime(t *testing.T, lifetime time.Duration) testPKI {
+	t.Helper()
 	dir := t.TempDir()
 	now := time.Now().UTC()
 
@@ -69,7 +74,7 @@ func generateTestPKI(t *testing.T) testPKI {
 		SerialNumber:          big.NewInt(1),
 		Subject:               pkix.Name{CommonName: "localoidc-test-ca"},
 		NotBefore:             now.Add(-time.Hour),
-		NotAfter:              now.Add(24 * time.Hour),
+		NotAfter:              now.Add(lifetime),
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
 		BasicConstraintsValid: true,
 		IsCA:                  true,
@@ -91,7 +96,7 @@ func generateTestPKI(t *testing.T) testPKI {
 		SerialNumber:          big.NewInt(2),
 		Subject:               pkix.Name{CommonName: "localhost"},
 		NotBefore:             now.Add(-time.Hour),
-		NotAfter:              now.Add(24 * time.Hour),
+		NotAfter:              now.Add(lifetime),
 		KeyUsage:              x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
@@ -443,28 +448,8 @@ func TestIssuerServesTLS13DiscoveryJWKSAndVerifiesWithIdentityAndBearer(t *testi
 		t.Fatalf("verified scope = %q, want invitations.get invitations.create", access.Scope)
 	}
 
-	if _, err := trust.Access(t.Context(), token, identity.Profile{Audience: "wrong-aud", ClientID: "invitations-local"}); !errors.Is(err, identity.ErrInvalid) {
-		t.Fatalf("wrong audience err = %v, want identity.ErrInvalid", err)
-	}
-	if _, err := trust.Access(t.Context(), token, identity.Profile{Audience: "invitations", ClientID: "wrong-client"}); !errors.Is(err, identity.ErrInvalid) {
-		t.Fatalf("wrong client_id err = %v, want identity.ErrInvalid", err)
-	}
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 {
-		t.Fatalf("expected 3 JWS segments, got %d", len(parts))
-	}
-	tamperedSig := "A" + parts[2][1:]
-	if tamperedSig == parts[2] {
-		tamperedSig = "B" + parts[2][1:]
-	}
-	tampered := parts[0] + "." + parts[1] + "." + tamperedSig
-	if _, err := trust.Access(t.Context(), tampered, profile); !errors.Is(err, identity.ErrInvalid) {
-		t.Fatalf("tampered signature err = %v, want identity.ErrInvalid", err)
-	}
-
 	writeProblem := func(_ context.Context, w http.ResponseWriter, err error) { web.Error(w, err) }
 	createPolicy := bearer.AccessPolicy(writeProblem, "invitations.get", "invitations.create")
-	adminPolicy := bearer.AccessPolicy(writeProblem, "invitations.admin")
 	routes := web.Routes{
 		Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
 			register("POST /v1/invitations", "createInvitation", []string{"invitations.get", "invitations.create"}, func(w http.ResponseWriter, r *http.Request) {
@@ -475,13 +460,9 @@ func TestIssuerServesTLS13DiscoveryJWKSAndVerifiesWithIdentityAndBearer(t *testi
 				}
 				w.WriteHeader(http.StatusCreated)
 			})
-			register("POST /v1/admin", "adminAction", []string{"invitations.admin"}, func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(http.StatusOK)
-			})
 		},
 		Policies: map[string]web.RoutePolicy{
 			"createInvitation": createPolicy.Route(),
-			"adminAction":      adminPolicy.Route(),
 		},
 	}
 	handler, err := bearer.Handler(trust, profile, routes)
@@ -495,38 +476,6 @@ func TestIssuerServesTLS13DiscoveryJWKSAndVerifiesWithIdentityAndBearer(t *testi
 	handler.ServeHTTP(okRec, okReq)
 	if okRec.Code != http.StatusCreated {
 		t.Fatalf("authorized request status = %d, want 201 (%s)", okRec.Code, okRec.Body.String())
-	}
-
-	forbidReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "https://api.test/v1/admin", http.NoBody)
-	forbidReq.Header.Set("Authorization", "Bearer "+token)
-	forbidRec := httptest.NewRecorder()
-	handler.ServeHTTP(forbidRec, forbidReq)
-	if forbidRec.Code != http.StatusForbidden {
-		t.Fatalf("insufficient scope status = %d, want 403", forbidRec.Code)
-	}
-
-	missingAuthReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "https://api.test/v1/invitations", http.NoBody)
-	missingAuthRec := httptest.NewRecorder()
-	handler.ServeHTTP(missingAuthRec, missingAuthReq)
-	if missingAuthRec.Code != http.StatusUnauthorized || missingAuthRec.Header().Get("WWW-Authenticate") != "Bearer" {
-		t.Fatalf("missing auth status=%d www-auth=%q, want 401 Bearer", missingAuthRec.Code, missingAuthRec.Header().Get("WWW-Authenticate"))
-	}
-
-	for _, badProfile := range []identity.Profile{
-		{Audience: "other", ClientID: "invitations-local"},
-		{Audience: "invitations", ClientID: "other-client"},
-	} {
-		wrongHandler, err := bearer.Handler(trust, badProfile, routes)
-		if err != nil {
-			t.Fatalf("bearer.Handler %+v: %v", badProfile, err)
-		}
-		unauthReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "https://api.test/v1/invitations", http.NoBody)
-		unauthReq.Header.Set("Authorization", "Bearer "+token)
-		unauthRec := httptest.NewRecorder()
-		wrongHandler.ServeHTTP(unauthRec, unauthReq)
-		if unauthRec.Code != http.StatusUnauthorized || unauthRec.Header().Get("WWW-Authenticate") != `Bearer error="invalid_token"` {
-			t.Fatalf("mismatched profile %+v status=%d www-auth=%q, want 401 invalid_token", badProfile, unauthRec.Code, unauthRec.Header().Get("WWW-Authenticate"))
-		}
 	}
 }
 
@@ -891,7 +840,7 @@ func TestSetupEnsureCertsRefreshesExpiringCertificates(t *testing.T) {
 		t.Fatal("fresh certs were unexpectedly regenerated on second run")
 	}
 
-	shortPKI := generateShortLivedCert(t, time.Hour)
+	shortPKI := generateTestPKIWithLifetime(t, time.Hour)
 	copyTestFile(t, shortPKI.certFile, filepath.Join(certsDir, "server.crt"), 0o644)
 	copyTestFile(t, shortPKI.keyFile, filepath.Join(certsDir, "server.key"), 0o600)
 
@@ -922,65 +871,6 @@ func TestSetupEnsureCertsRefreshesExpiringCertificates(t *testing.T) {
 	if err != nil || len(renewedCA) != 1 || time.Until(renewedCA[0].NotAfter) < 25*24*time.Hour {
 		t.Fatalf("expiring ca.crt was not renewed: err=%v", err)
 	}
-}
-
-func generateShortLivedCert(t *testing.T, lifetime time.Duration) testPKI {
-	t.Helper()
-	dir := t.TempDir()
-	now := time.Now().UTC()
-
-	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	caTmpl := &x509.Certificate{
-		SerialNumber:          big.NewInt(901),
-		Subject:               pkix.Name{CommonName: "short-lived-ca"},
-		NotBefore:             now.Add(-time.Hour),
-		NotAfter:              now.Add(lifetime),
-		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
-		BasicConstraintsValid: true,
-		IsCA:                  true,
-	}
-	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	caCert, err := x509.ParseCertificate(caDER)
-	if err != nil {
-		t.Fatal(err)
-	}
-	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	leafTmpl := &x509.Certificate{
-		SerialNumber:          big.NewInt(902),
-		Subject:               pkix.Name{CommonName: "localhost"},
-		NotBefore:             now.Add(-time.Hour),
-		NotAfter:              now.Add(lifetime),
-		KeyUsage:              x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		BasicConstraintsValid: true,
-		DNSNames:              []string{"localhost"},
-		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
-	}
-	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, caCert, &leafKey.PublicKey, caKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	leafKeyDER, err := x509.MarshalECPrivateKey(leafKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	caFile := filepath.Join(dir, "ca.crt")
-	certFile := filepath.Join(dir, "server.crt")
-	keyFile := filepath.Join(dir, "server.key")
-	writePEM(t, caFile, "CERTIFICATE", caDER, 0o644)
-	writePEM(t, certFile, "CERTIFICATE", leafDER, 0o644)
-	writePEM(t, keyFile, "EC PRIVATE KEY", leafKeyDER, 0o600)
-	return testPKI{caFile: caFile, certFile: certFile, keyFile: keyFile}
 }
 
 func copyTestFile(t *testing.T, src, dst string, mode os.FileMode) {

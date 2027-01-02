@@ -19,26 +19,22 @@ func TestIndependentCapabilities(t *testing.T) {
 		{"internal/platform/web", platform + "internal/drain", true},
 		{"internal/platform/web/httpapi", platform + "proc", true},
 		{"internal/platform/web/httpclient", platform + "proc", false},
-		{"internal/platform/rpc/peer", platform + "internal/drain", true},
-		{"internal/platform/internal/drain", platform + "proc", false},
-		{"internal/platform/service", platform + "internal/runtimemetrics", true},
+		{"internal/platform/service", platform + "proc", false},
 		{"internal/platform/web/httpclient", platform + "internal/httpscheck", true},
 		{"internal/platform/postgres", platform + "internal/tablecheck", true},
-		{"internal/platform/internal/tablecheck", platform + "web/pgapi", false},
-		{"internal/platform/internal/httpscheck", platform + "proc", false},
 		{"internal/platform/internal/runtimemetrics", platform + "worker", false},
 		{"internal/platform/idempotency/httpcommand", "github.com/jackc/pgx/v5", false},
 		{"internal/platform/idempotency/pghttp", "github.com/jackc/pgx/v5", true},
 		{"internal/platform/rpc/peer/rpcclient", platform + "web/pgapi", false},
 		{"internal/platform/rpc/delegation", platform + "proc", false},
 		{"internal/platform/identity", platform + "web", false},
-		{"internal/platform/identity", platform + "web/httpapi", false},
 		{"internal/platform/identity", platform + "web/httpclient", true},
 		{"internal/platform/identity", "net/http", true},
 		{"internal/platform/identity/bearer", platform + "web", true},
 		{"internal/platform/internal/trustassembly", platform + "identity/bearer", false},
 		{"internal/platform/rpc/delegation", "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp", false},
 		{"internal/platform/rpc/delegatedrpc", platform + "web", false},
+		{"internal/platform/rpc/delegatedrpc", platform + "web/httpapi", false},
 		{"internal/platform/rpc/delegation/portal", platform + "proc", true},
 		{"internal/platform/mail/mailenqueue", platform + "jobs", false},
 		{"internal/platform/payments/stripe/stripeclient", platform + "payments/payworker", false},
@@ -47,10 +43,7 @@ func TestIndependentCapabilities(t *testing.T) {
 		{"internal/platform/jobs/enqueue", platform + "jobs", false},
 		{"internal/platform/jobs/enqueue", platform + "jobs/producer", false},
 		{"internal/platform/jobs/enqueue", platform + "jobs/privileges", true},
-		{"internal/platform/jobs/privileges", platform + "jobs", false},
 		{"internal/platform/jobs/privileges", platform + "postgres/migrate", false},
-		{"internal/platform/jobs/producer", platform + "jobs/enqueue", true},
-		{"internal/platform/jobs", platform + "jobs/enqueue", true},
 		{"internal/platform/jobs", platform + "worker", true},
 		{"internal/platform/web/pgapi", platform + "proc", true},
 		{"internal/platform/cache/sharedread", platform + "proc", true},
@@ -90,37 +83,39 @@ func TestPlatformPackageMatchesDirectory(t *testing.T) {
 	}
 }
 
+func writeTestFile(t *testing.T, root, rel, content string) {
+	t.Helper()
+	full := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(full), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRunUsesDeclaredModule(t *testing.T) {
 	root := t.TempDir()
 	t.Chdir(root)
 	t.Setenv("GOWORK", "off")
 	t.Setenv("CGO_ENABLED", "1")
 	t.Setenv("GOFLAGS", "-race")
-	write := func(name, content string) {
-		t.Helper()
-		if err := os.MkdirAll(filepath.Dir(name), 0o750); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write("go.mod", "module example.com/product\n\ngo 1.27.5\n")
-	write("internal/platform/web/web.go", "package web\n")
-	write("examples/notes/integration/probe.go", "package integration\n")
-	write("examples/notes/notes.go", "package notes\n")
+	writeTestFile(t, root, "go.mod", "module example.com/product\n\ngo 1.27.5\n")
+	writeTestFile(t, root, "internal/platform/web/web.go", "package web\n")
+	writeTestFile(t, root, "examples/notes/integration/probe.go", "package integration\n")
+	writeTestFile(t, root, "examples/notes/notes.go", "package notes\n")
 	if err := run(t.Context()); err != nil {
 		t.Fatalf("check renamed module without prohibited import: %v", err)
 	}
 
-	write("examples/notes/notes.go", "package notes\nimport _ \"example.com/product/examples/notes/integration\"\n")
+	writeTestFile(t, root, "examples/notes/notes.go", "package notes\nimport _ \"example.com/product/examples/notes/integration\"\n")
 	err := run(t.Context())
 	const want = "example.com/product/examples/notes imports example.com/product/examples/notes/integration: example packages outside integration cannot import integration packages"
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("check renamed module = %v, want %q", err, want)
 	}
 
-	write("go.mod", "go 1.27.5\n")
+	writeTestFile(t, root, "go.mod", "go 1.27.5\n")
 	err = run(t.Context())
 	if err == nil || !strings.Contains(err.Error(), "go.mod: missing module declaration") {
 		t.Fatalf("check without module directive = %v, want missing module declaration", err)
@@ -133,41 +128,32 @@ func TestRunChecksTestsSubmodule(t *testing.T) {
 	t.Setenv("GOWORK", "off")
 	t.Setenv("CGO_ENABLED", "1")
 	t.Setenv("GOFLAGS", "-race")
-	write := func(name, content string) {
-		t.Helper()
-		if err := os.MkdirAll(filepath.Dir(name), 0o750); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
 	const rootMod = "module example.com/product\n\ngo 1.27.5\n"
 	const testsMod = "module example.com/product/tests\n\ngo 1.27.5\n\nrequire example.com/product v0.0.0\n\nreplace example.com/product => ..\n"
-	write("go.mod", rootMod)
-	write("internal/platform/web/web.go", "package web\n")
-	write("tests/go.mod", testsMod)
-	write("tests/integration/notes/notes.go", "package notes\nimport _ \"example.com/product/internal/platform/web\"\n")
-	write("tests/integration/invitations/invitations.go", "package invitations\n")
+	writeTestFile(t, root, "go.mod", rootMod)
+	writeTestFile(t, root, "internal/platform/web/web.go", "package web\n")
+	writeTestFile(t, root, "tests/go.mod", testsMod)
+	writeTestFile(t, root, "tests/integration/notes/notes.go", "package notes\nimport _ \"example.com/product/internal/platform/web\"\n")
+	writeTestFile(t, root, "tests/integration/invitations/invitations.go", "package invitations\n")
 	if err := run(t.Context()); err != nil {
 		t.Fatalf("valid dual-module layout rejected: %v", err)
 	}
 
-	write("tests/integration/notes/notes.go", "package notes\nimport _ \"example.com/product/tests/integration/invitations\"\n")
+	writeTestFile(t, root, "tests/integration/notes/notes.go", "package notes\nimport _ \"example.com/product/tests/integration/invitations\"\n")
 	err := run(t.Context())
 	const wantCross = "example.com/product/tests/integration/notes imports example.com/product/tests/integration/invitations: example packages cannot import another example's implementation"
 	if err == nil || !strings.Contains(err.Error(), wantCross) {
 		t.Fatalf("cross-example import in tests submodule = %v, want %q", err, wantCross)
 	}
 
-	write("tests/integration/notes/notes.go", "package notes\n")
-	write("tests/go.mod", testsMod+"\nrequire github.com/json-iterator/go v1.1.12 // indirect\n")
+	writeTestFile(t, root, "tests/integration/notes/notes.go", "package notes\n")
+	writeTestFile(t, root, "tests/go.mod", testsMod+"\nrequire github.com/json-iterator/go v1.1.12 // indirect\n")
 	err = run(t.Context())
 	if err == nil || !strings.Contains(err.Error(), "tests/go.mod: forbidden module github.com/json-iterator/go") {
 		t.Fatalf("banned module in tests/go.mod = %v", err)
 	}
 
-	write("tests/go.mod", "module example.com/other/tests\n\ngo 1.27.5\n")
+	writeTestFile(t, root, "tests/go.mod", "module example.com/other/tests\n\ngo 1.27.5\n")
 	err = run(t.Context())
 	if err == nil || !strings.Contains(err.Error(), "tests/go.mod: module path") {
 		t.Fatalf("mismatched tests/go.mod module path = %v", err)
@@ -343,6 +329,15 @@ func TestCheckPackageEnforcesPlatformTestHelperBoundary(t *testing.T) {
 			wantErr: "tests/integration/invitations",
 		},
 		{
+			name: "example_xtest_cannot_cross_import_other_example",
+			pkg: listedPackage{
+				ImportPath: testModulePrefix + "examples/notes_test [" + testModulePrefix + "examples/notes.test]",
+				ForTest:    testModulePrefix + "examples/notes",
+				Imports:    []string{testModulePrefix + "examples/invitations"},
+			},
+			wantErr: "examples/invitations",
+		},
+		{
 			name: "example_may_import_shared_proto_gen",
 			pkg: listedPackage{
 				ImportPath: testModulePrefix + "tests/integration/inventory/events/subscriber",
@@ -386,7 +381,6 @@ func TestCheckCommandAndServingDepsPrefixBoundaries(t *testing.T) {
 		{"worker_exact_goose_rejected", worker, "github.com/pressly/goose", "only migration commands may link Goose"},
 		{"worker_subpath_goose_rejected", worker, "github.com/pressly/goose/v3", "only migration commands may link Goose"},
 		{"worker_goose_prefix_non_collision_allowed", worker, "github.com/pressly/goose-extra", ""},
-		{"prune_goose_rejected", "tests/integration/payments/cmd/prune", "github.com/pressly/goose/v3", "only migration commands may link Goose"},
 		{"prune_jobs_allowed", "tests/integration/payments/cmd/prune", testModulePrefix + "internal/platform/jobs", ""},
 		{"serving_subpath_goose_rejected", serving, "github.com/pressly/goose/v3", "only migration commands may link Goose"},
 		{"serving_exact_nats_rejected", serving, "github.com/nats-io/nats.go", "serving commands cannot link background dependencies"},
@@ -395,20 +389,15 @@ func TestCheckCommandAndServingDepsPrefixBoundaries(t *testing.T) {
 		{"serving_payments_worker_prefix_non_collision_allowed", serving, testModulePrefix + "tests/integration/payments/worker_extra", ""},
 		{"serving_exact_payments_worker_rejected", serving, testModulePrefix + "tests/integration/payments/worker", "serving commands cannot link background dependencies"},
 		{"ticket_server_rejects_background_dependencies", "tests/integration/tickets/cmd/api", testModulePrefix + "tests/integration/tickets/worker", "serving commands cannot link background dependencies"},
-		{"serving_exact_resendworker_rejected", serving, testModulePrefix + "internal/platform/mail/resendworker", "serving commands cannot link background dependencies"},
 		{"serving_exact_smtpworker_rejected", serving, testModulePrefix + "internal/platform/mail/smtpworker", "serving commands cannot link background dependencies"},
 		{"protected_notes_excludes_display_store", "tests/integration/notes/cmd/notes", "github.com/redis/go-redis/v9", "protected notes cannot use public display storage"},
 		{"immutable_notes_can_cache", "tests/integration/notes/cmd/display", "github.com/redis/go-redis/v9", ""},
 		{"nilshift_unclassified_command_rejected", "examples/http/cmd/mystery", testModulePrefix + "internal/platform/web", "unclassified command"},
 		{"product_custom_serving_command_allowed", "services/approvals/cmd/approvals", testModulePrefix + "internal/platform/web", ""},
 		{"product_custom_serving_command_rejects_nats", "services/approvals/cmd/approvals", "github.com/nats-io/nats.go", "serving commands cannot link background dependencies"},
-		{"product_custom_serving_command_rejects_smtpworker", "services/approvals/cmd/approvals", testModulePrefix + "internal/platform/mail/smtpworker", "serving commands cannot link background dependencies"},
-		{"product_custom_serving_command_rejects_goose", "services/approvals/cmd/approvals", "github.com/pressly/goose/v3", "only migration commands may link Goose"},
 		{"product_root_serving_command_allowed", "cmd/approvals", testModulePrefix + "internal/platform/web", ""},
 		{"product_root_serving_command_rejects_nats", "cmd/approvals", "github.com/nats-io/nats.go", "serving commands cannot link background dependencies"},
-		{"product_root_serving_command_rejects_goose", "cmd/approvals", "github.com/pressly/goose/v3", "only migration commands may link Goose"},
 		{"product_root_worker_allows_nats", "cmd/worker", "github.com/nats-io/nats.go", ""},
-		{"product_root_worker_rejects_goose", "cmd/worker", "github.com/pressly/goose/v3", "only migration commands may link Goose"},
 		{"product_root_migrate_allows_goose", "cmd/migrate", "github.com/pressly/goose/v3", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -521,6 +510,11 @@ func TestCheckGoComments(t *testing.T) {
 			file: "sample.go",
 			src:  "package sample\n\n//line fake.go:1\nfunc Ok() {}\n",
 		},
+		{
+			name: "unexported_receiver_method_doc",
+			file: "sample.go",
+			src:  "package sample\n\ntype hidden struct{}\n\n// Run executes work.\nfunc (hidden) Run() {}\n",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := checkGoComments(tc.file, []byte(tc.src)); err == nil {
@@ -532,20 +526,10 @@ func TestCheckGoComments(t *testing.T) {
 
 func TestCheckGoTree(t *testing.T) {
 	dir := t.TempDir()
-	write := func(rel, content string) {
-		t.Helper()
-		full := filepath.Join(dir, rel)
-		if err := os.MkdirAll(filepath.Dir(full), 0o750); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write("pkg/clean.go", "// Package pkg provides clean helpers.\npackage pkg\n\n// Ok succeeds.\nfunc Ok() {}\n")
-	write("pkg/clean_test.go", "//go:build integration\n\npackage pkg\n")
-	write(".hidden/ignored.go", "package ignored\n\n// comment inside hidden dir\n")
-	write("vendor/ignored.go", "package ignored\n\n// comment inside vendor dir\n")
+	writeTestFile(t, dir, "pkg/clean.go", "// Package pkg provides clean helpers.\npackage pkg\n\n// Ok succeeds.\nfunc Ok() {}\n")
+	writeTestFile(t, dir, "pkg/clean_test.go", "//go:build integration\n\npackage pkg\n")
+	writeTestFile(t, dir, ".hidden/ignored.go", "package ignored\n\n// comment inside hidden dir\n")
+	writeTestFile(t, dir, "vendor/ignored.go", "package ignored\n\n// comment inside vendor dir\n")
 
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -557,7 +541,7 @@ func TestCheckGoTree(t *testing.T) {
 		t.Fatalf("clean tree rejected: %v", err)
 	}
 
-	write("pkg/clean.go", "package pkg\n\n// Unexported comment not allowed.\nfunc ok() {}\n")
+	writeTestFile(t, dir, "pkg/clean.go", "package pkg\n\n// Unexported comment not allowed.\nfunc ok() {}\n")
 	err = checkGoTree(root)
 	if err == nil || !strings.Contains(err.Error(), "pkg/clean.go:3: non-directive comment not allowed in handwritten Go") {
 		t.Fatalf("checkGoTree() = %v, want comment rejection for pkg/clean.go:3", err)

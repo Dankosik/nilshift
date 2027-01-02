@@ -113,7 +113,6 @@ test("the last revision is readable but cannot be the base of another save", asy
   replies.push(
     json({ ...receipt, savedRevision: last.revision, replayed: false }),
     json(last),
-    json({ ...receipt, savedRevision: "9223372036854775808" }),
   );
   const allowed = client.prepare({ ...base, revision: "9223372036854775806" }, last.title);
   assert.equal((await allowed.save()).action, "saved");
@@ -244,5 +243,21 @@ test("only a matching status and code authorize recovery", async t => {
       assert.deepEqual(await client.recover(attempt.snapshot, "known"), { action: "saved", status: 200, receipt: saved });
       assert.deepEqual(requests.at(-1), requests.at(-2));
     }
+  }
+});
+
+test("read maps auth and refusal errors and rejects malformed notes", async t => {
+  const { editor, replies } = await site(t);
+  const client = notesClient(editor);
+  for (const [reply, want] of [
+    [json({ status: 401, code: "unauthorized", title: "Auth" }, 401), { action: "sign-in", status: 401 }],
+    [json({ status: 403, code: "forbidden", title: "Denied" }, 403), { action: "stop", status: 403 }],
+    [json({ status: 404, code: "not_found", title: "Missing" }, 404), { action: "stop", status: 404 }],
+    [json({ status: 503, code: "unavailable", title: "Busy" }, 503), { action: "read-again", status: 503 }],
+    [json({ revision: "0", title: "Bad" }), { action: "reconcile", status: 200 }],
+    [json({ revision: "7", title: "" }), { action: "reconcile", status: 200 }],
+  ] as const) {
+    replies.push(reply);
+    assert.deepEqual(await client.read(), want);
   }
 });

@@ -212,12 +212,15 @@ func TestEventVerifierStreamsAndDrains(t *testing.T) {
 	var live bytes.Buffer
 	v := testevents.NewEventVerifier(&live)
 	v.Read(strings.NewReader(stream))
-	res, err := v.Verify(nil, nil)
+	req := testevents.RequiredTest{Package: "example.org/check/target", Test: "TestOne"}
+	res, err := v.Verify(nil, nil, req)
 	if err != nil {
 		t.Fatalf("Verify() error = %v", err)
 	}
-	if !slices.Equal(res.EmptyPackages, []string{"example.org/check/empty"}) {
-		t.Fatalf("EmptyPackages = %v, want [example.org/check/empty]", res.EmptyPackages)
+	if !slices.Equal(res.Packages, []string{"example.org/check/target"}) ||
+		!slices.Equal(res.Tests, []testevents.RequiredTest{req}) ||
+		!slices.Equal(res.EmptyPackages, []string{"example.org/check/empty"}) {
+		t.Fatalf("Verify() result = %+v", res)
 	}
 	if got := live.String(); got != "hello log\nok  \texample.org/check/target\t0.01s\n" {
 		t.Fatalf("live output = %q", got)
