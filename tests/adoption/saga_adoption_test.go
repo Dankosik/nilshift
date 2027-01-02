@@ -33,15 +33,19 @@ func TestInventoryPaymentsSagaAdoption(t *testing.T) {
 		write(t, filepath.Join(dir, file), read(t, filepath.Join(root, file)))
 	}
 	platformDirs := []string{
-		"httpclient", "stripeclient", "stripepay", "stripenotice", "striperelay",
-		"endpoint", "event", "idempotency", "inbox/consume", "inbox/runner", "internal/httpassembly", "internal/pgrun",
-		"jetstream", "jobs", "outbox/record", "outbox/relay", "pgapi", "proc", "postgres", "paymentworker", "paymentrelay", "paymentstate", "paymentjob", "paymentschema",
-		"regfile", "service", "secretfile", "telemetry", "tlsroots", "web", "webhook/ingest", "webhook/stripe", "worker",
+		"payments", "messaging/event", "messaging/inbox/consume", "messaging/inbox/runner",
+		"messaging/jetstream", "messaging/outbox/record", "messaging/outbox/relay",
+		"idempotency", "internal/httpassembly", "internal/pgrun",
+		"jobs", "proc", "postgres",
+		"service", "telemetry", "webhook/ingest", "webhook/stripe", "worker",
 		"internal/drain", "internal/httpscheck", "internal/tablecheck", "internal/runtimemetrics",
 	}
 	for _, rel := range platformDirs {
 		adoptiontest.CopyTreeSkipTests(t, filepath.Join(root, "internal", "platform", rel), filepath.Join(dir, "internal", "platform", rel), nil)
 	}
+	adoptiontest.CopyTreeSkipTests(t, filepath.Join(root, "internal", "platform", "web"), filepath.Join(dir, "internal", "platform", "web"), map[string]bool{
+		"bearerapi": true, "bearerhttp": true, "browserapi": true,
+	})
 	adoptiontest.CopyTreeSkip(t, filepath.Join(root, "tests", "integration", "inventory"), filepath.Join(dir, "services", "inventory"), map[string]bool{
 		"integration": true,
 	})
@@ -76,7 +80,7 @@ func TestInventoryPaymentsSagaAdoption(t *testing.T) {
 		write(t, filepath.Join(paymentDir, "testworker", name, "main.go"), []byte(fmt.Sprintf(`package main
  import (
  "example.org/acme/services/payments/testgateway"
- payworker "example.org/acme/internal/platform/paymentworker"
+ payworker "example.org/acme/internal/platform/payments/worker"
  %s
  )
  func main(){payworker.WorkerCommand("",testgateway.Open,%s).Main()}`, imports, assembly)))
@@ -88,7 +92,7 @@ func TestInventoryPaymentsSagaAdoption(t *testing.T) {
 			reqMods:    []string{"github.com/riverqueue/river"},
 			forbidMods: []string{"github.com/nats-io/", "github.com/pressly/goose/v3"},
 			forbidPkgs: []string{
-				"example.org/acme/internal/platform/paymentworker",
+				"example.org/acme/internal/platform/payments/worker",
 				"example.org/acme/services/inventory",
 			},
 		},
@@ -119,11 +123,13 @@ func TestInventoryPaymentsSagaAdoption(t *testing.T) {
 			reqMods:    []string{"github.com/riverqueue/river", "github.com/nats-io/nats.go"},
 			forbidMods: []string{"github.com/pressly/goose/v3", "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"},
 			forbidPkgs: []string{
-				"example.org/acme/internal/platform/stripepay",
-				"example.org/acme/internal/platform/striperelay",
+				"example.org/acme/internal/platform/payments/stripe/pay",
+				"example.org/acme/internal/platform/payments/stripe/relay",
 				"example.org/acme/internal/platform/webhook",
-				"example.org/acme/internal/platform/web",
 				"example.org/acme/services/inventory",
+			},
+			forbidExactPkgs: []string{
+				"example.org/acme/internal/platform/web",
 			},
 		},
 		{
@@ -150,8 +156,8 @@ func TestInventoryPaymentsSagaAdoption(t *testing.T) {
 			reqMods:    []string{"github.com/nats-io/nats.go"},
 			forbidMods: []string{"github.com/riverqueue/", "github.com/pressly/goose/v3"},
 			forbidPkgs: []string{
-				"example.org/acme/internal/platform/paymentworker",
-				"example.org/acme/internal/platform/paymentjob",
+				"example.org/acme/internal/platform/payments/worker",
+				"example.org/acme/internal/platform/payments/job",
 			},
 		},
 	})
@@ -186,7 +192,7 @@ func verifyAdoptedSaga(t *testing.T, cluster *pgtest.Cluster, dir, binDir, mode 
 	t.Helper()
 	ctx := t.Context()
 	payments := adoptionAdmin(t, cluster, "payments")
-	diag := pgtest.DiagnosticReader(t, payments, "payments_saga.sql")
+	diag := pgtest.DiagnosticReader(t, payments, "tests/diagnostics/sql/payments_saga.sql")
 	tenant, buyer := uuid.NewV7(), uuid.NewV7()
 	reservation, order := uuid.NewV7(), uuid.NewV7()
 	var inventory *pgx.Conn

@@ -8,27 +8,59 @@ import (
 	"strings"
 	"testing"
 
-	"example.com/backend/tests/fixtures/adoptiontest"
+	"example.com/backend/dev/checknoskip/testevents"
 )
 
 func TestParseCLI(t *testing.T) {
-	shard, args, err := parseCLI([]string{"--", "go", "test", "-race", "./..."})
-	if err != nil || shard != "" || !slices.Equal(args, []string{"-race", "./..."}) {
-		t.Fatalf("parseCLI default = (%q, %v, %v)", shard, args, err)
+	opts, err := parseCLI([]string{"--", "go", "test", "-race", "./..."})
+	if err != nil || opts.dir != "" || opts.shard != "" || !slices.Equal(opts.testArgs, []string{"-race", "./..."}) {
+		t.Fatalf("parseCLI default = (%+v, %v)", opts, err)
 	}
-	shard, args, err = parseCLI([]string{"--shard", "adoption-0/5", "--", "go", "test", "-tags=integration"})
-	if err != nil || shard != "adoption-0/5" || !slices.Equal(args, []string{"-tags=integration"}) {
-		t.Fatalf("parseCLI shard = (%q, %v, %v)", shard, args, err)
+	opts, err = parseCLI([]string{"--dir", "tests", "--", "go", "test", "-race", "./..."})
+	if err != nil || opts.dir != "tests" || opts.shard != "" || !slices.Equal(opts.testArgs, []string{"-race", "./..."}) {
+		t.Fatalf("parseCLI dir = (%+v, %v)", opts, err)
+	}
+	opts, err = parseCLI([]string{"--shard", "adoption-0/5", "--", "go", "test", "-tags=integration"})
+	if err != nil || opts.dir != "" || opts.shard != "adoption-0/5" || !slices.Equal(opts.testArgs, []string{"-tags=integration"}) {
+		t.Fatalf("parseCLI shard = (%+v, %v)", opts, err)
 	}
 	for _, bad := range [][]string{
 		nil,
+		{"--dir", "", "--", "go", "test"},
+		{"--dir", "tests", "--dir", "other", "--", "go", "test"},
+		{"--dir", "tests", "--shard", "adoption-0/5", "--", "go", "test"},
 		{"--shard", "", "--", "go", "test"},
+		{"--shard", "a", "--shard", "b", "--", "go", "test"},
 		{"go", "test", "./..."},
 		{"--", "go", "build", "./..."},
 	} {
-		if _, _, err := parseCLI(bad); err == nil {
+		if _, err := parseCLI(bad); err == nil {
 			t.Fatalf("parseCLI(%v) unexpectedly succeeded", bad)
 		}
+	}
+}
+
+func TestSplitArgsByModule(t *testing.T) {
+	got := splitArgsByModule([]string{"-race", "-count=1", "./..."})
+	if len(got) != 1 || got[0].dir != "" || !slices.Equal(got[0].testArgs, []string{"-race", "-count=1", "./..."}) {
+		t.Fatalf("root-only split = %+v", got)
+	}
+
+	got = splitArgsByModule([]string{"-race", "-run", "^TestTypeScriptClient$", "./tests/integration/invitations/integration"})
+	if len(got) != 1 || got[0].dir != "tests" || !slices.Equal(got[0].testArgs, []string{"-race", "-run", "^TestTypeScriptClient$", "./integration/invitations/integration"}) {
+		t.Fatalf("tests-only split = %+v", got)
+	}
+
+	got = splitArgsByModule([]string{"--tags", "keycloak", "--run", "^TestLogin$", "./tests/authentication/keycloak"})
+	if len(got) != 1 || got[0].dir != "tests" || !slices.Equal(got[0].testArgs, []string{"--tags", "keycloak", "--run", "^TestLogin$", "./authentication/keycloak"}) {
+		t.Fatalf("double-dash flags split = %+v", got)
+	}
+
+	got = splitArgsByModule([]string{"-p=1", "-parallel=1", "./examples/audit/integration", "./tests/integration/booking/integration"})
+	if len(got) != 2 ||
+		got[0].dir != "" || !slices.Equal(got[0].testArgs, []string{"-p=1", "-parallel=1", "./examples/audit/integration"}) ||
+		got[1].dir != "tests" || !slices.Equal(got[1].testArgs, []string{"-p=1", "-parallel=1", "./integration/booking/integration"}) {
+		t.Fatalf("mixed split = %+v", got)
 	}
 }
 
@@ -47,12 +79,12 @@ func TestFinalizeVerification(t *testing.T) {
 {"Action":"pass","Package":"example.com/backend/internal/platform/web"}
 `
 		var live bytes.Buffer
-		v := adoptiontest.NewEventVerifier(&live)
+		v := testevents.NewEventVerifier(&live)
 		v.Read(strings.NewReader(stream))
 		res, err := finalizeVerification(
 			v, nil, nil, mod,
 			[]string{"internal/platform/web"},
-			[]adoptiontest.RequiredTest{{Package: mod + "/internal/platform/web", Test: "TestServe"}},
+			[]testevents.RequiredTest{{Package: mod + "/internal/platform/web", Test: "TestServe"}},
 		)
 		if err != nil {
 			t.Fatalf("finalizeVerification() error = %v", err)
@@ -69,7 +101,7 @@ func TestFinalizeVerification(t *testing.T) {
 		name     string
 		stream   string
 		reqPkgs  []string
-		reqTests []adoptiontest.RequiredTest
+		reqTests []testevents.RequiredTest
 		want     string
 	}{
 		{
@@ -106,7 +138,7 @@ func TestFinalizeVerification(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			v := adoptiontest.NewEventVerifier(nil)
+			v := testevents.NewEventVerifier(nil)
 			v.Read(strings.NewReader(tc.stream))
 			_, err := finalizeVerification(v, nil, nil, mod, tc.reqPkgs, tc.reqTests)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -243,37 +275,76 @@ func TestResolveShard(t *testing.T) {
 func TestRequiredPackagesForArgs(t *testing.T) {
 	const mod = "example.com/backend"
 	base := map[string]listedPkg{
-		mod + "/internal/platform/web":           {ImportPath: mod + "/internal/platform/web", TestGoFiles: []string{"web_test.go"}},
-		mod + "/internal/platform/peer/peertest": {ImportPath: mod + "/internal/platform/peer/peertest"},
-		mod + "/internal/platform/jobs/jobstest": {ImportPath: mod + "/internal/platform/jobs/jobstest", XTestGoFiles: []string{"jobstest_test.go"}},
-		mod + "/dev/checkboundaries":             {ImportPath: mod + "/dev/checkboundaries", TestGoFiles: []string{"main_test.go"}},
-		mod + "/dev/checknoskip":                 {ImportPath: mod + "/dev/checknoskip", TestGoFiles: []string{"main_test.go"}},
+		mod + "/internal/platform/web":               {ImportPath: mod + "/internal/platform/web", TestGoFiles: []string{"web_test.go"}},
+		mod + "/internal/platform/rpc/peer/peertest": {ImportPath: mod + "/internal/platform/rpc/peer/peertest"},
+		mod + "/internal/platform/jobs/jobstest":     {ImportPath: mod + "/internal/platform/jobs/jobstest", XTestGoFiles: []string{"jobstest_test.go"}},
+		mod + "/dev/checkboundaries":                 {ImportPath: mod + "/dev/checkboundaries", TestGoFiles: []string{"main_test.go"}},
+		mod + "/dev/checknoskip":                     {ImportPath: mod + "/dev/checknoskip", TestGoFiles: []string{"main_test.go"}},
 	}
 
-	unit := requiredPackagesForArgs([]string{"-race", "-count=1", "./..."}, mod, base)
-	wantUnit := []string{
+	unitSingle := requiredPackagesForArgs([]string{"-race", "-count=1", "./..."}, "", mod, base, false)
+	wantUnitSingle := []string{
 		"dev/checkboundaries",
 		"dev/checknoskip",
 		"examples/http/cmd/api",
+		"examples/rpc",
+		"examples/worker",
 		"internal/platform/jobs/jobstest",
 		"internal/platform/web",
 		"tests/contract",
 		"tests/integration/invitations/internal/svc",
 	}
-	if !slices.Equal(unit, wantUnit) {
-		t.Fatalf("unit required = %v, want %v", unit, wantUnit)
+	if !slices.Equal(unitSingle, wantUnitSingle) {
+		t.Fatalf("unit single-module required = %v, want %v", unitSingle, wantUnitSingle)
 	}
 
-	integ := requiredPackagesForArgs([]string{"-tags=integration", "./..."}, mod, base)
-	for _, extra := range []string{"tests/adoption", "tests/authentication", "tests/e2e", "tests/integration/jetstream"} {
-		if !slices.Contains(integ, extra) {
-			t.Fatalf("integration required %v missing %q", integ, extra)
+	unitSplitRoot := requiredPackagesForArgs([]string{"-race", "-count=1", "./..."}, "", mod, base, true)
+	wantUnitSplitRoot := []string{
+		"dev/checkboundaries",
+		"dev/checknoskip",
+		"examples/http/cmd/api",
+		"examples/rpc",
+		"examples/worker",
+		"internal/platform/jobs/jobstest",
+		"internal/platform/web",
+	}
+	if !slices.Equal(unitSplitRoot, wantUnitSplitRoot) {
+		t.Fatalf("unit split root required = %v, want %v", unitSplitRoot, wantUnitSplitRoot)
+	}
+
+	unitSplitTests := requiredPackagesForArgs([]string{"-race", "-count=1", "./..."}, "tests", mod+"/tests", nil, false)
+	wantUnitSplitTests := []string{
+		"contract",
+		"integration/invitations/internal/svc",
+	}
+	if !slices.Equal(unitSplitTests, wantUnitSplitTests) {
+		t.Fatalf("unit split tests required = %v, want %v", unitSplitTests, wantUnitSplitTests)
+	}
+
+	integTests := requiredPackagesForArgs([]string{"-tags=integration", "./..."}, "tests", mod+"/tests", nil, false)
+	for _, extra := range []string{"adoption", "authentication", "e2e", "integration/jetstream"} {
+		if !slices.Contains(integTests, extra) {
+			t.Fatalf("integration tests required %v missing %q", integTests, extra)
 		}
 	}
 
-	kc := requiredPackagesForArgs([]string{"-tags", "keycloak", "./tests/authentication/keycloak"}, mod, base)
+	integRoot := requiredPackagesForArgs([]string{"-tags=integration", "./..."}, "", mod, base, true)
+	for _, extra := range []string{"examples/invitations/integration", "examples/audit/integration", "examples/worker/integration"} {
+		if !slices.Contains(integRoot, extra) {
+			t.Fatalf("integration split root required %v missing %q", integRoot, extra)
+		}
+	}
+	if slices.Contains(integRoot, "tests/adoption") {
+		t.Fatalf("integration split root unexpectedly required tests/adoption: %v", integRoot)
+	}
+
+	kc := requiredPackagesForArgs([]string{"-tags", "keycloak", "./tests/authentication/keycloak"}, "", mod, base, true)
 	if !slices.Equal(kc, []string{"tests/authentication/keycloak"}) {
-		t.Fatalf("keycloak required = %v", kc)
+		t.Fatalf("keycloak root required = %v", kc)
+	}
+	kcTests := requiredPackagesForArgs([]string{"-tags", "keycloak", "./authentication/keycloak"}, "tests", mod+"/tests", nil, false)
+	if !slices.Equal(kcTests, []string{"authentication/keycloak"}) {
+		t.Fatalf("keycloak tests required = %v", kcTests)
 	}
 }
 

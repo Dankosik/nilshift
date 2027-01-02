@@ -3,7 +3,7 @@ package delivery
 import (
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
-	"example.com/backend/internal/platform/event"
+	"example.com/backend/internal/platform/messaging/event"
 )
 
 var Move = event.Subject("shipments.moved.v1")

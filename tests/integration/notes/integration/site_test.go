@@ -20,10 +20,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"go.yaml.in/yaml/v4"
 
-	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/service"
-	"example.com/backend/internal/platform/tlsroots"
+	"example.com/backend/internal/platform/service/tlsroots"
+	"example.com/backend/internal/platform/web/bearerapi"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 )

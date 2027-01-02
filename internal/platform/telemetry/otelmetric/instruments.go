@@ -1,3 +1,7 @@
+// Package otelmetric provides Layer 1 lazy OpenTelemetry metric instrument
+// caching bound to the active global MeterProvider.
+//
+// It imports only the OpenTelemetry API (never the SDK or exporters).
 package otelmetric
 
 import (
@@ -8,6 +12,11 @@ import (
 	"go.opentelemetry.io/otel/metric"
 )
 
+// Bind returns a concurrency-safe accessor that creates instruments via
+// create(otel.GetMeterProvider().Meter(scope)) and caches them per
+// pointer-typed MeterProvider. When the global MeterProvider changes (for
+// example during startup or across tests), instruments are rebuilt
+// automatically; non-pointer providers are never cached.
 func Bind[T any](scope string, create func(metric.Meter) (T, error)) func() (T, error) {
 	type instruments struct {
 		provider metric.MeterProvider

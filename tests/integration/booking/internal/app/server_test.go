@@ -5,11 +5,11 @@ import (
 	"path/filepath"
 	"testing"
 
-	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/web/bearerapi"
 	"example.com/backend/tests/integration/booking"
 	"example.com/backend/tests/integration/booking/internal/app"
 )

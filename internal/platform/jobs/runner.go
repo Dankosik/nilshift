@@ -13,10 +13,15 @@ import (
 	"example.com/backend/internal/platform/worker"
 )
 
+// Assemble constructs a [Registry] using the opened or borrowed PostgreSQL
+// pool and process resource scope.
 type Assemble func(context.Context, *pgxpool.Pool, *proc.Scope) (*Registry, error)
 
+// Registration populates a fresh [Registry] using pool. Adapt it to [Assemble]
+// via [Registration.Assemble].
 type Registration func(registry *Registry, pool *pgxpool.Pool) error
 
+// Assemble creates a new [Registry], invokes register, and checks ctx.Err().
 func (register Registration) Assemble(ctx context.Context, pool *pgxpool.Pool, _ *proc.Scope) (*Registry, error) {
 	if register == nil || pool == nil {
 		return nil, ErrRegistry
@@ -31,6 +36,8 @@ func (register Registration) Assemble(ctx context.Context, pool *pgxpool.Pool, _
 	return r, nil
 }
 
+// Prepared composes a pre-pool preparation step with its returned [Assemble]
+// callback into a single [Assemble] function.
 func Prepared(prepare func(context.Context, *proc.Scope) (Assemble, error)) Assemble {
 	if prepare == nil {
 		return nil
@@ -47,15 +54,28 @@ func Prepared(prepare func(context.Context, *proc.Scope) (Assemble, error)) Asse
 	}
 }
 
+// Runner executes a frozen [Registry] against PostgreSQL, verifying worker
+// privileges and retained (kind, queue) bindings before starting River intake.
 type Runner struct {
-	Ready        func(context.Context) bool
+	// Ready is combined with database privilege checks and [Registry.Ready]
+	// during readiness probes.
+	Ready func(context.Context) bool
+	// BeforeIntake runs after startup checks and [Registry.Connect] and
+	// immediately before River starts pulling jobs (for example, to bind a
+	// local HTTP probe listener).
 	BeforeIntake worker.BeforeIntake
 }
 
+// Run executes r on a caller-owned pool using a zero-value [Runner].
 func Run(ctx context.Context, pool *pgxpool.Pool, r *Registry) error {
 	return (Runner{}).Run(ctx, pool, r)
 }
 
+// Run freezes r into a River client configured with indefinite job retention
+// and FetchOnlyKnownKinds, verifies worker privileges and every retained
+// (kind, queue) pair in app.river_job (failing with [ErrUnknownKind] on
+// mismatch), invokes Connect and BeforeIntake, starts processing, and drains
+// within the configured stop budget on ctx cancellation.
 func (runner Runner) Run(ctx context.Context, pool *pgxpool.Pool, r *Registry) error {
 	startup, cancel := worker.StartupContext(ctx)
 	defer cancel()
@@ -66,6 +86,8 @@ func (runner Runner) Run(ctx context.Context, pool *pgxpool.Pool, r *Registry) e
 	return run(ctx, cancel)
 }
 
+// RunManaged runs a River worker with a managed telemetry handle and worker
+// PostgreSQL pool through [worker.RunManaged].
 func (runner Runner) RunManaged(ctx context.Context, opts worker.Options, assemble Assemble) error {
 	if assemble == nil {
 		return ErrRegistry
@@ -93,6 +115,8 @@ func (runner Runner) runManaged(ctx context.Context, opts worker.Options, prepar
 	})
 }
 
+// RunWithPool runs a River worker on a caller-owned pool through
+// [worker.RunWithPool]; pool is never closed by RunWithPool.
 func (runner Runner) RunWithPool(ctx context.Context, pool *pgxpool.Pool, assemble Assemble) error {
 	if err := ctx.Err(); err != nil {
 		return err

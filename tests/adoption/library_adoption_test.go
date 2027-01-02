@@ -72,7 +72,11 @@ func copyInstrumentation(t *testing.T, root, dir string) {
 }
 
 var selectedStandalonePlatform = []string{
-	"endpoint", "httpapi", "internal/drain", "internal/httpassembly", "internal/runtimemetrics", "proc", "regfile", "service", "tlsroots", "web",
+	"internal/drain", "internal/httpassembly", "internal/runtimemetrics", "proc", "service",
+}
+
+var selectedStandaloneWebSkip = map[string]bool{
+	"bearerapi": true, "bearerhttp": true, "browserapi": true, "httpclient": true, "managed": true, "pgapi": true, "provider": true,
 }
 
 func prepareAdoptedStandalone(t *testing.T, root, name, module string, wholeLibrary bool) *adoptedStandalone {
@@ -90,6 +94,7 @@ func prepareAdoptedStandalone(t *testing.T, root, name, module string, wholeLibr
 		for _, pkg := range selectedStandalonePlatform {
 			check(t, os.CopyFS(filepath.Join(dir, "internal", "platform", pkg), os.DirFS(filepath.Join(root, "internal", "platform", pkg))))
 		}
+		adoptiontest.CopyTreeSkip(t, filepath.Join(root, "internal", "platform", "web"), filepath.Join(dir, "internal", "platform", "web"), selectedStandaloneWebSkip)
 	}
 
 	serviceDir := filepath.Join(dir, standaloneProductApp)
@@ -123,15 +128,15 @@ func prepareAdoptedStandalone(t *testing.T, root, name, module string, wholeLibr
 	}
 
 	required := []adoptiontest.RequiredTest{
-		{Package: module + "/internal/platform/endpoint", Test: "TestTarget"},
+		{Package: module + "/internal/platform/service/endpoint", Test: "TestTarget"},
 		{Package: module + "/internal/platform/internal/drain", Test: "TestTimeoutPreservesSpecificCause"},
 		{Package: module + "/internal/platform/proc", Test: "TestDrainPreservesFirstFailureAndLaterTimeout"},
-		{Package: module + "/internal/platform/regfile", Test: "TestReadAcceptsRegularFilesAndSymlinks"},
+		{Package: module + "/internal/platform/service/regfile", Test: "TestReadAcceptsRegularFilesAndSymlinks"},
 		{Package: module + "/internal/platform/service", Test: "TestServerConfig"},
 		{Package: module + "/internal/platform/telemetry/correlation", Test: "TestLoggerRedactsSecretsAndCorrelatesContext"},
 		{Package: module + "/internal/platform/service", Test: "TestLoadStrictnessPointersMapsAndSideEffectFree"},
 		{Package: module + "/internal/platform/telemetry/correlation", Test: "TestParseTraceparentMatchesOTelExtractor"},
-		{Package: module + "/internal/platform/tlsroots", Test: "TestLoadFileRejectsPartiallyDamagedBundle"},
+		{Package: module + "/internal/platform/service/tlsroots", Test: "TestLoadFileRejectsPartiallyDamagedBundle"},
 		{Package: module + "/internal/platform/web", Test: "TestDecodeRejectsUnsupportedRepresentation"},
 		{Package: module + "/internal/platform/web", Test: "TestLocalServer"},
 		{Package: module + "/internal/platform/web/webtest", Test: "TestLoseReply"},
@@ -139,30 +144,30 @@ func prepareAdoptedStandalone(t *testing.T, root, name, module string, wholeLibr
 	}
 	if wholeLibrary {
 		required = append(required,
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/delegation", Test: "TestNewServerAndExchangerValidation"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/filecleanup", Test: "TestOpenValidation"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/fileflow", Test: "TestUploadDecision"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/httpclient", Test: "TestRequestDestination"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/providerhttp", Test: "TestReadCompleteResponse"},
+			adoptiontest.RequiredTest{Package: module + "/internal/platform/rpc/delegation", Test: "TestNewServerAndExchangerValidation"},
+			adoptiontest.RequiredTest{Package: module + "/internal/platform/files/filecleanup", Test: "TestOpenValidation"},
+			adoptiontest.RequiredTest{Package: module + "/internal/platform/files/fileflow", Test: "TestUploadDecision"},
+			adoptiontest.RequiredTest{Package: module + "/internal/platform/web/httpclient", Test: "TestRequestDestination"},
+			adoptiontest.RequiredTest{Package: module + "/internal/platform/web/provider", Test: "TestReadCompleteResponse"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/idempotency/command", Test: "TestExplicitRenameWithoutPool"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/idempotency/command", Test: "TestJSONCreateReplayAndGetWithoutPool"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/idempotency/httpcommand", Test: "TestKey"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/identity", Test: "TestVerifiedSubjectBindsOnlySignedAccess"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/identity/bearer", Test: "TestBearerRejectsInvalidCredentialsBeforeOperation"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/inbox/consume", Test: "TestSubscriberUsesValidatedConsumerInfo"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/jetstream", Test: "TestBindValidation"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/event", Test: "TestEvent"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/outbox/relay", Test: "TestRelayRefusesUnconfirmedOrUnauthorizedPublication"},
+			adoptiontest.RequiredTest{Package: module + "/internal/platform/messaging/inbox/consume", Test: "TestSubscriberUsesValidatedConsumerInfo"},
+			adoptiontest.RequiredTest{Package: module + "/internal/platform/messaging/jetstream", Test: "TestBindValidation"},
+			adoptiontest.RequiredTest{Package: module + "/internal/platform/messaging/event", Test: "TestEvent"},
+			adoptiontest.RequiredTest{Package: module + "/internal/platform/messaging/outbox/relay", Test: "TestRelayRefusesUnconfirmedOrUnauthorizedPublication"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/jobs", Test: "TestServeRejectsInvalidConfigAndNilHooks"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/jobs/producer", Test: "TestEstimateApprovalAndCurrentWithoutPool"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/jobs/producer", Test: "TestEstimateReviseAndRevokeWithoutPool"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/mail/resend", Test: "TestConfigValidationAndRedaction"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/mail/smtp", Test: "TestConfigValidationAndRedaction"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/mail/worker", Test: "TestWorkerValidation"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/outbox/record", Test: "TestPublication"},
+			adoptiontest.RequiredTest{Package: module + "/internal/platform/messaging/outbox/record", Test: "TestPublication"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/pagination", Test: "TestContinuation"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/postgres", Test: "TestCommitOutcome"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/redis", Test: "TestNewClientRejectsInvalidConfig"},
+			adoptiontest.RequiredTest{Package: module + "/internal/platform/cache/redis", Test: "TestNewClientRejectsInvalidConfig"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/telemetry", Test: "TestConfigValidation"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/worker", Test: "TestRunLifecycleAndDrainTimeoutLeakGuard"},
 		)
@@ -234,6 +239,9 @@ func assertStandaloneExecutedTests(t *testing.T, full, selected *adoptedStandalo
 		if strings.HasPrefix(rel, "internal/platform/telemetry/") || strings.HasPrefix(rel, standaloneProductApp+"/") {
 			return true
 		}
+		if rel == "internal/platform/web" || rel == "internal/platform/web/httpapi" || rel == "internal/platform/web/webtest" {
+			return true
+		}
 		for _, pkg := range selectedStandalonePlatform {
 			prefix := "internal/platform/" + pkg
 			if rel == prefix || strings.HasPrefix(rel, prefix+"/") {
@@ -289,31 +297,31 @@ func assertStandaloneCommandDependencies(t *testing.T, full, selected *adoptedSt
 		"golang.org/x/oauth2",
 	}
 	unusedPlatform := []string{
-		"internal/platform/delegation",
-		"internal/platform/event",
-		"internal/platform/filecleanup",
-		"internal/platform/fileflow",
-		"internal/platform/httpclient",
+		"internal/platform/rpc/delegation",
+		"internal/platform/messaging/event",
+		"internal/platform/files/filecleanup",
+		"internal/platform/files/fileflow",
+		"internal/platform/web/httpclient",
 		"internal/platform/idempotency",
 		"internal/platform/identity",
-		"internal/platform/inbox",
-		"internal/platform/jetstream",
+		"internal/platform/messaging/inbox",
+		"internal/platform/messaging/jetstream",
 		"internal/platform/jobs",
 		"internal/platform/mail",
-		"internal/platform/outbox",
+		"internal/platform/messaging/outbox",
 		"internal/platform/pagination",
-		"internal/platform/peer",
+		"internal/platform/rpc/peer",
 		"internal/platform/postgres",
-		"internal/platform/providerhttp",
-		"internal/platform/redis",
-		"internal/platform/s3store",
+		"internal/platform/web/provider",
+		"internal/platform/cache/redis",
+		"internal/platform/files/s3store",
 		"internal/platform/web/webtest",
 		"internal/platform/webhook",
 		"internal/platform/worker",
-		"internal/platform/workerhttp",
+		"internal/platform/worker/workerhttp",
 	}
 
-	clientDeps := adoptiontest.Paths(strings.Fields(run(t, full.dir, "go", "list", "-mod=readonly", "-deps", "./internal/platform/httpclient")))
+	clientDeps := adoptiontest.Paths(strings.Fields(run(t, full.dir, "go", "list", "-mod=readonly", "-deps", "./internal/platform/web/httpclient")))
 	clientDeps.Reject(t, forbiddenModules...)
 	clientDeps.Reject(t, "go.opentelemetry.io/otel", "go.opentelemetry.io/otel/")
 	for _, product := range []*adoptedStandalone{full, selected} {
@@ -322,7 +330,7 @@ func assertStandaloneCommandDependencies(t *testing.T, full, selected *adoptedSt
 		deps.Reject(t, forbiddenModules...)
 		deps.Reject(t, "testing", product.module+"/internal/platform/telemetry")
 		mods.Reject(t, forbiddenModules...)
-		if !deps.Has(product.module + "/internal/platform/httpapi") {
+		if !deps.Has(product.module + "/internal/platform/web/httpapi") {
 			t.Fatalf("%s Standalone does not use the product's HTTP runner", product.name)
 		}
 		for _, unused := range unusedPlatform {

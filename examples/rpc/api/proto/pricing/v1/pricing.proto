@@ -1,0 +1,20 @@
+syntax = "proto3";
+
+package pricing.v1;
+
+option go_package = "example.com/backend/examples/rpc/gen/pricingv1";
+
+service PricingService {
+  rpc Quote(QuoteRequest) returns (QuoteResponse);
+}
+
+message QuoteRequest {
+  string plan = 1;
+  int32 seats = 2;
+}
+
+message QuoteResponse {
+  string plan = 1;
+  int32 seats = 2;
+  int64 monthly_cents = 3;
+}

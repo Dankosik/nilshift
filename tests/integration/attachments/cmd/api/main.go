@@ -1,7 +1,7 @@
 package main
 
 import (
-	"example.com/backend/internal/platform/bearerapi"
+	"example.com/backend/internal/platform/web/bearerapi"
 	"example.com/backend/tests/integration/attachments/internal/app"
 )
 

@@ -29,15 +29,15 @@ Rehearse a [rolling schema change](../decisions/011-postgres.md#rolling-schema-c
 
 Hold a representative write open and verify later reads meet budgets while migration waits. Measure successful migration through commit separately under load. Lock waits exclude subsequent updates.
 
-Choose the [Payments settlement mode](README.md#payments-settlement-mode) before initialization. Inventory requires the event-producing profile, compatible maintenance leaders and a relay. Verify a reservation decision through the subscriber before reopening intake.
+Choose the [payment settlement mode](README.md#payments-settlement-mode) before initialization. Services with downstream reservation consumers require the event-producing profile, compatible maintenance leaders and a relay. Verify a reservation decision through the subscriber before reopening intake.
 
-Use the consolidated Payments baseline only for fresh databases. Preserve applied files and checksums. Port changes in new migrations. Fence executors capable of repeating authorized charges before handoff. Inspect open payments and preserve dispatch and polling deadlines.
+Use the consolidated payment schema baseline only for fresh databases. Preserve applied files and checksums. Port changes in new migrations. Fence executors capable of repeating authorized charges before handoff. Inspect open payments and preserve dispatch and polling deadlines.
 
 Before exposing local invitation resends, migrate and verify application and worker grants. Preserve creation receipt and pending delivery readers. Rollback must allow recovery of accepted sends and completion of queued mail.
 
 ### Enabling signed deliveries
 
-Fence incompatible executors including disputed payment writers. Disable restarts, revoke database access and terminate sessions. Isolate demo and test data, credentials and processes across releases. Verify provider account and settlement mode separately. Expose only signed payment intake externally. Keep local commands private.
+Fence incompatible executors including disputed payment writers. Disable restarts, revoke database access and terminate sessions. Isolate test data, credentials and processes from ordinary payment services across releases. Verify provider account and settlement mode separately. Expose only signed payment intake externally. Keep local commands private.
 
 Migrate additively. Verify every runtime role in the migration plan, including dedicated intake logins. Test retained projections and job kinds, including cancelled, exhausted and completed jobs. Rehearse worker restart and leader transfer before traffic. Check polling survives dispatch expiry and review cannot restart it.
 
@@ -45,11 +45,11 @@ Test deliveries and overlapping keys through the real proxy on every replica. Ve
 
 For rollback return retryable intake failures, drain with compatible readers and reconcile missed deliveries after reopening. Preserve receipts, evidence, conflicts, job history and migration checksums. Fence predecessors lacking format support, separate polling and dispatch, or provider isolation. Repair forward.
 
-## Booking reservation lists
+## Opaque pagination cursors
 
 1. Before issuing new cursors deploy compatible readers and keys to every list-serving API replica and nowhere else. Append the new key after the issuer during rotation.
 2. Move the new key first for issuance. Verify ingress preserves `Page-Size` and `Page-Token` and CORS permits both. Resume across replicas through ingress before enabling clients.
-3. Disable clients before rolling back binary and configuration together. If the route stays available, preserve outstanding cursors or require restart. Saved reservations need no migration or conversion.
+3. Disable clients before rolling back binary and configuration together. If the route stays available, preserve outstanding cursors or require restart. Stored records need no migration or conversion.
 
 Rotate each [AES-GCM key with random nonces](https://pkg.go.dev/crypto/cipher#NewGCMWithRandomNonce) before it reaches 2³² encryptions across all replicas combined. Include tokens issued for lost responses and retries. Keep the old read key for at least 15 minutes after the last old token was issued, plus clock skew.
 
@@ -89,7 +89,7 @@ Before enabling local mail, verify resend privileges on every replica. An author
 
 [Recover the same request](../building-a-service.md#recover-a-write-by-key) on another replica. Verify the original IDs and `Location` without a second delivery. Reusing the key for another invitation returns `422`. Revoked access must hide both results and conflicts behind `403`. Stop retries on either refusal. Preserve [accepted deliveries](README.md#mail-acceptance-and-duplicate-risk) through rollback.
 
-For a rehearsal against a specific release, point `NILSHIFT_INVITATIONS_PREVIOUS` at its trusted, unpacked source tree before running the Invitations adoption checks. Verify the predecessor's binary digests against the intended release. By default the mail handoff uses a pinned repository snapshot. Keep the scoped key, receipt, delivery and job linked across both migrations, replay and worker handoff. Check the original job finishes while admission is closed. Test the reverse handoff only for a predecessor that still enforces the required permissions.
+When rehearsing a release handoff against a prior build, verify the predecessor binary digest against the intended release before starting the test. Keep the scoped key, receipt, delivery and job linked across migrations, replay and worker handoff. Confirm the original job finishes while admission is closed, and test the reverse handoff only against a predecessor that still enforces the required permissions.
 
 ## Deployment approval boundary
 

@@ -17,8 +17,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
+	"example.com/backend/internal/platform/files/s3store"
 	"example.com/backend/internal/platform/postgres/migrate"
-	"example.com/backend/internal/platform/s3store"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/seaweed"
 	"example.com/backend/tests/integration/attachments"

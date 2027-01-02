@@ -4,38 +4,79 @@
 
 # Your first commit should be a feature
 
-**nilshift is a composable backend platform for Go.** Bring your own framework or use the complete stack. You own the source and can change any layer.
+**nilshift is a composable, copy-and-own backend platform for Go** (`v0.1.0-beta.1`). Start a new service with the full stack or adopt individual capabilities inside an existing application. Every layer uses standard Go types, enforces fail-closed defaults, and links zero bytes for unused drivers or infrastructure.
 
-[Create a repository](https://github.com/Dankosik/nilshift/generate) · [Build a service](docs/building-a-service.md) · [Explore the architecture](docs/architecture/README.md) · [Read the vision](docs/vision.md)
+[Create a repository](https://github.com/Dankosik/nilshift/generate) · [Quickstart](docs/quickstart.md) · [Build a service](docs/building-a-service.md) · [Architecture](docs/architecture/README.md) · [Changelog](CHANGELOG.md)
 
-## Start with a feature
+## Two ways to start
 
-* **New service.** Give your agent the [service guide](docs/building-a-service.md) and describe one user action, who can perform it and what should happen after a lost reply. Start with the smallest runner that fits.
-* **Existing application.** [Keep your server](docs/building-a-service.md#use-an-existing-server) and add one capability. For example, enqueue a job in your PostgreSQL transaction or let a command coordinate the whole write.
+### 1. Start a new repository from the template
 
-Consider a team invitation. Your service decides who may invite colleagues and who can still see an invitation. The [example](examples/README.md#retry-an-invitation) commits the invitation, a record of the result and an email job together. If the HTTP reply is lost, a direct Go call with the same authorized member, key and input recovers the original ID without scheduling another email.
+Click [Create a repository](https://github.com/Dankosik/nilshift/generate), clone your new repo, and run this Day-0 checklist before your first feature commit:
 
-Keep [one shared copy of the platform](docs/decisions/003-distribution.md) under your Go module path. Import only what each service needs.
+1. **Rename the Go module** and rewrite template imports:
+   - Run `go mod edit -module=<your-module>` (for example, `github.com/acme/billing`).
+   - Replace `example.com/backend` across Go imports, generator configs, and scripts.
+2. **Remove nilshift's verification suite and unwanted template files:**
+   - Delete `tests/` — nilshift's cross-service, adoption, and fault-injection suites are isolated in their own `tests/go.mod`, so the root `go.mod` carries zero test-harness dependencies.
+   - Delete `examples/` once you no longer need the reference services, and remove or tailor `.github/workflows/`.
+   - Run `go mod tidy` (and delete any unused `internal/platform/<domain>` directories if you prefer a smaller dependency set).
+3. **Wire build and developer tooling to your services:**
+   - Update `ARG TARGET` in `build/Dockerfile` to your service binary path.
+   - Keep `dev/generate/` (OpenAPI and Protobuf contract generation with product auto-discovery), `dev/migrations.sh` (migration linting and checks), and `deploy/postgres.sql` (least-privilege PostgreSQL role provisioning).
 
-| Need | Use |
-| --- | --- |
-| Stateless API | OpenAPI, standard Go HTTP handlers, probes and telemetry |
-| Durable writes | PostgreSQL, migrations and receipts or domain keys |
-| Restart-safe work | Jobs committed with business data |
-| Independent services | Authenticated gRPC or [durable events](docs/architecture/messaging.md) via outbox and inbox |
+Next, follow the [Quickstart](docs/quickstart.md) or boot the local TLS PostgreSQL stack in [`deploy/dev/`](deploy/dev/README.md).
 
-## How the platform fits together
+### 2. Adopt into an existing Go application
 
-Write the [product operation](docs/building-a-service.md#define-the-operation-first) once. A host can call it from its own route or mount a complete Go handler. Both approaches have been exercised with Kratos. The host owns authentication, admission and shutdown. See [who owns each guarantee](docs/architecture/README.md) and [what we have verified so far](docs/roadmap.md).
+1. **Copy `internal/platform` once** under your repository's module path — either the full platform or a selective capability subset with its tests ([ADR 003](docs/decisions/003-distribution.md)). Each binary links only what it imports; stateless HTTP needs no database, cache, or broker driver or credentials.
+2. **Keep your existing HTTP or gRPC framework.** Write each [product operation](docs/building-a-service.md#define-the-operation-first) as an ordinary Go method accepting an explicit verified identity, a separate request key, and typed input. Call it directly from your routes or mount a protected `net/http` branch — both paths have been exercised with Kratos ([Existing hosts](docs/guides/existing-hosts.md), [Use an existing server](docs/building-a-service.md#use-an-existing-server)).
 
-[Run three examples](examples/README.md) to quote shipping, retry an invitation after a lost reply and handle redelivery in a separate audit service. `tests` covers cross-service contracts, failure recovery and adoption. `build` and `deploy` cover containers, provisioning, diagnostics and observability.
+Want to see the platform in action first? Run the five reference [examples](examples/README.md): [quote shipping](examples/README.md#quote-shipping) (Go only), [retry an invitation](examples/README.md#retry-an-invitation) after a lost reply (PostgreSQL + River enqueue), [release an inventory hold](examples/README.md#release-an-inventory-hold) (local River worker with commit reconciliation), [quote over mutual TLS gRPC](examples/README.md#quote-over-mutual-tls-grpc) (Go only), and [receive an event twice](examples/README.md#receive-an-event-twice) in a separate audit consumer (JetStream + inbox).
+
+## Platform map
+
+`internal/platform/` is organized into 18 capability domains across two layers: Layer 1 provides independent fail-closed components and never imports Layer 2; Layer 2 composes reusable workflows and managed runners.
+
+| Area | `internal/platform/` domains | What they cover | Guide |
+| --- | --- | --- | --- |
+| Core runtime & telemetry | `service`, `proc`, `telemetry` | Strict YAML & secret files, bounds, reverse-order cleanup, redacted `slog`, OTLP/HTTPS traces & metrics | [Quickstart](docs/quickstart.md) |
+| HTTP & identity | `web`, `identity` | TLS 1.3 HTTP server, `/livez` & `/readyz`, strict JSON, RFC 9457, OIDC/JWKS RFC 9068 Bearer & browser BFF | [HTTP & auth](docs/guides/http-and-auth.md) |
+| PostgreSQL, replay & lists | `postgres`, `idempotency`, `pagination` | Least-privilege `pgx` pools, commit classification, receipt & history commands, cursor pagination | [Postgres & idempotency](docs/guides/postgres-and-idempotency.md) |
+| Cache, files & exports | `cache`, `files`, `exports` | Bounded shared read views & Valkey/Redis, S3 private attachment flow & cleanup, bounded async exports | [Files, exports & cache](docs/guides/files-exports-and-cache.md) |
+| RPC & delegation | `rpc` | Unary mTLS gRPC servers & bounded peer clients, workload auth, RFC 8693 user delegation | [RPC & delegation](docs/guides/rpc-and-delegation.md) |
+| Workers, jobs & mail | `worker`, `jobs`, `mail` | Managed worker lifecycles, River transactional enqueue/completion/pruning, Resend API & mandatory-TLS SMTP | [Jobs & mail](docs/guides/jobs-and-mail.md) |
+| Messaging, webhooks & payments | `messaging`, `webhook`, `payments` | Transactional outbox, JetStream relay & deduplicating inbox, Svix/Stripe/Resend webhook intake, Stripe settlement | [Messaging & webhooks](docs/guides/messaging-and-webhooks.md) |
+
+Every platform package documents its caller contracts directly via `godoc`:
+
+```sh
+go list ./internal/platform/...
+go doc ./internal/platform/web
+go doc ./internal/platform/idempotency/command
+```
+
+## Design posture
+
+- **Strict YAML and secret files (not environment variables).** Configuration is decoded strictly from mounted regular YAML files (exact-case keys; unknown, duplicate, and merge keys are rejected) and credentials are read from regular secret files replaced atomically. Ambient `PG*` and `OTEL_EXPORTER_OTLP_*` variables are rejected by default. On platforms that supply settings via environment variables, render the config and secret files in your container entrypoint before starting the service.
+- **Fail-closed local development.** Local development matches production transport and role posture instead of disabling TLS or auth. [`deploy/dev/`](deploy/dev/README.md) starts a loopback TLS 1.3 + SCRAM-SHA-256 PostgreSQL 18 instance (and optional mTLS NATS JetStream broker) with least-privilege roles matching [`deploy/postgres.sql`](deploy/postgres.sql) in two commands.
+- **Copy-and-own beta stability (`v0.1.0-beta.1`).** Products own their copy of the source ([ADR 003](docs/decisions/003-distribution.md)); nilshift is not imported as an external versioned module. While in `0.1.0-beta.*`, package ergonomics, helpers, and guides may still evolve before `1.0`. Review [`CHANGELOG.md`](CHANGELOG.md) to port fixes selectively.
 
 ## Verify the checkout
 
-Install the toolchain, then run `just tools` for generators. Run `just check` without Docker or `just test-integration` with disposable Docker dependencies. With mise shims, prefix integration commands with `mise exec --` to preserve pinned tools outside the checkout, e.g. `mise exec -- just test-integration-shard integration-other`.
+Install the pinned toolchain from `mise.toml` first, install the Go code generators, and then run the verification gates:
+
+```sh
+mise install            # install pinned Go, just, buf, and linters from mise.toml
+just tools              # install pinned oapi-codegen and protoc plugins into .tools/bin
+just check              # unit tests (-race), boundaries, migrations, codegen, linters, Linux build (no Docker)
+just test-integration   # integration, recovery, and end-to-end suites (requires Docker)
+```
+
+With `mise` shims, prefix integration commands with `mise exec --` to preserve pinned tools outside the checkout, for example `mise exec -- just test-integration-shard integration-other`.
 
 ## Further reading
 
-* [Technology choices](docs/technology.md) · [Architecture decisions](docs/decisions/README.md) · [Distributed systems patterns](docs/patterns/README.md)
-* [Operations and recovery](docs/operations/README.md) · [Security and deployment](SECURITY.md)
-* [Contributing to nilshift](docs/development/contributing.md) · [MIT license](LICENSE)
+- [Quickstart](docs/quickstart.md) · [Building a service](docs/building-a-service.md) · [Existing hosts](docs/guides/existing-hosts.md) · [Local dev stack](deploy/dev/README.md) · [Examples](examples/README.md)
+- [Product vision](docs/vision.md) · [Architecture](docs/architecture/README.md) · [Roadmap](docs/roadmap.md) · [Technology stack](docs/technology.md) · [Architecture decisions](docs/decisions/README.md) · [Distributed systems patterns](docs/patterns/README.md)
+- [Operations and recovery](docs/operations/README.md) · [Security](SECURITY.md) · [Contributing](docs/development/contributing.md) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)

@@ -31,19 +31,6 @@ var create = command.JSON[string, Created]{
 	Equal:     command.EqualValues[string],
 }
 
-func databaseError(ctx context.Context, err error) postgres.Result {
-	switch {
-	case errors.Is(err, idempotency.ErrUnresolved):
-		return postgres.Result{Outcome: "outcome_unknown", Cause: "unresolved", Err: err}
-	case errors.Is(err, command.ErrDenied):
-		return postgres.Result{Outcome: "denied", Cause: "denied", Err: err}
-	case errors.Is(err, idempotency.ErrMismatch):
-		return postgres.Result{Outcome: "mismatch", Cause: "mismatch", Err: err}
-	}
-	_, outcome, cause := postgres.TechnicalOutcome(ctx, err)
-	return postgres.Result{Outcome: outcome, Cause: cause, Err: err}
-}
-
 func (s *Service) Create(ctx context.Context, member Member, key string, invite Invite) (command.Result[Created], error) {
 	if member.service != s || member.account == "" {
 		return command.Result[Created]{}, command.ErrDenied

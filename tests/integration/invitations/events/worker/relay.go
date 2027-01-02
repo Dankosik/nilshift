@@ -1,7 +1,7 @@
 package worker
 
 import (
-	"example.com/backend/internal/platform/outbox/relay"
+	"example.com/backend/internal/platform/messaging/outbox/relay"
 	"example.com/backend/tests/integration/invitations/events/producer"
 )
 

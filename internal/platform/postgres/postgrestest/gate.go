@@ -11,7 +11,10 @@ import (
 	"example.com/backend/internal/platform/postgres"
 )
 
+// Gate is a loopback TCP proxy in front of PostgreSQL that can withhold or drop
+// server replies (for example to reproduce lost COMMIT replies and ErrCommitUnknown).
 type Gate struct {
+	// Config is a copy of the upstream postgres.Config routed through this Gate.
 	Config  postgres.Config
 	mu      sync.Mutex
 	release chan struct{}
@@ -20,6 +23,8 @@ type Gate struct {
 	stop    func()
 }
 
+// NewGate starts a TCP proxy forwarding to upstream.Address and drops all
+// proxied connections on t.Cleanup.
 func NewGate(t testing.TB, upstream postgres.Config) *Gate {
 	t.Helper()
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", "127.0.0.1:0")
@@ -97,6 +102,8 @@ func (r *replies) Write(b []byte) (int, error) {
 	return r.app.Write(b)
 }
 
+// Hold causes subsequent server-to-client reply writes to block until Release
+// or Drop is called.
 func (g *Gate) Hold() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -112,6 +119,8 @@ func (g *Gate) Hold() {
 	g.release = make(chan struct{})
 }
 
+// Wait blocks until at least one server reply is held by Hold, failing t if
+// the gate closes or 2 seconds elapse first.
 func (g *Gate) Wait(t *testing.T) {
 	t.Helper()
 	timer := time.NewTimer(2 * time.Second)
@@ -127,6 +136,7 @@ func (g *Gate) Wait(t *testing.T) {
 	}
 }
 
+// Release unblocks any replies currently held by Hold.
 func (g *Gate) Release() {
 	g.mu.Lock()
 	if g.release != nil {
@@ -136,6 +146,8 @@ func (g *Gate) Release() {
 	g.mu.Unlock()
 }
 
+// Drop closes the listener and forcefully disconnects all active proxied
+// connections without delivering held replies.
 func (g *Gate) Drop() {
 	g.stop()
 }

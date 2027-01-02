@@ -36,7 +36,7 @@ import (
 )
 
 func TestBookingConfirmation(t *testing.T) {
-	db := postgrestest.Start(t, "../jobs/cmd/migrate")
+	db := pgtest.Start(t).Provision(t, "../jobs")
 	owner := db.MigratorConn(t)
 	provider, trust := issuer(t)
 	_, err := owner.Exec(t.Context(), `WITH people AS (

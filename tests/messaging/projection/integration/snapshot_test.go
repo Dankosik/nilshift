@@ -7,8 +7,8 @@ import (
 	"sync"
 	"testing"
 
-	"example.com/backend/internal/platform/event"
-	"example.com/backend/internal/platform/inbox/consume"
+	"example.com/backend/internal/platform/messaging/event"
+	"example.com/backend/internal/platform/messaging/inbox/consume"
 )
 
 func TestLatestSnapshot(t *testing.T) {

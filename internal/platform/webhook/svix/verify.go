@@ -1,3 +1,5 @@
+// Package svix verifies Svix-signed webhook HTTP requests using one or more
+// rotating signing secrets while rejecting ambiguous or duplicate headers.
 package svix
 
 import (
@@ -12,24 +14,36 @@ import (
 )
 
 var (
-	ErrConfig  = errors.New("invalid Svix verifier configuration")
+	// ErrConfig indicates an invalid source ID or malformed signing secret.
+	ErrConfig = errors.New("invalid Svix verifier configuration")
+	// ErrInvalid indicates missing, duplicate, conflicting, or unverified Svix signature headers.
 	ErrInvalid = errors.New("invalid Svix request")
 )
 
+// Identity holds the configured SourceID and verified Svix-Id event identifier.
 type Identity struct {
 	SourceID string
 	EventID  string
 }
 
+// Verifier validates Svix webhook signatures against one or more signing
+// secrets. Its formatted and logged representations are redacted.
 type Verifier struct {
 	sourceID string
 	keys     []*sdk.Webhook
 }
 
-func (Verifier) String() string        { return "[redacted]" }
-func (Verifier) GoString() string      { return "svix.Verifier{[redacted]}" }
+// String redacts Verifier when formatted.
+func (Verifier) String() string { return "[redacted]" }
+
+// GoString redacts Verifier in %#v formatting.
+func (Verifier) GoString() string { return "svix.Verifier{[redacted]}" }
+
+// LogValue redacts Verifier in structured logs.
 func (*Verifier) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
+// New constructs a Verifier for sourceID accepting signatures from any of the
+// provided Svix signing secrets (for key rotation).
 func New(sourceID string, secrets ...string) (*Verifier, error) {
 	if !strict.CleanTrimmed(sourceID) || len(secrets) == 0 {
 		return nil, ErrConfig
@@ -45,6 +59,9 @@ func New(sourceID string, secrets ...string) (*Verifier, error) {
 	return v, nil
 }
 
+// Verify validates that headers contain exactly one non-empty Svix-Id,
+// Svix-Timestamp, and Svix-Signature (and no Webhook-* headers), and that the
+// signature matches body under at least one configured secret.
 func (v *Verifier) Verify(headers http.Header, body []byte) (Identity, error) {
 	signed := make(http.Header, 3)
 	for name, values := range headers {

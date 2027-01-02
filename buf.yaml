@@ -3,12 +3,13 @@ modules:
   - path: tests/contract/rpc/api/proto
   - path: examples/audit/api/events
   - path: examples/invitations/integration/api/proto
+  - path: examples/rpc/api/proto
   - path: tests/integration/invitations/events/api/events
   - path: tests/integration/invitations/rpc/api/proto
   - path: tests/integration/booking/rpc/api/proto
   - path: tests/integration/payments/events/api/events
   - path: tests/integration/shipments/api/proto
-  - path: internal/platform/event/api
+  - path: internal/platform/messaging/event/api
 lint:
   use:
     - STANDARD

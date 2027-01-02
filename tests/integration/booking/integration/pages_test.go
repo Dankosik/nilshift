@@ -13,9 +13,9 @@ import (
 	"time"
 	"uuid"
 
-	"example.com/backend/internal/platform/cursor"
 	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/pagination/cursor"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/integration/booking/internal/access"

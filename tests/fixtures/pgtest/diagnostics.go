@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,7 +34,11 @@ func DiagnosticReader(t *testing.T, admin *pgx.Conn, files ...string) *pgx.Conn 
 			return err
 		}
 		for _, name := range files {
-			ddl, err := os.ReadFile(filepath.Join(root, "deploy", "sql", name))
+			path := filepath.Join(root, "deploy", "sql", name)
+			if strings.Contains(name, "/") {
+				path = filepath.Join(root, filepath.FromSlash(name))
+			}
+			ddl, err := os.ReadFile(path)
 			if err != nil {
 				return err
 			}

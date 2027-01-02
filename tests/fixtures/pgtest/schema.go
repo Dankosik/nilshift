@@ -49,7 +49,9 @@ func ReadSQL(t testing.TB, path string) string {
 	}
 	for {
 		if _, err := os.Stat(filepath.Join(root, "go.mod")); err == nil {
-			break
+			if _, err := os.Stat(filepath.Join(root, path)); err == nil {
+				break
+			}
 		}
 		if root == filepath.Dir(root) {
 			t.Fatal("cannot locate module root")

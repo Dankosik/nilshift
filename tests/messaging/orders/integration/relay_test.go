@@ -16,10 +16,10 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
-	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/jobs"
-	"example.com/backend/internal/platform/outbox/record"
-	"example.com/backend/internal/platform/outbox/relay"
+	"example.com/backend/internal/platform/messaging/jetstream"
+	"example.com/backend/internal/platform/messaging/outbox/record"
+	"example.com/backend/internal/platform/messaging/outbox/relay"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/pgtest"

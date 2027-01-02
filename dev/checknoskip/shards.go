@@ -5,13 +5,14 @@ import (
 	"fmt"
 	"maps"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"unicode"
 
-	"example.com/backend/tests/fixtures/adoptiontest"
+	"example.com/backend/dev/checknoskip/testevents"
 )
 
 type indexedShard struct {
@@ -36,6 +37,7 @@ var indexedShardSpecs = []indexedShardSpec{
 			"TestStandaloneLibraryAdoptionModes": 4,
 			"TestBookingAdoption":                3,
 			"TestInvitationsRollout":             3,
+			"TestRoleProvisionedUpgrade":         3,
 			"TestInvitationEventMailAdoption":    2,
 			"TestInvitations":                    2,
 			"TestInventoryPaymentsSagaAdoption":  2,
@@ -149,11 +151,11 @@ func selectTestShard(shard, module string, spec indexedShardSpec, s indexedShard
 		return shardPlan{}, fmt.Errorf("shard %s matched no tests in %s", shard, spec.pkg)
 	}
 	quoted := make([]string, len(selected))
-	reqTests := make([]adoptiontest.RequiredTest, len(selected))
+	reqTests := make([]testevents.RequiredTest, len(selected))
 	fullPkg := module + "/" + spec.pkg
 	for i, name := range selected {
 		quoted[i] = regexp.QuoteMeta(name)
-		reqTests[i] = adoptiontest.RequiredTest{Package: fullPkg, Test: name}
+		reqTests[i] = testevents.RequiredTest{Package: fullPkg, Test: name}
 	}
 	pattern := "^(" + strings.Join(quoted, "|") + ")$"
 	return shardPlan{
@@ -212,39 +214,84 @@ func packageShardSpec(shard string) (pred func(string) bool, flags []string, ok 
 	}
 }
 
-func requiredPackagesForArgs(args []string, module string, base map[string]listedPkg) []string {
+func requiredPackagesForArgs(args []string, dir, module string, base map[string]listedPkg, testsSplit bool) []string {
+	cleanDir := filepath.ToSlash(filepath.Clean(dir))
+	if dir == "" {
+		cleanDir = "."
+	}
+	if cleanDir == "tests" {
+		return requiredTestsModulePackages(args)
+	}
+	return requiredRootModulePackages(args, module, base, testsSplit)
+}
+
+func requiredTestsModulePackages(args []string) []string {
 	req := map[string]struct{}{}
-	prefix := module + "/"
 	if slices.Contains(args, "./...") {
-		for importPath, pkg := range base {
-			rel, ok := strings.CutPrefix(importPath, prefix)
-			if !ok {
-				continue
-			}
-			if strings.HasPrefix(rel, "internal/platform/") &&
-				(pkg.hasTests() || !strings.HasSuffix(path.Base(rel), "test")) {
-				req[rel] = struct{}{}
-			}
-			if strings.HasPrefix(rel, "dev/") {
-				req[rel] = struct{}{}
-			}
-		}
-		req["tests/contract"] = struct{}{}
-		req["examples/http/cmd/api"] = struct{}{}
-		req["tests/integration/invitations/internal/svc"] = struct{}{}
+		req["contract"] = struct{}{}
+		req["integration/invitations/internal/svc"] = struct{}{}
 		if hasBuildTag(args, "integration") {
-			req["examples/invitations/integration"] = struct{}{}
-			req["examples/audit/integration"] = struct{}{}
-			req["tests/adoption"] = struct{}{}
-			req["tests/authentication"] = struct{}{}
-			req["tests/e2e"] = struct{}{}
-			req["tests/integration/jetstream"] = struct{}{}
+			req["adoption"] = struct{}{}
+			req["authentication"] = struct{}{}
+			req["e2e"] = struct{}{}
+			req["integration/jetstream"] = struct{}{}
+		}
+	}
+	if hasBuildTag(args, "keycloak") {
+		req["authentication/keycloak"] = struct{}{}
+	}
+	return slices.Sorted(maps.Keys(req))
+}
+
+func requiredRootModulePackages(args []string, module string, base map[string]listedPkg, testsSplit bool) []string {
+	req := map[string]struct{}{}
+	if slices.Contains(args, "./...") {
+		addListedRequiredPackages(req, module, base)
+		req["examples/http/cmd/api"] = struct{}{}
+		req["examples/rpc"] = struct{}{}
+		req["examples/worker"] = struct{}{}
+		if !testsSplit {
+			req["tests/contract"] = struct{}{}
+			req["tests/integration/invitations/internal/svc"] = struct{}{}
+		}
+		if hasBuildTag(args, "integration") {
+			addRootIntegrationRequiredPackages(req, testsSplit)
 		}
 	}
 	if hasBuildTag(args, "keycloak") {
 		req["tests/authentication/keycloak"] = struct{}{}
 	}
 	return slices.Sorted(maps.Keys(req))
+}
+
+func addListedRequiredPackages(req map[string]struct{}, module string, base map[string]listedPkg) {
+	prefix := module + "/"
+	for importPath, pkg := range base {
+		rel, ok := strings.CutPrefix(importPath, prefix)
+		if !ok {
+			continue
+		}
+		if strings.HasPrefix(rel, "internal/platform/") &&
+			(pkg.hasTests() || !strings.HasSuffix(path.Base(rel), "test")) {
+			req[rel] = struct{}{}
+		}
+		if strings.HasPrefix(rel, "dev/") {
+			req[rel] = struct{}{}
+		}
+	}
+}
+
+func addRootIntegrationRequiredPackages(req map[string]struct{}, testsSplit bool) {
+	req["examples/invitations/integration"] = struct{}{}
+	req["examples/audit/integration"] = struct{}{}
+	req["examples/worker/integration"] = struct{}{}
+	if testsSplit {
+		return
+	}
+	req["tests/adoption"] = struct{}{}
+	req["tests/authentication"] = struct{}{}
+	req["tests/e2e"] = struct{}{}
+	req["tests/integration/jetstream"] = struct{}{}
 }
 
 func hasBuildTag(args []string, tag string) bool {

@@ -11,26 +11,48 @@ import (
 	"example.com/backend/internal/platform/service/configerr"
 )
 
+// RoutePolicy defines the required OAuth/bearer scopes and authorization
+// middleware for a single protected HTTP operation.
 type RoutePolicy struct {
-	Scopes  []string
+	// Scopes must match the exact set of scopes declared by the route registrar
+	// (order-insensitive, non-empty, no blank entries).
+	Scopes []string
+	// Protect wraps the operation handler with authentication/authorization
+	// enforcement; must be non-nil and return a non-nil handler.
 	Protect func(http.Handler) http.Handler
 }
 
+// BindingError is the default BindingErrorHandler that responds with a redacted
+// 400 Bad Request problem document without leaking parameter parsing details.
 func BindingError(w http.ResponseWriter, _ *http.Request, _ error) { Problem(w, http.StatusBadRequest) }
 
 type (
-	RegisterRoute       = func(pattern, operation string, scopes []string, next http.HandlerFunc)
+	// RegisterRoute registers a single HTTP pattern, operation name, required
+	// scope list, and handler function with Protect.
+	RegisterRoute = func(pattern, operation string, scopes []string, next http.HandlerFunc)
+	// BindingErrorHandler writes an HTTP error response when generated route
+	// bindings fail to parse path, query, or header parameters.
 	BindingErrorHandler = func(http.ResponseWriter, *http.Request, error)
-	RegisterRoutes      = func(RegisterRoute, BindingErrorHandler)
+	// RegisterRoutes invokes RegisterRoute for every operation in a route group.
+	RegisterRoutes = func(RegisterRoute, BindingErrorHandler)
 )
 
+// Routes pairs a route registration function with the exact set of operation
+// policies required by Protect.
 type Routes struct {
+	// Register emits every protected operation in this group.
 	Register RegisterRoutes
+	// Policies maps every operation name emitted by Register to its RoutePolicy.
+	// Missing or unused entries fail Protect closed.
 	Policies map[string]RoutePolicy
 }
 
+// PublicGET describes a single unauthenticated GET route registered alongside
+// protected routes by higher-level runners.
 type PublicGET struct {
-	Path    string
+	// Path is the URL path pattern served on GET.
+	Path string
+	// Handler serves requests matching Path.
 	Handler http.HandlerFunc
 }
 
@@ -47,10 +69,20 @@ type routePlan struct {
 	routes []stagedRoute
 }
 
+// Protect builds a fail-closed *http.ServeMux from one or more Routes groups.
+//
+// It requires every operation to be unique, non-empty, backed by a matching
+// RoutePolicy with identical scope sets and a non-nil middleware, and rejects
+// any unused policy entries. When check is non-nil, check(r.Context(), scopes)
+// runs before RoutePolicy.Protect on every request and translates errors via
+// Error. All assembly failures wrap configerr.ErrInvalid.
 func Protect(check func(context.Context, []string) error, groups ...Routes) (*http.ServeMux, error) {
 	return ProtectWithReservedPath(check, "", groups...)
 }
 
+// ProtectWithReservedPath behaves like Protect and additionally rejects any
+// route pattern that matches GET reserved (when reserved is non-empty),
+// returning a configerr.ErrInvalid error with reason "reserved_path".
 func ProtectWithReservedPath(check func(context.Context, []string) error, reserved string, groups ...Routes) (*http.ServeMux, error) {
 	if len(groups) == 0 {
 		return nil, errRoutes.WithReason("missing_routes")

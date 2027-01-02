@@ -11,14 +11,14 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/internal/platform/jetstream"
-	"example.com/backend/internal/platform/peer"
+	"example.com/backend/internal/platform/messaging/jetstream"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/rpc/peer"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/internal/platform/worker"
-	"example.com/backend/internal/platform/workerhttp"
+	"example.com/backend/internal/platform/worker/workerhttp"
 )
 
 func TestChildCleanupProtectsLiveDependencies(t *testing.T) {

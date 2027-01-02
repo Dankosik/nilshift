@@ -14,10 +14,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	payments "example.com/backend/internal/platform/paymentschema"
+	payments "example.com/backend/internal/platform/payments/schema"
+	"example.com/backend/internal/platform/payments/stripe/pay"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
-	"example.com/backend/internal/platform/stripepay"
 	stripehook "example.com/backend/internal/platform/webhook/stripe"
 	"example.com/backend/tests/fixtures/pgtest"
 )

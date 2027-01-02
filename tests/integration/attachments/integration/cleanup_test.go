@@ -21,10 +21,10 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go"
 
-	"example.com/backend/internal/platform/filecleanup"
+	"example.com/backend/internal/platform/files/filecleanup"
+	"example.com/backend/internal/platform/files/s3store"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/s3store"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 	"example.com/backend/tests/fixtures/seaweed"

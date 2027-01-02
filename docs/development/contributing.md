@@ -36,9 +36,9 @@ Before claiming that a capability works in an existing host, verify the operatio
 ### Code, contracts, and documentation rules
 
 * Prefer stdlib, mature libraries and official SDKs. Document missing guarantees before adding glue.
-* Express invariants through names, types and falsifiable tests. No handwritten source or test comments except required tool directives.
+* Express invariants through names, types and falsifiable tests. Allow concise `godoc` comments on packages and exported Go declarations in non-test files; forbid inline, unexported, block and test comments except required tool directives.
 * Edit OpenAPI and Protobuf sources only. Regenerate cleanly twice and compare. Preserve applied migrations.
-* Define each guarantee once in an ADR or architecture guide. Cover rationale, owner, conditions and recovery. Link there from other guides. Keep variable details in contracts, configuration and tool output. Omit code links, symbols, versions and test inventories. Update guarantees and boundary tests together.
+* Define each guarantee once in an ADR or architecture guide. Cover rationale, owner, conditions and recovery. Link there from other guides. Keep ADRs and architecture docs free of code links, symbols, versions and test inventories; user-facing quickstarts and task guides may include concise Go snippets. Update guarantees and boundary tests together.
 * Keep lasting principles in the agent instructions, product goals in the vision and open questions in the roadmap. When evidence changes, update the roadmap and describe verified use in the service guide.
 
 ### Credential flow checks

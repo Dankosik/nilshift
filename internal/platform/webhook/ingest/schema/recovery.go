@@ -10,7 +10,9 @@ const (
     CROSS JOIN (VALUES ('app.webhook_actions'::regclass),
                        ('app.webhook_operators'::regclass)) AS tables(relation)`
 
-	VerifyRecoverySQL          = `SELECT (` + VerifySQL + `) AND (` + recoveryPrefix + recoverySuffix + `)`
+	// VerifyRecoverySQL verifies VerifySQL plus that _app and _worker roles have no access to operator recovery tables.
+	VerifyRecoverySQL = `SELECT (` + VerifySQL + `) AND (` + recoveryPrefix + recoverySuffix + `)`
+	// VerifyDedicatedRecoverySQL verifies dedicated _webhook receiver privileges, denies _app access to receipts, and restricts operator recovery tables from all runtime roles.
 	VerifyDedicatedRecoverySQL = `SELECT (` + verifyDedicated + `) AND ` + AppReceiptsDeniedSQL +
 		` AND (` + recoveryPrefix + `, ((current_database() || '_webhook')::regrole)` + recoverySuffix + `)`
 )

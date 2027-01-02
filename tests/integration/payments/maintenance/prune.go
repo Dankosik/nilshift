@@ -7,7 +7,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/jobs"
-	payenqueue "example.com/backend/internal/platform/paymentjob"
+	payenqueue "example.com/backend/internal/platform/payments/job"
 )
 
 func ReconciliationChecks() jobs.CompletedScope {

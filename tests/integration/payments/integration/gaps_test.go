@@ -14,10 +14,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"example.com/backend/internal/platform/jobs"
-	payworker "example.com/backend/internal/platform/paymentworker"
+	"example.com/backend/internal/platform/payments/stripe/pay"
+	"example.com/backend/internal/platform/payments/stripe/recovery"
+	payworker "example.com/backend/internal/platform/payments/worker"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/stripepay"
-	"example.com/backend/internal/platform/stripepay/recovery"
 	"example.com/backend/internal/platform/webhook/ingest"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/integration/payments/events/outcome"
@@ -27,7 +27,7 @@ func TestStripeGap(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	f := stripeWebhook(t, true)
-	reader := pgtest.DiagnosticReader(t, f.db, "payments_saga.sql")
+	reader := pgtest.DiagnosticReader(t, f.db, "tests/diagnostics/sql/payments_saga.sql")
 	id := uuid.NewV7().String()
 	_, err := f.db.Exec(ctx, `INSERT INTO app.payments
 		(payment_id,tenant_id,principal_id,reservation_id,order_id,amount_minor,currency,stripe_account,

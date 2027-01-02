@@ -50,6 +50,9 @@ type attemptResult struct {
 	failed  bool
 }
 
+// ReasonError may be implemented by job errors to supply a safe,
+// low-cardinality reason token matching ^[a-z0-9][a-z0-9_-]{0,63}$ for spans,
+// metrics, and River error records instead of the generic "job_failed" token.
 type ReasonError interface {
 	error
 	JobReason() string

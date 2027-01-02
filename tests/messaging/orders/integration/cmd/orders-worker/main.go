@@ -10,7 +10,7 @@ import (
 	js "github.com/nats-io/nats.go/jetstream"
 
 	"example.com/backend/internal/platform/jobs"
-	"example.com/backend/internal/platform/outbox/relay"
+	"example.com/backend/internal/platform/messaging/outbox/relay"
 	"example.com/backend/tests/messaging/orders/internal/relayworker"
 )
 

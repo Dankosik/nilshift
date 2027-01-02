@@ -34,9 +34,14 @@ func checkValidIndexes(ctx context.Context, db *sql.DB) error {
 	return nil
 }
 
+// Check defines a read-only SQL postcondition verified after migrations apply.
+// SQL must return exactly one row with a single boolean column equal to true.
 type Check struct {
-	Name     string
-	SQL      string
+	// Name uniquely identifies the check (lowercase dot-separated segments).
+	Name string
+	// SQL is the read-only verification query.
+	SQL string
+	// Requires names a role suffix that must appear in Options.Roles when non-empty.
 	Requires string
 	args     []any
 }

@@ -1,3 +1,6 @@
+// Package resendhook verifies Svix-signed Resend delivery webhooks and computes
+// versioned HMAC witnesses for recipients and outbound mail requests without
+// storing raw email addresses in webhook projections.
 package resendhook
 
 import (
@@ -13,26 +16,37 @@ import (
 )
 
 const (
-	Sent              = "email.sent"
-	Delivered         = "email.delivered"
+	// Sent is the Resend webhook event type for provider-accepted emails.
+	Sent = "email.sent"
+	// Delivered is the Resend webhook event type for confirmed email deliveries.
+	Delivered = "email.delivered"
+	// ProjectionVersion is the current schema version of stored Delivery projections.
 	ProjectionVersion = 1
 )
 
+// SupportsEventType reports whether eventType is Sent or Delivered.
 func SupportsEventType(eventType string) bool {
 	return eventType == Sent || eventType == Delivered
 }
 
 var (
-	ErrEnvelope     = errors.New("invalid Resend event envelope")
+	// ErrEnvelope indicates malformed JSON or a missing/invalid event type field.
+	ErrEnvelope = errors.New("invalid Resend event envelope")
+	// ErrUnsubscribed indicates a valid Resend webhook whose type is not Sent or Delivered.
 	ErrUnsubscribed = errors.New("unsubscribed Resend event type")
+	// ErrIncompatible indicates unsupported recipient structure (e.g., multi-recipient, CC/BCC) or invalid delivery_id tag.
 	ErrIncompatible = errors.New("unsupported Resend delivery format")
 )
 
+// Endpoint verifies Svix signatures and projects Resend email events into
+// redacted Delivery notices.
 type Endpoint struct {
 	verifier   *svix.Verifier
 	recipients *Recipients
 }
 
+// New constructs an Endpoint using recipient-witness keys r and one or more
+// Svix webhook signing secrets.
 func New(r *Recipients, secrets ...string) (*Endpoint, error) {
 	if r == nil || len(r.keys) == 0 {
 		return nil, ErrRecipients
@@ -44,6 +58,8 @@ func New(r *Recipients, secrets ...string) (*Endpoint, error) {
 	return &Endpoint{verifier: v, recipients: r}, nil
 }
 
+// Notice carries verified Resend webhook envelope fields and its projected
+// Delivery. Its logged form is redacted.
 type Notice struct {
 	SourceID string
 	EventID  string
@@ -51,8 +67,12 @@ type Notice struct {
 	Delivery Delivery
 }
 
+// LogValue redacts Notice in structured logs.
 func (Notice) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
+// Delivery is the privacy-preserving Resend event projection containing an HMAC
+// recipient Witness instead of the raw email address. Its logged form is
+// redacted.
 type Delivery struct {
 	EmailID    string    `json:"email_id"`
 	DeliveryID string    `json:"delivery_id,omitempty"`
@@ -60,8 +80,13 @@ type Delivery struct {
 	Recipient  Witness   `json:"recipient"`
 }
 
+// LogValue redacts Delivery in structured logs.
 func (Delivery) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
+// Verify checks Svix headers against body, validates the event envelope, and
+// projects single-recipient email.sent/email.delivered payloads. On
+// ErrUnsubscribed or ErrIncompatible, Notice retains SourceID, EventID, and
+// Type.
 func (e *Endpoint) Verify(headers http.Header, body []byte) (Notice, error) {
 	if e == nil {
 		return Notice{}, svix.ErrInvalid
@@ -113,6 +138,8 @@ func (r *Recipients) delivery(body []byte) (Delivery, error) {
 	return Delivery{EmailID: data.EmailID, DeliveryID: tag, OccurredAt: event.CreatedAt.UTC(), Recipient: w}, nil
 }
 
+// Equivalent reports whether a and b describe the same Resend email ID,
+// delivery ID, timestamp, and matching recipient witness.
 func (e *Endpoint) Equivalent(a, b Delivery) bool {
 	return e != nil && a.EmailID != "" && a.EmailID == b.EmailID && a.DeliveryID == b.DeliveryID &&
 		!a.OccurredAt.IsZero() && a.OccurredAt.Equal(b.OccurredAt) && e.recipients.Match(a.Recipient, b.Recipient)

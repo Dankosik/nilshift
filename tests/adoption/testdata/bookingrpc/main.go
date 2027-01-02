@@ -7,10 +7,10 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"example.com/backend/internal/platform/bearerapi"
-	"example.com/backend/internal/platform/delegation"
-	"example.com/backend/internal/platform/peer"
+	"example.com/backend/internal/platform/rpc/delegation"
+	"example.com/backend/internal/platform/rpc/peer"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/web/bearerapi"
 	"example.com/backend/tests/integration/booking/jobs/producer"
 	bookingrpc "example.com/backend/tests/integration/booking/rpc"
 	"example.com/backend/tests/integration/booking/rpc/gen/bookingv1"

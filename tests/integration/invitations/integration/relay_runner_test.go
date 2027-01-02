@@ -27,9 +27,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/examples/audit/schema"
-	"example.com/backend/internal/platform/inbox/runner"
 	"example.com/backend/internal/platform/jobs"
-	"example.com/backend/internal/platform/outbox/relay"
+	"example.com/backend/internal/platform/messaging/inbox/runner"
+	"example.com/backend/internal/platform/messaging/outbox/relay"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/pgtest"

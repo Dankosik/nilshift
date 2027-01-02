@@ -18,9 +18,9 @@ import (
 	"github.com/riverqueue/river"
 	"go.yaml.in/yaml/v4"
 
-	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/jobs/enqueue"
-	"example.com/backend/internal/platform/outbox/record"
+	"example.com/backend/internal/platform/messaging/jetstream"
+	"example.com/backend/internal/platform/messaging/outbox/record"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/pgtest"

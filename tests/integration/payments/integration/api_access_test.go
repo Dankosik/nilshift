@@ -15,8 +15,8 @@ import (
 	"time"
 	"uuid"
 
-	payenqueue "example.com/backend/internal/platform/paymentjob"
-	payments "example.com/backend/internal/platform/paymentschema"
+	payenqueue "example.com/backend/internal/platform/payments/job"
+	payments "example.com/backend/internal/platform/payments/schema"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/telemetry/correlation"

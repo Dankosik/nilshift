@@ -15,7 +15,10 @@ import (
 
 const passwordMarker = "smoke-sensitive-probe"
 
+// Cluster manages an ephemeral local Docker PostgreSQL server and its per-role
+// credentials and compiled migrator binaries.
 type Cluster struct {
+	// Container is the Docker container ID of the running PostgreSQL instance.
 	Container string
 	address   string
 	caFile    string
@@ -32,6 +35,9 @@ func check(t *testing.T, err error) {
 	}
 }
 
+// StartCluster starts an ephemeral TLS + SCRAM-SHA-256 PostgreSQL container
+// bound to loopback and removes it on t.Cleanup. If passwords is non-nil,
+// generated role passwords are recorded there for leak assertions.
 func StartCluster(t *testing.T, root string, passwords map[string]string) *Cluster {
 	t.Helper()
 	c := &Cluster{root: root, dir: t.TempDir(), passwords: passwords, migrators: make(map[string]string)}
@@ -70,6 +76,8 @@ func (c *Cluster) login(t *testing.T, owner, roles string) {
 	PSQL(t, c.Container, "postgres", grants.String())
 }
 
+// Prepare initializes the database and roles for owner using deploy/postgres.sql
+// and provisions passwords and CONNECT grants for the comma-separated roles.
 func (c *Cluster) Prepare(t *testing.T, owner, roles string) {
 	t.Helper()
 	c.initialize(t, owner, roles)
@@ -100,11 +108,15 @@ func (c *Cluster) migration(t *testing.T, path, owner string) *exec.Cmd {
 	return cmd
 }
 
+// Migration builds source/cmd/migrate (cached per source path) and returns an
+// *exec.Cmd configured with owner_migrator environment variables.
 func (c *Cluster) Migration(t *testing.T, source, owner string) *exec.Cmd {
 	t.Helper()
 	return c.migration(t, c.build(t, filepath.Join(source, "cmd", "migrate")), owner)
 }
 
+// Provision builds source/cmd/migrate, reads its --plan output, initializes
+// the owner database and roles, runs migrations, and returns the Database.
 func (c *Cluster) Provision(t *testing.T, source string) *Database {
 	t.Helper()
 	return c.provision(t, c.build(t, filepath.Join(source, "cmd", "migrate")))
@@ -122,6 +134,8 @@ func runMigration(t *testing.T, cmd *exec.Cmd, owner string) string {
 	return strings.TrimSpace(string(out))
 }
 
+// Config returns a postgres.Config (MaxConns 8) for login (formatted as
+// <owner>_<role>) against this cluster.
 func (c *Cluster) Config(login string) postgres.Config {
 	owner, _, _ := strings.Cut(login, "_")
 	return postgres.Config{Address: c.address, Database: owner, User: login, PasswordFile: c.dir + "/" + login, CAFile: c.caFile, MaxConns: 8}

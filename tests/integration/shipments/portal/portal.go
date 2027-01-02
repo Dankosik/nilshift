@@ -5,13 +5,13 @@ import (
 	"net/http"
 	"time"
 
-	"example.com/backend/internal/platform/bearerhttp"
-	delegatedportal "example.com/backend/internal/platform/delegation/portal"
-	"example.com/backend/internal/platform/delegation/unary"
 	"example.com/backend/internal/platform/idempotency/httpcommand"
+	delegatedportal "example.com/backend/internal/platform/rpc/delegation/portal"
+	"example.com/backend/internal/platform/rpc/delegation/unary"
 	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/web"
+	"example.com/backend/internal/platform/web/bearerhttp"
 	"example.com/backend/tests/integration/shipments/gen/shipmentsv1"
 	"example.com/backend/tests/integration/shipments/internal/api"
 )
@@ -44,7 +44,7 @@ func routes(target *unary.Target[shipmentsv1.ShipmentServiceClient], maxBytes in
 }
 
 func (s *server) CreateShipment(w http.ResponseWriter, r *http.Request, _ api.CreateShipmentParams) {
-	httpcommand.RunJSON(s.writes, w, r, s.maxBytes, s.create, writeCreated)
+	httpcommand.RunJSON(w, r, s.writes, s.maxBytes, s.create, writeCreated)
 }
 
 func (s *server) create(ctx context.Context, scopes []string, key string, req api.CreateShipmentJSONRequestBody) (*shipmentsv1.CreateShipmentResponse, error) {

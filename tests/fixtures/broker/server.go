@@ -22,8 +22,8 @@ import (
 	"github.com/cenkalti/backoff/v7"
 	natsjs "github.com/nats-io/nats.go/jetstream"
 
-	"example.com/backend/internal/platform/inbox/consume"
-	"example.com/backend/internal/platform/jetstream"
+	"example.com/backend/internal/platform/messaging/inbox/consume"
+	"example.com/backend/internal/platform/messaging/jetstream"
 	"example.com/backend/tests/fixtures/mtls"
 )
 
@@ -45,7 +45,15 @@ var repoRoot = sync.OnceValues(func() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Dir(strings.TrimSpace(string(out))), nil
+	dir := filepath.Dir(strings.TrimSpace(string(out)))
+	if _, err := os.Stat(filepath.Join(dir, "deploy")); err != nil {
+		if parent := filepath.Dir(dir); parent != dir {
+			if _, err := os.Stat(filepath.Join(parent, "deploy")); err == nil {
+				return parent, nil
+			}
+		}
+	}
+	return dir, nil
 })
 
 type Server struct {

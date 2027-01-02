@@ -7,6 +7,8 @@ Run from the module root. Each example shows one product decision and the guaran
 | How little code does a public endpoint need? | [Shipping quote](#quote-shipping) | Go |
 | Can I recover a lost HTTP reply from Go without queuing a second email? | [Team invitations](#retry-an-invitation) | Go and Docker |
 | What if the broker misses an acknowledgement? | [Order audit](#receive-an-event-twice) | Go, Docker and nats-server |
+| How does a background worker execute durable jobs safely across lost commit replies? | [Inventory hold worker](#release-an-inventory-hold) | Go and Docker |
+| How does a unary gRPC peer authenticate callers and reject unauthorized peers? | [Pricing peer](#quote-over-mutual-tls-grpc) | Go |
 
 ## Quote shipping
 
@@ -56,4 +58,38 @@ JetStream delivers the same message again. The subscriber acknowledges it and th
 still has one row. The service defines the event and writes the row. The inbox records the
 event and the local effect in the same transaction for that logical consumer.
 
-Both database exercises use disposable databases. Their schemas are for new instances only.
+## Release an inventory hold
+
+```sh
+go test -count=1 ./examples/worker/...
+go test -count=1 -v -tags=integration ./examples/worker/integration
+```
+
+Placing an inventory hold writes the hold row and enqueues a River release job in the same
+PostgreSQL transaction. A failed enqueue rolls back the hold row too. The background worker
+claims the job, releases eligible holds once, and cancels captured or missing holds without side
+effects. When a `COMMIT` reply drops after PostgreSQL commits both rows, the worker confirms the
+committed release state instead of running the effect twice, then drains cleanly on cancellation.
+
+The service defines the hold schema, least-privilege roles, transition rules, and commit
+confirmation check. The platform handles River startup checks, attempt fencing, uncertain-commit
+reconciliation, and graceful shutdown.
+
+## Quote over mutual TLS gRPC
+
+```sh
+go test -count=1 -v ./examples/rpc/...
+```
+
+A disposable CA issues certificates for the pricing server and three peers. Allowed peer
+`checkout.test` calls the unary `Quote` RPC over mutual TLS 1.3 and receives the monthly price.
+Peers without a method grant receive `PermissionDenied`, unlisted peers fail closed at the TLS
+handshake, and invalid requests return `InvalidArgument` without echoing internal details. The
+`grpc.health.v1` probe reports `SERVING` for allowed peers and withdraws immediately during
+shutdown drain.
+
+The service owns the plain Go pricing calculation, Protobuf contract, and per-peer method policy.
+The platform handles mutual TLS 1.3 verification, concurrency and deadline limits, error scrubbing,
+health probes, and process lifetime.
+
+All database exercises use disposable databases. Their schemas are for new instances only.

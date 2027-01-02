@@ -4,9 +4,9 @@ import (
 	"errors"
 	"testing"
 
-	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/web/bearerapi"
 	"example.com/backend/tests/integration/notes/internal/notes"
 )
 

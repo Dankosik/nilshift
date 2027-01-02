@@ -13,6 +13,13 @@ import (
 	"example.com/backend/internal/platform/telemetry/correlation"
 )
 
+// APIHandler wraps next for hosting inside an existing external HTTP server
+// (outside web.Server). It enforces Cache-Control: no-store, rewrites plain
+// 404/405 responses to application/problem+json, closes keep-alive on unread
+// HTTP/1.x bodies, recovers pre-header panics as 500 problem JSON, converts
+// post-header panics to http.ErrAbortHandler while cleaning up newly parsed
+// multipart temp files, and logs response failures. Returns configerr.ErrAssembly
+// when next is nil.
 func APIHandler(next http.Handler) (http.Handler, error) {
 	if missingHandler(next) {
 		return nil, configerr.ErrAssembly
@@ -55,6 +62,10 @@ type requestState struct {
 	abort            bool
 }
 
+// ServeHTTP handles a single HTTP request through otelhttp instrumentation,
+// /livez and /readyz probe routing, concurrency admission, drain rejection,
+// per-request deadline clamping, MaxBytesReader enforcement, and panic recovery.
+// Responds with 500 problem JSON if s is nil or uninitialized.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s == nil || s.otel == nil {
 		Problem(w, http.StatusInternalServerError)
@@ -179,6 +190,9 @@ func hasHTTP1Body(r *http.Request) bool {
 	return r.ProtoMajor == 1 && r.ContentLength != 0
 }
 
+// CloseUnread marks an HTTP/1.x response with "Connection: close" when r
+// carries a non-zero request body so unread payload bytes do not contaminate
+// connection reuse.
 func CloseUnread(w http.ResponseWriter, r *http.Request) {
 	if hasHTTP1Body(r) {
 		w.Header().Set("Connection", "close")

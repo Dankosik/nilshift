@@ -1,3 +1,7 @@
+// Package jobs provides a fail-closed River worker registry, startup
+// retained-kind and privilege verification, transactional local completion
+// with uncertain-commit reconciliation, managed worker runners, and operator
+// cleanup of completed jobs.
 package jobs
 
 import (
@@ -22,21 +26,30 @@ type binding struct {
 	add     func(*river.Workers, *pgxpool.Pool) error
 }
 
+// RoutedArgs is implemented by River job argument types whose InsertOpts
+// declare their target queue.
 type RoutedArgs interface {
 	river.JobArgs
 	river.JobArgsWithInsertOpts
 }
 
+// RegisterWorker registers a typed River worker on the queue returned by
+// T.InsertOpts().Queue with concurrency maxWorkers.
 func RegisterWorker[T RoutedArgs](r *Registry, maxWorkers int, w river.Worker[T]) {
 	var args T
 	Register(r, args.InsertOpts().Queue, maxWorkers, w)
 }
 
+// Declare registers routed job kind T (and its aliases) on its queue without
+// polling that queue locally so retained or remotely handled rows pass startup
+// binding checks.
 func Declare[T RoutedArgs](r *Registry) {
 	var args T
 	DeclareKind[T](r, args.InsertOpts().Queue)
 }
 
+// Periodic declares routed job kind T on its queue and schedules it
+// periodically every duration (at least 1s).
 func Periodic[T RoutedArgs](r *Registry, every time.Duration) {
 	var args T
 	queue := args.InsertOpts().Queue
@@ -49,12 +62,23 @@ type registryError string
 func (e registryError) Error() string { return ErrRegistry.Error() + " reason=" + string(e) }
 func (registryError) Unwrap() error   { return ErrRegistry }
 
+// WorkerValidator may be implemented by a [river.Worker] to validate its own
+// invariants when [Registry] freezes into a River client.
 type WorkerValidator interface {
 	ValidateWorker() error
 }
 
+// Registry collects River workers, declared job kinds, periodic schedules,
+// access checks, attempt guards, and drain budgets before freezing them into a
+// River client during [Registry.Validate] or runner startup. Any invalid or
+// conflicting registration records the first [ErrRegistry] failure and
+// surfaces it when validated or started.
 type Registry struct {
-	Connect       func(context.Context) error
+	// Connect runs during startup after privilege and retained-kind checks
+	// succeed and before intake begins.
+	Connect func(context.Context) error
+	// Ready is evaluated alongside database access and River queue liveness on
+	// readiness probes.
 	Ready         func(context.Context) bool
 	required      []func(context.Context) error
 	periodic      []periodicJob
@@ -68,6 +92,7 @@ type Registry struct {
 	totalDrain    time.Duration
 }
 
+// NewRegistry returns an empty [Registry].
 func NewRegistry() *Registry {
 	return &Registry{}
 }
@@ -78,6 +103,8 @@ func (r *Registry) fail(reason string) {
 	}
 }
 
+// Require appends a required access check evaluated during startup and every
+// readiness probe.
 func (r *Registry) Require(check func(context.Context) error) {
 	if r == nil {
 		return
@@ -95,6 +122,10 @@ type periodicJob struct {
 	every time.Duration
 }
 
+// RegisterPeriodic schedules kind T on queue at interval every (minimum 1s,
+// RunOnStart enabled, unique across non-terminal states). The kind, decoder
+// type, and queue must match a registered or declared binding in r, and
+// startup access checks will require [enqueue.InsertAccess].
 func RegisterPeriodic[T river.JobArgs](r *Registry, queue string, every time.Duration) {
 	if r == nil {
 		return
@@ -131,10 +162,16 @@ func (r *Registry) periodicJobs(ctx context.Context) ([]*river.PeriodicJob, erro
 	return jobs, nil
 }
 
+// RequireAttemptGuard enables the attempt-fencing worker middleware and
+// verifies at startup that the app.job_attempt_guard trigger is active on
+// app.river_job so stale or rescued attempts cannot overwrite newer ones.
 func (r *Registry) RequireAttemptGuard() {
 	r.guardAttempts = true
 }
 
+// RequireDrainReserve raises the minimum window reserved between soft-stop and
+// total drain (used, for example, by [Registry.RequireLocalCompletion] to
+// reconcile uncertain commits during shutdown).
 func (r *Registry) RequireDrainReserve(reserve time.Duration) {
 	if r == nil {
 		return
@@ -146,6 +183,9 @@ func (r *Registry) RequireDrainReserve(reserve time.Duration) {
 	r.drainReserve = max(r.drainReserve, reserve)
 }
 
+// SetStopBudget sets explicit soft-stop and total-drain timeouts for River
+// shutdown. Budgets must satisfy 0 < softStop < totalDrain and leave at least
+// the required drain reserve; conflicting calls fail validation.
 func (r *Registry) SetStopBudget(softStop, totalDrain time.Duration) {
 	if r == nil {
 		return
@@ -188,6 +228,11 @@ func (r *Registry) workers(pool *pgxpool.Pool) (*river.Workers, error) {
 	return workers, nil
 }
 
+// Register binds typed worker w to kind T on queue with concurrency
+// maxWorkers. Every kind bound to a polled queue must have a local worker, all
+// registrations on the same queue must specify identical maxWorkers, and job
+// args implementing [river.JobArgsWithHooks] or [river.JobArgsWithPlugins] are
+// rejected.
 func Register[T river.JobArgs](r *Registry, queue string, maxWorkers int, w river.Worker[T]) {
 	var bind func(*pgxpool.Pool) river.Worker[T]
 	if !isNilValue(w) {
@@ -219,6 +264,10 @@ func registerWorkerFactory[T river.JobArgs](r *Registry, queue string, maxWorker
 	r.queues[queue] = river.QueueConfig{MaxWorkers: maxWorkers}
 }
 
+// DeclareKind registers kind T (and any kind aliases) on queue without polling
+// queue locally. Use it for jobs owned by another worker process or retained
+// historical kinds so startup binding verification accepts them; polling queue
+// in the same registry without a local worker for T fails validation.
 func DeclareKind[T river.JobArgs](r *Registry, queue string) {
 	if r == nil {
 		return

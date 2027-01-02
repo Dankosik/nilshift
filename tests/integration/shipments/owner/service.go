@@ -12,14 +12,14 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"example.com/backend/internal/platform/delegatedrpc"
-	"example.com/backend/internal/platform/delegation"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/identity"
-	"example.com/backend/internal/platform/pgrpc"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/rpc/delegatedrpc"
+	"example.com/backend/internal/platform/rpc/delegation"
+	"example.com/backend/internal/platform/rpc/pgrpc"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/tests/integration/shipments/gen/shipmentsv1"
 )

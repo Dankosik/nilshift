@@ -16,7 +16,7 @@ import (
 	"github.com/nats-io/nats.go"
 	js "github.com/nats-io/nats.go/jetstream"
 
-	"example.com/backend/internal/platform/jetstream"
+	"example.com/backend/internal/platform/messaging/jetstream"
 	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/mtls"
 )

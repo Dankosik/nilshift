@@ -5,12 +5,15 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/command"
@@ -309,5 +312,52 @@ func TestChecksRejectNilPool(t *testing.T) {
 	}
 	if err := command.CheckAccess(t.Context(), nil); !errors.Is(err, postgres.ErrTarget) {
 		t.Fatalf("CheckAccess(nil) = %v, want ErrTarget", err)
+	}
+}
+
+func TestMapError(t *testing.T) {
+	expired, cancelExpired := context.WithTimeout(t.Context(), 0)
+	defer cancelExpired()
+	canceled, cancelNow := context.WithCancel(t.Context())
+	cancelNow()
+
+	for _, tc := range []struct {
+		name    string
+		ctx     context.Context
+		err     error
+		outcome string
+		cause   string
+	}{
+		{"nil_active", t.Context(), nil, "ok", "none"},
+		{"nil_expired", expired, nil, "ok", "none"},
+		{"nil_canceled", canceled, nil, "ok", "none"},
+		{"unresolved", t.Context(), idempotency.ErrUnresolved, "outcome_unknown", "unresolved"},
+		{"unresolved_wrapped", t.Context(), fmt.Errorf("replay: %w", idempotency.ErrUnresolved), "outcome_unknown", "unresolved"},
+		{"denied", t.Context(), command.ErrDenied, "denied", "denied"},
+		{"denied_wrapped", t.Context(), fmt.Errorf("authorize: %w", command.ErrDenied), "denied", "denied"},
+		{"mismatch", t.Context(), idempotency.ErrMismatch, "mismatch", "mismatch"},
+		{"mismatch_wrapped", t.Context(), fmt.Errorf("intent: %w", idempotency.ErrMismatch), "mismatch", "mismatch"},
+		{"unresolved_before_denied", t.Context(), errors.Join(command.ErrDenied, idempotency.ErrUnresolved), "outcome_unknown", "unresolved"},
+		{"commit_unknown_before_denied", t.Context(), errors.Join(command.ErrDenied, postgres.ErrCommitUnknown), "outcome_unknown", "failed"},
+		{"denied_before_mismatch", t.Context(), errors.Join(idempotency.ErrMismatch, command.ErrDenied), "denied", "denied"},
+		{"unresolved_after_deadline", expired, idempotency.ErrUnresolved, "outcome_unknown", "unresolved"},
+		{"denied_after_deadline", expired, command.ErrDenied, "denied", "denied"},
+		{"mismatch_after_deadline", expired, idempotency.ErrMismatch, "mismatch", "mismatch"},
+		{"denied_after_cancel", canceled, command.ErrDenied, "denied", "denied"},
+		{"deadline_after_deadline", expired, context.DeadlineExceeded, "timeout", "deadline"},
+		{"generic_after_cancel", canceled, errors.New("interrupted"), "canceled", "canceled"},
+		{"commit_unknown", canceled, errors.Join(postgres.ErrCommitUnknown, context.DeadlineExceeded), "outcome_unknown", "deadline"},
+		{"commit_aborted", canceled, errors.Join(postgres.ErrCommitAborted, pgconn.ErrConnClosed), "aborted", postgres.CauseConnection},
+		{"required_privilege", t.Context(), command.Required(&pgconn.PgError{Code: pgerrcode.InsufficientPrivilege}), "unavailable", pgerrcode.InsufficientPrivilege},
+		{"timeout", t.Context(), context.DeadlineExceeded, "timeout", "deadline"},
+		{"canceled", t.Context(), context.Canceled, "canceled", "canceled"},
+		{"unexpected", t.Context(), errors.New("unexpected"), "failed", "failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := command.MapError(tc.ctx, tc.err)
+			if got.Outcome != tc.outcome || got.Cause != tc.cause || !errors.Is(got.Err, tc.err) {
+				t.Fatalf("MapError(%v) = %+v, want outcome=%q cause=%q err=%v", tc.err, got, tc.outcome, tc.cause, tc.err)
+			}
+		})
 	}
 }

@@ -7,10 +7,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/idempotency"
-	"example.com/backend/internal/platform/idempotency/schema"
 	"example.com/backend/internal/platform/postgres"
 )
 
+// WithReceipts wraps product startup and readiness checks so app.request_receipt
+// schema and privileges are verified and observed before product checks run.
+// Returns the zero postgres.Checks if product.Schema or product.Access is nil.
 func WithReceipts(db postgres.Observer, product postgres.Checks) postgres.Checks {
 	if product.Schema == nil || product.Access == nil {
 		return postgres.Checks{}
@@ -35,11 +37,13 @@ func WithReceipts(db postgres.Observer, product postgres.Checks) postgres.Checks
 	}
 }
 
+// CheckSchema verifies that app.request_receipt is a permanent table matching
+// idempotency.ReceiptShapeSQL and ReceiptConstraintsSQL and that INSERT plans cleanly.
 func CheckSchema(ctx context.Context, pool *pgxpool.Pool) error {
 	const query = `SELECT EXISTS (
 		SELECT FROM pg_catalog.pg_class
 		WHERE oid = 'app.request_receipt'::regclass AND relkind = 'r' AND relpersistence = 'p'
-	) AND ` + schema.ReceiptShapeSQL + ` AND ` + schema.ReceiptConstraintsSQL
+	) AND ` + idempotency.ReceiptShapeSQL + ` AND ` + idempotency.ReceiptConstraintsSQL
 	err := postgres.CheckAccess(ctx, pool, query)
 	if err == nil {
 		err = idempotency.CheckSaveSchema(ctx, pool)
@@ -47,6 +51,8 @@ func CheckSchema(ctx context.Context, pool *pgxpool.Pool) error {
 	return postgres.RequiredAccessError(ctx, err)
 }
 
+// CheckAccess verifies that pool targets a writable primary with SELECT and
+// INSERT privileges on app.request_receipt and can execute receipt lookups.
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	if err := postgres.CheckWriteAccess(ctx, pool, `has_table_privilege('app.request_receipt', 'INSERT')
 		AND has_table_privilege('app.request_receipt', 'SELECT')`); err != nil {

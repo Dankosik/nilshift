@@ -12,20 +12,21 @@ import (
 	"go.yaml.in/yaml/v4"
 
 	"example.com/backend/examples/invitations/invitationshttp"
-	"example.com/backend/internal/platform/inbox/runner"
 	"example.com/backend/internal/platform/jobs"
+	"example.com/backend/internal/platform/mail/resendremote"
 	"example.com/backend/internal/platform/mail/resendworker"
-	"example.com/backend/internal/platform/outbox/relay"
-	"example.com/backend/internal/platform/paymentworker"
-	"example.com/backend/internal/platform/pgpeer"
-	"example.com/backend/internal/platform/resendremote"
+	"example.com/backend/internal/platform/messaging/inbox/runner"
+	"example.com/backend/internal/platform/messaging/outbox/relay"
+	"example.com/backend/internal/platform/payments/worker"
+	"example.com/backend/internal/platform/rpc/pgpeer"
 	"example.com/backend/internal/platform/service"
 )
 
 func TestInvitationStartupChecksNestedProfilesBeforePool(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "invitations")
-	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "../../examples/invitations/cmd/api")
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "./examples/invitations/cmd/api")
+	cmd.Dir = "../.."
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build invitations: %v\n%s", err, out)
 	}

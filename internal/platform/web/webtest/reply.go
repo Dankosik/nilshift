@@ -1,3 +1,7 @@
+// Package webtest provides test-only HTTP helpers for exercising lost-reply
+// and disconnect recovery over real loopback connections.
+//
+// May only be imported by tests and test support packages.
 package webtest
 
 import (
@@ -13,12 +17,22 @@ import (
 	"time"
 )
 
+// LostReply holds the HTTP response produced by a handler before LoseReply
+// severed the connection prior to transmitting the reply to the client.
 type LostReply struct {
 	StatusCode int
 	Header     http.Header
 	Body       []byte
 }
 
+// LoseReply executes req against handler over an ephemeral loopback server
+// (TLS when req.URL.Scheme == "https"), allows handler to complete once into
+// a recorder, and then panics with http.ErrAbortHandler so the client observes
+// an abrupt io.EOF disconnect instead of receiving the HTTP response.
+//
+// Bounded to 5 s from req.Context(). Returns the handler's server-side
+// LostReply once verified that handler ran exactly once and the client saw
+// io.EOF.
 func LoseReply(handler http.Handler, req *http.Request) (LostReply, error) {
 	ctx, cancel := context.WithTimeout(req.Context(), 5*time.Second)
 	defer cancel()

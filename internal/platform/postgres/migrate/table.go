@@ -8,6 +8,9 @@ import (
 	"example.com/backend/internal/platform/postgres"
 )
 
+// TablePrivileges returns a postcondition Check verifying that app.<table> is
+// owned by the migrator and grants exactly the privileges declared in access to
+// owner_<role>, with no extra table, column, grantable, or cross-role grants.
 func TablePrivileges(role string, access postgres.TableAccess) Check {
 	name := access.Table + "." + role + "_privileges"
 	if role == "" || !access.Valid() {
@@ -48,6 +51,8 @@ SELECT NOT EXISTS (SELECT FROM aclexplode(relacl)
            OR has_column_privilege(login, relation, attnum, 'UPDATE') <> (attname = ANY(update_columns)))
 FROM target`
 
+// RequiredColumn returns a postcondition Check verifying that table has a
+// non-dropped column of PostgreSQL type typ with a validated NOT NULL constraint.
 func RequiredColumn(table, column, typ string) Check {
 	name := table + "." + column + ".required"
 	if strings.TrimSpace(table) == "" || strings.TrimSpace(column) == "" || strings.TrimSpace(typ) == "" {
@@ -64,6 +69,9 @@ func RequiredColumn(table, column, typ string) Check {
 	}
 }
 
+// InsertColumns returns a postcondition Check verifying that every listed
+// column is writable on table and all unlisted columns are nullable, defaulted,
+// or identity columns.
 func InsertColumns(table string, columns ...string) Check {
 	name := table + ".insert_columns"
 	if !tablecheck.ValidInsertColumns(table, columns) {
@@ -76,6 +84,8 @@ func InsertColumns(table string, columns ...string) Check {
 	}
 }
 
+// PrimaryKey returns a postcondition Check verifying that table has a
+// validated, enforced, non-deferrable primary key matching columns in order.
 func PrimaryKey(table string, columns ...string) Check {
 	name := table + ".primary_key"
 	if strings.TrimSpace(table) == "" || !tablecheck.ValidNames(columns...) {

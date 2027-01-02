@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -28,7 +29,15 @@ var repoRoot = sync.OnceValues(func() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Dir(strings.TrimSpace(string(out))), nil
+	dir := filepath.Dir(strings.TrimSpace(string(out)))
+	if _, err := os.Stat(filepath.Join(dir, "deploy", "postgres.sql")); err != nil {
+		if parent := filepath.Dir(dir); parent != dir {
+			if _, err := os.Stat(filepath.Join(parent, "deploy", "postgres.sql")); err == nil {
+				return parent, nil
+			}
+		}
+	}
+	return dir, nil
 })
 
 type Cluster struct {

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"example.com/backend/internal/platform/filecleanup"
+	"example.com/backend/internal/platform/files/filecleanup"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/tests/integration/attachments/internal/cleanup"

@@ -31,7 +31,8 @@ check-typescript:
     bash dev/typescript/run.sh
 
 fmt:
-    golangci-lint fmt ./... ./tests/fixtures/probe/testdata/images ./tests/integration/testdata/probe
+    golangci-lint fmt ./...
+    (cd tests && golangci-lint fmt --config ../.golangci.yml ./... ./fixtures/probe/testdata/images ./integration/testdata/probe)
     taplo fmt
     git ls-files --cached --others --exclude-standard -z '*.sh' | xargs -0 shfmt -w -i 2 -ci --
 
@@ -59,13 +60,17 @@ lint-static: lint-docs
     buf format -d --exit-code
     go mod tidy -diff
     go mod verify
+    go -C tests mod tidy -diff
+    go -C tests mod verify
     go -C dev/tools mod tidy -diff
     go -C dev/tools mod verify
 
 lint-go:
     golangci-lint config verify
-    @diff=$(golangci-lint fmt --diff ./... ./tests/fixtures/probe/testdata/images ./tests/integration/testdata/probe); if [[ -n "$diff" ]]; then printf 'Run just fmt to format\n%s\n' "$diff" >&2; exit 1; fi
-    golangci-lint run --allow-parallel-runners --timeout=6m --build-tags=integration,keycloak,typescript ./... ./tests/fixtures/probe/testdata/images ./tests/integration/testdata/probe
+    @diff=$(golangci-lint fmt --diff ./...); if [[ -n "$diff" ]]; then printf 'Run just fmt to format\n%s\n' "$diff" >&2; exit 1; fi
+    @diff=$(cd tests && golangci-lint fmt --config ../.golangci.yml --diff ./... ./fixtures/probe/testdata/images ./integration/testdata/probe); if [[ -n "$diff" ]]; then printf 'Run just fmt to format\n%s\n' "$diff" >&2; exit 1; fi
+    golangci-lint run --allow-parallel-runners --timeout=6m --build-tags=integration,keycloak,typescript ./...
+    (cd tests && golangci-lint run --config ../.golangci.yml --disable=gomoddirectives --allow-parallel-runners --timeout=6m --build-tags=integration,keycloak,typescript ./... ./fixtures/probe/testdata/images ./integration/testdata/probe)
 
 lint: lint-static lint-go
 
@@ -75,15 +80,18 @@ boundaries:
 check-migrations:
     bash dev/migrations.sh lint examples tests internal/platform
     bash dev/migrations.sh check examples/invitations/schema/migrations
+    bash dev/migrations.sh check examples/worker/schema/migrations
 
 check-gen: boundaries check-migrations
     go run ./dev/generate check
 
 build-linux:
     GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build ./...
+    GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go -C tests build ./...
 
 test:
     GOFLAGS=-race go run ./dev/checknoskip -- go test -race -count=1 ./...
+    GOFLAGS=-race go run ./dev/checknoskip --dir tests -- go test -race -count=1 ./...
 
 # Review changed platform lines and packages with test-only changes.
 mutate-diff base="origin/main":
@@ -103,18 +111,23 @@ mutate-platform:
 
 test-integration:
     go mod tidy -diff
+    go -C tests mod tidy -diff
     go run ./dev/checknoskip -- go test -race -count=1 -p=2 -parallel=1 -tags=integration -timeout=20m ./...
+    go run ./dev/checknoskip --dir tests -- go test -race -count=1 -p=2 -parallel=1 -tags=integration -timeout=20m ./...
 
 test-integration-shard shard:
     go mod download
+    go -C tests mod download
     go mod tidy -diff
+    go -C tests mod tidy -diff
     go run ./dev/checknoskip --shard "$1" -- go test -race -count=1 -p=2 -tags=integration -timeout=15m
 
 test-keycloak:
-    go run ./dev/checknoskip -- go test -race -count=1 -tags=keycloak -timeout=5m ./tests/authentication/keycloak
+    go run ./dev/checknoskip --dir tests -- go test -race -count=1 -tags=keycloak -timeout=5m ./authentication/keycloak
 
 audit:
     go tool -modfile=dev/tools/go.mod govulncheck -tags=integration,keycloak,typescript ./...
+    go -C tests tool -modfile=../dev/tools/go.mod govulncheck -tags=integration,keycloak,typescript ./...
     go -C dev/tools list tool | xargs go -C dev/tools tool govulncheck
     bash dev/audit-osv.sh
 
@@ -123,3 +136,4 @@ check: test lint _build
 
 _build: check-gen build-linux
     go build ./...
+    go -C tests build ./...

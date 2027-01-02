@@ -6,15 +6,15 @@ Use `tok_stripe_visa` as the payment token for the local Stripe command. Check [
 
 ## Assemble the roles
 
-Isolate database and credentials from ordinary payments. Fix account, history and settlement mode (local or events) at setup. Run the migrator separately, record approved account and verify grants before workers start.
+Isolate the `paystripe` database and credentials from ordinary payments. Fix account, history and settlement mode (local or events) at setup. Run the migrator separately, record approved account and verify grants before workers start.
 
 | Process | Authority |
 | --- | --- |
 | API | Validate reservation and price. Accept and enqueue atomically on winning writes. No provider credentials in API or queue |
-| Executor | Restricted test key for account checks, creation, confirmation and inquiry. Persist binding before authorizing confirmation |
-| Inquiry | Separate read-only test key for overdue or targeted payments by original intent |
+| Executor | Restricted test key (`rk_test_`) for account checks, creation, confirmation and inquiry. Persist binding before authorizing confirmation |
+| Inquiry | Separate read-only test key (`rk_test_`) for overdue or targeted payments by original intent |
 | Signed receiver | Signing secrets and webhook login. Prepare verifier before database access. Expose only the bounded signed HTTPS POST. Provide private health checks separately |
-| Notice worker | Read-only test key. Verify identified intent's current status and local terms before settlement |
+| Notice worker | Read-only test key (`rk_test_`). Verify identified intent's current status and local terms before settlement |
 | Event relay | Broker access without Stripe credentials. Match stream, job and digest to fact before product contract verifies content |
 
 Configure a [thin event destination](https://docs.stripe.com/webhooks/migrate-snapshot-to-thin-events) on the test account itself. Subscribe to `v1.payment_intent.processing` and `v1.payment_intent.succeeded` at `POST /webhooks/stripe`. Reject snapshots and connected-account contexts. The receiver selects the payments subscription. Accept both signing secrets until old deliveries drain.

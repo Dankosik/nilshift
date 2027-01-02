@@ -10,6 +10,8 @@ import (
 	"example.com/backend/internal/platform/identity"
 )
 
+// Callback initiates GET /auth/login on site, authorizes the redirect at p,
+// and returns the callback *http.Request carrying the login state cookies.
 func (p *Provider) Callback(t testing.TB, site http.Handler, origin, subject, sid string) *http.Request {
 	t.Helper()
 	w := httptest.NewRecorder()
@@ -25,6 +27,8 @@ func (p *Provider) Callback(t testing.TB, site http.Handler, origin, subject, si
 	return req
 }
 
+// Login runs a complete browser login flow against site and returns the issued
+// identity.SessionCookie.
 func (p *Provider) Login(t testing.TB, site http.Handler, origin, subject, sid string) *http.Cookie {
 	t.Helper()
 	w := httptest.NewRecorder()
@@ -32,6 +36,8 @@ func (p *Provider) Login(t testing.TB, site http.Handler, origin, subject, sid s
 	return SessionCookie(t, w.Result())
 }
 
+// SessionCookie asserts a 303 See Other redirect to "/" and extracts the
+// non-empty identity.SessionCookie from response.
 func SessionCookie(t testing.TB, response *http.Response) *http.Cookie {
 	t.Helper()
 	if response.StatusCode != http.StatusSeeOther || response.Header.Get("Location") != "/" {
@@ -46,6 +52,8 @@ func SessionCookie(t testing.TB, response *http.Response) *http.Cookie {
 	return nil
 }
 
+// LogoutRequest constructs a form-encoded POST /auth/backchannel-logout request
+// carrying a signed logout token for subject and sid.
 func (p *Provider) LogoutRequest(t testing.TB, origin, subject, sid string) *http.Request {
 	t.Helper()
 	token := p.SignLogout(t, map[string]any{"sub": subject, "sid": sid})

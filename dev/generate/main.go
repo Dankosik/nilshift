@@ -21,7 +21,6 @@ import (
 )
 
 const (
-	examplesDir    = "examples"
 	platformDir    = "internal/platform"
 	openapiOutput  = "internal/api/api.gen.go"
 	protoOutputDir = "gen"
@@ -385,19 +384,41 @@ func generateProtoRoot(ctx context.Context, rootDir, stage, tmplRel string, out 
 }
 
 func walkSources(rootDir, protoAPI string, visit fs.WalkDirFunc) error {
-	roots := []string{examplesDir, "tests/integration", "tests/contract/rpc", "tests/authentication/confirm", platformDir}
-	if protoAPI != "" {
-		base := path.Dir(protoAPI)
-		roots = []string{path.Join(base, protoOutputDir), path.Join(base, "internal", protoOutputDir)}
-		if strings.HasPrefix(base, platformDir+"/") {
-			entries, err := os.ReadDir(filepath.Join(rootDir, base))
-			if err != nil {
-				return err
+	if protoAPI == "" {
+		return walkRepo(rootDir, visit)
+	}
+	return walkProtoAPI(rootDir, protoAPI, visit)
+}
+
+func walkRepo(rootDir string, visit fs.WalkDirFunc) error {
+	return filepath.WalkDir(rootDir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if p != rootDir && d.IsDir() {
+			rel, relErr := filepath.Rel(rootDir, p)
+			if relErr != nil {
+				return relErr
 			}
-			for _, entry := range entries {
-				if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".pb.go") {
-					roots = append(roots, path.Join(base, entry.Name()))
-				}
+			if shouldSkipDir(filepath.ToSlash(rel), d.Name()) {
+				return fs.SkipDir
+			}
+		}
+		return visit(p, d, nil)
+	})
+}
+
+func walkProtoAPI(rootDir, protoAPI string, visit fs.WalkDirFunc) error {
+	base := path.Dir(protoAPI)
+	roots := []string{path.Join(base, protoOutputDir), path.Join(base, "internal", protoOutputDir)}
+	if strings.HasPrefix(base, platformDir+"/") {
+		entries, err := os.ReadDir(filepath.Join(rootDir, base))
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".pb.go") {
+				roots = append(roots, path.Join(base, entry.Name()))
 			}
 		}
 	}
@@ -405,15 +426,26 @@ func walkSources(rootDir, protoAPI string, visit fs.WalkDirFunc) error {
 		if err := ensureNoSymlink(rootDir, rel); err != nil {
 			return err
 		}
-		base := filepath.Join(rootDir, rel)
-		if _, err := os.Stat(base); errors.Is(err, fs.ErrNotExist) {
+		target := filepath.Join(rootDir, rel)
+		if _, err := os.Stat(target); errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		if err := filepath.WalkDir(base, visit); err != nil {
+		if err := filepath.WalkDir(target, visit); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func shouldSkipDir(relSlash, name string) bool {
+	if strings.HasPrefix(name, ".") {
+		return true
+	}
+	switch name {
+	case "vendor", "node_modules", "testdata":
+		return true
+	}
+	return relSlash == "dev"
 }
 
 func findNamedFiles(rootDir, target string) ([]string, error) {
@@ -426,7 +458,11 @@ func findNamedFiles(rootDir, target string) ([]string, error) {
 		if err != nil {
 			return err
 		}
-		found = append(found, filepath.ToSlash(rel))
+		relSlash := filepath.ToSlash(rel)
+		if err := ensureNoSymlink(rootDir, relSlash); err != nil {
+			return err
+		}
+		found = append(found, relSlash)
 		return nil
 	})
 	slices.Sort(found)
@@ -444,13 +480,23 @@ func checkUnexpectedBindings(rootDir string, files map[string][]byte, req genReq
 			return err
 		}
 		relSlash := filepath.ToSlash(rel)
-		isHTTP := req.includeHTTP && (strings.Contains(relSlash, "/"+openapiDir+"/") || d.Name() == "api.gen.go")
-		isProto := req.includeProto && (strings.Contains(relSlash, "/"+protoOutputDir+"/") || strings.HasSuffix(d.Name(), ".pb.go"))
-		if _, ok := files[relSlash]; (isHTTP || isProto) && !ok {
+		isHTTP := req.includeHTTP && (hasDirSegment(relSlash, openapiDir) || d.Name() == "api.gen.go")
+		isProto := req.includeProto && (hasDirSegment(relSlash, protoOutputDir) || strings.HasSuffix(d.Name(), ".pb.go"))
+		if !isHTTP && !isProto {
+			return nil
+		}
+		if _, ok := files[relSlash]; !ok {
+			if err := ensureNoSymlink(rootDir, relSlash); err != nil {
+				return err
+			}
 			return fmt.Errorf("review unexpected binding %s: no matching generated output", relSlash)
 		}
 		return nil
 	})
+}
+
+func hasDirSegment(relSlash, dir string) bool {
+	return strings.HasPrefix(relSlash, dir+"/") || strings.Contains(relSlash, "/"+dir+"/")
 }
 
 func applyOrCheck(rootDir string, write bool, files map[string][]byte) error {

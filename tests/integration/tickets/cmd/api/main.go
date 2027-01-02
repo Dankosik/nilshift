@@ -3,8 +3,8 @@ package main
 import (
 	"time"
 
-	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/web/bearerapi"
 	"example.com/backend/tests/integration/tickets/internal/app"
 	"example.com/backend/tests/integration/tickets/internal/svc"
 )

@@ -1,3 +1,5 @@
+// Package pagination builds scope-bound cursor-paginated list readers on top
+// of pagination/cursor using the size+1 lookahead pattern.
 package pagination
 
 import (
@@ -7,29 +9,47 @@ import (
 	"strings"
 	"time"
 
-	"example.com/backend/internal/platform/cursor"
+	"example.com/backend/internal/platform/pagination/cursor"
 )
 
+// ErrRequest reports an out-of-range page size or syntactically invalid cursor token.
 var ErrRequest = errors.New("invalid page request")
 
+// Request specifies optional caller page size and continuation token parameters.
 type Request struct {
-	Size  *int
+	// Size overrides List.DefaultSize when non-nil; must be in [1, List.MaxSize].
+	Size *int
+	// Token continues after the previous page when non-nil; blank or comma-containing values fail with ErrRequest.
 	Token *string
 }
 
+// Page holds one page of items and an optional opaque continuation token.
 type Page[T any] struct {
-	Items     []T
+	// Items contains at most the requested page size elements (clipped with full slice expression to prevent aliasing).
+	Items []T
+	// NextToken is non-nil only when the loader returned more rows than the requested page size.
 	NextToken *string
 }
 
+// List configures cursor-based pagination for items of type T positioned by P
+// and bound to scope C.
 type List[T, P, C any] struct {
-	Codec       *cursor.Codec[P, C]
+	// Codec seals and opens cursors bound to C.
+	Codec *cursor.Codec[P, C]
+	// DefaultSize is used when Request.Size is nil; must satisfy 1 <= DefaultSize <= MaxSize.
 	DefaultSize int
-	MaxSize     int
-	Lifetime    time.Duration
-	Position    func(T) P
+	// MaxSize caps Request.Size; must be less than math.MaxInt so size+1 cannot overflow.
+	MaxSize int
+	// Lifetime sets the expiration window for each issued NextToken.
+	Lifetime time.Duration
+	// Position extracts the cursor position P from the last delivered item on a page.
+	Position func(T) P
 }
 
+// Reader validates l and returns a paginated reader function. For each call,
+// it validates req, opens req.Token (if set) against binding(query), invokes
+// load(ctx, query, after, size+1), and issues NextToken from the size-th item
+// only when load returns more than size rows.
 func (l List[T, P, C]) Reader[Q any](
 	binding func(Q) C,
 	load func(context.Context, Q, *P, int) ([]T, error),

@@ -1,7 +1,7 @@
 package main
 
 import (
-	"example.com/backend/internal/platform/pgpeer"
+	"example.com/backend/internal/platform/rpc/pgpeer"
 	"example.com/backend/tests/integration/invitations/rpc/mailserver"
 )
 

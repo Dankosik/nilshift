@@ -15,8 +15,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/internal/platform/exportjob"
-	"example.com/backend/internal/platform/exportworker"
+	"example.com/backend/internal/platform/exports/job"
+	"example.com/backend/internal/platform/exports/worker"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/tests/fixtures/pgtest"

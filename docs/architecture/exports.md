@@ -44,4 +44,4 @@ Use a trusted maintenance caller with a deadline. Identify the owner, export, or
 
 Only exhaustion qualifies. Recovery makes the same run pending and grants its job one more attempt. It preserves the input, lifetime, receipt and related jobs, including acceptance mail. Normal publication checks permission again. After an uncertain commit or conflicting retry, inspect the decision and both rows on the primary. A later exhaustion needs a new review. Never reopen a successful run after expiry or cleanup.
 
-[Ticket export recovery](../operations/README.md#ticket-export-recovery) · [Building a service](../building-a-service.md)
+[Export recovery](../operations/README.md#export-recovery) · [Building a service](../building-a-service.md)

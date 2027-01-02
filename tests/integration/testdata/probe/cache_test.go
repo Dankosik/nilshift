@@ -16,7 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/redis/go-redis/v9"
 
-	cache "example.com/backend/internal/platform/redis"
+	cache "example.com/backend/internal/platform/cache/redis"
 	"example.com/backend/tests/fixtures/probe"
 )
 

@@ -8,10 +8,10 @@ import (
 
 	"example.com/backend/estimatehttp"
 	"example.com/backend/estimates"
-	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/web"
+	"example.com/backend/internal/platform/web/pgapi"
 )
 
 func main() {

@@ -39,6 +39,9 @@ const (
 	extendIdleDeadline idleDeadlineMode = true
 )
 
+// CheckAccess verifies that pool targets a writable primary with SELECT,
+// INSERT, UPDATE, and DELETE privileges and expected columns on
+// identity_sessions and identity_session_revocations.
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	return postgres.CheckAccess(ctx, pool, readyQuery)
 }

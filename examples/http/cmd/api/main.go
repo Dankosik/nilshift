@@ -4,9 +4,9 @@ import (
 	"net/http"
 
 	"example.com/backend/examples/http/internal/api"
-	"example.com/backend/internal/platform/httpapi"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
+	"example.com/backend/internal/platform/web/httpapi"
 )
 
 func main() {

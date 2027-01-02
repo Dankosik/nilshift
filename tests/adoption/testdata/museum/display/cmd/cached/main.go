@@ -5,11 +5,11 @@ import (
 	"time"
 
 	"example.org/museum/display"
-	"example.org/museum/internal/platform/pgapi"
+	"example.org/museum/internal/platform/cache/redis"
+	"example.org/museum/internal/platform/cache/valkey"
 	"example.org/museum/internal/platform/postgres"
 	"example.org/museum/internal/platform/proc"
-	"example.org/museum/internal/platform/redis"
-	"example.org/museum/internal/platform/valkeyview"
+	"example.org/museum/internal/platform/web/pgapi"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9/logging"
 )

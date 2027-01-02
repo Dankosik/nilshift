@@ -176,10 +176,10 @@ linters:
           msg: "use internal/platform/postgres.NewPool instead of calling pgx*, pgxpool.*, or pgconn.* constructors directly"
         - pattern: 'AppendCertsFromPEM$'
           pkg: '^crypto/x509$'
-          msg: "use internal/platform/tlsroots.LoadFile instead of calling AppendCertsFromPEM directly"
+          msg: "use internal/platform/service/tlsroots.LoadFile instead of calling AppendCertsFromPEM directly"
         - pattern: '^x509\.SystemCertPool$'
           pkg: '^crypto/x509$'
-          msg: "use internal/platform/tlsroots.Load instead of calling x509.SystemCertPool directly"
+          msg: "use internal/platform/service/tlsroots.Load instead of calling x509.SystemCertPool directly"
         - pattern: '^river\.NewClient$'
           pkg: '^github\.com/riverqueue/river$'
           msg: "use internal/platform/jobs or internal/platform/jobs/enqueue instead of calling river.NewClient directly"
@@ -350,11 +350,11 @@ linters:
         text: (pgx\.(ParseConfig|Connect)|pgxpool\.(ParseConfig|New)|pgconn\.(ParseConfig|Connect))
       - linters:
           - forbidigo
-        path: (_test\.go$|^tests/|/integration/|^internal/platform/tlsroots/roots\.go$)
+        path: (_test\.go$|^tests/|/integration/|^internal/platform/service/tlsroots/roots\.go$)
         text: AppendCertsFromPEM
       - linters:
           - forbidigo
-        path: (_test\.go$|^tests/|/integration/|^internal/platform/tlsroots/roots\.go$)
+        path: (_test\.go$|^tests/|/integration/|^internal/platform/service/tlsroots/roots\.go$)
         text: x509\.SystemCertPool
       - linters:
           - forbidigo

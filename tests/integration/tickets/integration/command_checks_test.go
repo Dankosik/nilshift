@@ -13,9 +13,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/web/bearerapi"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/tickettest"
 	"example.com/backend/tests/integration/tickets/internal/app"

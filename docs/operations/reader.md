@@ -4,9 +4,9 @@ Read-only credentials cannot prove freshness. Keep primary checks for current pu
 
 ## Release order
 
-1. Rehearse on a previous release copy. Preserve SQL and checksums. Add a migrator-owned application view limited to authorized rows and fields. Split Invitations mail exposes revocation status but withholds revoked addresses. Local and split histories need explicit transition.
+1. Rehearse on a previous release copy. Preserve SQL and checksums. Add a migrator-owned application view limited to authorized rows and fields. For example, a split mail-source view can expose revocation status while withholding revoked recipient addresses. Transitions between local and split histories need explicit cutover.
 2. Review files and roles in the plan. Migrate, verify live postconditions even on no-op runs and test the existing writer. On failure stop new writers, inspect history and append corrections for committed changes.
-3. Outside application and worker bootstrap create a database-named `_reader` login with distinct SCRAM credential and no memberships, ownership or admin rights. In one operator transaction set `nilshift.reader_view` locally to the **unqualified** view (`invitation_mail_source` for split Invitations). Grant only connection, schema usage and view selection.
+3. Outside application and worker bootstrap create a database-named `_reader` login with distinct SCRAM credential and no memberships, ownership or admin rights. In one operator transaction set `nilshift.reader_view` locally to the **unqualified** view name in `app` (for example, `mail_source`). Grant only connection, schema usage and view selection.
 4. Verify target, grants and actual projection over verified TLS. Test permitted reads, current revocation and denial of writes and direct table, session, receipt and queue access. Repeat migration verification. Probe only required reads.
 5. Switch only readers. Keep previous binary and settings until drain, then remove application credentials. Fail closed. Roll back compatibly retaining the added view or fix grants forward.
 

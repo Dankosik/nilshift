@@ -16,8 +16,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/internal/platform/exportjob"
-	"example.com/backend/internal/platform/exportworker"
+	"example.com/backend/internal/platform/exports/job"
+	"example.com/backend/internal/platform/exports/worker"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/migrate"
 	"example.com/backend/internal/platform/mail/smtp"
@@ -39,7 +39,7 @@ func TestExportAndMail(t *testing.T) {
 	opts := jobsmigrate.AppProducer("reports", migrate.Input{FS: fstest.MapFS{
 		"00001_river.sql":   schema("jobs/migrate/schema.sql"),
 		"00002_enqueue.sql": schema("jobs/migrate/enqueue_app.sql"),
-		"00003_exports.sql": schema("exportjob/schema.sql"),
+		"00003_exports.sql": schema("exports/job/schema.sql"),
 		"00004_mail.sql":    schema("mail/enqueue/schema.sql"),
 	}})
 	opts.Config = c.Config("reports_migrator")

@@ -14,7 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"example.com/backend/internal/platform/s3store"
+	"example.com/backend/internal/platform/files/s3store"
 	"example.com/backend/tests/fixtures/adoptiontest"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/seaweed"
@@ -28,7 +28,7 @@ func TestSignedActAdoption(t *testing.T) {
 		src:    "testdata/acts",
 		dst:    "acts",
 	})
-	deps := strings.Fields(run(t, dir, "go", "list", "-mod=readonly", "-deps", "./internal/platform/fileflow"))
+	deps := strings.Fields(run(t, dir, "go", "list", "-mod=readonly", "-deps", "./internal/platform/files/fileflow"))
 	adoptiontest.Paths(deps).Reject(t, "github.com/riverqueue/", "github.com/jackc/pgx/", "github.com/nats-io/")
 	db := pgtest.StartFrom(t, dir)
 	db.Prepare(t, "workshop", "app,worker")

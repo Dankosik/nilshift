@@ -9,7 +9,7 @@ import (
 
 	"example.com/backend/examples/audit/drafted"
 	v1 "example.com/backend/examples/audit/gen/events/orders/v1"
-	"example.com/backend/internal/platform/event"
+	"example.com/backend/internal/platform/messaging/event"
 )
 
 func snapshot() *v1.OrderDrafted {

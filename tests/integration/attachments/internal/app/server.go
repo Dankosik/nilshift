@@ -7,16 +7,16 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/internal/platform/bearerapi"
-	"example.com/backend/internal/platform/fileflow"
+	"example.com/backend/internal/platform/files/fileflow"
+	"example.com/backend/internal/platform/files/s3store"
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/s3store"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/web"
+	"example.com/backend/internal/platform/web/bearerapi"
 	"example.com/backend/tests/integration/attachments/internal/api"
 )
 

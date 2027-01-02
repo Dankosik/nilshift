@@ -11,11 +11,11 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 
+	"example.com/backend/internal/platform/cache/redis"
+	"example.com/backend/internal/platform/cache/valkey"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/redis"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/telemetry/oteltest"
-	"example.com/backend/internal/platform/valkeyview"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/integration/notes/internal/display"
 )

@@ -6,7 +6,7 @@ import (
 	"time"
 	"uuid"
 
-	"example.com/backend/internal/platform/outbox/record"
+	"example.com/backend/internal/platform/messaging/outbox/record"
 	"example.com/backend/tests/integration/invitations/events/contract"
 	"example.com/backend/tests/integration/invitations/events/worker"
 )

@@ -7,9 +7,13 @@ import (
 )
 
 const (
-	VerifyMailDeliveryOnlySQL            = migrate.RuntimeRolesSQL + ", producers(app_enqueue, worker_enqueue) AS (VALUES (false, false))" + mailRights
-	VerifyMailWithAppEnqueueSQL          = migrate.RuntimeRolesSQL + ", producers(app_enqueue, worker_enqueue) AS (VALUES (true, false))" + mailRights
-	VerifyMailWithWorkerEnqueueSQL       = migrate.RuntimeRolesSQL + ", producers(app_enqueue, worker_enqueue) AS (VALUES (false, true))" + mailRights
+	// VerifyMailDeliveryOnlySQL verifies least-privilege worker SELECT/UPDATE access on app.mail_deliveries with no runtime INSERT grants.
+	VerifyMailDeliveryOnlySQL = migrate.RuntimeRolesSQL + ", producers(app_enqueue, worker_enqueue) AS (VALUES (false, false))" + mailRights
+	// VerifyMailWithAppEnqueueSQL verifies app INSERT grants and worker SELECT/UPDATE grants on app.mail_deliveries.
+	VerifyMailWithAppEnqueueSQL = migrate.RuntimeRolesSQL + ", producers(app_enqueue, worker_enqueue) AS (VALUES (true, false))" + mailRights
+	// VerifyMailWithWorkerEnqueueSQL verifies worker INSERT/SELECT/UPDATE grants with no app grants on app.mail_deliveries.
+	VerifyMailWithWorkerEnqueueSQL = migrate.RuntimeRolesSQL + ", producers(app_enqueue, worker_enqueue) AS (VALUES (false, true))" + mailRights
+	// VerifyMailWithAppAndWorkerEnqueueSQL verifies both app and worker INSERT grants plus worker SELECT/UPDATE grants on app.mail_deliveries.
 	VerifyMailWithAppAndWorkerEnqueueSQL = migrate.RuntimeRolesSQL + ", producers(app_enqueue, worker_enqueue) AS (VALUES (true, true))" + mailRights
 )
 

@@ -11,12 +11,14 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
-	"example.com/backend/internal/platform/jobs/attempt"
+	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/postgres"
 )
 
 const (
-	Kind  = "webhook_v1"
+	// Kind is the River job kind for webhook intake processing jobs.
+	Kind = "webhook_v1"
+	// Queue is the River queue dedicated to webhook processing jobs.
 	Queue = "webhook"
 )
 
@@ -26,17 +28,24 @@ func (e reasonError) Error() string     { return string(e) }
 func (e reasonError) JobReason() string { return string(e) }
 
 var (
+	// ErrAttempt indicates the River attempt is inactive, superseded, or blocked by an open conflict.
 	ErrAttempt         error = reasonError("webhook_attempt_inactive")
 	errInvalidDecision       = errors.New("webhook_decision_invalid")
 )
 
+// Args is the River job payload referencing an app.webhook_events receipt ID.
 type Args struct {
 	ReceiptID string `json:"receipt_id"`
 }
 
-func (Args) Kind() string                 { return Kind }
+// Kind returns Kind.
+func (Args) Kind() string { return Kind }
+
+// InsertOpts routes webhook processing jobs to Queue.
 func (Args) InsertOpts() river.InsertOpts { return river.InsertOpts{Queue: Queue} }
 
+// Receipt holds the persisted webhook envelope and serialized JSON projection
+// loaded for an active worker attempt.
 type Receipt struct {
 	ID, SourceID, EventID, Type string
 	OccurredAt                  time.Time
@@ -44,6 +53,8 @@ type Receipt struct {
 	Projection                  []byte
 }
 
+// Decision instructs Attempt.Run how to finalize app.webhook_events and the
+// River job: Completed, Blocked, or RetryAfterCommit.
 type Decision struct {
 	outcome       string
 	blockedReason string
@@ -51,14 +62,21 @@ type Decision struct {
 	retryErr      error
 }
 
+// Completed finalizes the receipt as completed with outcome code and optional
+// domain reference, and completes the River job in the same transaction.
 func Completed(code, reference string) Decision {
 	return Decision{outcome: code, reference: reference}
 }
 
+// Blocked finalizes the receipt as blocked with reason and optional domain
+// reference for operator review, and completes the River job in the same
+// transaction.
 func Blocked(reason, reference string) Decision {
 	return Decision{blockedReason: reason, reference: reference}
 }
 
+// RetryAfterCommit commits work performed in tx while leaving the receipt
+// pending and returning err to River for retry.
 func RetryAfterCommit(err error) Decision {
 	return Decision{retryErr: err}
 }
@@ -76,11 +94,16 @@ func attemptArgs(job *river.Job[Args]) pgx.StrictNamedArgs {
 	}
 }
 
+// Attempt binds a loaded Receipt to a single guarded transaction runner for one
+// active River attempt. Run may be called at most once.
 type Attempt struct {
 	Receipt Receipt
 	run     func(func(pgx.Tx) (Decision, error)) error
 }
 
+// LoadForAttempt records the River attempt marker in job metadata and loads the
+// pending app.webhook_events row bound to this running River attempt. Missing
+// or non-pending rows cancel the job with ErrAttempt.
 func LoadForAttempt(ctx context.Context, pool *pgxpool.Pool, job *river.Job[Args]) (Attempt, error) {
 	if job == nil || job.JobRow == nil || job.AttemptedAt == nil {
 		return Attempt{}, ErrAttempt
@@ -116,6 +139,9 @@ func LoadForAttempt(ctx context.Context, pool *pgxpool.Pool, job *river.Job[Args
 	}, nil
 }
 
+// Run executes apply at most once inside a transaction that locks the receipt
+// and River job FOR UPDATE, cancels the job if unresolved conflicts exist or
+// the attempt is inactive, and commits the returned Decision atomically.
 func (a Attempt) Run(apply func(pgx.Tx) (Decision, error)) error {
 	if a.run == nil || apply == nil {
 		return ErrAttempt
@@ -187,8 +213,8 @@ func finalizeAttemptTx(ctx context.Context, tx pgx.Tx, job *river.Job[Args], d D
 	if tag.RowsAffected() != 1 {
 		return ErrAttempt
 	}
-	err = attempt.CompleteTx(ctx, tx, job)
-	if errors.Is(err, attempt.ErrInactive) {
+	err = enqueue.CompleteTx(ctx, tx, job)
+	if errors.Is(err, enqueue.ErrInactive) {
 		return ErrAttempt
 	}
 	return err

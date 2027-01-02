@@ -1,3 +1,7 @@
+// Package worker provides lifecycle orchestration and readiness gating for
+// PostgreSQL-backed background workers, enforcing startup budgets, synchronous
+// startup confirmation, ordered cleanup, and dependency preservation on drain
+// timeout.
 package worker
 
 import (
@@ -22,34 +26,62 @@ import (
 )
 
 const (
+	// StartupTimeout is the default startup budget applied when no explicit
+	// startup deadline is configured.
 	StartupTimeout   = 5 * time.Second
 	poolCloseTimeout = time.Second
 )
 
 var (
-	ErrConfig         = configerr.New("worker")
-	ErrStartup        = errors.New("worker_startup_failed")
+	// ErrConfig identifies invalid worker configuration.
+	ErrConfig = configerr.New("worker")
+	// ErrStartup identifies a worker startup failure before steady-state
+	// execution began.
+	ErrStartup = errors.New("worker_startup_failed")
+	// ErrStartupTimeout indicates that startup exceeded its configured budget.
 	ErrStartupTimeout = fmt.Errorf("%w: startup_timeout", ErrStartup)
-	ErrDrainTimeout   = drain.Timeout("job_drain_timeout")
+	// ErrDrainTimeout indicates that active work did not finish within the
+	// shutdown drain window; dependencies are left open rather than closed
+	// under active work.
+	ErrDrainTimeout = drain.Timeout("job_drain_timeout")
 )
 
+// Options configures a managed worker process opened by [Run] or [RunManaged].
 type Options struct {
-	Owner          string
-	ServiceName    string
-	Postgres       postgres.Config
-	Telemetry      *telemetry.Config
+	Owner       string
+	ServiceName string
+	Postgres    postgres.Config
+	Telemetry   *telemetry.Config
+	// StartupTimeout overrides [StartupTimeout] when positive; negative values
+	// fail assembly.
 	StartupTimeout time.Duration
-	CheckAccess    func(context.Context, *pgxpool.Pool) error
+	// CheckAccess verifies required database privileges during startup. When
+	// nil, managed startup falls back to pinging the worker pool.
+	CheckAccess func(context.Context, *pgxpool.Pool) error
 }
 
+// PrepareBeforePool prepares resources on life before the PostgreSQL worker
+// pool is opened and returns the [Assemble] stage.
 type PrepareBeforePool func(context.Context, *proc.Scope) (Assemble, error)
 
+// Assemble constructs a worker's [Launch] function using the opened or
+// borrowed PostgreSQL pool and process resource scope.
 type Assemble func(context.Context, *pgxpool.Pool, *proc.Scope) (Launch, error)
 
+// Launch runs a worker after startup checks succeed. It must call started
+// synchronously on its calling goroutine exactly once after finishing startup
+// initialization and entering steady-state execution. Calling started cancels
+// the startup context and transitions exit handling out of the startup phase.
+// Calling started more than once joins [configerr.ErrAssembly]; returning nil
+// without calling started fails with [configerr.ErrAssembly] (or
+// [ErrStartupTimeout] if the managed startup budget expired).
 type Launch func(ctx context.Context, started func()) error
 
 type startupDeadline struct{}
 
+// WithStartupBudget records a startup deadline of timeout (defaulting to
+// [StartupTimeout] when <= 0) on ctx, preserving any earlier startup deadline
+// already present on ctx.
 func WithStartupBudget(ctx context.Context, timeout time.Duration) context.Context {
 	if timeout <= 0 {
 		timeout = StartupTimeout
@@ -61,6 +93,8 @@ func WithStartupBudget(ctx context.Context, timeout time.Duration) context.Conte
 	return context.WithValue(ctx, startupDeadline{}, deadline)
 }
 
+// StartupContext derives a startup context bounded by the deadline attached via
+// [WithStartupBudget], or [StartupTimeout] if none is set.
 func StartupContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	if deadline, ok := ctx.Value(startupDeadline{}).(time.Time); ok {
 		return context.WithDeadline(ctx, deadline)
@@ -68,6 +102,8 @@ func StartupContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(ctx, StartupTimeout)
 }
 
+// Run runs a managed worker that immediately signals startup completion and
+// invokes run with the opened worker PostgreSQL pool.
 func Run(ctx context.Context, opts Options, run func(context.Context, *pgxpool.Pool) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -147,6 +183,12 @@ func (p *process) reportTimeout(ctx context.Context, reason error) {
 	slog.ErrorContext(ctx, "worker shutdown", "reason", reason.Error(), "acquired", p.db.Acquired())
 }
 
+// RunManaged runs a worker owning its telemetry and PostgreSQL worker pool.
+// It runs prepare, opens dependencies, executes the returned [Assemble] and
+// startup checks within the startup budget, invokes [Launch], and closes
+// resources and the pool under a bounded cleanup context on exit. If shutdown
+// fails with a non-releasable drain error (such as [ErrDrainTimeout]),
+// dependencies are left open until process exit.
 func RunManaged(ctx context.Context, opts Options, prepare PrepareBeforePool) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -157,6 +199,9 @@ func RunManaged(ctx context.Context, opts Options, prepare PrepareBeforePool) er
 	return runProcess(WithStartupBudget(ctx, opts.StartupTimeout), opts, nil, prepare)
 }
 
+// RunWithPool runs a worker using a caller-owned PostgreSQL pool. Attached
+// [*proc.Scope] resources and startup/drain lifecycles are managed like
+// [RunManaged], but pool is never closed by RunWithPool.
 func RunWithPool(ctx context.Context, pool *pgxpool.Pool, assemble Assemble) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -270,10 +315,14 @@ func classifyStartupError(parent, startup context.Context, err error) error {
 	return err
 }
 
+// ValidIdentity reports whether owner is non-empty without leading or trailing
+// whitespace and serviceName satisfies [telemetry.ValidServiceName].
 func ValidIdentity(owner, serviceName string) bool {
 	return owner != "" && strings.TrimSpace(owner) == owner && telemetry.ValidServiceName(serviceName)
 }
 
+// CommandLabel formats serviceName with hyphens replaced by spaces for error
+// messages, returning fallback if serviceName is not a valid service name.
 func CommandLabel(serviceName, fallback string) string {
 	if !telemetry.ValidServiceName(serviceName) {
 		return fallback
@@ -281,11 +330,15 @@ func CommandLabel(serviceName, fallback string) string {
 	return strings.ReplaceAll(serviceName, "-", " ")
 }
 
+// LoadConfig loads strict YAML configuration via [service.LoadConfig] and
+// wraps validation errors with [ErrConfig].
 func LoadConfig[C any](ctx context.Context, defaultFile string, args []string) (C, error) {
 	cfg, err := service.LoadConfig[C](ctx, defaultFile, args)
 	return cfg, ConfigError(err)
 }
 
+// ConfigError wraps errors matching [configerr.ErrInvalid] with [ErrConfig]
+// and returns other errors unchanged.
 func ConfigError(err error) error {
 	if errors.Is(err, configerr.ErrInvalid) {
 		return fmt.Errorf("%w: %w", ErrConfig, err)
@@ -293,6 +346,9 @@ func ConfigError(err error) error {
 	return err
 }
 
+// ReportFailure writes a single-line failure diagnostic to stderr (defaulting
+// to [os.Stderr]) using reason, distinguishing [*proc.StartupError] cleanup
+// failures, and returns exit code 0 when err is nil or 1 otherwise.
 func ReportFailure(stderr io.Writer, label string, err error, reason func(error) string) int {
 	if err == nil {
 		return 0

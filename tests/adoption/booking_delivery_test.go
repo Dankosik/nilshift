@@ -38,9 +38,9 @@ import (
 
 	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/mail/resend"
-	"example.com/backend/internal/platform/peer"
-	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/rpc/peer"
+	"example.com/backend/internal/platform/rpc/peer/rpcclient"
 	"example.com/backend/tests/fixtures/adoptiontest"
 	"example.com/backend/tests/fixtures/mtls"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -76,7 +76,7 @@ func TestBookingAdoption(t *testing.T) {
 		adoptiontest.RequiredTest{Package: "example.org/acme/" + bookingProductApp + "/internal/app", Test: "TestLoadConfig"},
 	)
 
-	const cursorPkg = "example.org/acme/internal/platform/cursor"
+	const cursorPkg = "example.org/acme/internal/platform/pagination/cursor"
 	sharedDeps := adoptiontest.Paths(strings.Fields(run(t, serviceDir, "go", "list", "-mod=readonly", "-deps", "./internal/handler", "./internal/svc")))
 	rejectPathOrSubtree(t, sharedDeps, cursorPkg)
 	verifyAdoptedCommands(t, dir, bin, []adoptedCommandSpec{
@@ -84,7 +84,7 @@ func TestBookingAdoption(t *testing.T) {
 			name:       "booking-api-base",
 			pkg:        "./" + bookingProductApp + "/cmd/api",
 			forbidMods: []string{"github.com/riverqueue/", "github.com/nats-io/", "github.com/pressly/goose/v3"},
-			forbidPkgs: []string{"example.org/acme/internal/platform/identity/browser", "example.org/acme/internal/platform/delegation"},
+			forbidPkgs: []string{"example.org/acme/internal/platform/identity/browser", "example.org/acme/internal/platform/rpc/delegation"},
 		},
 		{
 			name:       "booking-migrate-base",
@@ -235,11 +235,12 @@ func TestBookingAdoption(t *testing.T) {
 			forbidPkgs: []string{cursorPkg},
 		},
 		{
-			name:       "booking-worker",
-			pkg:        "./" + bookingProductApp + "/jobs/cmd/worker",
-			reqMods:    []string{"github.com/riverqueue/river", "github.com/resend/resend-go/v4"},
-			forbidMods: []string{"github.com/nats-io/", "github.com/pressly/goose/v3", "github.com/wneessen/go-mail"},
-			forbidPkgs: []string{"example.org/acme/internal/platform/web", cursorPkg},
+			name:            "booking-worker",
+			pkg:             "./" + bookingProductApp + "/jobs/cmd/worker",
+			reqMods:         []string{"github.com/riverqueue/river", "github.com/resend/resend-go/v4"},
+			forbidMods:      []string{"github.com/nats-io/", "github.com/pressly/goose/v3", "github.com/wneessen/go-mail"},
+			forbidPkgs:      []string{cursorPkg},
+			forbidExactPkgs: []string{"example.org/acme/internal/platform/web"},
 		},
 	})
 	jobsAPI := filepath.Join(bin, "booking-api-jobs")
@@ -624,13 +625,14 @@ func copyBookingBase(t *testing.T, root, dir string) {
 		write(t, filepath.Join(dir, file), read(t, filepath.Join(root, file)))
 	}
 	for _, pkg := range []string{
-		"bearerapi", "bearerhttp", "httpclient", "internal/bearerassembly", "internal/httpassembly", "internal/pgrun", "internal/trustassembly",
-		"internal/drain", "internal/httpscheck", "internal/tablecheck", "internal/runtimemetrics", "managedhttp", "peer", "cursor",
-		"pagination", "endpoint", "idempotency", "regfile", "service", "secretfile", "tlsroots", "pgapi", "postgres",
-		"proc", "telemetry", "web",
+		"internal/bearerassembly", "internal/httpassembly", "internal/pgrun", "internal/trustassembly",
+		"internal/drain", "internal/httpscheck", "internal/tablecheck", "internal/runtimemetrics", "rpc/peer",
+		"pagination", "idempotency", "service", "postgres",
+		"proc", "telemetry",
 	} {
 		adoptiontest.CopyTreeSkipTests(t, filepath.Join(root, "internal", "platform", pkg), filepath.Join(dir, "internal", "platform", pkg), map[string]bool{"testdata": true})
 	}
+	adoptiontest.CopyTreeSkipTests(t, filepath.Join(root, "internal", "platform", "web"), filepath.Join(dir, "internal", "platform", "web"), map[string]bool{"browserapi": true, "testdata": true})
 	copyBearerSources(t, root, dir)
 	dst := filepath.Join(dir, bookingProductApp)
 	src := filepath.Join(root, "tests", "integration", "booking")
@@ -644,9 +646,10 @@ func copyBookingBase(t *testing.T, root, dir string) {
 
 func copyBookingJobs(t *testing.T, root, dir string) {
 	t.Helper()
-	for _, pkg := range []string{"jobs", "mail", "mailjob", "worker", "peerclient", "pgrpc", "delegation", "delegatedrpc", "pgpeer", "peerapi"} {
+	for _, pkg := range []string{"jobs", "worker", "rpc/peerclient", "rpc/pgrpc", "rpc/delegation", "rpc/delegatedrpc", "rpc/pgpeer", "rpc/peerapi"} {
 		adoptiontest.CopyTreeSkipTests(t, filepath.Join(root, "internal", "platform", pkg), filepath.Join(dir, "internal", "platform", pkg), map[string]bool{"testdata": true})
 	}
+	adoptiontest.CopyTreeSkipTests(t, filepath.Join(root, "internal", "platform", "mail"), filepath.Join(dir, "internal", "platform", "mail"), map[string]bool{"resenddelivery": true, "testdata": true})
 	for _, pkg := range []string{"jobs", "rpc"} {
 		check(t, os.CopyFS(filepath.Join(dir, bookingProductApp, pkg), os.DirFS(filepath.Join(root, "tests", "integration", "booking", pkg))))
 	}

@@ -1,3 +1,5 @@
+// Package smtpworker assembles River mail workers backed by local PostgreSQL
+// preparation and mandatory-TLS SMTP delivery.
 package smtpworker
 
 import (
@@ -13,17 +15,22 @@ import (
 	"example.com/backend/internal/platform/proc"
 )
 
+// Config holds River worker, SMTP client, and concurrency settings.
 type Config struct {
 	jobs.Config `yaml:",inline"`
 	SMTP        smtp.Config `yaml:"SMTP"`
-	MaxWorkers  int         `yaml:"MaxWorkers"`
+	// MaxWorkers sets River worker concurrency; zero uses mailworker's default (2).
+	MaxWorkers int `yaml:"MaxWorkers"`
 }
 
+// Local binds product-specific database privilege checks and transactional mail
+// preparation to an SMTP worker.
 type Local struct {
 	CheckAccess func(context.Context, *pgxpool.Pool) error
 	PrepareTx   func(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error)
 }
 
+// Command returns a managed jobs.Command that runs the SMTP mail worker.
 func (l Local) Command(owner, configFile string) jobs.Command[Config] {
 	return jobs.Command[Config]{
 		Owner: owner, ConfigFile: configFile,
@@ -39,6 +46,8 @@ func (l Local) prepare(_ context.Context, cfg Config, _ *proc.Scope) (jobs.Assem
 	return register.Assemble, nil
 }
 
+// PrepareRegistration validates cfg and l, builds the SMTP sender, and returns
+// a jobs.Registration that wires the mailworker into a shared jobs.Registry.
 func (l Local) PrepareRegistration(cfg Config) (jobs.Registration, error) {
 	if l.CheckAccess == nil || l.PrepareTx == nil {
 		return nil, jobs.ErrRegistry

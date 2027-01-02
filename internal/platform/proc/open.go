@@ -5,6 +5,14 @@ import (
 	"time"
 )
 
+// Open assembles a service value and its Resources under a deadline-bounded
+// startup context, verifies startup access checks, and unwinds registered
+// resources within cleanupTimeout if startup fails.
+//
+// It returns ErrAssembly when startup is nil or has no deadline, build is nil,
+// or cleanupTimeout is not positive. On failure, cleanup is skipped if err is
+// non-releasable per CanReleaseDependencies. On success, callers own calling
+// Resources.Close.
 func Open[T any](startup context.Context, cleanupTimeout time.Duration, build func(context.Context, *Scope) (T, error)) (T, *Resources, error) {
 	var zero, service T
 	if startup == nil || build == nil || cleanupTimeout <= 0 {

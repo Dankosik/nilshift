@@ -28,7 +28,7 @@ func registerCompact(s *khttp.Server, product *invitations.Service) {
 			return product.Member(ctx, invitations.Subject{Issuer: access.Issuer, Name: access.Subject})
 		}, pghttp.Problems(nil))
 	s.Route(path).POST("", func(c khttp.Context) error {
-		httpcommand.RunJSON(policy, c.Response(), c.Request(), bodyLimit,
+		httpcommand.RunJSON(c.Response(), c.Request(), policy, bodyLimit,
 			func(ctx context.Context, member invitations.Member, key string, req compactapi.CreateInvitationRequest) (command.Result[invitations.Created], error) {
 				if req.Email == nil {
 					return command.Result[invitations.Created]{}, web.StatusError(http.StatusBadRequest)
@@ -53,7 +53,7 @@ func registerFull(t *testing.T, s *khttp.Server, team string, product svc.Invita
 	resend := handler.Policy(service, svc.ResendInvitation)
 	root := s.Route(path)
 	root.POST("", func(c khttp.Context) error {
-		httpcommand.RunJSON(create, c.Response(), c.Request(), bodyLimit,
+		httpcommand.RunJSON(c.Response(), c.Request(), create, bodyLimit,
 			func(ctx context.Context, actor svc.Actor, key string, req api.CreateInvitationRequest) (svc.Created, error) {
 				if req.Email == nil {
 					return svc.Created{}, web.StatusError(http.StatusBadRequest)
@@ -91,7 +91,7 @@ func registerFull(t *testing.T, s *khttp.Server, team string, product svc.Invita
 	root.GET("/{id}", get, read.Route().Protect)
 	root.HEAD("/{id}", get, read.Route().Protect)
 	root.POST("/{id}/resends", func(c khttp.Context) error {
-		httpcommand.RunNoBody(resend, c.Response(), c.Request(),
+		httpcommand.RunNoBody(c.Response(), c.Request(), resend,
 			func(ctx context.Context, actor svc.Actor, key string) (svc.ResendAccepted, error) {
 				id := c.Vars().Get("id")
 				if !strict.ValidUUID(id) {

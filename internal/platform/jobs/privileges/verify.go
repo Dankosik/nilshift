@@ -1,12 +1,25 @@
+// Package privileges defines the least-privilege PostgreSQL column lists and
+// role verification query for River tables in schema "app".
 package privileges
 
 const (
+	// JobInsertColumns lists the exact app.river_job columns permitted for
+	// INSERT by enqueueing roles.
 	JobInsertColumns = `'id','args','created_at','kind','max_attempts','metadata','priority',
             'queue','scheduled_at','state','tags','unique_key','unique_states'`
+	// JobWorkerUpdateColumns lists the app.river_job columns permitted for
+	// UPDATE by River worker roles (excluding max_attempts and kind).
 	JobWorkerUpdateColumns = `'attempt','attempted_at','attempted_by','errors','finalized_at','metadata','scheduled_at','state'`
-	LeaderInsertColumns    = `'leader_id','elected_at','expires_at'`
+	// LeaderInsertColumns lists the exact app.river_leader columns permitted
+	// for INSERT by River worker roles.
+	LeaderInsertColumns = `'leader_id','elected_at','expires_at'`
 )
 
+// VerifyRolesSQL is a SQL query suffix expecting a leading CTE named
+// roles(login regrole, worker boolean, enqueue boolean). It verifies that
+// app.river_job is a persistent table and that every role holds exact
+// least-privilege schema, sequence, function, table, and column grants across
+// app.river_job, app.river_queue, app.river_leader, and app.river_migration.
 const VerifyRolesSQL = `
 SELECT EXISTS (SELECT FROM pg_catalog.pg_class WHERE oid='app.river_job'::regclass AND relpersistence='p')
 AND bool_and(CASE WHEN login IS NULL THEN NOT enqueue ELSE

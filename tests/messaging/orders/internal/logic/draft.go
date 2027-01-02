@@ -11,7 +11,7 @@ import (
 
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/command"
-	"example.com/backend/internal/platform/peer/rpcclient"
+	"example.com/backend/internal/platform/rpc/peer/rpcclient"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/tests/contract/rpc/gen/catalogv1"
 	"example.com/backend/tests/messaging/orders/internal/repository"

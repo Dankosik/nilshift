@@ -16,10 +16,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	delivery "example.com/backend/internal/platform/mail/resenddelivery"
 	mailworker "example.com/backend/internal/platform/mail/worker"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
-	delivery "example.com/backend/internal/platform/resenddelivery"
 	"example.com/backend/internal/platform/webhook/resendhook"
 	"example.com/backend/internal/platform/webhook/svix/svixtest"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -180,7 +180,7 @@ func resumeDispatch(t *testing.T, s *trackedDispatch, id string) {
 func TestResendDeliveryFacts(t *testing.T) {
 	s, tracker := newTrackedDispatch(t)
 	t.Run("access", func(t *testing.T) { testResendDeliveryAccess(t, s.dispatchSuite, s.opts) })
-	reader := pgtest.DiagnosticReader(t, s.admin, "resend_gaps.sql")
+	reader := pgtest.DiagnosticReader(t, s.admin, "tests/diagnostics/sql/resend_gaps.sql")
 	t.Run("business effect rolls back with late delivery", func(t *testing.T) {
 		invite := uuid.New().String()
 		id, emailID := lostReply(t, s, invite)

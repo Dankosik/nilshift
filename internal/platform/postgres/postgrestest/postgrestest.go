@@ -1,3 +1,5 @@
+// Package postgrestest provides test fixtures, local Docker PostgreSQL
+// clusters, TCP reply gates, and deterministic lock-barrier concurrency helpers.
 package postgrestest
 
 import (
@@ -22,12 +24,16 @@ import (
 	"example.com/backend/internal/platform/postgres"
 )
 
+// Fixture holds generated loopback TLS and password files for offline pool
+// configuration tests.
 type Fixture struct {
 	Address      string
 	CAFile       string
 	PasswordFile string
 }
 
+// Config returns a single-connection postgres.Config using f's address, CA,
+// and password files for owner and user.
 func (f Fixture) Config(owner, user string) postgres.Config {
 	return postgres.Config{
 		Address:      f.Address,
@@ -39,6 +45,8 @@ func (f Fixture) Config(owner, user string) postgres.Config {
 	}
 }
 
+// UnsetEnv clears all PG* environment variables for the duration of t so pool
+// configuration checks do not observe inherited libpq settings.
 func UnsetEnv(t testing.TB) {
 	t.Helper()
 	for _, entry := range os.Environ() {
@@ -51,6 +59,8 @@ func UnsetEnv(t testing.TB) {
 	}
 }
 
+// WriteLoopbackCA generates a self-signed loopback CA certificate valid for
+// 127.0.0.1, ::1, 192.0.2.1, and dnsNames, writing it as PEM to dir/name.
 func WriteLoopbackCA(t testing.TB, dir, name string, dnsNames ...string) (string, *x509.Certificate) {
 	t.Helper()
 	caFile, ca, _ := writeLoopbackCA(t, dir, name, dnsNames...)
@@ -95,6 +105,9 @@ func writeLoopbackCA(t testing.TB, dir, name string, dnsNames ...string) (string
 	return filepath.Join(dir, name), ca, key
 }
 
+// WriteFixture clears PG* env vars and creates a temporary CA file, password
+// file, and closed loopback address suitable for testing pool validation or
+// unreachable-database failure paths.
 func WriteFixture(t testing.TB, password string) Fixture {
 	t.Helper()
 	UnsetEnv(t)
@@ -135,6 +148,8 @@ func newUnreachablePool(t testing.TB) *pgxpool.Pool {
 	return pool
 }
 
+// UnreachablePool returns a valid *pgxpool.Pool pointing at a closed loopback
+// port and registers pool.Close with t.Cleanup.
 func UnreachablePool(t testing.TB) *pgxpool.Pool {
 	t.Helper()
 	pool := newUnreachablePool(t)
@@ -142,6 +157,7 @@ func UnreachablePool(t testing.TB) *pgxpool.Pool {
 	return pool
 }
 
+// ClosedPool returns an already-closed *pgxpool.Pool.
 func ClosedPool(t testing.TB) *pgxpool.Pool {
 	t.Helper()
 	pool := newUnreachablePool(t)
@@ -149,6 +165,7 @@ func ClosedPool(t testing.TB) *pgxpool.Pool {
 	return pool
 }
 
+// IsClosedPool reports whether acquiring from pool returns puddle.ErrClosedPool.
 func IsClosedPool(ctx context.Context, pool *pgxpool.Pool) bool {
 	probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 200*time.Millisecond)
 	defer cancel()

@@ -5,7 +5,7 @@ import (
 	"errors"
 	"net/http"
 
-	"example.com/backend/internal/platform/fileflow"
+	"example.com/backend/internal/platform/files/fileflow"
 	"example.com/backend/internal/platform/idempotency/pghttp"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/integration/attachments/internal/api"

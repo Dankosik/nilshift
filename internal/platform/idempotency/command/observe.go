@@ -11,12 +11,20 @@ import (
 	"example.com/backend/internal/platform/telemetry/correlation"
 )
 
+// Observation configures structured logging and product-error mapping for Observe.
 type Observation struct {
-	LogMessage                     string
-	Denied                         []error
+	// LogMessage sets the slog event message (defaults to "command").
+	LogMessage string
+	// Denied lists additional product errors classified as idempotency.OutcomeDenied.
+	Denied []error
+	// Unknown, TimedOut, and Unavailable optionally map product sentinel errors
+	// to unknown, timeout, and unavailable log/metric outcomes.
 	Unknown, TimedOut, Unavailable error
 }
 
+// Observe binds scope.Ref() to the correlation context if absent, executes run,
+// records idempotency_outcomes_total and a structured info log, and zeroes the
+// return value and outcome on non-nil error.
 func Observe[T any](ctx context.Context, scope idempotency.Scope, obs Observation, run func(context.Context) (T, idempotency.Outcome, error)) (T, idempotency.Outcome, error) {
 	if run == nil {
 		var zero T
@@ -85,4 +93,25 @@ func (obs Observation) logOutcome(outcome idempotency.Outcome, err error) string
 	default:
 		return "failed"
 	}
+}
+
+// MapError adapts command and receipt errors for postgres.Observer.MapError:
+// postgres.ErrCommitUnknown delegates to postgres.TechnicalOutcome ahead of
+// domain errors, idempotency.ErrUnresolved -> (outcome_unknown, unresolved),
+// ErrDenied -> (denied, denied), idempotency.ErrMismatch -> (mismatch, mismatch),
+// and all other errors fall back to postgres.TechnicalOutcome.
+func MapError(ctx context.Context, err error) postgres.Result {
+	switch {
+	case errors.Is(err, postgres.ErrCommitUnknown):
+		_, outcome, cause := postgres.TechnicalOutcome(ctx, err)
+		return postgres.Result{Outcome: outcome, Cause: cause, Err: err}
+	case errors.Is(err, idempotency.ErrUnresolved):
+		return postgres.Result{Outcome: "outcome_unknown", Cause: "unresolved", Err: err}
+	case errors.Is(err, ErrDenied):
+		return postgres.Result{Outcome: "denied", Cause: "denied", Err: err}
+	case errors.Is(err, idempotency.ErrMismatch):
+		return postgres.Result{Outcome: "mismatch", Cause: "mismatch", Err: err}
+	}
+	_, outcome, cause := postgres.TechnicalOutcome(ctx, err)
+	return postgres.Result{Outcome: outcome, Cause: cause, Err: err}
 }

@@ -74,7 +74,7 @@ standalone_image=$(<"$scratch/standalone.id")
 check_image "$standalone_image"
 arch=$(docker image inspect -f '{{.Architecture}}' "$standalone_image")
 GOWORK=off GOENV=off GOFLAGS="" GOTOOLCHAIN=local GOOS=linux GOARCH="$arch" CGO_ENABLED=0 \
-  go test -c -o "$scratch/probe" ./tests/fixtures/probe/testdata/images
+  go -C tests test -c -o "$scratch/probe" ./fixtures/probe/testdata/images
 
 app=$(docker run -d "${options[@]}" --network none \
   --mount "type=bind,src=$PWD/examples/http/cmd/api/local.yaml,dst=/config/service.yaml,readonly" \

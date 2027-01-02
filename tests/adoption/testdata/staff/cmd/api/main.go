@@ -6,22 +6,24 @@ import (
 	"time"
 	"uuid"
 
-	"example.org/acme/internal/platform/browserapi"
 	"example.org/acme/internal/platform/identity/browser"
 	"example.org/acme/internal/platform/postgres"
 	"example.org/acme/internal/platform/service"
 	"example.org/acme/internal/platform/web"
+	"example.org/acme/internal/platform/web/browserapi"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func main() {
-	site := browserapi.Site{
-		Home:        http.HandlerFunc(home),
-		Accounts:    browser.Accounts{Lookup: lookupStaff},
-		CheckAccess: checkAccess,
-		Mount:       mount,
-	}
-	site.Main(browserapi.Options{Owner: "staff", ServiceName: "staff-site", StartupTimeout: 5 * time.Second})
+	browserapi.Main(
+		browserapi.Options{Owner: "staff", ServiceName: "staff-site", StartupTimeout: 5 * time.Second},
+		browserapi.Site{
+			Home:        http.HandlerFunc(home),
+			Accounts:    browser.Accounts{Lookup: lookupStaff},
+			CheckAccess: checkAccess,
+			Mount:       mount,
+		},
+	)
 }
 
 func home(w http.ResponseWriter, _ *http.Request) {

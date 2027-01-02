@@ -1,3 +1,6 @@
+// Package smtp provides a mandatory-TLS SMTP mail sender supporting STARTTLS
+// (default port 587) and implicit TLS (default port 465) with redacted
+// credentials and structured provider error classification.
 package smtp
 
 import (
@@ -17,43 +20,57 @@ import (
 	gomail "github.com/wneessen/go-mail"
 	"golang.org/x/net/idna"
 
-	"example.com/backend/internal/platform/endpoint"
 	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/mail/internal/reason"
-	"example.com/backend/internal/platform/secretfile"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/service/ctxerr"
+	"example.com/backend/internal/platform/service/endpoint"
+	"example.com/backend/internal/platform/service/secretfile"
 	"example.com/backend/internal/platform/service/strict"
-	"example.com/backend/internal/platform/tlsroots"
+	"example.com/backend/internal/platform/service/tlsroots"
 )
 
 const (
 	providerName        = "smtp"
 	defaultSTARTTLSPort = 587
 	defaultImplicitPort = 465
-	ErrAuthentication   = reason.ErrSMTPAuth
+	// ErrAuthentication indicates SMTP rejected authentication or required auth (535/530).
+	ErrAuthentication = reason.ErrSMTPAuth
 )
 
+// ErrConfig categorizes invalid SMTP configuration fields and files.
 var ErrConfig = configerr.New(providerName)
 
+// Config holds SMTP server, TLS, sender, and optional auth settings. Its
+// formatted and logged representations are redacted.
 type Config struct {
-	Host                 string `json:"Host" yaml:"Host"`
-	Port                 int    `json:"Port" yaml:"Port"`
-	Username             string `json:"Username" yaml:"Username"`
-	PasswordFile         string `json:"PasswordFile" yaml:"PasswordFile"`
-	CAFile               string `json:"CAFile" yaml:"CAFile"`
-	From                 string `json:"From" yaml:"From"`
-	ReplyTo              string `json:"ReplyTo" yaml:"ReplyTo"`
-	ImplicitTLS          bool   `json:"ImplicitTLS" yaml:"ImplicitTLS"`
-	RequestTimeoutMillis int64  `json:"RequestTimeoutMillis" yaml:"RequestTimeoutMillis"`
+	Host string `json:"Host" yaml:"Host"`
+	// Port defaults to 587 for STARTTLS or 465 when ImplicitTLS is true.
+	Port int `json:"Port" yaml:"Port"`
+	// Username and PasswordFile must either both be set or both be empty.
+	Username     string `json:"Username" yaml:"Username"`
+	PasswordFile string `json:"PasswordFile" yaml:"PasswordFile"`
+	// CAFile optionally overrides system TLS trust roots; TLS 1.2+ is mandatory.
+	CAFile  string `json:"CAFile" yaml:"CAFile"`
+	From    string `json:"From" yaml:"From"`
+	ReplyTo string `json:"ReplyTo" yaml:"ReplyTo"`
+	// ImplicitTLS wraps the TCP connection in TLS immediately (SMTPS) instead of requiring STARTTLS.
+	ImplicitTLS bool `json:"ImplicitTLS" yaml:"ImplicitTLS"`
+	// RequestTimeoutMillis sets per-send timeout; 0 uses mail.DefaultSendTimeout.
+	RequestTimeoutMillis int64 `json:"RequestTimeoutMillis" yaml:"RequestTimeoutMillis"`
 }
 
+// String redacts Config when formatted.
 func (Config) String() string { return "[redacted]" }
 
+// GoString redacts Config in %#v formatting.
 func (Config) GoString() string { return "smtp.Config{[redacted]}" }
 
+// LogValue redacts Config in structured logs.
 func (Config) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
+// Client sends emails over TLS-protected SMTP connections. Its formatted and
+// logged representations are redacted.
 type Client struct {
 	client  *gomail.Client
 	from    *sender
@@ -81,12 +98,17 @@ func dialSMTP(config *tls.Config, implicit bool) gomail.DialContextFunc {
 	}
 }
 
+// String redacts Client when formatted.
 func (Client) String() string { return "[redacted]" }
 
+// GoString redacts Client in %#v formatting.
 func (Client) GoString() string { return "smtp.Client{[redacted]}" }
 
+// LogValue redacts Client in structured logs.
 func (*Client) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
+// New validates cfg, loads TLS roots and optional password file, and constructs
+// a mandatory-TLS SMTP Client. Plaintext delivery is never permitted.
 func New(cfg Config) (*Client, error) {
 	if !endpoint.ValidTargetHost(cfg.Host) {
 		return nil, ErrConfig.Field("Host", configerr.Invalid)
@@ -162,6 +184,7 @@ func (cfg Config) transport(timeout time.Duration) (*gomail.Client, error) {
 	return mc, nil
 }
 
+// Timeout returns the configured per-attempt SMTP send timeout.
 func (c *Client) Timeout() time.Duration {
 	if c == nil {
 		return 0
@@ -169,6 +192,12 @@ func (c *Client) Timeout() time.Duration {
 	return c.timeout
 }
 
+// Send transmits msg over a fresh TLS-protected SMTP session with Message-ID
+// "<DeliveryID>@<domain>" and X-Entity-Ref-ID set to DeliveryID. Non-ASCII
+// envelope addresses fail with mail.ErrPermanent unless the server advertises
+// SMTPUTF8. Auth failures (530/535) return ErrAuthentication, permanent 5xx
+// returns mail.ErrPermanent, and transient/ambiguous failures return
+// mail.ErrRetryable (joining context.Canceled if canceled while closing DATA).
 func (c *Client) Send(ctx context.Context, msg mail.Message) (mail.Receipt, error) {
 	if c == nil || c.client == nil {
 		return mail.Receipt{}, mail.ErrPermanent

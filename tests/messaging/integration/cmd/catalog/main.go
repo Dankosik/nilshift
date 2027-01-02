@@ -11,7 +11,7 @@ import (
 
 	"google.golang.org/grpc"
 
-	"example.com/backend/internal/platform/peer"
+	"example.com/backend/internal/platform/rpc/peer"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/tests/contract/rpc/catalog"
 	"example.com/backend/tests/contract/rpc/gen/catalogv1"

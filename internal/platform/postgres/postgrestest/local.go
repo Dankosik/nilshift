@@ -14,12 +14,16 @@ import (
 	"example.com/backend/internal/platform/postgres"
 )
 
+// Database represents a provisioned, migrated database inside a local Cluster
+// together with role configs for the roles declared by its migrator plan.
 type Database struct {
 	App, Worker, Webhook postgres.Config
 	cluster              *Cluster
 	path, owner          string
 }
 
+// Start launches a new local PostgreSQL Cluster and provisions the service
+// described by the migrator command directory.
 func Start(t *testing.T, migrator string) *Database {
 	t.Helper()
 	mod := exec.CommandContext(t.Context(), "go", "env", "GOMOD")
@@ -63,6 +67,8 @@ func (c *Cluster) provision(t *testing.T, path string) *Database {
 	return db
 }
 
+// MigratorConn opens a single-connection migrator session for test setup or
+// lock-barrier control and releases it on t.Cleanup.
 func (d *Database) MigratorConn(t *testing.T) *pgx.Conn {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -78,6 +84,8 @@ func (d *Database) MigratorConn(t *testing.T) *pgx.Conn {
 	return conn.Conn()
 }
 
+// Migrate runs the compiled migrator binary against d and returns its output,
+// failing t on error or credential leakage.
 func (d *Database) Migrate(t *testing.T) string {
 	t.Helper()
 	return runMigration(t, d.cluster.migration(t, d.path, d.owner), d.owner)

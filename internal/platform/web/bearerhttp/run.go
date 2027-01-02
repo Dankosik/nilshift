@@ -1,0 +1,102 @@
+// Package bearerhttp provides a Layer 2 process runner for stateless TLS 1.3
+// HTTPS APIs protected by bearer authentication without PostgreSQL.
+package bearerhttp
+
+import (
+	"context"
+	"time"
+
+	"example.com/backend/internal/platform/identity"
+	"example.com/backend/internal/platform/internal/bearerassembly"
+	"example.com/backend/internal/platform/internal/httpassembly"
+	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/telemetry"
+	"example.com/backend/internal/platform/web"
+	"example.com/backend/internal/platform/web/managed"
+)
+
+// Config is the base YAML configuration for a stateless bearer-authenticated
+// HTTPS API. Embed Config in product configs to satisfy Settings.
+type Config struct {
+	// Server configures listener, timeout, payload, concurrency, and shutdown bounds.
+	service.Server `yaml:",inline"`
+	// TLS supplies PEM server certificate and private key paths.
+	TLS web.TLS `yaml:"TLS"`
+	// Identity configures OIDC/JWT bearer token verification.
+	Identity identity.BearerConfig `yaml:"Identity"`
+	// Telemetry optionally configures OTLP/HTTPS trace and metric export.
+	Telemetry *telemetry.Config `yaml:"Telemetry"`
+}
+
+// Options configures service identity and startup timeout for Main and Run.
+type Options struct {
+	// ServiceName identifies the executable in diagnostics and telemetry.
+	ServiceName string
+	// StartupTimeout bounds startup assembly and initial trust checks; must be positive.
+	StartupTimeout time.Duration
+}
+
+// Settings constrains configuration types accepted by Main.
+// Embed Config in a product configuration struct to satisfy Settings.
+type Settings interface {
+	base() Config
+}
+
+func (c Config) base() Config { return c }
+
+// API describes the protected route groups and optional single unauthenticated
+// GET route mounted by a bearerhttp runner.
+type API struct {
+	// Routes lists bearer-protected route groups verified via web.Protect.
+	Routes []web.Routes
+	// PublicGET optionally exposes one unauthenticated GET path.
+	PublicGET web.PublicGET
+}
+
+// Main is the CLI entry point for a stateless bearer-authenticated HTTPS API.
+// It requires a YAML config path via -f, handles SIGINT/SIGTERM, and runs
+// until shutdown or failure.
+func Main[C Settings](opts Options, mount func(C, *proc.Scope) (API, error)) {
+	httpassembly.Command(opts.ServiceName, "", func(ctx context.Context, c C) error {
+		if mount == nil {
+			return configerr.ErrAssembly
+		}
+		return Run(ctx, opts, c.base(), func(_ context.Context, life *proc.Scope, _ *identity.Trust) (API, error) {
+			return mount(c, life)
+		})
+	})
+}
+
+// Mount builds the API using the startup context, *proc.Scope, and initialized
+// *identity.Trust (which may also be shared with outbound delegation clients).
+type Mount func(context.Context, *proc.Scope, *identity.Trust) (API, error)
+
+// Run validates c.Identity and serves the bearer-protected HTTPS API via
+// managedhttp.RunProtectedHTTPS until ctx is canceled or an error occurs.
+func Run(ctx context.Context, opts Options, c Config, mount Mount) error {
+	if mount == nil {
+		return configerr.ErrAssembly
+	}
+	if err := c.Identity.Validate(); err != nil {
+		return err
+	}
+	return managedhttp.RunProtectedHTTPS(ctx, managedhttp.Options{
+		ServiceName: opts.ServiceName, StartupTimeout: opts.StartupTimeout, Server: c.Server, TLS: c.TLS, Telemetry: c.Telemetry,
+	}, func(start context.Context, life *proc.Scope) (managedhttp.Protected, error) {
+		auth, err := bearerassembly.Attach(life, c.Identity, "")
+		if err != nil {
+			return managedhttp.Protected{}, err
+		}
+		api, err := mount(start, life, auth.Trust)
+		if err != nil {
+			return managedhttp.Protected{}, err
+		}
+		mux, middleware, err := auth.Protect(api.Routes, api.PublicGET)
+		if err != nil {
+			return managedhttp.Protected{}, err
+		}
+		return managedhttp.Protected{Mux: mux, Middleware: middleware, TrustReady: auth.Ready}, nil
+	})
+}

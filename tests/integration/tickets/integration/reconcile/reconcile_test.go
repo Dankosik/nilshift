@@ -16,7 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
-	"example.com/backend/internal/platform/exportworker"
+	"example.com/backend/internal/platform/exports/worker"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
@@ -63,7 +63,7 @@ func TestTicketReconciliation(t *testing.T) {
 	pool, err := postgres.NewWorkerPool(ctx, "tickets", c.Config("tickets_worker"))
 	tickettest.Check(t, err)
 	t.Cleanup(pool.Close)
-	l := &lab{cluster: c, db: db, pool: pool, diag: pgtest.DiagnosticReader(t, db, "river_backlog.sql", "ticket_exports.sql", "export_runs.sql")}
+	l := &lab{cluster: c, db: db, pool: pool, diag: pgtest.DiagnosticReader(t, db, "river_backlog.sql", "tests/diagnostics/sql/ticket_exports.sql", "export_runs.sql")}
 	t.Run("access", l.access)
 	t.Run("cancel_after_scan", l.cancelAfterScan)
 	t.Run("live_export_access", l.liveExportAccess)

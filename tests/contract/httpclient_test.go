@@ -17,9 +17,9 @@ import (
 	"time"
 
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/providerhttp"
 	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/web/provider"
 )
 
 func rateConfig(t *testing.T, server *httptest.Server) providerhttp.Config {

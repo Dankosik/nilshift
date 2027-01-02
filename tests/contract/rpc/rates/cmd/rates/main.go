@@ -3,7 +3,7 @@ package main
 import (
 	"google.golang.org/grpc"
 
-	"example.com/backend/internal/platform/peerapi"
+	"example.com/backend/internal/platform/rpc/peerapi"
 	"example.com/backend/tests/contract/rpc/gen/ratesv1"
 	"example.com/backend/tests/contract/rpc/rates"
 )

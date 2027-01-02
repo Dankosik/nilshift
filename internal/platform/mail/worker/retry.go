@@ -20,6 +20,8 @@ import (
 
 const inProgressDelay = 30 * time.Second
 
+// NextRetry implements river.Worker's custom retry schedule, returning the
+// computed provider rate-limit or quota wake time when in the future.
 func (*Worker) NextRetry(job *river.Job[mailenqueue.Args]) time.Time {
 	if !job.Args.RetryAt.After(time.Now()) {
 		return time.Time{}

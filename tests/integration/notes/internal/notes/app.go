@@ -6,12 +6,12 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/web"
+	"example.com/backend/internal/platform/web/bearerapi"
 	schema "example.com/backend/tests/integration/notes"
 	"example.com/backend/tests/integration/notes/internal/api"
 )

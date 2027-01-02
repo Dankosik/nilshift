@@ -14,8 +14,13 @@ import (
 
 var fileName = regexp.MustCompile(`^([0-9]{5})_[a-z][a-z0-9_]*\.sql$`)
 
+// Input pairs an fs.FS of versioned SQL migrations (00001_name.sql at the root
+// or inside a single migrations/ directory) with an optional boolean VerifySQL
+// postcondition query.
 type Input struct {
-	FS        fs.FS
+	// FS contains non-empty SQL files named NNNNN_name.sql with unique positive versions.
+	FS fs.FS
+	// VerifySQL is an optional read-only SQL query that must return a single row with boolean true.
 	VerifySQL string
 }
 

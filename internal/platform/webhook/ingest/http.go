@@ -1,3 +1,6 @@
+// Package ingest implements shared transactional webhook intake, conflict
+// capture, River attempt-guarded processing, gap verification, and audited
+// operator redrive over app.webhook_events and app.webhook_conflicts.
 package ingest
 
 import (
@@ -19,14 +22,20 @@ import (
 	"example.com/backend/internal/platform/webhook/ingest/schema"
 )
 
+// Status classifies the verification result of an incoming webhook delivery.
 type Status uint8
 
 const (
+	// Supported indicates a verified, subscribed webhook carrying a valid projection to record and process.
 	Supported Status = iota + 1
+	// Unsubscribed indicates a verified webhook whose event type is ignored with HTTP 200 without database writes.
 	Unsubscribed
+	// Incompatible indicates a verified, subscribed webhook whose payload cannot be projected; it records conflicts if a receipt exists and responds 503.
 	Incompatible
 )
 
+// Notice carries the verified webhook identity, event type, occurrence time,
+// versioned projection, and classification produced by the provider verifier.
 type Notice[T any] struct {
 	SourceID, EventID, Type string
 	OccurredAt              time.Time
@@ -40,6 +49,7 @@ func (n Notice[T]) validEnvelope() bool {
 		(n.Status == Supported || n.Status == Unsubscribed || n.Status == Incompatible)
 }
 
+// ErrConfig indicates invalid handler assembly parameters (nil pool/callbacks or non-positive maxBytes).
 var ErrConfig = errors.New("webhook_config_invalid")
 
 var receipts = otelmetric.Bind("webhook", func(m metric.Meter) (metric.Int64Counter, error) {
@@ -54,6 +64,13 @@ func observeReceipt(ctx context.Context, outcome string) {
 	}
 }
 
+// New verifies intake privileges on pool and returns an HTTP handler that reads
+// JSON bodies up to maxBytes, verifies signatures via verify, atomically
+// records new Supported receipts with a webhook_v1 River job (reserving
+// commitReserve for commit), deduplicates equivalent redeliveries via
+// equivalent, and captures non-equivalent redeliveries into
+// app.webhook_conflicts while blocking pending receipts. Uncertain commits
+// respond via web.OutcomeUnknown; Incompatible or transient errors return 503.
 func New[T any](ctx context.Context, pool *pgxpool.Pool, maxBytes int64, commitReserve time.Duration,
 	verify func(http.Header, []byte) Notice[T], equivalent func(a, b T) bool,
 ) (http.Handler, error) {

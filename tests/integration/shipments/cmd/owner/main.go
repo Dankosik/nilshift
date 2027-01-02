@@ -1,7 +1,7 @@
 package main
 
 import (
-	"example.com/backend/internal/platform/delegatedrpc"
+	"example.com/backend/internal/platform/rpc/delegatedrpc"
 	"example.com/backend/tests/integration/shipments/owner"
 )
 

@@ -47,7 +47,7 @@ func Policy(s *ServiceContext, action svc.Action) *web.ActorPolicy[svc.Actor] {
 }
 
 func (s *server) CreateInvitation(w http.ResponseWriter, r *http.Request, _ api.CreateInvitationParams) {
-	httpcommand.RunJSON(s.writes, w, r, s.maxBytes, s.createInvitation, writeCreated)
+	httpcommand.RunJSON(w, r, s.writes, s.maxBytes, s.createInvitation, writeCreated)
 }
 
 func (s *server) createInvitation(ctx context.Context, actor svc.Actor, key string, req api.CreateInvitationJSONRequestBody) (api.Created, error) {

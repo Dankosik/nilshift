@@ -1,0 +1,11 @@
+# River local background worker configuration for Fulfillment.
+# All mounted files are read once at startup; rotate CA or password files via rolling restart.
+# PostgreSQL TLS verify-full connection for the dedicated worker role (needs no HTTP, OIDC, or broker config).
+Postgres:
+  Address: postgres.test:5432
+  Database: fulfillment
+  User: fulfillment_worker
+  PasswordFile: /config/password
+  CAFile: /config/ca.crt
+  MaxConns: 8
+MaxWorkers: 2

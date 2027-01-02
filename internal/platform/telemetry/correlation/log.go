@@ -20,6 +20,10 @@ type contextHandler struct {
 	groupOps    []handlerOp
 }
 
+// NewLogger returns a JSON *slog.Logger writing to w (defaulting nil to
+// io.Discard) that automatically emits top-level "trace_id", "span_id", and
+// "op_ref" attributes from ctx, even on child loggers derived with WithGroup
+// or WithAttrs.
 func NewLogger(w io.Writer) *slog.Logger {
 	if w == nil {
 		w = io.Discard

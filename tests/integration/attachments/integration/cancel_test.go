@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"example.com/backend/internal/platform/filecleanup"
+	"example.com/backend/internal/platform/files/filecleanup"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/seaweed"
 )

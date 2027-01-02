@@ -6,14 +6,20 @@ import (
 	"errors"
 )
 
+// JSON defines the versioned JSON encoding and strict decoding contract for
+// typed receipt intents I and responses T.
 type JSON[I, T any] struct {
+	// ComparisonVersion must be positive and match stored receipts on DecodeIntent.
 	ComparisonVersion int
-	ResponseVersion   int
-	HTTPStatus        int
+	// ResponseVersion must be positive and match stored receipts on DecodeResponse.
+	ResponseVersion int
+	// HTTPStatus must be a 2xx status code and match stored receipts on DecodeResponse.
+	HTTPStatus int
 }
 
 var errFormat = errors.New("invalid idempotency receipt format")
 
+// Validate reports an error if versions are non-positive or HTTPStatus is outside 200..299.
 func (f JSON[I, T]) Validate() error {
 	if f.ComparisonVersion <= 0 || f.ResponseVersion <= 0 || f.HTTPStatus < 200 || f.HTTPStatus > 299 {
 		return errFormat
@@ -21,6 +27,8 @@ func (f JSON[I, T]) Validate() error {
 	return nil
 }
 
+// Encode marshals intent and response into a Receipt, rejecting invalid format
+// settings or JSON null values.
 func (f JSON[I, T]) Encode(intent I, response T) (Receipt, error) {
 	if err := f.Validate(); err != nil {
 		return Receipt{}, err
@@ -39,6 +47,8 @@ func (f JSON[I, T]) Encode(intent I, response T) (Receipt, error) {
 	return Receipt{ComparisonVersion: f.ComparisonVersion, Intent: rawIntent, ResponseVersion: f.ResponseVersion, HTTPStatus: f.HTTPStatus, Response: rawResponse}, nil
 }
 
+// DecodeResponse strictly decodes saved.Response into T, rejecting unknown JSON
+// members, JSON null, or version/status mismatches with ErrUnresolved.
 func (f JSON[I, T]) DecodeResponse(saved Receipt) (T, error) {
 	if f.Validate() != nil || saved.ResponseVersion != f.ResponseVersion || saved.HTTPStatus != f.HTTPStatus {
 		var zero T
@@ -47,6 +57,8 @@ func (f JSON[I, T]) DecodeResponse(saved Receipt) (T, error) {
 	return decode[T](saved.Response)
 }
 
+// DecodeIntent strictly decodes saved.Intent into I, rejecting unknown JSON
+// members, JSON null, or ComparisonVersion mismatches with ErrUnresolved.
 func (f JSON[I, T]) DecodeIntent(saved Receipt) (I, error) {
 	if f.Validate() != nil || saved.ComparisonVersion != f.ComparisonVersion {
 		var zero I

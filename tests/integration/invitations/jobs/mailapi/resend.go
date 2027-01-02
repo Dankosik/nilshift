@@ -5,9 +5,9 @@ import (
 	"net/http"
 	"uuid"
 
-	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/idempotency/httpcommand"
 	"example.com/backend/internal/platform/web"
+	"example.com/backend/internal/platform/web/bearerapi"
 	"example.com/backend/tests/integration/invitations/internal/app"
 	"example.com/backend/tests/integration/invitations/internal/handler"
 	"example.com/backend/tests/integration/invitations/internal/svc"
@@ -32,7 +32,7 @@ type server struct {
 }
 
 func (s server) ResendInvitation(w http.ResponseWriter, r *http.Request, id uuid.UUID, _ api.ResendInvitationParams) {
-	httpcommand.RunNoBody(s.policy, w, r, func(ctx context.Context, actor svc.Actor, key string) (svc.ResendAccepted, error) {
+	httpcommand.RunNoBody(w, r, s.policy, func(ctx context.Context, actor svc.Actor, key string) (svc.ResendAccepted, error) {
 		rawID := r.PathValue("id")
 		if id == uuid.Nil() || id.String() != rawID {
 			return svc.ResendAccepted{}, web.StatusError(http.StatusBadRequest)

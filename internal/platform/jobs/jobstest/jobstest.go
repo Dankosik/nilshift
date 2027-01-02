@@ -1,3 +1,5 @@
+// Package jobstest provides test helpers for exercising River job telemetry
+// without running a database worker.
 package jobstest
 
 import (
@@ -9,6 +11,8 @@ import (
 	"example.com/backend/internal/platform/jobs/internal/telemetry"
 )
 
+// EmitAttemptMetrics records a synthetic successful job attempt on ctx for
+// contract tests verifying OpenTelemetry job metric instrumentation.
 func EmitAttemptMetrics(ctx context.Context) {
 	now := time.Now()
 	telemetry.RecordAttempt(ctx, &rivertype.JobRow{

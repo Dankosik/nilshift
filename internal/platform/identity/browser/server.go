@@ -1,3 +1,10 @@
+// Package browser implements a Backend-for-Frontend (BFF) OIDC browser session
+// server backed by PostgreSQL. It issues __Host-session (HttpOnly, Secure,
+// SameSite=Strict) and AES-256-GCM-sealed __Host-authorization cookies bound to
+// issuer, client ID, and origin, enforces CSRF Origin/Sec-Fetch-Site checks on
+// mutating methods, rejects mixed Authorization + session-cookie requests,
+// rechecks account resolution on every request, and supports local, SSO, and
+// backchannel logout with SID revocation.
 package browser
 
 import (
@@ -15,52 +22,85 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/internal/platform/endpoint"
 	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/service/endpoint"
 	"example.com/backend/internal/platform/service/strict"
 )
 
 const (
 	defaultTokenTimeout = 5 * time.Second
-	CookieKeyBytes      = 32
+	// CookieKeyBytes is the required 32-byte AES-256 key length for Config.CookieKey and PreviousCookieKeys.
+	CookieKeyBytes = 32
 )
 
+// ErrForbidden reports that an account lookup returned no active account,
+// an access token lacked the required scope, or a login attempt was revoked/reused.
 var ErrForbidden = errors.New("account or scope denied")
 
+// Identity identifies a verified OIDC user passed to Accounts callbacks.
 type Identity struct {
 	Issuer  string
 	Subject string
 }
 
+// LogValue redacts Identity from structured logs.
 func (Identity) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
+// Accounts supplies product account resolution and optional post-login hooks.
 type Accounts struct {
-	Lookup  func(context.Context, *pgxpool.Pool, Identity) (uuid.UUID, error)
+	// Lookup resolves the active product account UUID for an OIDC Identity on
+	// login and on every subsequent authenticated request. Returning pgx.ErrNoRows
+	// or uuid.Nil denies access with ErrForbidden.
+	Lookup func(context.Context, *pgxpool.Pool, Identity) (uuid.UUID, error)
+	// OnLogin optionally provisions or updates account state during /auth/callback
+	// immediately before Lookup runs.
 	OnLogin func(context.Context, *pgxpool.Pool, Identity) error
 }
 
+// SessionSettings configures OIDC client identity, canonical HTTPS origin,
+// optional product scope enforcement, and session/attempt lifetimes.
 type SessionSettings struct {
 	identity.Profile `yaml:",inline"`
-	Origin           string        `yaml:"Origin"`
-	Scope            string        `yaml:"Scope"`
-	AttemptTTL       time.Duration `yaml:"AttemptTTL"`
-	IdleTTL          time.Duration `yaml:"IdleTTL"`
-	AbsoluteTTL      time.Duration `yaml:"AbsoluteTTL"`
-	TokenTimeout     time.Duration `yaml:"TokenTimeout"`
+	// Origin is the canonical HTTPS browser origin without default port 443 or trailing slash.
+	Origin string `yaml:"Origin"`
+	// Scope optionally names one product scope (neither openid nor offline_access)
+	// required on the login access token; when set, Audience must also be set.
+	Scope string `yaml:"Scope"`
+	// AttemptTTL bounds the lifetime of encrypted login/logout state cookies.
+	AttemptTTL time.Duration `yaml:"AttemptTTL"`
+	// IdleTTL bounds sliding idle session expiration (extended on protected requests, not /auth/session).
+	IdleTTL time.Duration `yaml:"IdleTTL"`
+	// AbsoluteTTL caps total session lifetime regardless of activity; must be >= IdleTTL.
+	AbsoluteTTL time.Duration `yaml:"AbsoluteTTL"`
+	// TokenTimeout bounds authorization-code exchange calls (default 5s when zero).
+	TokenTimeout time.Duration `yaml:"TokenTimeout"`
 }
 
+// Config combines SessionSettings with the confidential OIDC client secret and
+// AES-256-GCM cookie-sealing keys.
 type Config struct {
 	SessionSettings
-	ClientSecret       string
-	CookieKey          []byte
+	// ClientSecret authenticates the BFF to the OIDC token endpoint via HTTP Basic auth.
+	ClientSecret string
+	// CookieKey is the active 32-byte AES-256-GCM key used to seal __Host-authorization cookies.
+	CookieKey []byte
+	// PreviousCookieKeys holds optional retired 32-byte keys still accepted for decrypting in-flight state cookies during rotation.
 	PreviousCookieKeys [][]byte
 }
 
-func (Config) String() string       { return "[redacted]" }
-func (Config) GoString() string     { return "browser.Config{[redacted]}" }
+// String redacts Config secrets.
+func (Config) String() string { return "[redacted]" }
+
+// GoString redacts Config secrets.
+func (Config) GoString() string { return "browser.Config{[redacted]}" }
+
+// LogValue redacts Config secrets from structured logs.
 func (Config) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
+// Server serves BFF OIDC login, callback, session inspection, logout, and
+// backchannel-logout routes and guards protected HTTP handlers with server-side
+// PostgreSQL sessions. Safe for concurrent use; all formatting/logging methods redact secrets.
 type Server struct {
 	settings     SessionSettings
 	trust        *identity.Trust
@@ -72,10 +112,17 @@ type Server struct {
 	client       *http.Client
 }
 
-func (Server) String() string        { return "[redacted]" }
-func (Server) GoString() string      { return "browser.Server{[redacted]}" }
+// String redacts Server secrets.
+func (Server) String() string { return "[redacted]" }
+
+// GoString redacts Server secrets.
+func (Server) GoString() string { return "browser.Server{[redacted]}" }
+
+// LogValue redacts Server secrets from structured logs.
 func (*Server) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
+// New validates cfg, trust, pool, and accounts.Lookup, initializes AES-256-GCM
+// state-cookie ciphers bound to issuer+clientID+origin AAD, and returns a Server.
 func New(cfg Config, trust *identity.Trust, pool *pgxpool.Pool, accounts Accounts) (*Server, error) {
 	switch {
 	case trust == nil || trust.Issuer() == "":
@@ -107,6 +154,7 @@ func New(cfg Config, trust *identity.Trust, pool *pgxpool.Pool, accounts Account
 	}, nil
 }
 
+// Validate checks ClientID, canonical HTTPS Origin, optional Audience/Scope pairing, and TTL bounds.
 func (cfg SessionSettings) Validate() error {
 	switch {
 	case !strict.CleanToken(cfg.ClientID):
@@ -135,6 +183,7 @@ func (cfg SessionSettings) Validate() error {
 	return nil
 }
 
+// Validate checks SessionSettings, non-blank ClientSecret, and 32-byte cookie keys.
 func (cfg Config) Validate() error {
 	if err := cfg.SessionSettings.Validate(); err != nil {
 		return err

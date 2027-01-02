@@ -1,7 +1,7 @@
 package main
 
 import (
-	"example.com/backend/internal/platform/inbox/runner"
+	"example.com/backend/internal/platform/messaging/inbox/runner"
 	"example.com/backend/tests/integration/inventory/events/subscriber"
 )
 

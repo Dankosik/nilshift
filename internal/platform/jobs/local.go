@@ -11,14 +11,23 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
-	"example.com/backend/internal/platform/jobs/attempt"
+	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/postgres"
 )
 
-var ErrAttempt = attempt.ErrInactive
+// ErrAttempt aliases [enqueue.ErrInactive] and signals that the River job row
+// is no longer in the expected state or its attempt metadata no longer matches.
+var ErrAttempt = enqueue.ErrInactive
 
+// LocalConfirmationTimeout is the detached transaction timeout used by
+// [CompleteLocal] to reconcile whether a [postgres.ErrCommitUnknown] write
+// actually committed.
 const LocalConfirmationTimeout = 250 * time.Millisecond
 
+// RequireLocalCompletion enables [Registry.RequireAttemptGuard] and reserves
+// [LocalConfirmationTimeout] in the shutdown drain budget so local
+// transactional completion can guard stale attempts and reconcile uncertain
+// commits during drain.
 func (r *Registry) RequireLocalCompletion() {
 	if r == nil {
 		return
@@ -27,6 +36,9 @@ func (r *Registry) RequireLocalCompletion() {
 	r.RequireDrainReserve(LocalConfirmationTimeout)
 }
 
+// RegisterLocal registers a transactional local worker for routed job args T
+// backed by [CompleteLocal], automatically calling
+// [Registry.RequireLocalCompletion]. Both apply and confirm must be non-nil.
 func RegisterLocal[T RoutedArgs](r *Registry, maxWorkers int,
 	apply func(context.Context, pgx.Tx, T) error,
 	confirm func(context.Context, pgx.Tx, T) (bool, error),
@@ -47,6 +59,10 @@ func RegisterLocal[T RoutedArgs](r *Registry, maxWorkers int,
 	})
 }
 
+// LockAttempt acquires a FOR UPDATE lock on the app.river_job row matching
+// job's ID, kind, queue, attempt, attempted_at, encoded args, and expected
+// state. It returns [ErrAttempt] if no matching row exists (for example, when
+// the attempt was rescued or superseded).
 func LockAttempt(ctx context.Context, tx pgx.Tx, job *rivertype.JobRow, state rivertype.JobState) error {
 	var id int64
 	err := tx.QueryRow(ctx, `SELECT id FROM app.river_job
@@ -59,6 +75,14 @@ func LockAttempt(ctx context.Context, tx pgx.Tx, job *rivertype.JobRow, state ri
 	return err
 }
 
+// CompleteLocal atomically locks the running job row via [LockAttempt],
+// executes apply(ctx, tx, job.Args), and marks the job completed in the same
+// transaction via [enqueue.CompleteTx]. If commit returns
+// [postgres.ErrCommitUnknown], CompleteLocal reconciles under a detached
+// [LocalConfirmationTimeout] transaction by locking the row in completed state
+// and checking confirm; it returns nil only if both confirm the original
+// transaction committed, otherwise it returns the original uncertain-commit
+// error.
 func CompleteLocal[T river.JobArgs](ctx context.Context, pool *pgxpool.Pool, job *river.Job[T],
 	apply func(context.Context, pgx.Tx, T) error,
 	confirm func(context.Context, pgx.Tx, T) (bool, error),
@@ -77,7 +101,7 @@ func CompleteLocal[T river.JobArgs](ctx context.Context, pool *pgxpool.Pool, job
 		if err := apply(ctx, tx, job.Args); err != nil {
 			return err
 		}
-		return attempt.CompleteTx(ctx, tx, job)
+		return enqueue.CompleteTx(ctx, tx, job)
 	})
 	if !errors.Is(err, postgres.ErrCommitUnknown) {
 		return err

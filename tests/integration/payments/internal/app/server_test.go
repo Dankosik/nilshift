@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/web/pgapi"
 	"example.com/backend/tests/integration/payments/internal/app"
 	"example.com/backend/tests/integration/payments/internal/svc"
 )

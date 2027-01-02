@@ -9,7 +9,6 @@ import (
 
 	"example.com/backend/examples/invitations"
 	"example.com/backend/examples/invitations/internal/api"
-	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/idempotency/pghttp"
 	"example.com/backend/internal/platform/identity"
@@ -18,6 +17,7 @@ import (
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/web"
+	"example.com/backend/internal/platform/web/bearerapi"
 )
 
 type Config struct {

@@ -11,9 +11,9 @@ import (
 
 	"example.com/backend/examples/audit/drafted"
 	v1 "example.com/backend/examples/audit/gen/events/orders/v1"
-	"example.com/backend/internal/platform/event"
-	"example.com/backend/internal/platform/inbox/consume"
-	"example.com/backend/internal/platform/inbox/runner"
+	"example.com/backend/internal/platform/messaging/event"
+	"example.com/backend/internal/platform/messaging/inbox/consume"
+	"example.com/backend/internal/platform/messaging/inbox/runner"
 )
 
 const amended event.Subject = "orders.amended.v1"

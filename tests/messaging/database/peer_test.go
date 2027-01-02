@@ -14,12 +14,12 @@ import (
 	"google.golang.org/grpc"
 	health "google.golang.org/grpc/health/grpc_health_v1"
 
-	"example.com/backend/internal/platform/peer"
-	"example.com/backend/internal/platform/peer/peertest"
-	"example.com/backend/internal/platform/peerapi"
-	"example.com/backend/internal/platform/pgpeer"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/rpc/peer"
+	"example.com/backend/internal/platform/rpc/peer/peertest"
+	"example.com/backend/internal/platform/rpc/peerapi"
+	"example.com/backend/internal/platform/rpc/pgpeer"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/tests/fixtures/pgtest"
 )

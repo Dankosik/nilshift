@@ -3,7 +3,7 @@ package main
 import (
 	"time"
 
-	"example.com/backend/internal/platform/filecleanup"
+	"example.com/backend/internal/platform/files/filecleanup"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/tests/integration/attachments/internal/cleanup"
 )

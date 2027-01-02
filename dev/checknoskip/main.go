@@ -20,7 +20,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"example.com/backend/tests/fixtures/adoptiontest"
+	"example.com/backend/dev/checknoskip/testevents"
 )
 
 type listedPkg struct {
@@ -44,10 +44,22 @@ func (p listedPkg) hasTests() bool {
 	return len(p.TestGoFiles) > 0 || len(p.XTestGoFiles) > 0
 }
 
+type cliOptions struct {
+	dir      string
+	shard    string
+	testArgs []string
+}
+
+type moduleRun struct {
+	dir      string
+	testArgs []string
+}
+
 type shardPlan struct {
 	testArgs         []string
+	runs             []moduleRun
 	requiredPackages []string
-	requiredTests    []adoptiontest.RequiredTest
+	requiredTests    []testevents.RequiredTest
 }
 
 func main() {
@@ -58,33 +70,38 @@ func main() {
 }
 
 func run(ctx context.Context, argv []string, stdout, stderr io.Writer) error {
-	shard, args, err := parseCLI(argv)
+	opts, err := parseCLI(argv)
 	if err != nil {
 		return err
 	}
-	module, err := listModule(ctx)
+	testsSplit := opts.dir == "" && hasSubmodule("tests")
+	module, err := listModule(ctx, opts.dir)
 	if err != nil {
 		return err
 	}
-	plan, err := planRun(ctx, shard, args, module)
+	plan, err := planRun(ctx, opts, module, testsSplit)
 	if err != nil {
 		return err
 	}
 
-	cmdArgs := append([]string{"test", "-json"}, plan.testArgs...)
-	cmd := exec.CommandContext(ctx, "go", cmdArgs...) //nolint:gosec // G204: fixed go binary executing test flags from CLI
-	stdoutPipe, err := cmd.StdoutPipe()
-	if err != nil {
-		return err
-	}
+	v := testevents.NewEventVerifier(stdout)
 	var stderrBuf bytes.Buffer
-	cmd.Stderr = io.MultiWriter(stderr, &stderrBuf)
-	if err := cmd.Start(); err != nil {
-		return err
+	var runErr error
+	for _, mr := range plan.runs {
+		cmdArgs := append([]string{"test", "-json"}, mr.testArgs...)
+		cmd := exec.CommandContext(ctx, "go", cmdArgs...) //nolint:gosec // G204: fixed go binary executing test flags from CLI
+		cmd.Dir = mr.dir
+		stdoutPipe, err := cmd.StdoutPipe()
+		if err != nil {
+			return err
+		}
+		cmd.Stderr = io.MultiWriter(stderr, &stderrBuf)
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		v.Read(stdoutPipe)
+		runErr = errors.Join(runErr, cmd.Wait())
 	}
-	v := adoptiontest.NewEventVerifier(stdout)
-	v.Read(stdoutPipe)
-	runErr := cmd.Wait()
 
 	res, err := finalizeVerification(v, stderrBuf.Bytes(), runErr, module, plan.requiredPackages, plan.requiredTests)
 	if err != nil {
@@ -95,30 +112,52 @@ func run(ctx context.Context, argv []string, stdout, stderr io.Writer) error {
 	return err
 }
 
-func planRun(ctx context.Context, shard string, args []string, module string) (shardPlan, error) {
-	if shard == "" {
+func hasSubmodule(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, "go.mod"))
+	return err == nil
+}
+
+func planRun(ctx context.Context, opts cliOptions, module string, testsSplit bool) (shardPlan, error) {
+	if opts.shard == "" {
 		var base map[string]listedPkg
-		if slices.Contains(args, "./...") {
+		if slices.Contains(opts.testArgs, "./...") {
 			var err error
-			base, err = listPackages(ctx)
+			base, err = listPackages(ctx, opts.dir)
 			if err != nil {
 				return shardPlan{}, err
 			}
 		}
+		runs := []moduleRun{{dir: opts.dir, testArgs: opts.testArgs}}
+		if testsSplit {
+			runs = splitArgsByModule(opts.testArgs)
+		}
 		return shardPlan{
-			testArgs:         args,
-			requiredPackages: requiredPackagesForArgs(args, module, base),
+			testArgs:         opts.testArgs,
+			runs:             runs,
+			requiredPackages: requiredPackagesForArgs(opts.testArgs, opts.dir, module, base, testsSplit),
 		}, nil
 	}
-	base, err := listPackages(ctx)
+	base, err := listPackages(ctx, "")
 	if err != nil {
 		return shardPlan{}, err
 	}
-	integ, err := listPackages(ctx, "-tags=integration")
+	integ, err := listPackages(ctx, "", "-tags=integration")
 	if err != nil {
 		return shardPlan{}, err
 	}
-	plan, err := resolveShard(shard, module, integrationPackages(module, base, integ), func(pkg string) ([]string, error) {
+	if testsSplit {
+		testsBase, err := listPackages(ctx, "tests")
+		if err != nil {
+			return shardPlan{}, err
+		}
+		testsInteg, err := listPackages(ctx, "tests", "-tags=integration")
+		if err != nil {
+			return shardPlan{}, err
+		}
+		maps.Copy(base, testsBase)
+		maps.Copy(integ, testsInteg)
+	}
+	plan, err := resolveShard(opts.shard, module, integrationPackages(module, base, integ), func(pkg string) ([]string, error) {
 		info, ok := integ[module+"/"+pkg]
 		if !ok {
 			return nil, fmt.Errorf("missing integration package metadata for %s", pkg)
@@ -131,26 +170,110 @@ func planRun(ctx context.Context, shard string, args []string, module string) (s
 	if err != nil {
 		return shardPlan{}, err
 	}
-	plan.testArgs = append(args, plan.testArgs...)
+	combined := append(slices.Clone(opts.testArgs), plan.testArgs...)
+	plan.testArgs = combined
+	if testsSplit {
+		plan.runs = splitArgsByModule(combined)
+	} else {
+		plan.runs = []moduleRun{{dir: "", testArgs: combined}}
+	}
 	return plan, nil
 }
 
-func parseCLI(argv []string) (shard string, testArgs []string, err error) {
-	if len(argv) >= 2 && argv[0] == "--shard" {
-		shard = argv[1]
-		if shard == "" {
-			return "", nil, errors.New("empty --shard name")
+func parseCLI(argv []string) (cliOptions, error) {
+	var opts cliOptions
+	for len(argv) > 0 && argv[0] != "--" {
+		switch argv[0] {
+		case "--dir":
+			if len(argv) < 2 || argv[1] == "" {
+				return cliOptions{}, errors.New("empty --dir value")
+			}
+			if opts.dir != "" {
+				return cliOptions{}, errors.New("duplicate --dir flag")
+			}
+			opts.dir = argv[1]
+			argv = argv[2:]
+		case "--shard":
+			if len(argv) < 2 || argv[1] == "" {
+				return cliOptions{}, errors.New("empty --shard name")
+			}
+			if opts.shard != "" {
+				return cliOptions{}, errors.New("duplicate --shard flag")
+			}
+			opts.shard = argv[1]
+			argv = argv[2:]
+		default:
+			return cliOptions{}, errors.New("usage: checknoskip [--dir DIR] [--shard NAME] -- go test [flags] [packages...]")
 		}
-		argv = argv[2:]
+	}
+	if opts.dir != "" && opts.shard != "" {
+		return cliOptions{}, errors.New("--dir cannot be combined with --shard")
 	}
 	if len(argv) < 3 || argv[0] != "--" || argv[1] != "go" || argv[2] != "test" {
-		return "", nil, errors.New("usage: checknoskip [--shard NAME] -- go test [flags] [packages...]")
+		return cliOptions{}, errors.New("usage: checknoskip [--dir DIR] [--shard NAME] -- go test [flags] [packages...]")
 	}
-	return shard, slices.Clone(argv[3:]), nil
+	opts.testArgs = slices.Clone(argv[3:])
+	return opts, nil
 }
 
-func listModule(ctx context.Context) (string, error) {
+func flagTakesValue(flag string) bool {
+	if strings.HasPrefix(flag, "--") {
+		flag = flag[1:]
+	}
+	switch flag {
+	case "-C", "-p", "-parallel", "-count", "-run", "-skip", "-timeout", "-tags", "-mod", "-o",
+		"-exec", "-cpu", "-bench", "-benchtime", "-fuzz", "-fuzztime", "-fuzzminimizetime",
+		"-covermode", "-coverpkg", "-coverprofile", "-outputdir", "-memprofile", "-cpuprofile",
+		"-blockprofile", "-mutexprofile", "-trace", "-vet", "-gcflags", "-ldflags", "-asmflags",
+		"-gccgoflags", "-overlay", "-pkgdir", "-toolexec", "-modfile", "-pgo", "-buildmode",
+		"-compiler", "-installsuffix", "-buildvcs", "-shuffle":
+		return true
+	default:
+		return false
+	}
+}
+
+func splitArgsByModule(args []string) []moduleRun {
+	var flags, rootPkgs, testsPkgs []string
+	var sawPositional bool
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if !sawPositional && arg == "--" {
+			flags = append(flags, args[i:]...)
+			break
+		}
+		if !sawPositional && strings.HasPrefix(arg, "-") {
+			flags = append(flags, arg)
+			if !strings.Contains(arg, "=") && flagTakesValue(arg) && i+1 < len(args) {
+				i++
+				flags = append(flags, args[i])
+			}
+			continue
+		}
+		sawPositional = true
+		switch {
+		case arg == "./tests":
+			testsPkgs = append(testsPkgs, ".")
+		case strings.HasPrefix(arg, "./tests/"):
+			testsPkgs = append(testsPkgs, "./"+strings.TrimPrefix(arg, "./tests/"))
+		default:
+			rootPkgs = append(rootPkgs, arg)
+		}
+	}
+	if len(testsPkgs) == 0 {
+		return []moduleRun{{dir: "", testArgs: slices.Clone(args)}}
+	}
+	var runs []moduleRun
+	if len(rootPkgs) > 0 {
+		runs = append(runs, moduleRun{dir: "", testArgs: append(slices.Clone(flags), rootPkgs...)})
+	}
+	runs = append(runs, moduleRun{dir: "tests", testArgs: append(slices.Clone(flags), testsPkgs...)})
+	return runs
+}
+
+func listModule(ctx context.Context, dir string) (string, error) {
 	cmd := exec.CommandContext(ctx, "go", "list", "-m")
+	cmd.Dir = dir
 	cmd.Stderr = os.Stderr
 	out, err := cmd.Output()
 	if err != nil {
@@ -159,10 +282,11 @@ func listModule(ctx context.Context) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-func listPackages(ctx context.Context, extra ...string) (map[string]listedPkg, error) {
+func listPackages(ctx context.Context, dir string, extra ...string) (map[string]listedPkg, error) {
 	cmdArgs := append([]string{"list"}, extra...)
 	cmdArgs = append(cmdArgs, "-json=ImportPath,Dir,GoFiles,TestGoFiles,XTestGoFiles", "./...")
 	cmd := exec.CommandContext(ctx, "go", cmdArgs...) //nolint:gosec // G204: fixed go list invocation with internal tag flags
+	cmd.Dir = dir
 	cmd.Stderr = os.Stderr
 	out, err := cmd.Output()
 	if err != nil {
@@ -256,16 +380,16 @@ func integrationPackages(module string, base, integ map[string]listedPkg) []stri
 }
 
 func finalizeVerification(
-	v *adoptiontest.EventVerifier,
+	v *testevents.EventVerifier,
 	stderr []byte,
 	runErr error,
 	module string,
 	reqPkgs []string,
-	reqTests []adoptiontest.RequiredTest,
-) (adoptiontest.GoTestResult, error) {
+	reqTests []testevents.RequiredTest,
+) (testevents.GoTestResult, error) {
 	res, err := v.Verify(stderr, runErr, reqTests...)
 	if err != nil {
-		return adoptiontest.GoTestResult{}, err
+		return testevents.GoTestResult{}, err
 	}
 	executed := make(map[string]struct{}, len(res.Packages))
 	prefix := module + "/"
@@ -280,7 +404,7 @@ func finalizeVerification(
 	}
 	if len(missing) > 0 {
 		slices.Sort(missing)
-		return adoptiontest.GoTestResult{}, fmt.Errorf("missing required packages: %v", missing)
+		return testevents.GoTestResult{}, fmt.Errorf("missing required packages: %v", missing)
 	}
 	return res, nil
 }

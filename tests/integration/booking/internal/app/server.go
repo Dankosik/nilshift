@@ -3,8 +3,8 @@ package app
 import (
 	"time"
 
-	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/web/bearerapi"
 	"example.com/backend/tests/integration/booking"
 	"example.com/backend/tests/integration/booking/internal/access"
 	"example.com/backend/tests/integration/booking/internal/svc"

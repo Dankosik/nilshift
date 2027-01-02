@@ -20,13 +20,13 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/internal/platform/browserapi"
 	"example.com/backend/internal/platform/identity"
 	"example.com/backend/internal/platform/identity/browser"
 	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
+	"example.com/backend/internal/platform/web/browserapi"
 	"example.com/backend/tests/authentication/confirm"
 	"example.com/backend/tests/authentication/confirm/internal/api"
 	"example.com/backend/tests/authentication/confirm/internal/handler"
@@ -358,7 +358,7 @@ func testSite(t *testing.T, pool *pgxpool.Pool, accounts *browser.Accounts, conf
 	if accounts != nil {
 		site.Accounts = *accounts
 	}
-	server, err := site.Local(c, cfg, trust, pool)
+	server, err := browserapi.Local(c, cfg, trust, pool, site)
 	if err != nil {
 		t.Fatal(err)
 	}

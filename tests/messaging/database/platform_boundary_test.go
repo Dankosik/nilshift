@@ -20,15 +20,15 @@ import (
 	js "github.com/nats-io/nats.go/jetstream"
 	"github.com/riverqueue/river"
 
-	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/command"
-	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/migrate"
 	"example.com/backend/internal/platform/jobs/producer"
-	"example.com/backend/internal/platform/outbox/record"
-	"example.com/backend/internal/platform/outbox/relay"
+	"example.com/backend/internal/platform/messaging/event"
+	"example.com/backend/internal/platform/messaging/inbox/consume"
+	"example.com/backend/internal/platform/messaging/outbox/record"
+	"example.com/backend/internal/platform/messaging/outbox/relay"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/proc"
@@ -54,7 +54,7 @@ func testPublicationDecisions(t *testing.T, pg *pgtest.Cluster) {
 	_, err := migrate.Run(t.Context(), migrate.Options{
 		Owner: "forwarder", Roles: []string{"worker"}, Config: pg.Config("forwarder_migrator"),
 		Base: migrate.Input{FS: fstest.MapFS{
-			"00001_inbox.sql": {Data: []byte(platformSchema(t, "inbox/consume/schema.sql"))},
+			"00001_inbox.sql": {Data: []byte(platformSchema(t, "messaging/inbox/consume/schema.sql"))},
 			"00002_river.sql": {Data: []byte(platformSchema(t, "jobs/migrate/schema.sql"))},
 		}},
 		River: jobsmigrate.WorkerOnly(),

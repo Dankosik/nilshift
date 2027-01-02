@@ -10,7 +10,7 @@ import (
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/mail/enqueue"
-	"example.com/backend/internal/platform/mailjob"
+	"example.com/backend/internal/platform/mail/mailjob"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service/strict"
@@ -23,7 +23,7 @@ type Service struct {
 }
 
 func observer(pool *pgxpool.Pool) postgres.Observer {
-	return postgres.Observer{Pool: pool, Message: "invitations", MapError: databaseError}
+	return postgres.Observer{Pool: pool, Message: "invitations", MapError: command.MapError}
 }
 
 func Attach(life *proc.Scope, pool *pgxpool.Pool, teamID string, timeoutMillis int64) (*Service, error) {

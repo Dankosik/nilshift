@@ -33,8 +33,8 @@ Before writing or editing Go or Go tests, all agents and subagents must read and
 ## Repository rules
 
 * Keep only lasting rules here. Write repository materials in English. Distinguish results from plans in the user's language.
-* Express invariants in names, types and falsifiable tests. No handwritten source or test comments except required directives.
-* Document architectural rationale in `docs/`. Keep all documentation high-level and durable. Explain decisions, boundaries, invariants and trade-offs. Omit code links, implementation detail, versions, symbols and test inventories.
+* Express invariants in names, types and falsifiable tests. Allow concise `godoc` comments on packages and exported Go declarations in non-test files; forbid inline, unexported, block and test comments except required directives.
+* Document architectural rationale in `docs/`. Keep ADRs and architecture docs high-level and durable (omit code links, implementation detail, versions, symbols and test inventories). User-facing quickstarts and task guides may include concise runnable Go snippets.
 * Keep `main` read-only during development. Isolate writers per [branch workflow](docs/development/contributing.md#branches-and-parallel-agents). Publish or merge only with authorization.
 * Use the smallest failing test. Honor every automated gate. Before claiming readiness explain what the next service reuses, still implements and why.
 * Follow [Mutation review](docs/development/contributing.md#mutation-review). Reproduce survivors at the owning boundary before changing tests. Never optimize for percentages.

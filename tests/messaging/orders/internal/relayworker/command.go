@@ -6,9 +6,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/jobs"
-	"example.com/backend/internal/platform/outbox/relay"
+	"example.com/backend/internal/platform/messaging/event"
+	"example.com/backend/internal/platform/messaging/outbox/relay"
 	"example.com/backend/tests/messaging/orders/internal/jobregistry"
 	"example.com/backend/tests/messaging/orders/internal/obligation"
 )

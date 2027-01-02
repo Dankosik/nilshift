@@ -1,3 +1,5 @@
+// Package idempotency implements PostgreSQL receipt persistence, typed JSON
+// receipt encoding, operation scoping, and outcome metrics for idempotent writes.
 package idempotency
 
 import (
@@ -16,20 +18,29 @@ import (
 )
 
 var (
+	// ErrInProgress reports that a matching idempotent operation is currently executing.
 	ErrInProgress = errors.New("matching operation in progress")
-	ErrMismatch   = errors.New("operation key reused for different intent")
+	// ErrMismatch reports that an idempotency key was reused with a different intent.
+	ErrMismatch = errors.New("operation key reused for different intent")
+	// ErrUnresolved reports that a conflicting or stored receipt could not be read, decoded, or verified against authoritative state.
 	ErrUnresolved = errors.New("winning receipt unavailable")
 )
 
+// Scope uniquely identifies an idempotent write across tenant, principal,
+// operation name, and caller-supplied idempotency key.
 type Scope struct {
 	TenantID, PrincipalID, Operation, Key string
 }
 
+// ValidForReceipt reports whether Operation is a valid operation name and
+// TenantID, PrincipalID, and Key are canonical nonzero UUIDs required by app.request_receipt.
 func (s Scope) ValidForReceipt() bool {
 	return ValidOperation(s.Operation) && strict.ValidUUID(s.TenantID) &&
 		strict.ValidUUID(s.PrincipalID) && strict.ValidUUID(s.Key)
 }
 
+// Ref returns a short, non-reversible hex correlation reference derived from
+// SHA-256 of s, or the empty string if any field is empty or contains delimiters.
 func (s Scope) Ref() string {
 	for _, part := range []string{s.TenantID, s.PrincipalID, s.Operation, s.Key} {
 		if part == "" || strings.ContainsAny(part, "|\x00\r\n") {
@@ -40,14 +51,21 @@ func (s Scope) Ref() string {
 	return hex.EncodeToString(sum[:8])
 }
 
+// Receipt holds the versioned intent and response payload stored in app.request_receipt.
 type Receipt struct {
+	// ComparisonVersion versions the encoded Intent schema used for replay comparison.
 	ComparisonVersion int
-	Intent            jsontext.Value
-	ResponseVersion   int
-	HTTPStatus        int
-	Response          jsontext.Value
+	// Intent is the canonical JSON value capturing the original request intent.
+	Intent jsontext.Value
+	// ResponseVersion versions the encoded Response schema.
+	ResponseVersion int
+	// HTTPStatus is the 2xx status code recorded for the winning response.
+	HTTPStatus int
+	// Response is the JSON response body returned on the initial write and replays.
+	Response jsontext.Value
 }
 
+// RowQuerier abstracts single-row PostgreSQL queries over *pgx.Conn or pgx.Tx.
 type RowQuerier interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
@@ -56,11 +74,14 @@ const lookupSQL = `SELECT comparison_version, intent, response_version, http_sta
 	FROM app.request_receipt
 	WHERE tenant_id=$1 AND principal_id=$2 AND operation=$3 AND idempotency_key=$4`
 
+// CheckLookupAccess verifies that pool can prepare and execute receipt lookups
+// against app.request_receipt.
 func CheckLookupAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	_, err := pool.Exec(ctx, lookupSQL+" LIMIT 0", nil, nil, nil, nil)
 	return err
 }
 
+// Lookup fetches the stored Receipt for scope, returning pgx.ErrNoRows when none exists.
 func Lookup(ctx context.Context, db RowQuerier, scope Scope) (Receipt, error) {
 	var saved Receipt
 	err := db.QueryRow(ctx, lookupSQL, scope.TenantID, scope.PrincipalID, scope.Operation, scope.Key).
@@ -78,17 +99,28 @@ const saveSQL = `INSERT INTO app.request_receipt
 		ON CONFLICT (tenant_id, principal_id, operation, idempotency_key) DO NOTHING
 		RETURNING accepted_at`
 
+// CheckSaveSchema verifies via EXPLAIN that pool can insert into app.request_receipt
+// with the expected columns and conflict target.
 func CheckSaveSchema(ctx context.Context, pool *pgxpool.Pool) error {
 	_, err := pool.Exec(ctx, "EXPLAIN "+saveSQL, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	return err
 }
 
+// SaveResult reports the outcome of electing a winner via SaveTx.
 type SaveResult struct {
-	Receipt    Receipt
-	Inserted   bool
+	// Receipt is candidate when Inserted is true, or the winning receipt read on conflict.
+	Receipt Receipt
+	// Inserted is true when this transaction won the unique key and inserted candidate.
+	Inserted bool
+	// AcceptedAt is PostgreSQL's clock_timestamp() returned by INSERT when Inserted is true.
 	AcceptedAt time.Time
 }
 
+// SaveTx attempts to insert candidate for scope using ON CONFLICT DO NOTHING
+// RETURNING accepted_at. When this transaction wins, SaveResult.Inserted is
+// true and AcceptedAt holds the database insertion timestamp. On conflict,
+// SaveTx reads the winning receipt inside tx and returns ErrUnresolved if no
+// committed row is visible.
 func SaveTx(ctx context.Context, tx pgx.Tx, scope Scope, candidate Receipt) (SaveResult, error) {
 	var acceptedAt time.Time
 	err := tx.QueryRow(ctx, saveSQL,

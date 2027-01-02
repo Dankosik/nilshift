@@ -9,8 +9,8 @@ import (
 	"net/http"
 	"time"
 
-	"example.com/backend/internal/platform/httpclient"
 	"example.com/backend/internal/platform/internal/httpscheck"
+	"example.com/backend/internal/platform/web/httpclient"
 )
 
 func newTrustTransport(roots *x509.CertPool, timeout time.Duration) *http.Transport {
@@ -57,6 +57,9 @@ func fetchError(ctx context.Context, err error) error {
 	return ErrUnavailable
 }
 
+// Client returns an HTTPS-only, no-redirect, TLS 1.3 *http.Client backed by
+// t's trusted roots and lifecycle. Requests fail closed with ErrUnavailable
+// once t is closed or uninitialized.
 func (t *Trust) Client(timeout time.Duration) *http.Client {
 	return t.httpClient(max(0, timeout), 0)
 }

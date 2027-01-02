@@ -8,16 +8,16 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/internal/platform/pgapi"
-	"example.com/backend/internal/platform/pgview"
+	"example.com/backend/internal/platform/cache/pgview"
+	"example.com/backend/internal/platform/cache/redis"
+	"example.com/backend/internal/platform/cache/shared"
+	"example.com/backend/internal/platform/cache/valkey"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/redis"
 	"example.com/backend/internal/platform/service"
-	"example.com/backend/internal/platform/sharedread"
 	"example.com/backend/internal/platform/telemetry"
-	"example.com/backend/internal/platform/valkeyview"
 	"example.com/backend/internal/platform/web"
+	"example.com/backend/internal/platform/web/pgapi"
 	"example.com/backend/tests/integration/notes/internal/display"
 	"example.com/backend/tests/integration/notes/internal/notes"
 )

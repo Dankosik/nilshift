@@ -11,11 +11,15 @@ import (
 	"example.com/backend/internal/platform/worker"
 )
 
+// StartupDiagnostic holds a redacted operator diagnostic message and optional
+// lifecycle sentinel error returned by [KnownStartupReason].
 type StartupDiagnostic struct {
 	Text           string
 	LifecycleError error
 }
 
+// StartupReason returns a concise, redacted diagnostic string for a worker
+// startup or shutdown error, defaulting to [ErrStartup].Error().
 func StartupReason(err error) string {
 	if diagnostic, ok := KnownStartupReason(err); ok {
 		return diagnostic.Text
@@ -23,6 +27,9 @@ func StartupReason(err error) string {
 	return ErrStartup.Error()
 }
 
+// KnownStartupReason classifies known process, configuration, registry,
+// retained-kind ([ErrUnknownKind]), privilege ([ErrAccess]), and timeout
+// errors into a [StartupDiagnostic].
 func KnownStartupReason(err error) (StartupDiagnostic, bool) {
 	if failure, ok := errors.AsType[*proc.StartupError](err); ok {
 		return KnownStartupReason(failure.Primary)

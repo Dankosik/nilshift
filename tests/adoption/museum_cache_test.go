@@ -19,7 +19,7 @@ import (
 	"github.com/cenkalti/backoff/v7"
 	goredis "github.com/redis/go-redis/v9"
 
-	"example.com/backend/internal/platform/redis"
+	"example.com/backend/internal/platform/cache/redis"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"

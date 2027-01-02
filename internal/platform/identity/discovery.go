@@ -12,6 +12,7 @@ import (
 	"example.com/backend/internal/platform/service/strict"
 )
 
+// Endpoints holds validated HTTPS OIDC discovery endpoints for an issuer.
 type Endpoints struct {
 	AuthURL         string `json:"authorization_endpoint"`
 	TokenURL        string `json:"token_endpoint"`
@@ -50,6 +51,8 @@ func validOAuthEndpoint(raw string) bool {
 	return err == nil
 }
 
+// TokenEndpoint returns the issuer's validated HTTPS OAuth token endpoint,
+// triggering OIDC discovery if not yet cached.
 func (t *Trust) TokenEndpoint(ctx context.Context) (string, error) {
 	ep, err := t.metadata(ctx)
 	if err != nil {
@@ -61,6 +64,8 @@ func (t *Trust) TokenEndpoint(ctx context.Context) (string, error) {
 	return ep.TokenURL, nil
 }
 
+// Endpoints returns the issuer's validated HTTPS authorization, token, JWKS,
+// and optional end-session endpoints, triggering OIDC discovery if needed.
 func (t *Trust) Endpoints(ctx context.Context) (Endpoints, error) {
 	ep, err := t.metadata(ctx)
 	if err != nil {

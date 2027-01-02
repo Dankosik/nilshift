@@ -15,10 +15,10 @@ import (
 	"github.com/riverqueue/river"
 
 	"example.com/backend/internal/platform/jobs"
-	payenqueue "example.com/backend/internal/platform/paymentjob"
-	"example.com/backend/internal/platform/stripenotice"
-	"example.com/backend/internal/platform/stripepay"
-	"example.com/backend/internal/platform/striperelay"
+	payenqueue "example.com/backend/internal/platform/payments/job"
+	"example.com/backend/internal/platform/payments/stripe/notice"
+	"example.com/backend/internal/platform/payments/stripe/pay"
+	"example.com/backend/internal/platform/payments/stripe/relay"
 	"example.com/backend/tests/integration/payments/events/outcome"
 )
 

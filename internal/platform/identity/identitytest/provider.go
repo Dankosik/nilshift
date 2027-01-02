@@ -1,3 +1,6 @@
+// Package identitytest provides an in-process TLS OIDC provider supporting
+// authorization-code PKCE flows, RFC 8693 token exchange, key rotation,
+// backchannel logout requests, and browser login helpers for tests.
 package identitytest
 
 import (
@@ -24,11 +27,17 @@ import (
 	"example.com/backend/internal/platform/web"
 )
 
+// Secret is the test client secret expected by Provider's authorization-code token endpoint.
 const Secret = "client-secret-canary"
 
+// Provider simulates a TLS 1.3 OIDC identity provider with discovery, JWKS,
+// PKCE authorization code exchange, RFC 8693 token exchange, and controllable
+// outages, clock skew, key rotation, and session revocation.
 type Provider struct {
+	// Issuer is the provider's canonical HTTPS issuer URL.
 	Issuer string
-	Roots  *x509.CertPool
+	// Roots trusts Provider's TLS certificate.
+	Roots *x509.CertPool
 
 	basePath, endpointPrefix string
 	client, audience, scope  string
@@ -62,6 +71,7 @@ type grant struct {
 	accessSubject, accessSID, accessScope    string
 }
 
+// Tokens holds the token endpoint JSON response emitted by Provider.
 type Tokens struct {
 	Access  string `json:"access_token"`
 	ID      string `json:"id_token,omitempty"`
@@ -69,11 +79,13 @@ type Tokens struct {
 	Expires int    `json:"expires_in"`
 }
 
+// New starts a Provider mounted at /realms/test for clientID, audience, and scope.
 func New(t testing.TB, clientID, audience, scope string) *Provider {
 	t.Helper()
 	return newProvider(t, "/realms/test", "/realms/test/protocol/openid-connect", clientID, audience, scope)
 }
 
+// NewAt starts a Provider mounted at basePath (endpoints under basePath/oauth2).
 func NewAt(t testing.TB, basePath, clientID, audience, scope string) *Provider {
 	t.Helper()
 	trimmed := strings.TrimSuffix(basePath, "/")
@@ -123,11 +135,20 @@ func (p *Provider) origin() string {
 	return strings.TrimSuffix(p.Issuer, p.basePath)
 }
 
-func (p *Provider) AuthURL() string       { return p.origin() + p.endpointPrefix + "/auth" }
-func (p *Provider) TokenURL() string      { return p.origin() + p.endpointPrefix + "/token" }
-func (p *Provider) JWKSURL() string       { return p.origin() + p.endpointPrefix + "/certs" }
+// AuthURL returns the provider's authorization endpoint URL.
+func (p *Provider) AuthURL() string { return p.origin() + p.endpointPrefix + "/auth" }
+
+// TokenURL returns the provider's token endpoint URL.
+func (p *Provider) TokenURL() string { return p.origin() + p.endpointPrefix + "/token" }
+
+// JWKSURL returns the provider's JWKS endpoint URL.
+func (p *Provider) JWKSURL() string { return p.origin() + p.endpointPrefix + "/certs" }
+
+// EndSessionURL returns the provider's end-session endpoint URL.
 func (p *Provider) EndSessionURL() string { return p.origin() + p.endpointPrefix + "/logout" }
 
+// FailNextHandshake closes idle client connections and causes the next TLS
+// handshake to invoke beforeFailure (if non-nil) and abort with an error.
 func (p *Provider) FailNextHandshake(beforeFailure func()) {
 	p.mu.Lock()
 	p.failNextHandshake = true
@@ -143,29 +164,47 @@ func (p *Provider) nextKID() string {
 	return rand.Text()
 }
 
+// RetireSigningKey rotates the active signing key to a fresh RS256 key.
 func (p *Provider) RetireSigningKey(t testing.TB) {
 	t.Helper()
 	p.key.Store(new(bearertest.NewRSAKey(t, p.nextKID())))
 }
 
+// UseECDSAKey replaces the active signing key with a fresh ES256 key.
 func (p *Provider) UseECDSAKey(t testing.TB) {
 	t.Helper()
 	p.key.Store(new(bearertest.NewECDSAKey(t, p.nextKID())))
 }
 
+// UseEdDSAKey replaces the active signing key with a fresh EdDSA key.
 func (p *Provider) UseEdDSAKey(t testing.TB) {
 	t.Helper()
 	p.key.Store(new(bearertest.NewEdDSAKey(t, p.nextKID())))
 }
 
+// Certificate returns Provider's TLS server certificate.
 func (p *Provider) Certificate() *x509.Certificate { return p.server.Certificate() }
-func (p *Provider) Now() time.Time                 { return time.Unix(0, p.clock.Load()) }
-func (p *Provider) Advance(d time.Duration)        { p.clock.Add(int64(d)) }
-func (p *Provider) Down(down bool)                 { p.down.Store(down) }
-func (p *Provider) DisableEndSession(v bool)       { p.disableEndSession.Store(v) }
-func (p *Provider) Exchanges() int                 { return int(p.exchanges.Load()) }
-func (p *Provider) TokenExchanges() int            { return int(p.tokenExchanges.Load()) }
 
+// Now returns Provider's virtual clock time.
+func (p *Provider) Now() time.Time { return time.Unix(0, p.clock.Load()) }
+
+// Advance moves Provider's virtual clock forward by d.
+func (p *Provider) Advance(d time.Duration) { p.clock.Add(int64(d)) }
+
+// Down toggles simulated 503 provider outages.
+func (p *Provider) Down(down bool) { p.down.Store(down) }
+
+// DisableEndSession toggles omitting end_session_endpoint from discovery metadata.
+func (p *Provider) DisableEndSession(v bool) { p.disableEndSession.Store(v) }
+
+// Exchanges returns the number of authorization-code exchanges handled.
+func (p *Provider) Exchanges() int { return int(p.exchanges.Load()) }
+
+// TokenExchanges returns the number of RFC 8693 token exchanges handled.
+func (p *Provider) TokenExchanges() int { return int(p.tokenExchanges.Load()) }
+
+// EnableTokenExchange registers an RFC 8693 token-exchange client with secret,
+// delegated token TTL (default 30s), and allowed target audiences.
 func (p *Provider) EnableTokenExchange(clientID, secret string, ttl time.Duration, audiences ...string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -179,18 +218,21 @@ func (p *Provider) EnableTokenExchange(clientID, secret string, ttl time.Duratio
 	p.exchangeClients[clientID] = exchangeClient{secret: secret, allowedAudiences: allowed, ttl: ttl}
 }
 
+// ExchangeHandler overrides RFC 8693 token-exchange HTTP handling (nil restores default).
 func (p *Provider) ExchangeHandler(handler http.HandlerFunc) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.exchangeHandler = handler
 }
 
+// RevokeSession marks sid as revoked for subsequent token exchanges.
 func (p *Provider) RevokeSession(sid string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.revokedSIDs[sid] = true
 }
 
+// DisableSubject marks or unmarks subject as disabled for token exchange.
 func (p *Provider) DisableSubject(subject string, disabled bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -201,12 +243,15 @@ func (p *Provider) DisableSubject(subject string, disabled bool) {
 	}
 }
 
+// Latest returns the most recently issued authorization-code Tokens.
 func (p *Provider) Latest() Tokens {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.latest
 }
 
+// Authorize validates an OIDC PKCE authorization redirect URL and returns the
+// callback URL carrying a freshly minted authorization code, state, and iss.
 func (p *Provider) Authorize(t testing.TB, location, subject, sid string) string {
 	t.Helper()
 	u, err := url.Parse(location)
@@ -234,12 +279,14 @@ func (p *Provider) Authorize(t testing.TB, location, subject, sid string) string
 	}.Encode()
 }
 
+// AccessChanges overrides access-token claims issued for a pending authorization code.
 type AccessChanges struct {
 	Subject *string
 	SID     *string
 	Scope   *string
 }
 
+// ChangeAccess mutates the access-token claims that will be issued when code is exchanged.
 func (p *Provider) ChangeAccess(t testing.TB, code string, changes AccessChanges) {
 	t.Helper()
 	p.mu.Lock()
@@ -260,6 +307,7 @@ func (p *Provider) ChangeAccess(t testing.TB, code string, changes AccessChanges
 	p.codes[code] = g
 }
 
+// ServeHTTP serves discovery, JWKS, authorization-code, and token-exchange endpoints.
 func (p *Provider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	if p.down.Load() {
@@ -354,11 +402,14 @@ func (p *Provider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	web.JSON(w, http.StatusOK, tokens)
 }
 
+// Access signs an at+jwt access token with explicit sub, sid, and aud claims.
 func (p *Provider) Access(t testing.TB, subject, sid, audience string) string {
 	t.Helper()
 	return p.SignAccess(t, map[string]any{"sub": subject, "sid": sid, "aud": audience})
 }
 
+// SignAccess signs an at+jwt access token merging claims over Provider defaults.
+// Keys mapped to nil are omitted from the signed payload.
 func (p *Provider) SignAccess(t testing.TB, claims map[string]any) string {
 	t.Helper()
 	raw, err := p.sign("at+jwt", claims)
@@ -368,6 +419,7 @@ func (p *Provider) SignAccess(t testing.TB, claims map[string]any) string {
 	return raw
 }
 
+// SignID signs an OIDC login ID token (typ JWT) merging claims over Provider defaults.
 func (p *Provider) SignID(t testing.TB, claims map[string]any) string {
 	t.Helper()
 	raw, err := p.sign("JWT", claims)
@@ -377,6 +429,8 @@ func (p *Provider) SignID(t testing.TB, claims map[string]any) string {
 	return raw
 }
 
+// SignLogout signs an OIDC backchannel logout token (typ logout+jwt) merging
+// claims over Provider defaults.
 func (p *Provider) SignLogout(t testing.TB, claims map[string]any) string {
 	t.Helper()
 	raw, err := p.sign("logout+jwt", claims)

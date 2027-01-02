@@ -9,14 +9,21 @@ import (
 
 	"go.yaml.in/yaml/v4"
 
-	"example.com/backend/internal/platform/regfile"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/service/regfile"
 )
 
 const maxConfigBytes = 1 << 20
 
 var errConfigInput = configerr.New("config")
 
+// Load reads a regular .yaml or .yml file up to 1 MiB, strictly decodes a
+// non-empty exact-case YAML mapping into struct T (rejecting unknown fields,
+// duplicate keys, merge keys, and non-string keys), and runs ValidateConfig.
+//
+// Returns configerr.ErrAssembly if T is not a struct, or errors matching
+// configerr.ErrInvalid on unsupported extensions, unreadable files, schema
+// violations, or failed validation.
 func Load[T any](file string) (T, error) {
 	var zero T
 	if reflect.TypeFor[T]().Kind() != reflect.Struct {
@@ -39,6 +46,9 @@ func Load[T any](file string) (T, error) {
 	return cfg, nil
 }
 
+// ValidateConfig invokes cfg.Validate() if *T implements interface{ Validate() error }
+// and wraps any failure with configerr.Validation. Returns configerr.ErrAssembly
+// if cfg is nil or T is not a struct.
 func ValidateConfig[T any](cfg *T) error {
 	if cfg == nil || reflect.TypeFor[T]().Kind() != reflect.Struct {
 		return configerr.ErrAssembly

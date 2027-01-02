@@ -50,7 +50,7 @@ func policy(scope string) *web.ActorPolicy[estimates.Employee] {
 }
 
 func (s *server) Approve(w http.ResponseWriter, r *http.Request, _ api.ApproveParams) {
-	httpcommand.RunJSON(s.approve, w, r, s.limit, s.service.Approve, func(w http.ResponseWriter, c estimates.Confirmation) {
+	httpcommand.RunJSON(w, r, s.approve, s.limit, s.service.Approve, func(w http.ResponseWriter, c estimates.Confirmation) {
 		w.Header().Set("Idempotency-Replayed", strconv.FormatBool(c.Replayed))
 		web.JSON(w, http.StatusCreated, c)
 	})

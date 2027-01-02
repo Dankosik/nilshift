@@ -17,27 +17,31 @@ func TestIndependentCapabilities(t *testing.T) {
 	}{
 		{"internal/platform/web", platform + "proc", false},
 		{"internal/platform/web", platform + "internal/drain", true},
-		{"internal/platform/peer", platform + "internal/drain", true},
+		{"internal/platform/web/httpapi", platform + "proc", true},
+		{"internal/platform/web/httpclient", platform + "proc", false},
+		{"internal/platform/rpc/peer", platform + "internal/drain", true},
 		{"internal/platform/internal/drain", platform + "proc", false},
 		{"internal/platform/service", platform + "internal/runtimemetrics", true},
-		{"internal/platform/httpclient", platform + "internal/httpscheck", true},
+		{"internal/platform/web/httpclient", platform + "internal/httpscheck", true},
 		{"internal/platform/postgres", platform + "internal/tablecheck", true},
-		{"internal/platform/internal/tablecheck", platform + "pgapi", false},
+		{"internal/platform/internal/tablecheck", platform + "web/pgapi", false},
 		{"internal/platform/internal/httpscheck", platform + "proc", false},
 		{"internal/platform/internal/runtimemetrics", platform + "worker", false},
 		{"internal/platform/idempotency/httpcommand", "github.com/jackc/pgx/v5", false},
 		{"internal/platform/idempotency/pghttp", "github.com/jackc/pgx/v5", true},
-		{"internal/platform/peer/rpcclient", platform + "pgapi", false},
-		{"internal/platform/delegation", platform + "proc", false},
+		{"internal/platform/rpc/peer/rpcclient", platform + "web/pgapi", false},
+		{"internal/platform/rpc/delegation", platform + "proc", false},
 		{"internal/platform/identity", platform + "web", false},
+		{"internal/platform/identity", platform + "web/httpapi", false},
+		{"internal/platform/identity", platform + "web/httpclient", true},
 		{"internal/platform/identity", "net/http", true},
 		{"internal/platform/identity/bearer", platform + "web", true},
 		{"internal/platform/internal/trustassembly", platform + "identity/bearer", false},
-		{"internal/platform/delegation", "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp", false},
-		{"internal/platform/delegatedrpc", platform + "web", false},
-		{"internal/platform/delegation/portal", platform + "proc", true},
+		{"internal/platform/rpc/delegation", "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp", false},
+		{"internal/platform/rpc/delegatedrpc", platform + "web", false},
+		{"internal/platform/rpc/delegation/portal", platform + "proc", true},
 		{"internal/platform/mail/enqueue", platform + "jobs", false},
-		{"internal/platform/stripeclient", platform + "paymentworker", false},
+		{"internal/platform/payments/stripe/client", platform + "payments/worker", false},
 		{"internal/platform/webhook/resendhook", platform + "webhook/ingest", false},
 		{"internal/platform/postgres", platform + "worker", false},
 		{"internal/platform/jobs/enqueue", platform + "jobs", false},
@@ -48,11 +52,11 @@ func TestIndependentCapabilities(t *testing.T) {
 		{"internal/platform/jobs/producer", platform + "jobs/enqueue", true},
 		{"internal/platform/jobs", platform + "jobs/enqueue", true},
 		{"internal/platform/jobs", platform + "worker", true},
-		{"internal/platform/pgapi", platform + "proc", true},
-		{"internal/platform/sharedread", platform + "proc", true},
-		{"internal/platform/sharedread", "github.com/redis/go-redis/v9", false},
-		{"internal/platform/sharedread", "github.com/jackc/pgx/v5/pgxpool", false},
-		{"internal/platform/valkeyview", "github.com/redis/go-redis/v9", true},
+		{"internal/platform/web/pgapi", platform + "proc", true},
+		{"internal/platform/cache/shared", platform + "proc", true},
+		{"internal/platform/cache/shared", "github.com/redis/go-redis/v9", false},
+		{"internal/platform/cache/shared", "github.com/jackc/pgx/v5/pgxpool", false},
+		{"internal/platform/cache/valkey", "github.com/redis/go-redis/v9", true},
 		{"examples/http/cmd/api", "google.golang.org/grpc", false},
 		{"examples/http/cmd/api", "go.opentelemetry.io/otel/sdk/trace", true},
 		{"examples/http/cmd/api", "go.opentelemetry.io/otel/exporters/otlp/otlptrace", false},
@@ -102,6 +106,53 @@ func TestRunUsesDeclaredModule(t *testing.T) {
 	}
 }
 
+func TestRunChecksTestsSubmodule(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	t.Setenv("GOWORK", "off")
+	t.Setenv("CGO_ENABLED", "1")
+	t.Setenv("GOFLAGS", "-race")
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(name), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const rootMod = "module example.com/product\n\ngo 1.27.5\n"
+	const testsMod = "module example.com/product/tests\n\ngo 1.27.5\n\nrequire example.com/product v0.0.0\n\nreplace example.com/product => ..\n"
+	write("go.mod", rootMod)
+	write("internal/platform/web/web.go", "package web\n")
+	write("tests/go.mod", testsMod)
+	write("tests/integration/notes/notes.go", "package notes\nimport _ \"example.com/product/internal/platform/web\"\n")
+	write("tests/integration/invitations/invitations.go", "package invitations\n")
+	if err := run(t.Context()); err != nil {
+		t.Fatalf("valid dual-module layout rejected: %v", err)
+	}
+
+	write("tests/integration/notes/notes.go", "package notes\nimport _ \"example.com/product/tests/integration/invitations\"\n")
+	err := run(t.Context())
+	const wantCross = "example.com/product/tests/integration/notes imports example.com/product/tests/integration/invitations: example packages cannot import another example's implementation"
+	if err == nil || !strings.Contains(err.Error(), wantCross) {
+		t.Fatalf("cross-example import in tests submodule = %v, want %q", err, wantCross)
+	}
+
+	write("tests/integration/notes/notes.go", "package notes\n")
+	write("tests/go.mod", testsMod+"\nrequire github.com/json-iterator/go v1.1.12 // indirect\n")
+	err = run(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "tests/go.mod: forbidden module github.com/json-iterator/go") {
+		t.Fatalf("banned module in tests/go.mod = %v", err)
+	}
+
+	write("tests/go.mod", "module example.com/other/tests\n\ngo 1.27.5\n")
+	err = run(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "tests/go.mod: module path") {
+		t.Fatalf("mismatched tests/go.mod module path = %v", err)
+	}
+}
+
 func TestCheckGoMod(t *testing.T) {
 	valid := `module example.com/backend
 
@@ -118,7 +169,7 @@ require (
 	github.com/prometheus/client_golang v1.25.0 // indirect
 )
 `
-	prefix, err := checkGoMod("go.mod", []byte(valid))
+	prefix, err := checkGoMod(t.Context(), "go.mod", []byte(valid))
 	if err != nil {
 		t.Fatalf("valid go.mod rejected: %v", err)
 	}
@@ -163,7 +214,7 @@ require (
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := checkGoMod("go.mod", []byte(tc.body))
+			_, err := checkGoMod(t.Context(), "go.mod", []byte(tc.body))
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("checkGoMod() = %v, want substring %q", err, tc.want)
 			}
@@ -189,7 +240,7 @@ func TestTelemetryDependencies(t *testing.T) {
 		{"internal/platform/service", sdk + "/metric", false},
 		{"internal/platform/web", sdk + "/trace", true},
 		{"internal/platform/web", sdk + "/metric", false},
-		{"internal/platform/peer", sdk + "/metric", false},
+		{"internal/platform/rpc/peer", sdk + "/metric", false},
 	} {
 		err := checkRuntimeDeps(testModulePrefix, testModulePrefix+tc.from, tc.from, []string{tc.dep})
 		if (err == nil) != tc.allowed {
@@ -225,7 +276,7 @@ func TestCheckPackageEnforcesPlatformTestHelperBoundary(t *testing.T) {
 		{
 			name: "platform_helper_may_link_testing",
 			pkg: listedPackage{
-				ImportPath: testModulePrefix + "internal/platform/peer/peertest",
+				ImportPath: testModulePrefix + "internal/platform/rpc/peer/peertest",
 				Imports:    []string{testModulePrefix + "internal/platform/telemetry/oteltest"},
 				Deps:       []string{"testing"},
 			},
@@ -280,7 +331,7 @@ func TestCheckPackageEnforcesPlatformTestHelperBoundary(t *testing.T) {
 		{
 			name: "platform_helper_cannot_link_banned_module",
 			pkg: listedPackage{
-				ImportPath: testModulePrefix + "internal/platform/peer/peertest",
+				ImportPath: testModulePrefix + "internal/platform/rpc/peer/peertest",
 				Deps:       []string{"testing", "github.com/gogo/protobuf/proto"},
 			},
 			wantErr: "gogo/protobuf",
@@ -366,19 +417,27 @@ func TestCheckTestFileBuildTags(t *testing.T) {
 func TestCheckGoComments(t *testing.T) {
 	for _, tc := range []struct {
 		name string
+		file string
 		src  string
 	}{
 		{
 			name: "directives_only",
+			file: "sample.go",
 			src:  "//go:build integration\n\npackage sample\n\n//go:embed schema.sql\nvar schema string\n\nfunc f() {\n\t_ = 1 //nolint:forbidigo // allowed explanation\n}\n",
 		},
 		{
 			name: "generated_file_allows_comments",
+			file: "sample.go",
 			src:  "// Code generated by protoc-gen-go. DO NOT EDIT.\n\npackage sample\n\n// generated doc comment\nfunc f() {}\n",
+		},
+		{
+			name: "exported_godoc_allowed_in_source",
+			file: "sample.go",
+			src:  "// Package sample documents exported symbols.\npackage sample\n\n// ErrFailed reports a failure.\nvar ErrFailed error\n\n// Config configures sample.\ntype Config struct {\n\t// Limit caps work.\n\tLimit int\n}\n\n// Run executes work.\nfunc (Config) Run() {}\n",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := checkGoComments("sample.go", []byte(tc.src)); err != nil {
+			if err := checkGoComments(tc.file, []byte(tc.src)); err != nil {
 				t.Fatalf("valid Go file rejected: %v", err)
 			}
 		})
@@ -386,31 +445,47 @@ func TestCheckGoComments(t *testing.T) {
 
 	for _, tc := range []struct {
 		name string
+		file string
 		src  string
 	}{
 		{
-			name: "line_comment",
+			name: "unexported_func_comment",
+			file: "sample.go",
 			src:  "package sample\n\n// explanatory comment\nfunc f() {}\n",
 		},
 		{
-			name: "block_comment",
-			src:  "package sample\n\n/* block */\nfunc f() {}\n",
+			name: "body_comment_in_exported_func",
+			file: "sample.go",
+			src:  "package sample\n\nfunc Ok() {\n\t// inline comment\n\t_ = 1\n}\n",
+		},
+		{
+			name: "exported_doc_in_test_file_rejected",
+			file: "sample_test.go",
+			src:  "package sample\n\n// Doc comment not allowed in tests.\nfunc TestOk() {}\n",
+		},
+		{
+			name: "block_comment_on_exported_func",
+			file: "sample.go",
+			src:  "package sample\n\n/* block */\nfunc Ok() {}\n",
 		},
 		{
 			name: "space_before_nolint",
+			file: "sample.go",
 			src:  "package sample\n\nfunc f() {\n\t_ = 1 // nolint:forbidigo\n}\n",
 		},
 		{
 			name: "generated_comment_after_package",
-			src:  "package sample\n\n// Code generated by fake. DO NOT EDIT.\nfunc f() {}\n",
+			file: "sample.go",
+			src:  "package sample\n\n// Code generated by fake. DO NOT EDIT.\nfunc Ok() {}\n",
 		},
 		{
 			name: "unchecked_directive",
-			src:  "package sample\n\n//line fake.go:1\nfunc f() {}\n",
+			file: "sample.go",
+			src:  "package sample\n\n//line fake.go:1\nfunc Ok() {}\n",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := checkGoComments("sample.go", []byte(tc.src)); err == nil {
+			if err := checkGoComments(tc.file, []byte(tc.src)); err == nil {
 				t.Fatalf("expected error for %s, got nil", tc.name)
 			}
 		})
@@ -429,7 +504,7 @@ func TestCheckGoTree(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("pkg/clean.go", "package pkg\n\nfunc Ok() {}\n")
+	write("pkg/clean.go", "// Package pkg provides clean helpers.\npackage pkg\n\n// Ok succeeds.\nfunc Ok() {}\n")
 	write("pkg/clean_test.go", "//go:build integration\n\npackage pkg\n")
 	write(".hidden/ignored.go", "package ignored\n\n// comment inside hidden dir\n")
 	write("vendor/ignored.go", "package ignored\n\n// comment inside vendor dir\n")
@@ -444,7 +519,7 @@ func TestCheckGoTree(t *testing.T) {
 		t.Fatalf("clean tree rejected: %v", err)
 	}
 
-	write("pkg/clean.go", "package pkg\n\n// Doc comment not allowed.\nfunc Ok() {}\n")
+	write("pkg/clean.go", "package pkg\n\n// Unexported comment not allowed.\nfunc ok() {}\n")
 	err = checkGoTree(root)
 	if err == nil || !strings.Contains(err.Error(), "pkg/clean.go:3: non-directive comment not allowed in handwritten Go") {
 		t.Fatalf("checkGoTree() = %v, want comment rejection for pkg/clean.go:3", err)
