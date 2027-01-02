@@ -12,13 +12,15 @@ import (
 	"example.com/backend/internal/platform/service/configerr"
 )
 
+const defaultWorkerCount = 2
+
 // ResolveWorkerCount validates configured concurrency against River limits,
 // defaulting 0 to 2 workers.
 func ResolveWorkerCount(configured int) (int, error) {
 	if configured < 0 || configured > river.QueueNumWorkersMax {
 		return 0, jobs.ErrConfig.Field("MaxWorkers", configerr.OutOfRange)
 	}
-	return cmp.Or(configured, 2), nil
+	return cmp.Or(configured, defaultWorkerCount), nil
 }
 
 // Run assembles and runs w on w.Pool using a default jobs.Runner until ctx is
@@ -62,11 +64,11 @@ func (w *Worker) register(r *jobs.Registry, maxWorkers int, checkSource func(con
 	if r == nil {
 		return 0, jobs.ErrRegistry
 	}
-	count, err := ResolveWorkerCount(maxWorkers)
-	if err != nil {
+	if err := w.ValidateWorker(); err != nil {
 		return 0, err
 	}
-	if err := w.ValidateWorker(); err != nil {
+	count, err := ResolveWorkerCount(maxWorkers)
+	if err != nil {
 		return 0, err
 	}
 	r.Require(func(check context.Context) error {

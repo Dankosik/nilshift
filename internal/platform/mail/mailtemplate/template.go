@@ -37,10 +37,18 @@ type Parts struct {
 }
 
 // Files holds filesystem paths to the subject, plain-text, and HTML template files.
-type Files Parts
+type Files struct {
+	Subject string
+	Text    string
+	HTML    string
+}
 
 // Rendered holds normalized subject, plain-text, and HTML email content.
-type Rendered Parts
+type Rendered struct {
+	Subject string
+	Text    string
+	HTML    string
+}
 
 type entry struct {
 	subject *texttmpl.Template
@@ -56,29 +64,23 @@ type Set struct {
 }
 
 // Add parses and registers src under ref using missingkey=error (text/template
-// for Subject and Text, html/template for HTML). Duplicate or invalid refs
-// return ErrInvalid.
+// for Subject and Text, html/template for HTML). Invalid or duplicate refs and
+// template syntax errors wrap ErrInvalid.
 func (s *Set) Add(ref mail.TemplateRef, src Parts) error {
-	if s == nil {
-		return fmt.Errorf("nil template set: %w", ErrInvalid)
-	}
-	if err := ref.Validate(); err != nil {
-		return fmt.Errorf("%w: %w", err, ErrInvalid)
-	}
-	if _, exists := s.entries[ref]; exists {
-		return fmt.Errorf("duplicate template: %w", ErrInvalid)
+	if err := s.validateRegistration(ref); err != nil {
+		return err
 	}
 	subject, err := texttmpl.New(ref.Name + ".subject").Option("missingkey=error").Parse(src.Subject)
 	if err != nil {
-		return err
+		return fmt.Errorf("parse subject: %w: %w", err, ErrInvalid)
 	}
 	text, err := texttmpl.New(ref.Name + ".text").Option("missingkey=error").Parse(src.Text)
 	if err != nil {
-		return err
+		return fmt.Errorf("parse text: %w: %w", err, ErrInvalid)
 	}
 	html, err := htmltmpl.New(ref.Name + ".html").Option("missingkey=error").Parse(src.HTML)
 	if err != nil {
-		return err
+		return fmt.Errorf("parse html: %w: %w", err, ErrInvalid)
 	}
 	if s.entries == nil {
 		s.entries = make(map[mail.TemplateRef]entry)
@@ -89,6 +91,9 @@ func (s *Set) Add(ref mail.TemplateRef, src Parts) error {
 
 // AddFS reads template files at paths from fsys and registers them under ref.
 func (s *Set) AddFS(fsys fs.FS, ref mail.TemplateRef, paths Files) error {
+	if err := s.validateRegistration(ref); err != nil {
+		return err
+	}
 	if fsys == nil {
 		return fmt.Errorf("nil filesystem: %w", ErrInvalid)
 	}
@@ -105,6 +110,19 @@ func (s *Set) AddFS(fsys fs.FS, ref mail.TemplateRef, paths Files) error {
 		return err
 	}
 	return s.Add(ref, Parts{Subject: string(subject), Text: string(text), HTML: string(html)})
+}
+
+func (s *Set) validateRegistration(ref mail.TemplateRef) error {
+	if s == nil {
+		return fmt.Errorf("nil template set: %w", ErrInvalid)
+	}
+	if err := ref.Validate(); err != nil {
+		return fmt.Errorf("%w: %w", err, ErrInvalid)
+	}
+	if _, exists := s.entries[ref]; exists {
+		return fmt.Errorf("duplicate template: %w", ErrInvalid)
+	}
+	return nil
 }
 
 // Render executes the templates registered under ref with data and normalizes

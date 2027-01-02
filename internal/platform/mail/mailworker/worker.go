@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"reflect"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -59,6 +60,10 @@ type Source struct {
 	prepareRemote func(context.Context, Delivery) (Prepared, error)
 }
 
+func (s Source) valid() bool {
+	return s.prepareTx != nil || s.prepareRemote != nil
+}
+
 // TxSource wraps a preparation callback executed inside the worker's FOR UPDATE
 // transaction on app.mail_deliveries.
 func TxSource(prepare func(context.Context, pgx.Tx, Delivery) (Prepared, error)) Source {
@@ -92,10 +97,27 @@ type Worker struct {
 // ValidateWorker checks that Pool, Sender, Source, MaxDeliveryAge, and timeouts
 // are valid.
 func (w *Worker) ValidateWorker() error {
-	if w == nil || w.Pool == nil || w.Sender == nil || w.MaxDeliveryAge < 0 || (w.Source.prepareTx == nil && w.Source.prepareRemote == nil) {
+	if w == nil || w.Pool == nil || isNilSender(w.Sender) || w.MaxDeliveryAge < 0 || !w.Source.valid() {
 		return jobs.ErrRegistry
 	}
 	return ValidateTimeouts(w.PrepareTimeout, w.SendTimeout)
+}
+
+func isNilSender(s Sender) bool {
+	if s == nil {
+		return true
+	}
+	v := reflect.ValueOf(s)
+	switch v.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+		return v.IsNil()
+	default:
+		return false
+	}
+}
+
+func (w *Worker) prepareTimeout() time.Duration {
+	return cmp.Or(w.PrepareTimeout, DefaultPrepareTimeout)
 }
 
 // Work executes one mail delivery job: validates the UUID, prepares content
@@ -104,6 +126,9 @@ func (w *Worker) ValidateWorker() error {
 func (w *Worker) Work(ctx context.Context, job *river.Job[mailenqueue.Args]) error {
 	if err := w.ValidateWorker(); err != nil {
 		return err
+	}
+	if job == nil {
+		return jobs.ErrRegistry
 	}
 	job.Args.RetryAt = time.Time{}
 	if !strict.ValidUUID(job.Args.DeliveryID) {
@@ -115,7 +140,7 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[mailenqueue.Args]) err
 	}
 	msg, err := ready.prepared.Message(ready.delivery)
 	if err != nil {
-		return w.finishPreparation(ctx, job, Prepared{kind: preparedRenderFailed})
+		return w.finishPreparation(ctx, job, renderFailed())
 	}
 	deadline, ok := ready.deadlineForSend(time.Now(), w.SendTimeout)
 	if !ok {
@@ -162,11 +187,11 @@ func (w *Worker) prepare(ctx context.Context, job *river.Job[mailenqueue.Args]) 
 
 func (w *Worker) prepareWithTx(ctx context.Context, job *river.Job[mailenqueue.Args]) (*readyDelivery, error) {
 	var ready *readyDelivery
-	var jobErr error
+	var outcomeErr error
 	err := postgres.Transact(ctx, w.Pool, func(tx pgx.Tx) error {
 		row, err := w.loadDelivery(ctx, tx, readDelivery+" FOR UPDATE", job.Args.DeliveryID)
 		if errors.Is(err, pgx.ErrNoRows) {
-			jobErr = river.JobCancel(mail.ErrPermanent)
+			outcomeErr = river.JobCancel(mail.ErrPermanent)
 			return nil
 		}
 		if err != nil {
@@ -175,7 +200,7 @@ func (w *Worker) prepareWithTx(ctx context.Context, job *river.Job[mailenqueue.A
 		if !row.canPrepare(time.Now()) {
 			return row.finishTx(ctx, tx, job)
 		}
-		prepCtx, cancel := context.WithTimeout(ctx, cmp.Or(w.PrepareTimeout, DefaultPrepareTimeout))
+		prepCtx, cancel := context.WithTimeout(ctx, w.prepareTimeout())
 		prep, err := resolvePrepared(w.Source.prepareTx(prepCtx, tx, row.delivery))
 		cancel()
 		if err != nil {
@@ -185,14 +210,16 @@ func (w *Worker) prepareWithTx(ctx context.Context, job *river.Job[mailenqueue.A
 			ready = &readyDelivery{deliveryRow: row, prepared: prep}
 			return nil
 		}
-		var txErr error
-		jobErr, txErr = finishPreparationTx(ctx, tx, job, prep)
-		return txErr
+		if err := recordPreparationOutcomeTx(ctx, tx, job, prep); err != nil {
+			return err
+		}
+		outcomeErr = prep.outcomeError()
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return ready, jobErr
+	return ready, outcomeErr
 }
 
 func (w *Worker) prepareRemote(ctx context.Context, job *river.Job[mailenqueue.Args]) (*readyDelivery, error) {
@@ -216,7 +243,7 @@ func (w *Worker) prepareRemote(ctx context.Context, job *river.Job[mailenqueue.A
 			return row.finishTx(ctx, tx, job)
 		})
 	}
-	prepCtx, cancel := context.WithTimeout(ctx, cmp.Or(w.PrepareTimeout, DefaultPrepareTimeout))
+	prepCtx, cancel := context.WithTimeout(ctx, w.prepareTimeout())
 	prep, prepErr := w.Source.prepareRemote(prepCtx, row.delivery)
 	cancel()
 	if ctxerr.Canceled(ctx, prepErr) {
@@ -238,29 +265,41 @@ func (w *Worker) finishPreparation(ctx context.Context, job *river.Job[mailenque
 		ctx, stop = context.WithTimeout(context.WithoutCancel(ctx), persistTimeout)
 		defer stop()
 	}
-	var jobErr error
-	err := postgres.Transact(ctx, w.Pool, func(tx pgx.Tx) error {
-		var txErr error
-		jobErr, txErr = finishPreparationTx(ctx, tx, job, prep)
-		return txErr
-	})
-	if err != nil {
+	if err := postgres.Transact(ctx, w.Pool, func(tx pgx.Tx) error {
+		return recordPreparationOutcomeTx(ctx, tx, job, prep)
+	}); err != nil {
 		return err
 	}
-	return jobErr
+	return prep.outcomeError()
 }
 
-func finishPreparationTx(ctx context.Context, tx pgx.Tx, job *river.Job[mailenqueue.Args], prep Prepared) (jobErr, txErr error) {
+func recordPreparationOutcomeTx(ctx context.Context, tx pgx.Tx, job *river.Job[mailenqueue.Args], prep Prepared) error {
 	switch prep.kind {
 	case preparedCancel:
-		return nil, cancelTx(ctx, tx, job, prep.cancelReason)
+		return cancelTx(ctx, tx, job, prep.cancelReason)
 	case preparedRenderFailed:
-		return river.JobCancel(ErrRenderFailed), failTx(ctx, tx, job, ErrRenderFailed)
+		return failTx(ctx, tx, job, ErrRenderFailed)
 	case preparedRetry:
-		code := safeReason(prep.retryErr, mail.ErrRetryable)
-		return code, recordAttemptTx(ctx, tx, job, code)
+		return recordAttemptTx(ctx, tx, job, prep.retryReason())
 	default:
-		return nil, jobs.ErrRegistry
+		return jobs.ErrRegistry
+	}
+}
+
+func (p Prepared) retryReason() reason.Error {
+	return safeReason(p.retryErr, mail.ErrRetryable)
+}
+
+func (p Prepared) outcomeError() error {
+	switch p.kind {
+	case preparedCancel:
+		return nil
+	case preparedRenderFailed:
+		return river.JobCancel(ErrRenderFailed)
+	case preparedRetry:
+		return p.retryReason()
+	default:
+		return jobs.ErrRegistry
 	}
 }
 

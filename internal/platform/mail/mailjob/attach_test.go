@@ -22,16 +22,19 @@ func TestAttachRequiresScopePoolAndSpec(t *testing.T) {
 	spec := func(id string, _ time.Time) mailenqueue.Spec {
 		return mailenqueue.Spec{SourceID: id}
 	}
+	if enqueue, err := mailjob.Attach(nil, pool, spec); enqueue != nil || !errors.Is(err, proc.ErrRegistration) {
+		t.Fatalf("nil scope = (%v, %v), want ErrRegistration", enqueue != nil, err)
+	}
 	var sealed *proc.Scope
-	resources, err := proc.Assemble(func(extra *proc.Scope) error {
-		sealed = extra
-		if enqueue, err := mailjob.Attach(extra, nil, spec); enqueue != nil || err == nil {
-			t.Fatal("accepted missing pool")
+	resources, err := proc.Assemble(func(life *proc.Scope) error {
+		sealed = life
+		if enqueue, err := mailjob.Attach(life, nil, spec); enqueue != nil || !errors.Is(err, proc.ErrRegistration) {
+			t.Fatalf("missing pool = (%v, %v), want ErrRegistration", enqueue != nil, err)
 		}
-		if enqueue, err := mailjob.Attach[string](extra, pool, nil); enqueue != nil || err == nil {
-			t.Fatal("accepted missing specification")
+		if enqueue, err := mailjob.Attach[string](life, pool, nil); enqueue != nil || !errors.Is(err, proc.ErrRegistration) {
+			t.Fatalf("missing spec = (%v, %v), want ErrRegistration", enqueue != nil, err)
 		}
-		enqueue, err := mailjob.Attach(extra, pool, spec)
+		enqueue, err := mailjob.Attach(life, pool, spec)
 		if err != nil || enqueue == nil {
 			t.Fatalf("attach: %v", err)
 		}

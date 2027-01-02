@@ -27,6 +27,9 @@ const (
 	// DeliveryAccess is a PostgreSQL boolean expression verifying INSERT privileges on producer columns of app.mail_deliveries.
 	DeliveryAccess = `(SELECT bool_and(has_column_privilege('app.mail_deliveries', col, 'INSERT'))
 		FROM unnest(ARRAY[` + privileges.DeliveryInsertColumns + `]) AS col)`
+
+	maxDeliveryKeyBytes = 256
+	maxSourceKindBytes  = 64
 )
 
 var (
@@ -69,9 +72,9 @@ type Spec struct {
 // Validate checks all Spec fields and Template bounds, wrapping ErrInvalid on failure.
 func (s Spec) Validate() error {
 	switch {
-	case !strict.CleanBounded(s.DeliveryKey, 256):
+	case !strict.CleanBounded(s.DeliveryKey, maxDeliveryKeyBytes):
 		return fmt.Errorf("DeliveryKey: %w", ErrInvalid)
-	case !strict.CleanBounded(s.SourceKind, 64):
+	case !strict.CleanBounded(s.SourceKind, maxSourceKindBytes):
 		return fmt.Errorf("SourceKind: %w", ErrInvalid)
 	case !strict.ValidUUID(s.SourceID):
 		return fmt.Errorf("SourceID: %w", ErrInvalid)

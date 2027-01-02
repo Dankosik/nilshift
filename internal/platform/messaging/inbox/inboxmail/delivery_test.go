@@ -64,6 +64,15 @@ func TestSubscriptionRequiresDecoderAndIntent(t *testing.T) {
 	if found, err := d.Match(t.Context(), stubTx{}, inbox.Delivery{LogicalConsumer: "receipts", Message: msg}); found || !errors.Is(err, event.ErrUnsupported) {
 		t.Fatalf("unsupported event: found=%t err=%v", found, err)
 	}
+	mismatched, err := inboxmail.New("receipts", func(event.Message) (event.Identity, string, error) {
+		return event.Identity{ID: uuid.NewV7().String()}, "parcel-1", nil
+	}, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found, err := mismatched.Match(t.Context(), stubTx{}, inbox.Delivery{LogicalConsumer: "receipts", Message: msg}); found || !errors.Is(err, inbox.ErrConflict) {
+		t.Fatalf("mismatched decoded identity: found=%t err=%v, want inbox.ErrConflict", found, err)
+	}
 	sub := inboxmail.Subscriber("mail", "mail-subscriber", "PARCELS", "parcels.issued.v1", func() (inboxmail.Delivery, error) {
 		return inboxmail.New("receipts", decode, spec)
 	})
@@ -76,6 +85,13 @@ func TestSubscriptionRequiresDecoderAndIntent(t *testing.T) {
 	nilOpen := inboxmail.Subscriber("mail", "mail-subscriber", "PARCELS", "parcels.issued.v1", nil)
 	if h, err := nilOpen.Apply(t.Context(), nil, runner.Config{LogicalConsumer: "receipts"}, nil); h.Valid() || !errors.Is(err, configerr.ErrAssembly) {
 		t.Fatalf("nil open returned (%v, %v), want ErrAssembly", h.Valid(), err)
+	}
+	openErr := errors.New("open failed")
+	failingOpen := inboxmail.Subscriber("mail", "mail-subscriber", "PARCELS", "parcels.issued.v1", func() (inboxmail.Delivery, error) {
+		return d, openErr
+	})
+	if h, err := failingOpen.Apply(t.Context(), nil, runner.Config{LogicalConsumer: "receipts"}, nil); h.Valid() || !errors.Is(err, openErr) {
+		t.Fatalf("failing open returned valid=%t err=%v, want invalid handler and %v", h.Valid(), err, openErr)
 	}
 
 	subject := event.Subject("parcels.issued.v1")

@@ -129,7 +129,10 @@ func Subscriber(owner, service, stream, subject string, open func() (Delivery, e
 				return inbox.Handler{}, configerr.ErrAssembly
 			}
 			d, err := open()
-			return d.Handler(), err
+			if err != nil {
+				return inbox.Handler{}, err
+			}
+			return d.Handler(), nil
 		},
 	}
 }

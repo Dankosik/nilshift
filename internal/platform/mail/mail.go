@@ -22,9 +22,12 @@ const (
 	DeliveryIDTag = "delivery_id"
 	// MaxMessageIDBytes caps provider message IDs stored in delivery receipts.
 	MaxMessageIDBytes = 256
+
+	maxDeliveryIDBytes   = 256
+	maxProviderNameBytes = 64
 )
 
-var templateName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+var templateNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
 // TemplateRef identifies an immutable mail template by lowercase name and
 // positive version number.
@@ -35,7 +38,7 @@ type TemplateRef struct {
 
 // Validate checks that Name matches ^[a-z0-9][a-z0-9_-]{0,63}$ and Version >= 1.
 func (t TemplateRef) Validate() error {
-	if !templateName.MatchString(t.Name) {
+	if !templateNamePattern.MatchString(t.Name) {
 		return errors.New("TemplateName")
 	}
 	if t.Version < 1 {
@@ -60,7 +63,7 @@ type Message struct {
 // ValidDeliveryHeaders reports whether DeliveryID, To (bare email), and Subject
 // are non-empty, clean, and within bounds.
 func (m Message) ValidDeliveryHeaders() bool {
-	return strict.CleanBounded(m.DeliveryID, 256) && strict.ValidBareEmail(m.To) &&
+	return strict.CleanBounded(m.DeliveryID, maxDeliveryIDBytes) && strict.ValidBareEmail(m.To) &&
 		m.Subject != "" && strict.CleanText(m.Subject)
 }
 
@@ -91,13 +94,13 @@ type Receipt struct {
 // Valid reports whether Provider and MessageID are clean, non-empty, and within
 // storage limits.
 func (r Receipt) Valid() bool {
-	return strict.CleanBounded(r.Provider, 64) && strict.CleanBounded(r.MessageID, MaxMessageIDBytes)
+	return strict.CleanBounded(r.Provider, maxProviderNameBytes) && strict.CleanBounded(r.MessageID, MaxMessageIDBytes)
 }
 
 // ValidResendEmailID reports whether id is a clean Resend email ID within 256
 // bytes containing no spaces or '@'.
 func ValidResendEmailID(id string) bool {
-	return strict.CleanBounded(id, 256) && !strings.ContainsAny(id, " @")
+	return strict.CleanBounded(id, MaxMessageIDBytes) && !strings.ContainsAny(id, " @")
 }
 
 const (
@@ -164,17 +167,19 @@ type RateLimitError struct {
 
 // Unwrap returns ErrRateLimited, ErrDailyQuota, or ErrMonthlyQuota according to Kind.
 func (e *RateLimitError) Unwrap() error {
-	if e != nil {
-		switch e.Kind {
-		case RequestRate:
-			return ErrRateLimited
-		case DailyQuota:
-			return ErrDailyQuota
-		case MonthlyQuota:
-			return ErrMonthlyQuota
-		}
+	if e == nil {
+		return ErrRateLimited
 	}
-	return ErrRateLimited
+	switch e.Kind {
+	case DailyQuota:
+		return ErrDailyQuota
+	case MonthlyQuota:
+		return ErrMonthlyQuota
+	case RequestRate:
+		return ErrRateLimited
+	default:
+		return ErrRateLimited
+	}
 }
 
 // Error returns the stable reason string for e's limit kind.

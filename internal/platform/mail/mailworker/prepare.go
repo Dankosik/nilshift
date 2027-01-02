@@ -127,9 +127,13 @@ func (p Prepared) RetryErr() error {
 	return p.retryErr
 }
 
+func renderFailed() Prepared {
+	return Prepared{kind: preparedRenderFailed}
+}
+
 func resolvePrepared(p Prepared, err error) (Prepared, error) {
 	if errors.Is(err, mailtemplate.ErrUnknown) || errors.Is(err, mailtemplate.ErrInvalid) {
-		return Prepared{kind: preparedRenderFailed}, nil
+		return renderFailed(), nil
 	}
 	if err != nil {
 		return Prepared{}, err

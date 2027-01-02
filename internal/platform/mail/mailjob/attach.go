@@ -22,15 +22,15 @@ import (
 var ErrDeliveryConflict = fmt.Errorf("mail delivery conflict: %w", postgres.ErrTarget)
 
 // Attach registers River and app.mail_deliveries producer access checks on
-// extra and returns a function that records a mail delivery inside a
+// life and returns a function that records a mail delivery inside a
 // caller-owned transaction. It maps mailenqueue.ErrNotCreated to
 // ErrDeliveryConflict.
-func Attach[T any](extra *proc.Scope, pool *pgxpool.Pool, spec func(T, time.Time) mailenqueue.Spec) (func(context.Context, pgx.Tx, T) error, error) {
+func Attach[T any](life *proc.Scope, pool *pgxpool.Pool, spec func(T, time.Time) mailenqueue.Spec) (func(context.Context, pgx.Tx, T) error, error) {
 	if pool == nil || spec == nil {
 		return nil, proc.ErrRegistration
 	}
 	db := postgres.Observer{Pool: pool, Message: "mail producer"}
-	client, err := producer.AttachWithAccess(extra, db, "delivery", mailenqueue.DeliveryAccess)
+	client, err := producer.AttachWithAccess(life, db, "delivery", mailenqueue.DeliveryAccess)
 	if err != nil {
 		return nil, err
 	}
