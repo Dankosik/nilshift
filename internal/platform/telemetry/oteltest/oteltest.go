@@ -8,6 +8,7 @@ package oteltest
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -44,19 +45,13 @@ func IsolateGlobals(t testing.TB) {
 func RecordSpans(t testing.TB, opts ...sdktrace.TracerProviderOption) *tracetest.SpanRecorder {
 	t.Helper()
 	recorder := tracetest.NewSpanRecorder()
-	allOpts := make([]sdktrace.TracerProviderOption, 0, len(opts)+1)
-	allOpts = append(allOpts, opts...)
-	allOpts = append(allOpts, sdktrace.WithSpanProcessor(recorder))
+	allOpts := append(slices.Clip(opts), sdktrace.WithSpanProcessor(recorder))
 	provider := sdktrace.NewTracerProvider(allOpts...)
 	prev := otel.GetTracerProvider()
 	otel.SetTracerProvider(provider)
 	t.Cleanup(func() {
 		otel.SetTracerProvider(prev)
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), shutdownTimeout)
-		defer cancel()
-		if err := provider.Shutdown(ctx); err != nil {
-			t.Error(err)
-		}
+		shutdownProvider(t, provider.Shutdown)
 	})
 	return recorder
 }
@@ -75,13 +70,18 @@ func RecordMetrics(t testing.TB, opts ...sdkmetric.ManualReaderOption) *sdkmetri
 	otel.SetMeterProvider(provider)
 	t.Cleanup(func() {
 		otel.SetMeterProvider(prev)
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), shutdownTimeout)
-		defer cancel()
-		if err := provider.Shutdown(ctx); err != nil {
-			t.Error(err)
-		}
+		shutdownProvider(t, provider.Shutdown)
 	})
 	return reader
+}
+
+func shutdownProvider(t testing.TB, shutdown func(context.Context) error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), shutdownTimeout)
+	defer cancel()
+	if err := shutdown(ctx); err != nil {
+		t.Error(err)
+	}
 }
 
 // CollectMetrics reads all recorded metrics from reader into a map keyed by

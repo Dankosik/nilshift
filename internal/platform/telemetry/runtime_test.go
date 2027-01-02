@@ -105,6 +105,9 @@ func TestObserveRuntimeAndProducerMetrics(t *testing.T) {
 		if v, exists := dp.Attributes.Value("go.cpu.state"); exists {
 			seenCPUStates = append(seenCPUStates, v.AsString())
 		}
+		if math.IsNaN(dp.Value) || math.IsInf(dp.Value, 0) || dp.Value < 0 {
+			t.Fatalf("invalid go.cpu.time value: %v", dp.Value)
+		}
 	}
 	slices.Sort(seenCPUStates)
 	if !slices.Equal(seenCPUStates, []string{"gc", "idle", "scavenge", "user"}) {

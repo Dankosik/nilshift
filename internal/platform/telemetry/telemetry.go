@@ -15,12 +15,10 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"math"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -35,85 +33,25 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 
 	"example.com/backend/internal/platform/service/configerr"
-	"example.com/backend/internal/platform/service/endpoint"
-	"example.com/backend/internal/platform/service/tlsroots"
 	"example.com/backend/internal/platform/telemetry/oteltrace"
 	"example.com/backend/internal/platform/telemetry/otelviews"
 	"example.com/backend/internal/platform/web/httpclient"
 )
 
 const (
-	defaultExportInterval = 15 * time.Second
-	exportTimeout         = time.Second
-	defaultShutdownWait   = 500 * time.Millisecond
-	maxCollectorResponse  = 64 << 10
-	maxQueueSize          = 2048
-	maxExportBatchSize    = 512
+	exportTimeout        = time.Second
+	defaultShutdownWait  = 500 * time.Millisecond
+	maxBatchTimeout      = 2 * time.Second
+	dialTimeout          = 500 * time.Millisecond
+	tlsHandshakeTimeout  = 500 * time.Millisecond
+	keepAliveInterval    = 30 * time.Second
+	idleConnTimeout      = 30 * time.Second
+	maxIdleConns         = 4
+	maxCollectorResponse = 64 << 10
+	maxQueueSize         = 2048
+	maxExportBatchSize   = 512
+	otlpEnvPrefix        = "OTEL_EXPORTER_OTLP_"
 )
-
-// ErrConfig is the component configuration error root for telemetry settings.
-var ErrConfig = configerr.New("telemetry")
-
-// Config configures optional OTLP/HTTPS telemetry export.
-// The zero value is valid and disables network export.
-type Config struct {
-	// Enabled turns on OTLP/HTTPS trace and metric export. When false, all
-	// remaining fields are ignored.
-	Enabled bool `yaml:"Enabled"`
-	// Endpoint is the canonical host:port HTTPS collector target.
-	Endpoint string `yaml:"Endpoint"`
-	// CAFile is the path to an explicit PEM CA bundle file. tlsroots.System is
-	// rejected.
-	CAFile string `yaml:"CAFile"`
-	// SampleRatio is the parent-based trace ID sampling ratio in (0, 1].
-	SampleRatio float64 `yaml:"SampleRatio"`
-	// ExportIntervalMillis is the periodic metric export interval in
-	// milliseconds. Zero selects the 15 s default; non-zero values must be in
-	// [100, 60000].
-	ExportIntervalMillis int64 `yaml:"ExportIntervalMillis"`
-}
-
-// Validate checks c's settings and, when Enabled, reads and parses CAFile.
-// Returned errors match configerr.ErrInvalid.
-func (c Config) Validate() error {
-	_, err := c.validateAndLoadRoots()
-	return err
-}
-
-// ValidateSettings checks c's field syntax and bounds without reading CAFile
-// from disk. Returns nil when Enabled is false.
-func (c Config) ValidateSettings() error {
-	if !c.Enabled {
-		return nil
-	}
-	if _, _, err := endpoint.Target(c.Endpoint); err != nil {
-		return ErrConfig.Field("Endpoint", configerr.Invalid)
-	}
-	if c.CAFile == tlsroots.System {
-		return fmt.Errorf("explicit trust roots required: %w", ErrConfig.Field("CAFile", configerr.Unsupported))
-	}
-	if math.IsNaN(c.SampleRatio) || c.SampleRatio <= 0 || c.SampleRatio > 1 {
-		return fmt.Errorf("must be in (0, 1]: %w", ErrConfig.Field("SampleRatio", configerr.OutOfRange))
-	}
-	if c.ExportIntervalMillis != 0 && (c.ExportIntervalMillis < 100 || c.ExportIntervalMillis > 60000) {
-		return fmt.Errorf("must be 0 or 100..60000: %w", ErrConfig.Field("ExportIntervalMillis", configerr.OutOfRange))
-	}
-	if c.CAFile == "" {
-		return ErrConfig.Field("CAFile", configerr.Invalid)
-	}
-	return nil
-}
-
-func (c Config) validateAndLoadRoots() (*x509.CertPool, error) {
-	if err := c.ValidateSettings(); err != nil || !c.Enabled {
-		return nil, err
-	}
-	roots, err := tlsroots.LoadFile(c.CAFile)
-	if err != nil {
-		return nil, ErrConfig.File("CAFile", err, tlsroots.ErrInvalid)
-	}
-	return roots, nil
-}
 
 // Handle owns the active OpenTelemetry providers, exporters, runtime metric
 // observers, and collector HTTP client created by Start or Prepare. Callers
@@ -166,16 +104,16 @@ func startPrepared(ctx context.Context, serviceName string, cfg Config, roots *x
 		return nil, err
 	}
 	if !cfg.Enabled {
-		tp := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.NeverSample()))
+		tp := sdktrace.NewTracerProvider(
+			sdktrace.WithoutPanicRecording(),
+			sdktrace.WithSampler(sdktrace.NeverSample()),
+		)
 		otel.SetTracerProvider(tp)
 		oteltrace.Configure()
 		return &Handle{tracerProvider: tp}, nil
 	}
-	for _, entry := range os.Environ() {
-		key, value, _ := strings.Cut(entry, "=")
-		if strings.HasPrefix(key, "OTEL_EXPORTER_OTLP_") && strings.TrimSpace(value) != "" {
-			return nil, ErrConfig.Field("ExporterEnvironment", configerr.Conflict)
-		}
+	if err := rejectExporterEnv(); err != nil {
+		return nil, err
 	}
 	client, err := newCollectorClient(cfg.Endpoint, roots)
 	if err != nil {
@@ -197,22 +135,32 @@ func startPrepared(ctx context.Context, serviceName string, cfg Config, roots *x
 	return tel, nil
 }
 
+func rejectExporterEnv() error {
+	for _, entry := range os.Environ() {
+		key, value, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(key, otlpEnvPrefix) && strings.TrimSpace(value) != "" {
+			return ErrConfig.Field("ExporterEnvironment", configerr.Conflict)
+		}
+	}
+	return nil
+}
+
 func newCollectorClient(host string, roots *x509.CertPool) (*http.Client, error) {
 	transport := &http.Transport{
 		Proxy: nil,
 		DialContext: (&net.Dialer{
-			Timeout:   500 * time.Millisecond,
-			KeepAlive: 30 * time.Second,
+			Timeout:   dialTimeout,
+			KeepAlive: keepAliveInterval,
 		}).DialContext,
 		TLSClientConfig: &tls.Config{
 			MinVersion: tls.VersionTLS13,
 			RootCAs:    roots,
 		},
-		TLSHandshakeTimeout:   500 * time.Millisecond,
+		TLSHandshakeTimeout:   tlsHandshakeTimeout,
 		ResponseHeaderTimeout: exportTimeout,
-		MaxIdleConns:          4,
-		MaxIdleConnsPerHost:   4,
-		IdleConnTimeout:       30 * time.Second,
+		MaxIdleConns:          maxIdleConns,
+		MaxIdleConnsPerHost:   maxIdleConns,
+		IdleConnTimeout:       idleConnTimeout,
 	}
 	return httpclient.Restrict(url.URL{Scheme: "https", Host: host}, transport, httpclient.Limits{
 		Timeout:          exportTimeout,
@@ -221,15 +169,19 @@ func newCollectorClient(host string, roots *x509.CertPool) (*http.Client, error)
 }
 
 func (h *Handle) startExport(ctx context.Context, serviceName string, cfg Config) error {
-	interval := defaultExportInterval
-	if cfg.ExportIntervalMillis > 0 {
-		interval = time.Duration(cfg.ExportIntervalMillis) * time.Millisecond
-	}
+	interval := cfg.exportInterval()
 	res := resource.NewSchemaless(
 		semconv.ServiceName(serviceName),
 		semconv.ServiceInstanceID(uuid.New().String()),
 	)
-	traceExp, err := otlptracehttp.New(ctx,
+	if err := h.initTracing(ctx, res, cfg, interval); err != nil {
+		return err
+	}
+	return h.initMetrics(ctx, res, cfg, interval)
+}
+
+func (h *Handle) initTracing(ctx context.Context, res *resource.Resource, cfg Config, interval time.Duration) error {
+	exporter, err := otlptracehttp.New(ctx,
 		otlptracehttp.WithEndpoint(cfg.Endpoint),
 		otlptracehttp.WithHTTPClient(h.client),
 		otlptracehttp.WithRetry(otlptracehttp.RetryConfig{Enabled: false}),
@@ -238,21 +190,23 @@ func (h *Handle) startExport(ctx context.Context, serviceName string, cfg Config
 	if err != nil {
 		return fmt.Errorf("trace exporter initialization failed: %w", ErrConfig.Field("TraceExporter", configerr.Invalid))
 	}
-	h.traceExporter = traceExp
-	batchTimeout := min(interval, 2*time.Second)
+	h.traceExporter = exporter
 	h.tracerProvider = sdktrace.NewTracerProvider(
 		sdktrace.WithResource(res),
 		sdktrace.WithoutPanicRecording(),
 		sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.TraceIDRatioBased(cfg.SampleRatio))),
-		sdktrace.WithBatcher(traceExp,
+		sdktrace.WithBatcher(exporter,
 			sdktrace.WithMaxQueueSize(maxQueueSize),
 			sdktrace.WithMaxExportBatchSize(maxExportBatchSize),
-			sdktrace.WithBatchTimeout(batchTimeout),
+			sdktrace.WithBatchTimeout(min(interval, maxBatchTimeout)),
 			sdktrace.WithExportTimeout(exportTimeout),
 		),
 	)
+	return nil
+}
 
-	metricExp, err := otlpmetrichttp.New(ctx,
+func (h *Handle) initMetrics(ctx context.Context, res *resource.Resource, cfg Config, interval time.Duration) error {
+	exporter, err := otlpmetrichttp.New(ctx,
 		otlpmetrichttp.WithEndpoint(cfg.Endpoint),
 		otlpmetrichttp.WithHTTPClient(h.client),
 		otlpmetrichttp.WithRetry(otlpmetrichttp.RetryConfig{Enabled: false}),
@@ -264,7 +218,7 @@ func (h *Handle) startExport(ctx context.Context, serviceName string, cfg Config
 	h.meterProvider = sdkmetric.NewMeterProvider(
 		sdkmetric.WithResource(res),
 		sdkmetric.WithView(otelviews.Default()...),
-		sdkmetric.WithReader(sdkmetric.NewPeriodicReader(metricExp,
+		sdkmetric.WithReader(sdkmetric.NewPeriodicReader(exporter,
 			sdkmetric.WithInterval(interval),
 			sdkmetric.WithTimeout(exportTimeout),
 			sdkmetric.WithProducer(NewSchedulerLatencyProducer()),
@@ -309,6 +263,7 @@ func (h *Handle) shutdown(parent context.Context, timeout time.Duration) error {
 	}
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
+
 	var wg sync.WaitGroup
 	var metricErr error
 	if h.meterProvider != nil {
@@ -324,6 +279,7 @@ func (h *Handle) shutdown(parent context.Context, timeout time.Duration) error {
 		}
 	}
 	wg.Wait()
+
 	if h.unregisterRuntimeObservers != nil {
 		h.unregisterRuntimeObservers()
 	}
@@ -331,12 +287,4 @@ func (h *Handle) shutdown(parent context.Context, timeout time.Duration) error {
 		h.client.CloseIdleConnections()
 	}
 	return errors.Join(metricErr, traceErr)
-}
-
-var serviceName = regexp.MustCompile(`^[a-z0-9_-]+$`)
-
-// ValidServiceName reports whether name is 1 to 64 ASCII characters matching
-// ^[a-z0-9_-]+$.
-func ValidServiceName(name string) bool {
-	return len(name) <= 64 && serviceName.MatchString(name)
 }

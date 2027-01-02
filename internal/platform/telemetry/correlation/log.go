@@ -32,7 +32,8 @@ func NewLogger(w io.Writer) *slog.Logger {
 }
 
 func (h *contextHandler) Handle(ctx context.Context, r slog.Record) error {
-	extra := appendContextAttrs(ctx, make([]slog.Attr, 0, 3))
+	var buf [3]slog.Attr
+	extra := appendContextAttrs(ctx, buf[:0])
 	if len(extra) == 0 {
 		return h.Handler.Handle(ctx, r)
 	}
@@ -41,7 +42,11 @@ func (h *contextHandler) Handle(ctx context.Context, r slog.Record) error {
 		r.AddAttrs(extra...)
 		return h.Handler.Handle(ctx, r)
 	}
-	target := h.beforeGroup.WithAttrs(extra)
+	return h.withTopLevelAttrs(extra).Handle(ctx, r)
+}
+
+func (h *contextHandler) withTopLevelAttrs(attrs []slog.Attr) slog.Handler {
+	target := h.beforeGroup.WithAttrs(attrs)
 	for _, op := range h.groupOps {
 		if op.group != "" {
 			target = target.WithGroup(op.group)
@@ -49,7 +54,7 @@ func (h *contextHandler) Handle(ctx context.Context, r slog.Record) error {
 			target = target.WithAttrs(op.attrs)
 		}
 	}
-	return target.Handle(ctx, r)
+	return target
 }
 
 func (h *contextHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
