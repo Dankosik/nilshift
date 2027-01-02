@@ -96,11 +96,15 @@ func (obs Observation) logOutcome(outcome idempotency.Outcome, err error) string
 }
 
 // MapError adapts command and receipt errors for postgres.Observer.MapError:
-// idempotency.ErrUnresolved -> (outcome_unknown, unresolved),
+// postgres.ErrCommitUnknown delegates to postgres.TechnicalOutcome ahead of
+// domain errors, idempotency.ErrUnresolved -> (outcome_unknown, unresolved),
 // ErrDenied -> (denied, denied), idempotency.ErrMismatch -> (mismatch, mismatch),
 // and all other errors fall back to postgres.TechnicalOutcome.
 func MapError(ctx context.Context, err error) postgres.Result {
 	switch {
+	case errors.Is(err, postgres.ErrCommitUnknown):
+		_, outcome, cause := postgres.TechnicalOutcome(ctx, err)
+		return postgres.Result{Outcome: outcome, Cause: cause, Err: err}
 	case errors.Is(err, idempotency.ErrUnresolved):
 		return postgres.Result{Outcome: "outcome_unknown", Cause: "unresolved", Err: err}
 	case errors.Is(err, ErrDenied):

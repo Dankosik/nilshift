@@ -51,6 +51,11 @@ func TestSplitArgsByModule(t *testing.T) {
 		t.Fatalf("tests-only split = %+v", got)
 	}
 
+	got = splitArgsByModule([]string{"--tags", "keycloak", "--run", "^TestLogin$", "./tests/authentication/keycloak"})
+	if len(got) != 1 || got[0].dir != "tests" || !slices.Equal(got[0].testArgs, []string{"--tags", "keycloak", "--run", "^TestLogin$", "./authentication/keycloak"}) {
+		t.Fatalf("double-dash flags split = %+v", got)
+	}
+
 	got = splitArgsByModule([]string{"-p=1", "-parallel=1", "./examples/audit/integration", "./tests/integration/booking/integration"})
 	if len(got) != 2 ||
 		got[0].dir != "" || !slices.Equal(got[0].testArgs, []string{"-p=1", "-parallel=1", "./examples/audit/integration"}) ||
@@ -282,6 +287,8 @@ func TestRequiredPackagesForArgs(t *testing.T) {
 		"dev/checkboundaries",
 		"dev/checknoskip",
 		"examples/http/cmd/api",
+		"examples/rpc",
+		"examples/worker",
 		"internal/platform/jobs/jobstest",
 		"internal/platform/web",
 		"tests/contract",
@@ -296,6 +303,8 @@ func TestRequiredPackagesForArgs(t *testing.T) {
 		"dev/checkboundaries",
 		"dev/checknoskip",
 		"examples/http/cmd/api",
+		"examples/rpc",
+		"examples/worker",
 		"internal/platform/jobs/jobstest",
 		"internal/platform/web",
 	}
@@ -320,7 +329,7 @@ func TestRequiredPackagesForArgs(t *testing.T) {
 	}
 
 	integRoot := requiredPackagesForArgs([]string{"-tags=integration", "./..."}, "", mod, base, true)
-	for _, extra := range []string{"examples/invitations/integration", "examples/audit/integration"} {
+	for _, extra := range []string{"examples/invitations/integration", "examples/audit/integration", "examples/worker/integration"} {
 		if !slices.Contains(integRoot, extra) {
 			t.Fatalf("integration split root required %v missing %q", integRoot, extra)
 		}

@@ -80,6 +80,7 @@ boundaries:
 check-migrations:
     bash dev/migrations.sh lint examples tests internal/platform
     bash dev/migrations.sh check examples/invitations/schema/migrations
+    bash dev/migrations.sh check examples/worker/schema/migrations
 
 check-gen: boundaries check-migrations
     go run ./dev/generate check

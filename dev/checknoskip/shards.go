@@ -37,6 +37,7 @@ var indexedShardSpecs = []indexedShardSpec{
 			"TestStandaloneLibraryAdoptionModes": 4,
 			"TestBookingAdoption":                3,
 			"TestInvitationsRollout":             3,
+			"TestRoleProvisionedUpgrade":         3,
 			"TestInvitationEventMailAdoption":    2,
 			"TestInvitations":                    2,
 			"TestInventoryPaymentsSagaAdoption":  2,
@@ -247,6 +248,8 @@ func requiredRootModulePackages(args []string, module string, base map[string]li
 	if slices.Contains(args, "./...") {
 		addListedRequiredPackages(req, module, base)
 		req["examples/http/cmd/api"] = struct{}{}
+		req["examples/rpc"] = struct{}{}
+		req["examples/worker"] = struct{}{}
 		if !testsSplit {
 			req["tests/contract"] = struct{}{}
 			req["tests/integration/invitations/internal/svc"] = struct{}{}
@@ -281,6 +284,7 @@ func addListedRequiredPackages(req map[string]struct{}, module string, base map[
 func addRootIntegrationRequiredPackages(req map[string]struct{}, testsSplit bool) {
 	req["examples/invitations/integration"] = struct{}{}
 	req["examples/audit/integration"] = struct{}{}
+	req["examples/worker/integration"] = struct{}{}
 	if testsSplit {
 		return
 	}

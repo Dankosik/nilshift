@@ -130,7 +130,8 @@ func checkTarget(ctx context.Context, dir, modulePrefix string, target []string)
 	cmd := exec.CommandContext(ctx, "go", "list", "-tags="+suiteTagList, "-deps", "-test",
 		"-json=ImportPath,ForTest,Imports,Deps", "./...")
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), target...)
+	cmd.Env = append(os.Environ(), "GOWORK=off")
+	cmd.Env = append(cmd.Env, target...)
 	cmd.Stderr = os.Stderr
 	out, err := cmd.Output()
 	if err != nil {

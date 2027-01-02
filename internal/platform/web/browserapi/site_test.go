@@ -82,6 +82,11 @@ func TestBrowserPreflight(t *testing.T) {
 		if err := browserapi.Run(t.Context(), opts, c, incomplete); !errors.Is(err, configerr.ErrAssembly) {
 			t.Errorf("incomplete site %+v = %v, want ErrAssembly", incomplete, err)
 		}
+		if srv, err := browserapi.Local(service.LocalConfig{
+			Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 1000, MaxConcurrent: 4, MaxBytes: 1024,
+		}, browser.Config{}, nil, nil, incomplete); srv != nil || !errors.Is(err, configerr.ErrAssembly) {
+			t.Errorf("Local incomplete site %+v = (%v, %v), want ErrAssembly", incomplete, srv, err)
+		}
 	}
 	if err := os.WriteFile(c.Identity.CookieKeyFile, make([]byte, 32), 0o600); err != nil {
 		t.Fatal(err)

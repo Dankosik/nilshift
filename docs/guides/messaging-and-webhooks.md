@@ -8,7 +8,7 @@ Use this guide to publish durable domain facts through a transactional outbox, c
 
 Share one typed Protobuf contract (`internal/platform/messaging/event`) per versioned subject. Producer, relay, and subscriber reuse one pure domain validation function checking envelope entity, revision, and causal link. Keep broker streams and subjects with the producer and relay so consumers never import queue packages.
 
-Check every product Protobuf contract explicitly in CI—default discovery can miss product contracts and check only the platform envelope. Copy `dev/generate` without repository tests, install Buf and Go Protobuf plugins (`mise install` and `just tools`), keep `buf.gen.yaml` beside `api/`, and reserve `gen/` or `internal/gen/` for generated Go bindings:
+Copy `dev/generate` without repository tests, install Buf and Go Protobuf plugins (`mise install` and `just tools`), keep `buf.gen.yaml` beside `api/`, and reserve `gen/` or `internal/gen/` for generated Go bindings. Running `go run ./dev/generate check` discovers every product `buf.gen.yaml` across the repository (excluding dotfiles, `vendor`, `node_modules`, `testdata`, and top-level `dev/`); pass a directory to target one contract:
 
 ```sh
 go run ./dev/generate generate proto loyalty/events/api

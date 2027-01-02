@@ -41,7 +41,7 @@ go run ./dev/generate generate http approvals/api
 go run ./dev/generate check http approvals/api
 ```
 
-For an existing service, keep its profile and resolve `server-handler.tmpl` relative to the profile directory (for example `services/approvals/api` needs `../../../dev/generate/bearer.tmpl`). In an independent product copy, check each published contract directory explicitly in CI; automatic discovery covers only template roots. Regenerate bindings from scratch twice and compare before handoff.
+For an existing service, keep its profile and resolve `server-handler.tmpl` relative to the profile directory (for example `services/approvals/api` needs `../../../dev/generate/bearer.tmpl`). In an independent product copy, `go run ./dev/generate check` automatically discovers `oapi-codegen.yaml` and `buf.gen.yaml` across the repository (skipping dotfiles, `vendor`, `node_modules`, `testdata`, and top-level `dev/`); pass `check http <dir>` to target one contract. Regenerate bindings from scratch twice and compare before handoff.
 
 | Operation | Platform responsibility | Product responsibility |
 | --- | --- | --- |

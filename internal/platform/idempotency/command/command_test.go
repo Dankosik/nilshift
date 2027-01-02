@@ -338,6 +338,7 @@ func TestMapError(t *testing.T) {
 		{"mismatch", t.Context(), idempotency.ErrMismatch, "mismatch", "mismatch"},
 		{"mismatch_wrapped", t.Context(), fmt.Errorf("intent: %w", idempotency.ErrMismatch), "mismatch", "mismatch"},
 		{"unresolved_before_denied", t.Context(), errors.Join(command.ErrDenied, idempotency.ErrUnresolved), "outcome_unknown", "unresolved"},
+		{"commit_unknown_before_denied", t.Context(), errors.Join(command.ErrDenied, postgres.ErrCommitUnknown), "outcome_unknown", "failed"},
 		{"denied_before_mismatch", t.Context(), errors.Join(idempotency.ErrMismatch, command.ErrDenied), "denied", "denied"},
 		{"unresolved_after_deadline", expired, idempotency.ErrUnresolved, "outcome_unknown", "unresolved"},
 		{"denied_after_deadline", expired, command.ErrDenied, "denied", "denied"},

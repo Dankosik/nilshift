@@ -63,10 +63,19 @@ teardown() {
   printf 'Local development stack stopped and %s removed.\n' "$local_dir"
 }
 
+refuse_symlink() {
+  local path="$1"
+  if [[ -L "$path" ]]; then
+    printf 'Refusing symlink at %s\n' "$path" >&2
+    exit 1
+  fi
+}
+
 ensure_secret_file() {
   local path="$1"
   local value
-  if [[ -f "$path" && -s "$path" && ! -L "$path" ]]; then
+  refuse_symlink "$path"
+  if [[ -f "$path" && -s "$path" ]]; then
     chmod 0600 "$path"
     return 0
   fi
@@ -80,6 +89,8 @@ ensure_secret_file() {
 
 generate_ca() {
   local ca_cnf="$tmp_dir/ca.cnf"
+  refuse_symlink "$certs_dir/ca.key"
+  refuse_symlink "$certs_dir/ca.crt"
   cat >"$ca_cnf" <<'EOF'
 [req]
 distinguished_name = dn
@@ -119,6 +130,8 @@ issue_leaf_cert() {
   local csr_file="$tmp_dir/${name}.csr"
   local key_file="$certs_dir/${name}.key"
   local crt_file="$certs_dir/${name}.crt"
+  refuse_symlink "$key_file"
+  refuse_symlink "$crt_file"
 
   cat >"$csr_cnf" <<EOF
 [req]
@@ -351,9 +364,10 @@ main() {
 
   local primary_role="${role_list[0]}"
   local migrate_target="./cmd/migrate"
-  if [[ "$owner" == "invitations" ]]; then
-    migrate_target="./examples/invitations/cmd/migrate"
-  fi
+  case "$owner" in
+    invitations) migrate_target="./examples/invitations/cmd/migrate" ;;
+    fulfillment) migrate_target="./examples/worker/cmd/migrate" ;;
+  esac
 
   cat <<EOF
 

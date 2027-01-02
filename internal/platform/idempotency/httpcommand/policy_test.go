@@ -117,6 +117,7 @@ func TestBodylessCommand(t *testing.T) {
 		status      int
 	}{
 		{status: 400},
+		{query: "?", keys: []string{quoted}, status: 400},
 		{query: "?q=x", keys: []string{quoted}, status: 400},
 		{body: "{}", keys: []string{quoted}, status: 400},
 		{keys: []string{quoted}, status: 403},
@@ -186,6 +187,8 @@ func TestRejectsInvalidConfiguration(t *testing.T) {
 			})
 		case "/json-no-limit":
 			httpcommand.RunJSON(w, r, &policy, 0, runJSON, success)
+		case "/json-negative-limit":
+			httpcommand.RunJSON(w, r, &policy, -1, runJSON, success)
 		case "/json-nil-run":
 			httpcommand.RunJSON[int, body, string](w, r, &policy, 64, nil, success)
 		case "/json-nil-success":
@@ -219,6 +222,7 @@ func TestRejectsInvalidConfiguration(t *testing.T) {
 		{"/json-no-problem", key},
 		{"/json-no-limit", key},
 		{"/json-no-limit", "invalid"},
+		{"/json-negative-limit", key},
 		{"/json-nil-run", key},
 		{"/json-nil-run", "invalid"},
 		{"/json-nil-success", key},

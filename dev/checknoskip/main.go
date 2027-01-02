@@ -217,6 +217,9 @@ func parseCLI(argv []string) (cliOptions, error) {
 }
 
 func flagTakesValue(flag string) bool {
+	if strings.HasPrefix(flag, "--") {
+		flag = flag[1:]
+	}
 	switch flag {
 	case "-C", "-p", "-parallel", "-count", "-run", "-skip", "-timeout", "-tags", "-mod", "-o",
 		"-exec", "-cpu", "-bench", "-benchtime", "-fuzz", "-fuzztime", "-fuzzminimizetime",
