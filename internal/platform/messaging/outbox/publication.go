@@ -20,6 +20,8 @@ const (
 	Kind = "publish_event"
 	// Queue is the River queue dedicated to outbox publication jobs.
 	Queue = "publish"
+
+	maxStreamNameBytes = 255
 )
 
 // ErrInvalid indicates an invalid stream name, malformed event envelope, or
@@ -49,7 +51,11 @@ type PublicationRef struct {
 }
 
 func publicationRef(id event.Identity, jobID int64) PublicationRef {
-	return PublicationRef{EventID: id.ID, JobID: jobID, Digest: id.Digest}
+	return PublicationRef{
+		EventID: id.ID,
+		JobID:   jobID,
+		Digest:  id.Digest,
+	}
 }
 
 // Publication is an opened and validated outbox job ready for relay
@@ -64,7 +70,9 @@ type Publication struct {
 // ValidStream reports whether name is a clean JetStream stream token within
 // 255 bytes containing no dots, wildcards, or path separators.
 func ValidStream(name string) bool {
-	return len(name) <= 255 && strict.CleanToken(name) && !strings.ContainsAny(name, ".*>/\\")
+	return len(name) <= maxStreamNameBytes &&
+		strict.CleanToken(name) &&
+		!strings.ContainsAny(name, ".*>/\\")
 }
 
 // Open validates jobID, Stream, and envelope integrity (matching EventID),
@@ -106,6 +114,9 @@ func RecordTx(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], stre
 // ReadRef scans (event_id, job_id, sha256_digest) from row and validates the
 // event UUIDv7, positive job ID, and 32-byte digest length.
 func ReadRef(row pgx.Row) (PublicationRef, error) {
+	if row == nil {
+		return PublicationRef{}, ErrInvalid
+	}
 	var ref PublicationRef
 	var digest []byte
 	if err := row.Scan(&ref.EventID, &ref.JobID, &digest); err != nil {

@@ -289,6 +289,22 @@ func testDrain(t *testing.T, s *broker.Server) {
 			}
 		})
 	}
+	t.Run("pre_canceled", func(t *testing.T) {
+		pub := open(t, s, broker.Publisher)
+		draining := pub.Conn.StatusChanged(nats.DRAINING_SUBS)
+		defer pub.Conn.RemoveStatusListener(draining)
+		canceled, cancel := context.WithCancel(t.Context())
+		cancel()
+		if err := pub.Drain(canceled); !errors.Is(err, context.Canceled) {
+			t.Fatalf("pre-canceled Drain = %v, want context.Canceled", err)
+		}
+		if len(draining) != 0 {
+			t.Fatal("pre-canceled Drain started connection drain")
+		}
+		if !pub.Conn.IsClosed() {
+			t.Fatal("pre-canceled Drain left connection open")
+		}
+	})
 	pub := open(t, s, broker.Publisher)
 	if err := pub.Conn.Publish("orders.cancelled.v1", nil); err != nil {
 		t.Fatal(err)

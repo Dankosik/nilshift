@@ -26,6 +26,9 @@ func (r Route[P]) Valid() bool {
 // RecordTx mints a new UUIDv7 event ID, encodes o and payload with r.Contract,
 // and inserts the PublishEvent job into tx.
 func (r Route[P]) RecordTx(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], o event.Occurrence, payload P) (PublicationRef, error) {
+	if !ValidStream(r.Stream) {
+		return PublicationRef{}, ErrInvalid
+	}
 	msg, err := r.Contract.Encode(uuid.NewV7().String(), o, payload)
 	if err != nil {
 		return PublicationRef{}, err
