@@ -8,6 +8,13 @@ import (
 	"example.com/backend/internal/platform/service"
 )
 
+const (
+	startupCanceledReason = "startup_canceled"
+	startupTimeoutReason  = "startup_timeout"
+)
+
+var lifecycleErrors = [...]error{proc.ErrAssembly, proc.ErrRegistration}
+
 // StartupDiagnostic holds a redacted operator diagnostic message and optional
 // lifecycle sentinel error returned by [KnownStartupReason] or
 // [StartupReasons.Known].
@@ -58,13 +65,13 @@ func (r StartupReasons) Known(err error) (StartupDiagnostic, bool) {
 		}
 		return StartupDiagnostic{Text: text, LifecycleError: shutdown}, true
 	}
-	for _, lifecycleErr := range []error{proc.ErrAssembly, proc.ErrRegistration} {
+	for _, lifecycleErr := range lifecycleErrors {
 		if errors.Is(err, lifecycleErr) {
 			return StartupDiagnostic{Text: lifecycleErr.Error(), LifecycleError: lifecycleErr}, true
 		}
 	}
 	serviceCause, hasServiceCause := service.StartupCause(err)
-	if hasServiceCause && serviceCause != "startup_canceled" && serviceCause != "startup_timeout" {
+	if hasServiceCause && serviceCause != startupCanceledReason && serviceCause != startupTimeoutReason {
 		return StartupDiagnostic{Text: serviceCause}, true
 	}
 	if errors.Is(err, service.ErrServe) {
@@ -82,7 +89,7 @@ func (r StartupReasons) Known(err error) (StartupDiagnostic, bool) {
 		return StartupDiagnostic{Text: serviceCause}, true
 	}
 	if errors.Is(err, ErrStartupTimeout) {
-		return StartupDiagnostic{Text: "startup_timeout"}, true
+		return StartupDiagnostic{Text: startupTimeoutReason}, true
 	}
 	if errors.Is(err, ErrStartup) || (r.StartupError != nil && errors.Is(err, r.StartupError)) {
 		return StartupDiagnostic{Text: r.fallback()}, true

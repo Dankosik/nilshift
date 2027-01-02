@@ -85,7 +85,11 @@ func TestLocalDiagnostics(t *testing.T) {
 	}
 	cfg.ListenOn = listener.Addr().String()
 	err = workerhttp.RunLocal(ctx, &cfg, func(ctx context.Context, bind worker.BeforeIntake) error {
-		return bind(ctx, func(context.Context) bool { return true })
+		firstErr := bind(ctx, func(context.Context) bool { return true })
+		if secondErr := bind(ctx, func(context.Context) bool { return true }); !errors.Is(secondErr, configerr.ErrAssembly) {
+			t.Errorf("second bind after listen failure = %v, want ErrAssembly", secondErr)
+		}
+		return firstErr
 	})
 	if !errors.Is(err, service.ErrListen) || strings.Contains(logs.String(), "listen_failed") {
 		t.Errorf("expected a single listen_failed error, got %v and logs %s", err, logs.String())

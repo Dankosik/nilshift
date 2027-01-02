@@ -2,12 +2,16 @@ package telemetry_test
 
 import (
 	"encoding/json/v2"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/riverqueue/river/rivertype"
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/metric/noop"
 
 	jobtelemetry "example.com/backend/internal/platform/jobs/internal/telemetry"
 	"example.com/backend/internal/platform/telemetry/oteltest"
@@ -91,5 +95,40 @@ func TestRecordAttemptMetricsLogsAndProviderIsolation(t *testing.T) {
 	nextPoints := oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, nextReader), "jobs_attempts_total")
 	if len(nextPoints) != 1 || nextPoints[0].Value != 1 {
 		t.Fatalf("isolated provider points = %+v, want single point", nextPoints)
+	}
+}
+
+type failingMeterProvider struct {
+	noop.MeterProvider
+}
+
+func (failingMeterProvider) Meter(string, ...metric.MeterOption) metric.Meter {
+	return failingMeter{}
+}
+
+type failingMeter struct {
+	noop.Meter
+}
+
+func (failingMeter) Int64Counter(string, ...metric.Int64CounterOption) (metric.Int64Counter, error) {
+	return nil, errors.New("counter unavailable")
+}
+
+func (failingMeter) Float64Histogram(string, ...metric.Float64HistogramOption) (metric.Float64Histogram, error) {
+	return nil, errors.New("histogram unavailable")
+}
+
+func TestRecordAttemptToleratesMeterInstrumentErrors(t *testing.T) {
+	oteltest.IsolateGlobals(t)
+	otel.SetMeterProvider(failingMeterProvider{})
+	logs := oteltest.CaptureLogs(t)
+
+	now := time.Date(2026, 4, 10, 12, 0, 0, 0, time.UTC)
+	jobtelemetry.RecordAttempt(t.Context(), &rivertype.JobRow{
+		ID: 7, Queue: "mail", Kind: "send_v1", Attempt: 1, MaxAttempts: 3, ScheduledAt: now,
+	}, jobtelemetry.Attempt{Start: now, Elapsed: time.Millisecond, Outcome: "success"})
+
+	if !strings.Contains(logs.String(), `"msg":"river attempt"`) {
+		t.Fatalf("missing attempt log after meter failure: %s", logs.String())
 	}
 }

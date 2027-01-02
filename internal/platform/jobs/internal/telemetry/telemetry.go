@@ -37,17 +37,21 @@ type Attempt struct {
 
 func RecordAttempt(ctx context.Context, job *rivertype.JobRow, attempt Attempt) {
 	metrics, _ := jobMetrics()
-	metrics.attempts.Add(ctx, 1, metric.WithAttributeSet(attribute.NewSet(
-		attribute.String("job.queue", job.Queue),
-		attribute.String("job.kind", job.Kind),
-		attribute.String("job.outcome", attempt.Outcome),
-		attribute.Bool("job.exhausted", attempt.Exhausted),
-	)))
-	metrics.duration.Record(ctx, attempt.Elapsed.Seconds(), metric.WithAttributeSet(attribute.NewSet(
-		attribute.String("job.queue", job.Queue),
-		attribute.String("job.kind", job.Kind),
-		attribute.String("job.outcome", attempt.Outcome),
-	)))
+	if metrics.attempts != nil {
+		metrics.attempts.Add(ctx, 1, metric.WithAttributeSet(attribute.NewSet(
+			attribute.String("job.queue", job.Queue),
+			attribute.String("job.kind", job.Kind),
+			attribute.String("job.outcome", attempt.Outcome),
+			attribute.Bool("job.exhausted", attempt.Exhausted),
+		)))
+	}
+	if metrics.duration != nil {
+		metrics.duration.Record(ctx, attempt.Elapsed.Seconds(), metric.WithAttributeSet(attribute.NewSet(
+			attribute.String("job.queue", job.Queue),
+			attribute.String("job.kind", job.Kind),
+			attribute.String("job.outcome", attempt.Outcome),
+		)))
+	}
 	slog.LogAttrs(ctx, slog.LevelInfo, "river attempt",
 		slog.Int64("job_id", job.ID),
 		slog.String("queue", job.Queue),

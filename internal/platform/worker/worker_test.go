@@ -306,6 +306,30 @@ func TestRunLifecycleAndDrainTimeoutLeakGuard(t *testing.T) {
 		if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, worker.ErrStartupTimeout) {
 			t.Fatalf("parent deadline = %v, want context.DeadlineExceeded", err)
 		}
+
+		closedLn, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		refusedAddr := closedLn.Addr().String()
+		if err := closedLn.Close(); err != nil {
+			t.Fatal(err)
+		}
+		refusedFix := fix
+		refusedFix.Address = refusedAddr
+		refusedOpts := worker.Options{
+			Owner:          "orders",
+			ServiceName:    "orders-worker",
+			Postgres:       refusedFix.Config("orders", "orders_worker"),
+			StartupTimeout: 2 * time.Second,
+		}
+		err = worker.Run(t.Context(), refusedOpts, func(context.Context, *pgxpool.Pool) error {
+			t.Fatal("run entered despite unreachable postgres ping")
+			return nil
+		})
+		if err == nil || errors.Is(err, worker.ErrStartupTimeout) {
+			t.Fatalf("unreachable ping = %v, want immediate startup failure", err)
+		}
 	})
 
 	t.Run("rejects_invalid_telemetry_and_postgres_config", func(t *testing.T) {
@@ -411,11 +435,16 @@ func TestCanceledPreparationKeepsFailureAndReleasesResources(t *testing.T) {
 }
 
 func TestDependencyInterruptionIsNotWorkerCancellation(t *testing.T) {
-	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+	for _, cause := range []error{
+		context.Canceled,
+		context.DeadlineExceeded,
+		errors.Join(context.Canceled, context.DeadlineExceeded),
+	} {
 		err := worker.RunManaged(t.Context(), worker.Options{}, func(context.Context, *proc.Scope) (worker.Assemble, error) {
 			return nil, cause
 		})
-		if !errors.Is(err, worker.ErrStartup) || errors.Is(err, worker.ErrStartupTimeout) || errors.Is(err, cause) {
+		if !errors.Is(err, worker.ErrStartup) || errors.Is(err, worker.ErrStartupTimeout) ||
+			errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("dependency returned %v while startup was active, got %v", cause, err)
 		}
 	}
@@ -445,6 +474,15 @@ func TestStartupTimeoutKeepsPreparationFailure(t *testing.T) {
 		})
 		if !errors.Is(err, refused) || !errors.Is(err, worker.ErrStartupTimeout) || errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("timed out refusal = %v, want refused + ErrStartupTimeout", err)
+		}
+	})
+	synctest.Test(t, func(t *testing.T) {
+		err := worker.RunManaged(t.Context(), worker.Options{StartupTimeout: time.Second}, func(startup context.Context, _ *proc.Scope) (worker.Assemble, error) {
+			<-startup.Done()
+			return nil, errors.Join(context.Canceled, startup.Err())
+		})
+		if !errors.Is(err, worker.ErrStartupTimeout) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("mixed context errors at deadline = %v, want ErrStartupTimeout without raw context errors", err)
 		}
 	})
 }

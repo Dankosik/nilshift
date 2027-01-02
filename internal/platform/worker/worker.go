@@ -5,13 +5,11 @@
 package worker
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"os"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -22,6 +20,7 @@ import (
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/service/ctxerr"
 	"example.com/backend/internal/platform/telemetry"
 )
 
@@ -77,7 +76,12 @@ type Assemble func(context.Context, *pgxpool.Pool, *proc.Scope) (Launch, error)
 // [ErrStartupTimeout] if the managed startup budget expired).
 type Launch func(ctx context.Context, started func()) error
 
-type startupDeadline struct{}
+type startupDeadlineKey struct{}
+
+func startupDeadlineFrom(ctx context.Context) (time.Time, bool) {
+	deadline, ok := ctx.Value(startupDeadlineKey{}).(time.Time)
+	return deadline, ok
+}
 
 // WithStartupBudget records a startup deadline of timeout (defaulting to
 // [StartupTimeout] when <= 0) on ctx, preserving any earlier startup deadline
@@ -87,16 +91,16 @@ func WithStartupBudget(ctx context.Context, timeout time.Duration) context.Conte
 		timeout = StartupTimeout
 	}
 	deadline := time.Now().Add(timeout)
-	if original, ok := ctx.Value(startupDeadline{}).(time.Time); ok && original.Before(deadline) {
+	if original, ok := startupDeadlineFrom(ctx); ok && original.Before(deadline) {
 		return ctx
 	}
-	return context.WithValue(ctx, startupDeadline{}, deadline)
+	return context.WithValue(ctx, startupDeadlineKey{}, deadline)
 }
 
 // StartupContext derives a startup context bounded by the deadline attached via
 // [WithStartupBudget], or [StartupTimeout] if none is set.
 func StartupContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	if deadline, ok := ctx.Value(startupDeadline{}).(time.Time); ok {
+	if deadline, ok := startupDeadlineFrom(ctx); ok {
 		return context.WithDeadline(ctx, deadline)
 	}
 	return context.WithTimeout(ctx, StartupTimeout)
@@ -120,67 +124,6 @@ func Run(ctx context.Context, opts Options, run func(context.Context, *pgxpool.P
 	return RunManaged(ctx, opts, func(context.Context, *proc.Scope) (Assemble, error) {
 		return assemble, nil
 	})
-}
-
-type process struct{ db pgrun.Resources }
-
-func (p *process) open(ctx context.Context, opts Options) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	var telCfg telemetry.Config
-	if opts.Telemetry != nil {
-		telCfg = *opts.Telemetry
-	}
-	start, err := telemetry.Prepare(opts.ServiceName, telCfg)
-	if err != nil {
-		return ConfigError(err)
-	}
-	pool, err := postgres.NewWorkerPool(ctx, opts.Owner, opts.Postgres)
-	if err != nil {
-		return ConfigError(err)
-	}
-	if err := p.db.Start(ctx, pool, "worker", start); err != nil {
-		return ConfigError(err)
-	}
-	if opts.CheckAccess != nil {
-		if err := opts.CheckAccess(ctx, p.db.Pool); err != nil {
-			return err
-		}
-	}
-	return ctx.Err()
-}
-
-func (p *process) finish(ctx context.Context, resources *proc.Resources, starting bool, err error) error {
-	resources.Stop()
-	if !proc.CanReleaseDependencies(err, ErrDrainTimeout) {
-		p.reportTimeout(ctx, proc.ShutdownCause(err, ErrDrainTimeout))
-		return err
-	}
-	budget := poolCloseTimeout + p.db.FlushReserve()
-	cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), budget)
-	defer stop()
-	result := p.db.Close(cleanup, resources.Close(cleanup))
-	if result.TelemetryFailed {
-		slog.WarnContext(cleanup, "worker shutdown", "phase", "telemetry_stopped", "outcome", "failed")
-	}
-	closeErr := result.Err
-	if closeErr == nil {
-		return err
-	}
-	if errors.Is(closeErr, proc.ErrDrain) {
-		p.reportTimeout(ctx, proc.ErrDrain)
-	} else if errors.Is(closeErr, proc.ErrCleanupTimeout) {
-		p.reportTimeout(ctx, proc.ErrCleanupTimeout)
-	}
-	if starting {
-		return proc.StartupResult(err, closeErr)
-	}
-	return errors.Join(err, closeErr)
-}
-
-func (p *process) reportTimeout(ctx context.Context, reason error) {
-	slog.ErrorContext(ctx, "worker shutdown", "reason", reason.Error(), "acquired", p.db.Acquired())
 }
 
 // RunManaged runs a worker owning its telemetry and PostgreSQL worker pool.
@@ -209,7 +152,7 @@ func RunWithPool(ctx context.Context, pool *pgxpool.Pool, assemble Assemble) err
 	if pool == nil || assemble == nil {
 		return configerr.ErrAssembly
 	}
-	if ctx.Value(startupDeadline{}) == nil {
+	if _, ok := startupDeadlineFrom(ctx); !ok {
 		ctx = WithStartupBudget(ctx, StartupTimeout)
 	}
 	return runProcess(ctx, Options{}, pool, func(context.Context, *proc.Scope) (Assemble, error) {
@@ -220,9 +163,50 @@ func RunWithPool(ctx context.Context, pool *pgxpool.Pool, assemble Assemble) err
 func runProcess(ctx context.Context, opts Options, borrowed *pgxpool.Pool, prepare PrepareBeforePool) (err error) {
 	startup, cancel := StartupContext(ctx)
 	defer cancel()
-	managed := borrowed == nil
-	var p process
-	var run Launch
+
+	p := process{managed: borrowed == nil}
+	resources, launch, err := p.assemble(startup, opts, borrowed, prepare)
+	confirmations := 0
+	defer func() { err = p.finish(ctx, resources, confirmations == 0, err) }()
+
+	if err == nil {
+		err = p.verifyStartup(startup, opts, resources)
+	}
+	if err != nil {
+		return p.startupFailure(ctx, startup, err)
+	}
+
+	stop := context.AfterFunc(ctx, resources.Stop)
+	defer stop()
+	err = launch(ctx, func() {
+		confirmations++
+		if confirmations > 1 {
+			return
+		}
+		cancel()
+		if p.managed {
+			service.LogRuntime(ctx, "worker")
+		}
+	})
+	switch {
+	case confirmations > 1:
+		return errors.Join(err, configerr.ErrAssembly)
+	case confirmations == 1:
+		return err
+	}
+	if err = cmp.Or(err, startup.Err()); err == nil {
+		return configerr.ErrAssembly
+	}
+	return p.startupFailure(ctx, startup, err)
+}
+
+type process struct {
+	managed bool
+	db      pgrun.Resources
+}
+
+func (p *process) assemble(startup context.Context, opts Options, borrowed *pgxpool.Pool, prepare PrepareBeforePool) (*proc.Resources, Launch, error) {
+	var launch Launch
 	resources, err := proc.Assemble(func(life *proc.Scope) error {
 		if err := startup.Err(); err != nil {
 			return err
@@ -235,64 +219,99 @@ func runProcess(ctx context.Context, opts Options, borrowed *pgxpool.Pool, prepa
 			return configerr.ErrAssembly
 		}
 		pool := borrowed
-		if managed {
+		if p.managed {
 			if err := p.open(startup, opts); err != nil {
 				return err
 			}
 			pool = p.db.Pool
 		}
-		run, err = assemble(startup, pool, life)
-		if err == nil && run == nil {
+		launch, err = assemble(startup, pool, life)
+		if err == nil && launch == nil {
 			return configerr.ErrAssembly
 		}
 		return err
 	})
-	confirmations := 0
-	defer func() { err = p.finish(ctx, resources, confirmations == 0, err) }()
-	if err == nil {
-		err = resources.CheckStartupAccess(startup)
-	}
-	if err == nil && managed && opts.CheckAccess == nil {
-		err = p.db.Pool.Ping(startup)
-		if err == nil {
-			err = startup.Err()
-		}
-	}
-	if err != nil {
-		if managed {
-			return classifyStartupError(ctx, startup, err)
-		}
-		return proc.CheckStartup(startup, err)
-	}
+	return resources, launch, err
+}
 
-	stop := context.AfterFunc(ctx, resources.Stop)
-	defer stop()
-	err = run(ctx, func() {
-		confirmations++
-		if confirmations > 1 {
-			return
-		}
-		cancel()
-		if managed {
-			service.LogRuntime(ctx, "worker")
-		}
-	})
-	if confirmations > 1 {
-		return errors.Join(err, configerr.ErrAssembly)
-	}
-	if confirmations == 1 {
+func (p *process) open(ctx context.Context, opts Options) error {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err == nil {
-		err = startup.Err()
+	var telCfg telemetry.Config
+	if opts.Telemetry != nil {
+		telCfg = *opts.Telemetry
 	}
-	if err == nil {
-		return configerr.ErrAssembly
+	start, err := telemetry.Prepare(opts.ServiceName, telCfg)
+	if err != nil {
+		return ConfigError(err)
 	}
-	if managed {
-		return classifyStartupError(ctx, startup, err)
+	pool, err := postgres.NewWorkerPool(ctx, opts.Owner, opts.Postgres)
+	if err != nil {
+		return ConfigError(err)
+	}
+	if err := p.db.Start(ctx, pool, "worker", start); err != nil {
+		return ConfigError(err)
+	}
+	if opts.CheckAccess != nil {
+		if err := opts.CheckAccess(ctx, p.db.Pool); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+func (p *process) verifyStartup(startup context.Context, opts Options, resources *proc.Resources) error {
+	if err := resources.CheckStartupAccess(startup); err != nil {
+		return err
+	}
+	if p.managed && opts.CheckAccess == nil {
+		if err := p.db.Pool.Ping(startup); err != nil {
+			return err
+		}
+		return startup.Err()
+	}
+	return nil
+}
+
+func (p *process) startupFailure(parent, startup context.Context, err error) error {
+	if p.managed {
+		return classifyStartupError(parent, startup, err)
 	}
 	return proc.CheckStartup(startup, err)
+}
+
+func (p *process) finish(ctx context.Context, resources *proc.Resources, starting bool, err error) error {
+	resources.Stop()
+	if !proc.CanReleaseDependencies(err, ErrDrainTimeout) {
+		p.reportTimeout(ctx, proc.ShutdownCause(err, ErrDrainTimeout))
+		return err
+	}
+	budget := poolCloseTimeout + p.db.FlushReserve()
+	cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), budget)
+	defer stop()
+	result := p.db.Close(cleanup, resources.Close(cleanup))
+	if result.TelemetryFailed {
+		slog.WarnContext(cleanup, "worker shutdown", "phase", "telemetry_stopped", "outcome", "failed")
+	}
+	closeErr := result.Err
+	if closeErr == nil {
+		return err
+	}
+	switch {
+	case errors.Is(closeErr, proc.ErrDrain):
+		p.reportTimeout(ctx, proc.ErrDrain)
+	case errors.Is(closeErr, proc.ErrCleanupTimeout):
+		p.reportTimeout(ctx, proc.ErrCleanupTimeout)
+	}
+	if starting {
+		return proc.StartupResult(err, closeErr)
+	}
+	return errors.Join(err, closeErr)
+}
+
+func (p *process) reportTimeout(ctx context.Context, reason error) {
+	slog.ErrorContext(ctx, "worker shutdown", "reason", reason.Error(), "acquired", p.db.Acquired())
 }
 
 func classifyStartupError(parent, startup context.Context, err error) error {
@@ -300,17 +319,11 @@ func classifyStartupError(parent, startup context.Context, err error) error {
 		return proc.CheckStartup(parent, err)
 	}
 	timedOut := startup.Err() == context.DeadlineExceeded
-	_, joined := errors.AsType[interface {
-		error
-		Unwrap() []error
-	}](err)
-	if !joined {
-		if timedOut && errors.Is(err, context.DeadlineExceeded) {
+	if ctxerr.All(err, isContextError) {
+		if timedOut {
 			return ErrStartupTimeout
 		}
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return ErrStartup
-		}
+		return ErrStartup
 	}
 	if timedOut {
 		return errors.Join(err, ErrStartupTimeout)
@@ -318,51 +331,6 @@ func classifyStartupError(parent, startup context.Context, err error) error {
 	return err
 }
 
-// ValidIdentity reports whether owner is non-empty without leading or trailing
-// whitespace and serviceName satisfies [telemetry.ValidServiceName].
-func ValidIdentity(owner, serviceName string) bool {
-	return owner != "" && strings.TrimSpace(owner) == owner && telemetry.ValidServiceName(serviceName)
-}
-
-// CommandLabel formats serviceName with hyphens replaced by spaces for error
-// messages, returning fallback if serviceName is not a valid service name.
-func CommandLabel(serviceName, fallback string) string {
-	if !telemetry.ValidServiceName(serviceName) {
-		return fallback
-	}
-	return strings.ReplaceAll(serviceName, "-", " ")
-}
-
-// LoadConfig loads strict YAML configuration via [service.LoadConfig] and
-// wraps validation errors with [ErrConfig].
-func LoadConfig[C any](ctx context.Context, defaultFile string, args []string) (C, error) {
-	cfg, err := service.LoadConfig[C](ctx, defaultFile, args)
-	return cfg, ConfigError(err)
-}
-
-// ConfigError wraps errors matching [configerr.ErrInvalid] with [ErrConfig]
-// and returns other errors unchanged.
-func ConfigError(err error) error {
-	if errors.Is(err, configerr.ErrInvalid) {
-		return fmt.Errorf("%w: %w", ErrConfig, err)
-	}
-	return err
-}
-
-// ReportFailure writes a single-line failure diagnostic to stderr (defaulting
-// to [os.Stderr]) using reason, distinguishing [*proc.StartupError] cleanup
-// failures, and returns exit code 0 when err is nil or 1 otherwise.
-func ReportFailure(stderr io.Writer, label string, err error, reason func(error) string) int {
-	if err == nil {
-		return 0
-	}
-	if stderr == nil {
-		stderr = os.Stderr
-	}
-	if failure, ok := errors.AsType[*proc.StartupError](err); ok {
-		_, _ = fmt.Fprintf(stderr, "%s failed %s cleanup=%s\n", label, reason(failure.Primary), reason(failure.Cleanup))
-	} else {
-		_, _ = fmt.Fprintln(stderr, label, "failed", reason(err))
-	}
-	return 1
+func isContextError(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }

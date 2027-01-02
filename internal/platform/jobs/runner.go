@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
-	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/worker"
 )
@@ -189,6 +188,16 @@ type riverProcess struct {
 	totalDrain time.Duration
 }
 
+func (p riverProcess) startAsync(run, startup context.Context) <-chan error {
+	done := make(chan error, 1)
+	go func() {
+		start := time.Now()
+		err := p.client.Start(run)
+		done <- dbObserver(p.pool).Observe(startup, "river_start", start, err)
+	}()
+	return done
+}
+
 func (p riverProcess) serve(ctx, startup context.Context, started func(), signal *worker.Readiness, ready func(context.Context) bool) error {
 	run, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -197,13 +206,7 @@ func (p riverProcess) serve(ctx, startup context.Context, started func(), signal
 		cancel()
 		return proc.StartupResult(cause, p.drain(pending, readinessDrained))
 	}
-	startResult := make(chan error, 1)
-	go func() {
-		start := time.Now()
-		err := p.client.Start(run)
-		obs := postgres.Observer{Pool: p.pool, Message: "jobs_database"}
-		startResult <- obs.Observe(startup, "river_start", start, err)
-	}()
+	startResult := p.startAsync(run, startup)
 	select {
 	case err := <-startResult:
 		if err != nil {
@@ -229,26 +232,27 @@ func (p riverProcess) serve(ctx, startup context.Context, started func(), signal
 }
 
 func (p riverProcess) drain(pendingStart <-chan error, readinessDrained <-chan struct{}) error {
-	timeout := time.After(p.totalDrain)
+	timer := time.NewTimer(p.totalDrain)
+	defer timer.Stop()
 	var startErr error
 	if pendingStart != nil {
 		select {
 		case startErr = <-pendingStart:
-		case <-timeout:
+		case <-timer.C:
 			return ErrDrainTimeout
 		}
 	}
 	if startErr == nil {
 		select {
 		case <-p.client.Stopped():
-		case <-timeout:
+		case <-timer.C:
 			return ErrDrainTimeout
 		}
 	}
 	select {
 	case <-readinessDrained:
 		return nil
-	case <-timeout:
+	case <-timer.C:
 		return ErrDrainTimeout
 	}
 }

@@ -225,6 +225,13 @@ func TestServeRejectsInvalidConfigAndNilHooks(t *testing.T) {
 	if err := bothDiagnosticsAndBefore.Run(t.Context(), databaseOnly{}); !errors.Is(err, ErrRegistry) {
 		t.Fatalf("RunWithDiagnostics + BeforeIntake returned %v, want ErrRegistry", err)
 	}
+	if err := bothDiagnosticsAndBefore.serve(t.Context(), []string{"--unknown"}); !errors.Is(err, ErrRegistry) {
+		t.Fatalf("RunWithDiagnostics + BeforeIntake serve returned %v, want ErrRegistry before flags", err)
+	}
+	var emptyOwnerOut bytes.Buffer
+	if code := (Command[Config]{}).execute(t.Context(), nil, &emptyOwnerOut); code != 1 || emptyOwnerOut.String() != "jobs failed job_registry_invalid\n" {
+		t.Fatalf("empty owner execute: code=%d stderr=%q", code, emptyOwnerOut.String())
+	}
 
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
