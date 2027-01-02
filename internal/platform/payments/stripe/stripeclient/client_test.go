@@ -54,11 +54,12 @@ func writerKey(t *testing.T) stripeclient.Key {
 const created = `{"object":"payment_intent","id":"pi_order","amount":100,"currency":"usd","capture_method":"automatic","confirmation_method":"manual","livemode":false,"amount_received":0,"status":"requires_payment_method"}`
 
 func TestStripeCreateEvidence(t *testing.T) {
-	key := writerKey(t)
-	for _, tc := range []struct {
+	t.Parallel()
+	type createCase struct {
 		name, from, to, wantID string
 		wantErr                error
-	}{
+	}
+	cases := []createCase{
 		{"verified", "", "", "pi_order", nil},
 		{"missing_mode", `"livemode":false,`, "", "", stripeclient.ErrUnavailable},
 		{"missing_received", `"amount_received":0,`, "", "", stripeclient.ErrUnavailable},
@@ -71,39 +72,42 @@ func TestStripeCreateEvidence(t *testing.T) {
 		{"amount", "100", "99", "", stripeclient.ErrCreateConflict},
 		{"currency", "usd", "eur", "", stripeclient.ErrCreateConflict},
 		{"confirmation", "manual", "automatic", "", stripeclient.ErrCreateConflict},
+		{"capture", `"capture_method":"automatic"`, `"capture_method":"manual"`, "", stripeclient.ErrCreateConflict},
 		{"status", "requires_payment_method", "requires_confirmation", "", stripeclient.ErrCreateConflict},
 		{"charge", "}", `,"latest_charge":"ch_order"}`, "", stripeclient.ErrCreateConflict},
 		{"method", "}", `,"payment_method":"pm_card_visa"}`, "", stripeclient.ErrCreateConflict},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			transport := testTransport(t, func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/v1/account" {
-					_, _ = fmt.Fprint(w, `{"object":"account","id":"acct_shop"}`)
-					return
-				}
-				_, _ = fmt.Fprint(w, strings.Replace(created, tc.from, tc.to, 1))
-			})
-			client, err := key.Open(t.Context(), "acct_shop", transport)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(client.CloseIdleConnections)
-			got, err := client.Create(t.Context(), uuid.NewV7().String(), 100, "USD")
-			if got != tc.wantID || !errors.Is(err, tc.wantErr) {
-				t.Fatalf("Create returned %q, %v, want %q, %v", got, err, tc.wantID, tc.wantErr)
-			}
-		})
+	}
+	replies := make(chan string, 1)
+	transport := testTransport(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/account" {
+			_, _ = fmt.Fprint(w, `{"object":"account","id":"acct_shop"}`)
+			return
+		}
+		_, _ = fmt.Fprint(w, <-replies)
+	})
+	client, err := writerKey(t).Open(t.Context(), "acct_shop", transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.CloseIdleConnections)
+	for _, tc := range cases {
+		replies <- strings.Replace(created, tc.from, tc.to, 1)
+		got, err := client.Create(t.Context(), uuid.NewV7().String(), 100, "USD")
+		if got != tc.wantID || !errors.Is(err, tc.wantErr) {
+			t.Fatalf("%s: Create returned %q, %v, want %q, %v", tc.name, got, err, tc.wantID, tc.wantErr)
+		}
 	}
 }
 
 func TestStripeWriteResponses(t *testing.T) {
-	key := writerKey(t)
-	for _, tc := range []struct {
+	t.Parallel()
+	type writeCase struct {
 		name   string
 		status int
 		retry  bool
 		want   error
-	}{
+	}
+	cases := []writeCase{
 		{"accepted_without_result", http.StatusAccepted, false, stripeclient.ErrUnavailable},
 		{"redirect", http.StatusFound, false, stripeclient.ErrUnavailable},
 		{"authentication", http.StatusUnauthorized, false, stripeclient.ErrAccess},
@@ -111,46 +115,49 @@ func TestStripeWriteResponses(t *testing.T) {
 		{"invalid", http.StatusBadRequest, false, stripeclient.ErrInvalidRequest},
 		{"retryable", http.StatusBadRequest, true, stripeclient.ErrUnavailable},
 		{"rate_limit", http.StatusTooManyRequests, false, stripeclient.ErrUnavailable},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			transport := testTransport(t, func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/v1/account" {
-					_, _ = fmt.Fprint(w, `{"object":"account","id":"acct_shop"}`)
-					return
-				}
-				if tc.status == http.StatusFound {
-					w.Header().Set("Location", "/other")
-				}
-				if tc.retry {
-					w.Header().Set("Stripe-Should-Retry", "true")
-				}
-				w.WriteHeader(tc.status)
-				if tc.status == http.StatusAccepted {
-					_, _ = fmt.Fprint(w, created)
-					return
-				}
-				_, _ = fmt.Fprint(w, `{"error":{"type":"invalid_request_error","message":"private_provider_details"}}`)
-			})
-			client, err := key.Open(t.Context(), "acct_shop", transport)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(client.CloseIdleConnections)
-			id := uuid.NewV7().String()
-			if intentID, err := client.Create(t.Context(), id, 100, "USD"); intentID != "" || !errors.Is(err, tc.want) || strings.Contains(err.Error(), "private_provider_details") {
-				t.Errorf("unexpected create result for %s", tc.name)
-			}
-			if intent, err := client.Confirm(t.Context(), id, "pi_order"); intent != nil || !errors.Is(err, tc.want) || strings.Contains(err.Error(), "private_provider_details") {
-				t.Errorf("unexpected confirm result for %s", tc.name)
-			}
-		})
+	}
+	replies := make(chan writeCase, 2)
+	transport := testTransport(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/account" {
+			_, _ = fmt.Fprint(w, `{"object":"account","id":"acct_shop"}`)
+			return
+		}
+		tc := <-replies
+		if tc.status == http.StatusFound {
+			w.Header().Set("Location", "/other")
+		}
+		if tc.retry {
+			w.Header().Set("Stripe-Should-Retry", "true")
+		}
+		w.WriteHeader(tc.status)
+		if tc.status == http.StatusAccepted {
+			_, _ = fmt.Fprint(w, created)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"error":{"type":"invalid_request_error","message":"private_provider_details"}}`)
+	})
+	client, err := writerKey(t).Open(t.Context(), "acct_shop", transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.CloseIdleConnections)
+	for _, tc := range cases {
+		id := uuid.NewV7().String()
+		replies <- tc
+		if intentID, err := client.Create(t.Context(), id, 100, "USD"); intentID != "" || !errors.Is(err, tc.want) || strings.Contains(err.Error(), "private_provider_details") {
+			t.Errorf("unexpected create result for %s: %q, %v", tc.name, intentID, err)
+		}
+		replies <- tc
+		if intent, err := client.Confirm(t.Context(), id, "pi_order"); intent != nil || !errors.Is(err, tc.want) || strings.Contains(err.Error(), "private_provider_details") {
+			t.Errorf("unexpected confirm result for %s: %v, %v", tc.name, intent, err)
+		}
 	}
 }
 
 func TestScopedTestKeys(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	id := uuid.NewV7().String()
-	otherID := uuid.NewV7().String()
 	var calls atomic.Int32
 	base := testTransport(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != "api.stripe.com" || r.TLS == nil {
@@ -162,22 +169,13 @@ func TestScopedTestKeys(t *testing.T) {
 		case "GET /v1/payment_intents/pi_order":
 			_, _ = fmt.Fprint(w, `{"object":"payment_intent","id":"pi_order"}`)
 		case "POST /v1/payment_intents":
-			amount := r.FormValue("amount")
-			paymentID := id
-			if amount == "1201" {
-				paymentID = otherID
-			}
-			if r.Header.Get("Authorization") != "Bearer rk_test_writer" || r.Header.Get("Idempotency-Key") != "create:"+paymentID {
+			if r.Header.Get("Authorization") != "Bearer rk_test_writer" || r.Header.Get("Idempotency-Key") != "create:"+id {
 				t.Error("request without write permission or key")
 			}
 			calls.Add(1)
 			if r.FormValue("currency") != "usd" || r.FormValue("confirmation_method") != "manual" ||
 				r.FormValue("capture_method") != "automatic" || r.FormValue("confirm") != "false" || r.FormValue("allowed_payment_method_types[0]") != "card" {
 				t.Error("unexpected create parameters")
-			}
-			if amount == "1201" {
-				_, _ = fmt.Fprint(w, `{"object":"payment_intent","id":"pi_order","amount":1201,"currency":"usd","capture_method":"manual","confirmation_method":"manual","livemode":false,"amount_received":0,"status":"requires_payment_method"}`)
-				return
 			}
 			panic(http.ErrAbortHandler)
 		case "POST /v1/payment_intents/pi_order/confirm":
@@ -235,17 +233,11 @@ func TestScopedTestKeys(t *testing.T) {
 		if intentID, err := client.Create(ctx, id, 1200, "USD"); intentID != "" || !errors.Is(err, want) {
 			t.Fatalf("create: %v", err)
 		}
-		if writer {
-			intentID, err := client.Create(ctx, otherID, 1201, "USD")
-			if intentID != "" || !errors.Is(err, stripeclient.ErrCreateConflict) {
-				t.Fatalf("unexpected capture method returned intent %q, err=%v", intentID, err)
-			}
-		}
 		if _, err := client.Confirm(ctx, id, "pi_order"); !errors.Is(err, want) {
 			t.Fatalf("confirm: %v", err)
 		}
 	}
-	if calls.Load() != 3 {
+	if calls.Load() != 2 {
 		t.Fatalf("POST count= %d", calls.Load())
 	}
 }

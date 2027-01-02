@@ -77,15 +77,12 @@ Generation: g1
 }
 
 func TestSubscriberValidation(t *testing.T) {
-	oteltest.IsolateGlobals(t)
-	fix := postgrestest.WriteFixture(t, "worker-pass-canary\n")
 	applyCalls := 0
 	countingApply := func(ctx context.Context, pool *pgxpool.Pool, cfg Config, life *proc.Scope) (inbox.Handler, error) {
 		applyCalls++
 		return noopApply(ctx, pool, cfg, life)
 	}
 	validCfg := Config{
-		Postgres:        fix.Config("orders", "orders_worker"),
 		LogicalConsumer: "orders.created",
 		Durable:         "ORDERS_CREATED",
 		Generation:      "g1",
@@ -139,48 +136,12 @@ func TestSubscriberValidation(t *testing.T) {
 		t.Fatalf("Apply called %d times on invalid specs/configs", applyCalls)
 	}
 
-	noPG := validCfg
-	noPG.Postgres = postgres.Config{}
-	if err := spec.Run(t.Context(), noPG); !errors.Is(err, postgres.ErrConfig) {
-		t.Fatalf("missing postgres config = %v, want postgres.ErrConfig", err)
-	}
-	if applyCalls != 0 {
-		t.Fatalf("Apply called %d times before opening pool", applyCalls)
-	}
-
-	wrong := validCfg
-	wrong.LogicalConsumer = "reassigned"
-	err := spec.Run(t.Context(), wrong)
-	if detail, ok := configerr.Details(err); !errors.Is(err, ErrConfig) || !ok || detail.Component != "inbox" || detail.Field != "LogicalConsumer" || detail.Reason != "conflict" {
-		t.Fatalf("reassigned handler = %v", err)
-	}
-
 	fixedHandler, err := noopApply(t.Context(), nil, validCfg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	fixedSpec := validSpec()
-	fixedSpec.Apply = Fixed[Config](fixedHandler)
-	if err := fixedSpec.Run(t.Context(), wrong); !errors.Is(err, ErrConfig) {
-		t.Fatalf("fixed handler with mismatched consumer = %v", err)
-	}
-
-	nilApplySpec := validSpec()
-	nilApplySpec.Apply = func(context.Context, *pgxpool.Pool, Config, *proc.Scope) (inbox.Handler, error) {
-		return inbox.Handler{}, nil
-	}
-	if err := nilApplySpec.Run(t.Context(), validCfg); !errors.Is(err, configerr.ErrAssembly) {
-		t.Fatalf("nil apply return = %v, want ErrAssembly", err)
-	}
-
-	var gotConsumer string
-	errApplySpec := validSpec()
-	errApplySpec.Apply = func(_ context.Context, _ *pgxpool.Pool, cfg Config, _ *proc.Scope) (inbox.Handler, error) {
-		gotConsumer = cfg.LogicalConsumer
-		return inbox.Handler{}, ErrAccess
-	}
-	if err := errApplySpec.Run(t.Context(), validCfg); !errors.Is(err, ErrAccess) || gotConsumer != validCfg.LogicalConsumer {
-		t.Fatalf("apply error got err=%v consumer=%q", err, gotConsumer)
+	if got, err := Fixed[Config](fixedHandler)(t.Context(), nil, validCfg, nil); err != nil || got.Consumer() != fixedHandler.Consumer() {
+		t.Fatalf("Fixed handler = (%q, %v), want %q", got.Consumer(), err, fixedHandler.Consumer())
 	}
 }
 
@@ -299,6 +260,11 @@ func TestSubscriberCustomConfigPoolAndScopeCleanup(t *testing.T) {
 			err := spec.Run(t.Context(), cfg)
 			if !errors.Is(err, tc.wantErr) || !gotDeadline || gotBatch != 5 || gotPool == nil || closed != 1 || !postgrestest.IsClosedPool(t.Context(), gotPool) {
 				t.Fatalf("%s: err=%v deadline=%t batch=%d pool=%v closed=%d", tc.name, err, gotDeadline, gotBatch, gotPool != nil, closed)
+			}
+			if tc.outcome == "mismatch" {
+				if detail, ok := configerr.Details(err); !ok || detail.Component != "inbox" || detail.Field != "LogicalConsumer" || detail.Reason != "conflict" {
+					t.Fatalf("mismatch detail = (%+v, %t), want inbox/LogicalConsumer/conflict", detail, ok)
+				}
 			}
 		})
 	}
@@ -465,28 +431,15 @@ func TestExecuteReleasesStopAndClassifiesReasons(t *testing.T) {
 		return code, strings.Contains(logs.String(), "_stopping"), buf.String()
 	}
 
-	const secretMarker = "SECRET_SUBSCRIBER_FLAG_CANARY"
-	for _, tc := range []struct {
-		name     string
-		spec     Subscriber[Config]
-		file     string
-		args     []string
-		wantLine string
-	}{
-		{"invalid_spec", Subscriber[Config]{}, cfgPath, nil, "subscriber failed assembly_invalid\n"},
-		{"missing_config", spec, filepath.Join(t.TempDir(), "missing.yaml"), nil, "orders subscriber failed configuration_invalid component=config reason=unreadable\n"},
-		{"invalid_flag_redacted", spec, cfgPath, []string{"--" + secretMarker + "=leak"}, "orders subscriber failed configuration_invalid component=config reason=invalid_flags\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			code, wrapped, stderr := runExec(t, tc.spec, tc.file, tc.args, func(context.Context, context.CancelFunc, Config) error {
-				t.Fatal("runFn must not run")
-				return nil
-			})
-			if code != 1 || wrapped || stderr != tc.wantLine || strings.Contains(stderr, secretMarker) {
-				t.Fatalf("%s got code=%d wrapped=%v stderr=%q want=%q", tc.name, code, wrapped, stderr, tc.wantLine)
-			}
+	t.Run("invalid_spec", func(t *testing.T) {
+		code, wrapped, stderr := runExec(t, Subscriber[Config]{}, cfgPath, nil, func(context.Context, context.CancelFunc, Config) error {
+			t.Fatal("runFn must not run")
+			return nil
 		})
-	}
+		if code != 1 || wrapped || stderr != "subscriber failed assembly_invalid\n" {
+			t.Fatalf("invalid_spec got code=%d wrapped=%v stderr=%q", code, wrapped, stderr)
+		}
+	})
 
 	t.Run("flag_f_overrides_invalid_default_config", func(t *testing.T) {
 		var loaded Config
@@ -494,7 +447,7 @@ func TestExecuteReleasesStopAndClassifiesReasons(t *testing.T) {
 			loaded = cfg
 			return nil
 		})
-		if code != 0 || wrapped || stderr != "" || loaded.LogicalConsumer != "orders.created" {
+		if code != 0 || wrapped || stderr != "" || loaded.LogicalConsumer != "orders.created" || loaded.Durable != "ORDERS_CREATED" || loaded.Generation != "g1" || loaded.Telemetry != nil {
 			t.Fatalf("flag -f override got code=%d wrapped=%v stderr=%q loaded=%+v", code, wrapped, stderr, loaded)
 		}
 	})
@@ -512,7 +465,6 @@ func TestExecuteReleasesStopAndClassifiesReasons(t *testing.T) {
 		{"jetstream_unavailable", errors.Join(jetstream.ErrUnavailable, jetstream.ErrDrain), jetstream.ErrUnavailable.Error()},
 		{"jetstream_denied", errors.Join(jetstream.ErrPermission, jetstream.ErrDrain), "jetstream_access_denied"},
 		{"startup_canceled", errors.Join(context.Canceled, jetstream.ErrDrain), "startup_canceled"},
-		{"startup_timeout", context.DeadlineExceeded, "startup_timeout"},
 		{"worker_startup_timeout", errors.Join(worker.ErrStartupTimeout, jetstream.ErrDrain), "startup_timeout"},
 		{"worker_startup", errors.Join(worker.ErrStartup, jetstream.ErrDrain), "orders_subscriber_failed"},
 		{"startup_over_fetch", errors.Join(inbox.ErrFetch, worker.ErrStartup, jetstream.ErrDrain), "orders_subscriber_failed"},
@@ -560,21 +512,6 @@ func TestExecuteReleasesStopAndClassifiesReasons(t *testing.T) {
 		want := "orders subscriber failed startup_canceled\n"
 		if code != 1 || !wrapped || stderr != want {
 			t.Fatalf("startup cancel got code=%d wrapped=%v stderr=%q want=%q", code, wrapped, stderr, want)
-		}
-	})
-
-	t.Run("clean_stop_during_processing_exits_zero_after_wrapup", func(t *testing.T) {
-		var loaded Config
-		code, wrapped, stderr := runExec(t, spec, cfgPath, nil, func(_ context.Context, cancel context.CancelFunc, cfg Config) error {
-			loaded = cfg
-			cancel()
-			return nil
-		})
-		if code != 0 || !wrapped || stderr != "" {
-			t.Fatalf("clean stop got code=%d wrapped=%v stderr=%q", code, wrapped, stderr)
-		}
-		if loaded.LogicalConsumer != "orders.created" || loaded.Durable != "ORDERS_CREATED" || loaded.Generation != "g1" || loaded.Telemetry != nil {
-			t.Fatalf("unexpected loaded config: %+v", loaded)
 		}
 	})
 

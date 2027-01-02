@@ -2,7 +2,6 @@ package inbox_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/json/v2"
 	"errors"
 	"log/slog"
@@ -14,11 +13,6 @@ import (
 )
 
 func TestRedriveAccessDiagnostics(t *testing.T) {
-	checkAccessDiagnostic(t, "redrive_access", inbox.CheckRedriveAccess)
-}
-
-func checkAccessDiagnostic(t *testing.T, phase string, checkAccess func(context.Context, *pgxpool.Pool) error) {
-	t.Helper()
 	ctx := t.Context()
 	pool, err := pgxpool.New(ctx, "postgres://localhost/unused")
 	if err != nil {
@@ -31,8 +25,8 @@ func checkAccessDiagnostic(t *testing.T, phase string, checkAccess func(context.
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(previous) })
 
-	if err := checkAccess(ctx, pool); !errors.Is(err, wantErr) {
-		t.Fatalf("%s error = %v, want %v", phase, err, wantErr)
+	if err := inbox.CheckRedriveAccess(ctx, pool); !errors.Is(err, wantErr) {
+		t.Fatalf("redrive_access error = %v, want %v", err, wantErr)
 	}
 	var record struct {
 		Message string `json:"msg"`
@@ -41,7 +35,7 @@ func checkAccessDiagnostic(t *testing.T, phase string, checkAccess func(context.
 	if err := json.Unmarshal(logs.Bytes(), &record); err != nil {
 		t.Fatal(err)
 	}
-	if record.Message != "inbox_database" || record.Phase != phase {
-		t.Fatalf("%s diagnostic = %+v", phase, record)
+	if record.Message != "inbox_database" || record.Phase != "redrive_access" {
+		t.Fatalf("redrive_access diagnostic = %+v", record)
 	}
 }

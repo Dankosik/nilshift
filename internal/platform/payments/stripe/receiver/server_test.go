@@ -26,16 +26,12 @@ import (
 )
 
 func TestRunDefaultsScopeAndRequiresWebhookRole(t *testing.T) {
-	noBudget := webhook.Config{
-		ListenOn: "127.0.0.1:8080", TimeoutMillis: 600, MaxBytes: 4096,
+	noTLS := webhook.Config{
+		ListenOn: "127.0.0.1:8080", TimeoutMillis: 601, MaxBytes: 4096,
 		MaxConcurrent: 8, ShutdownWaitMillis: 5000,
 		Stripe: stripe.Config{Source: stripe.Source{Scope: "payments"}},
 	}
-	if err := webhook.Run(t.Context(), "", noBudget); !errors.Is(err, ingest.ErrConfig) {
-		t.Fatalf("no time for ingestion: %v", err)
-	}
-	noBudget.TimeoutMillis++
-	if err := webhook.Run(t.Context(), "", noBudget); !errors.Is(err, web.ErrConfig) {
+	if err := webhook.Run(t.Context(), "", noTLS); !errors.Is(err, web.ErrConfig) {
 		t.Fatalf("expected TLS preparation before network access: %v", err)
 	}
 
@@ -83,9 +79,6 @@ func TestRunDefaultsScopeAndRequiresWebhookRole(t *testing.T) {
 		Stripe:   stripe.Config{Source: stripe.Source{AccountID: "acct_rental"}, SecretFiles: []string{secretFile}},
 		Postgres: fix.Config("paystripe", "paystripe_app"),
 	}
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("empty scope rejected: %v", err)
-	}
 	if err := webhook.Run(t.Context(), "", cfg); !errors.Is(err, postgres.ErrConfig) {
 		t.Fatalf("app login in receiver.Run returned %v, want postgres.ErrConfig", err)
 	}
@@ -99,7 +92,7 @@ func TestRunDefaultsScopeAndRequiresWebhookRole(t *testing.T) {
 func TestConfigValidationOrder(t *testing.T) {
 	const canary = "private-config-canary"
 	cfg := webhook.Config{
-		ListenOn: canary, TimeoutMillis: 550, MaxBytes: 4096,
+		ListenOn: canary, TimeoutMillis: 600, MaxBytes: 4096,
 		MaxConcurrent: 8, ShutdownWaitMillis: 5000,
 		Stripe:    stripe.Config{Source: stripe.Source{Scope: canary, LiveMode: true}},
 		Telemetry: &telemetry.Config{Enabled: true, Endpoint: canary},

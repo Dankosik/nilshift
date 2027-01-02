@@ -137,7 +137,7 @@ func TestStripeInquiry(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			budget := time.Second
 			if tc.name == "timeout" {
-				budget = 150 * time.Millisecond
+				budget = 25 * time.Millisecond
 			}
 			callCtx, cancel := context.WithTimeout(t.Context(), budget)
 			defer cancel()
