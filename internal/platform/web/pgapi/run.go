@@ -40,6 +40,10 @@ const (
 	Reader Role = "reader"
 )
 
+func (r Role) valid() bool {
+	return r == App || r == Webhook || r == Reader
+}
+
 // Options configures low-level pgapi process startup in Run and RunPrepared.
 type Options struct {
 	// Owner identifies the binary in stderr lifecycle and pool diagnostics.
@@ -75,6 +79,9 @@ func Run(ctx context.Context, opts Options, build BuildServer) error {
 // before opening the PostgreSQL pool so non-database config, TLS, and trust
 // errors fail fast. Rejects Role == Reader.
 func RunPrepared(ctx context.Context, opts Options, prepareBeforePool func(life *proc.Scope) (BuildServer, error)) error {
+	if prepareBeforePool == nil {
+		return configerr.ErrAssembly
+	}
 	if opts.Role == Reader {
 		return ErrConfig.Field("Role", configerr.Unsupported)
 	}
@@ -96,6 +103,7 @@ func (opts Options) preparePool(ctx context.Context) (func() (*pgxpool.Pool, err
 
 type process struct {
 	opts              Options
+	startTelemetry    func(context.Context) (*telemetry.Handle, error)
 	prepareBeforePool func(*proc.Scope) (BuildServer, error)
 
 	db pgrun.Resources
@@ -105,13 +113,28 @@ func runPrepared(ctx context.Context, opts Options, prepareBeforePool func(*proc
 	if prepareBeforePool == nil || opts.StartupTimeout <= 0 {
 		return configerr.ErrAssembly
 	}
-	p := process{opts: opts, prepareBeforePool: prepareBeforePool}
+	var telCfg telemetry.Config
+	if opts.Telemetry != nil {
+		telCfg = *opts.Telemetry
+	}
+	startTelemetry, err := telemetry.Prepare(opts.ServiceName, telCfg)
+	if err != nil {
+		return err
+	}
+	if !opts.Role.valid() {
+		return postgres.ErrConfig.Field("Role", configerr.Invalid)
+	}
+	p := process{
+		opts:              opts,
+		startTelemetry:    startTelemetry,
+		prepareBeforePool: prepareBeforePool,
+	}
 	app := httpassembly.Managed{
 		StartupTimeout: opts.StartupTimeout,
 		Stopping:       func() { fmt.Fprintln(os.Stderr, opts.Owner, "phase=stopping") },
 		Cleanup:        p.cleanup,
 	}
-	err := app.Run(ctx, p.assemble)
+	err = app.Run(ctx, p.assemble)
 	if err == nil {
 		fmt.Fprintln(os.Stderr, opts.Owner, "phase=stopped")
 	} else if errors.Is(err, web.ErrDrainTimeout) && p.db.Pool != nil {
@@ -121,14 +144,6 @@ func runPrepared(ctx context.Context, opts Options, prepareBeforePool func(*proc
 }
 
 func (p *process) assemble(startup context.Context, life *proc.Scope) (*web.Server, error) {
-	var cfg telemetry.Config
-	if p.opts.Telemetry != nil {
-		cfg = *p.opts.Telemetry
-	}
-	startTelemetry, err := telemetry.Prepare(p.opts.ServiceName, cfg)
-	if err != nil {
-		return nil, err
-	}
 	openPool, err := p.opts.preparePool(startup)
 	if err != nil {
 		return nil, err
@@ -145,7 +160,7 @@ func (p *process) assemble(startup context.Context, life *proc.Scope) (*web.Serv
 	if err != nil {
 		return nil, err
 	}
-	if err := p.db.Start(startup, pool, string(p.opts.Role), startTelemetry); err != nil {
+	if err := p.db.Start(startup, pool, string(p.opts.Role), p.startTelemetry); err != nil {
 		return nil, err
 	}
 	return build(startup, p.db.Pool, life)
@@ -156,9 +171,11 @@ func (p *process) cleanup(ctx context.Context, release error) error {
 	if result.TelemetryFailed {
 		fmt.Fprintln(os.Stderr, p.opts.Owner, "phase=telemetry_stopped outcome=failed")
 	}
-	if result.Phase == "telemetry_skipped" {
+	switch result.Phase {
+	case "":
+	case "telemetry_skipped":
 		fmt.Fprintf(os.Stderr, "%s phase=telemetry_skipped cause=cleanup_timeout acquired=%d\n", p.opts.Owner, p.db.Acquired())
-	} else if result.Phase != "" {
+	default:
 		p.reportPool(result.Phase)
 	}
 	return result.Err

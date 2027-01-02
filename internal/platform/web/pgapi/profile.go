@@ -4,11 +4,11 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/internal/platform/internal/httpassembly"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
@@ -17,73 +17,6 @@ import (
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/web"
 )
-
-// Config is the base YAML configuration for a TLS 1.3 HTTPS service backed by
-// PostgreSQL and optional telemetry. Embed Config in product configs for
-// MainPublicHTTPS and MainPublicHTTPSPrepared.
-type Config struct {
-	// Server configures listener, timeout, payload, concurrency, and shutdown bounds.
-	service.Server `yaml:",inline"`
-	// TLS supplies PEM server certificate and private key paths.
-	TLS web.TLS `yaml:"TLS"`
-	// Postgres configures the PostgreSQL connection pool.
-	Postgres postgres.Config `yaml:"Postgres"`
-	// Telemetry optionally configures OTLP/HTTPS trace and metric export.
-	Telemetry *telemetry.Config `yaml:"Telemetry"`
-}
-
-// LocalConfig is the base YAML configuration for a loopback-only HTTP service
-// backed by PostgreSQL. Embed LocalConfig in product configs to satisfy
-// LocalSettings.
-type LocalConfig struct {
-	// LocalConfig supplies loopback listener, timeout, payload, and concurrency bounds.
-	service.LocalConfig `yaml:",inline"`
-	// Postgres configures the PostgreSQL connection pool.
-	Postgres postgres.Config `yaml:"Postgres"`
-	// Telemetry optionally configures OTLP/HTTPS trace and metric export.
-	Telemetry *telemetry.Config `yaml:"Telemetry"`
-}
-
-func (c Config) base() Config { return c }
-
-// Validate checks HTTPS server shutdown bounds and, when present, Telemetry
-// settings syntax without reading TLS, PostgreSQL, or CA files from disk.
-func (c Config) Validate() error {
-	if err := web.ValidateHTTPS(c.Server); err != nil {
-		return err
-	}
-	if c.Telemetry != nil {
-		return c.Telemetry.ValidateSettings()
-	}
-	return nil
-}
-
-func (c LocalConfig) local() LocalConfig { return c }
-
-// Validate checks local HTTP server bounds and, when present, Telemetry
-// settings syntax without reading CA files from disk.
-func (c LocalConfig) Validate() error {
-	if err := c.LocalConfig.Validate(); err != nil {
-		return err
-	}
-	if c.Telemetry != nil {
-		return c.Telemetry.ValidateSettings()
-	}
-	return nil
-}
-
-// Settings constrains configuration types accepted by MainPublicHTTPS,
-// MainPublicHTTPSPrepared, RunPublicHTTPS, and RunPublicHTTPSPrepared. Embed
-// Config in a product config struct to satisfy it.
-type Settings interface {
-	base() Config
-}
-
-// LocalSettings constrains configuration types accepted by MainLocal and
-// RunLocal. Embed LocalConfig in a product config struct to satisfy it.
-type LocalSettings interface {
-	local() LocalConfig
-}
 
 // Profile defines the database role, reader view requirement, optional default
 // configuration file path, and write timeout budgets enforced by Profile-based
@@ -114,6 +47,10 @@ var ErrConfig = configerr.New("api")
 
 func (p Profile) validate(timeoutMillis int64) error {
 	switch {
+	case p.StartupTimeout <= 0:
+		return configerr.ErrAssembly
+	case !p.Role.valid():
+		return postgres.ErrConfig.Field("Role", configerr.Invalid)
 	case p.Role == Reader && p.ReaderView == "":
 		return ErrConfig.Field("ReaderView", configerr.Required)
 	case p.Role != Reader && p.ReaderView != "":
@@ -191,14 +128,14 @@ func MainPublicHTTPS[C Settings](profile Profile, mount Mount[C]) {
 // prepareBeforePool before opening the PostgreSQL pool.
 func MainPublicHTTPSPrepared[C Settings](profile Profile, prepareBeforePool Prepare[C]) {
 	Command(profile.Owner, profile.ConfigFile, func(ctx context.Context, c C) error {
-		return publicHTTPS(ctx, profile, c, prepareBeforePool)
+		return runPublicHTTPS(ctx, profile, c, prepareBeforePool)
 	})
 }
 
-// RunPublicHTTPS validates c (including service.ValidateConfig and embedded
-// Config checks) and profile, prepares TLS 1.3 certificates, opens the
-// PostgreSQL pool, runs startup checks, and serves HTTPS until ctx is canceled
-// or an error occurs.
+// RunPublicHTTPS validates mount, c (including service.ValidateConfig and
+// embedded Config checks), and profile, prepares TLS 1.3 certificates, opens
+// the PostgreSQL pool, runs startup checks, and serves HTTPS until ctx is
+// canceled or an error occurs.
 func RunPublicHTTPS[C Settings](ctx context.Context, profile Profile, c C, mount Mount[C]) error {
 	return RunPublicHTTPSPrepared(ctx, profile, c, mount.prepare())
 }
@@ -212,10 +149,39 @@ func RunPublicHTTPSPrepared[C Settings](ctx context.Context, profile Profile, c 
 	if err := service.ValidateConfig(&c); err != nil {
 		return err
 	}
-	return publicHTTPS(ctx, profile, c, prepareBeforePool)
+	return runPublicHTTPS(ctx, profile, c, prepareBeforePool)
 }
 
-func publicHTTPS[C Settings](ctx context.Context, profile Profile, c C, prepareBeforePool Prepare[C]) error {
+// MainLocal is the CLI entry point for a loopback-only HTTP service backed by
+// PostgreSQL, loading YAML config C (defaulting to profile.ConfigFile when
+// non-empty, overridable via -f).
+func MainLocal[C LocalSettings](profile Profile, mount Mount[C]) {
+	Command(profile.Owner, profile.ConfigFile, func(ctx context.Context, c C) error {
+		return runLocal(ctx, profile, c, mount)
+	})
+}
+
+// RunLocal validates mount, c, and profile, opens the PostgreSQL pool, runs
+// startup checks, and serves loopback HTTP until ctx is canceled or an error
+// occurs.
+func RunLocal[C LocalSettings](ctx context.Context, profile Profile, c C, mount Mount[C]) error {
+	if mount == nil {
+		return configerr.ErrAssembly
+	}
+	if err := service.ValidateConfig(&c); err != nil {
+		return err
+	}
+	return runLocal(ctx, profile, c, mount)
+}
+
+type serverSettings struct {
+	server    service.Server
+	postgres  postgres.Config
+	telemetry *telemetry.Config
+	options   []web.Option
+}
+
+func runPublicHTTPS[C Settings](ctx context.Context, profile Profile, c C, prepareBeforePool Prepare[C]) error {
 	if prepareBeforePool == nil {
 		return configerr.ErrAssembly
 	}
@@ -226,58 +192,44 @@ func publicHTTPS[C Settings](ctx context.Context, profile Profile, c C, prepareB
 	if err := profile.validate(cfg.TimeoutMillis); err != nil {
 		return err
 	}
-	tls, err := httpassembly.PrepareHTTPS(cfg.Server, cfg.TLS)
+	tlsOpt, err := web.PrepareTLS(cfg.TLS)
 	if err != nil {
 		return err
 	}
-	return serve(ctx, profile, cfg, c, prepareBeforePool, tls)
+	return serve(ctx, profile, serverSettings{
+		server:    cfg.Server,
+		postgres:  cfg.Postgres,
+		telemetry: cfg.Telemetry,
+		options:   []web.Option{tlsOpt},
+	}, c, prepareBeforePool)
 }
 
-// MainLocal is the CLI entry point for a loopback-only HTTP service backed by
-// PostgreSQL, loading YAML config C (defaulting to profile.ConfigFile when
-// non-empty, overridable via -f).
-func MainLocal[C LocalSettings](profile Profile, mount Mount[C]) {
-	Command(profile.Owner, profile.ConfigFile, func(ctx context.Context, c C) error {
-		return local(ctx, profile, c, mount)
-	})
-}
-
-// RunLocal validates c and profile, opens the PostgreSQL pool, runs startup
-// checks, and serves loopback HTTP until ctx is canceled or an error occurs.
-func RunLocal[C LocalSettings](ctx context.Context, profile Profile, c C, mount Mount[C]) error {
-	if err := service.ValidateConfig(&c); err != nil {
-		return err
+func runLocal[C LocalSettings](ctx context.Context, profile Profile, c C, mount Mount[C]) error {
+	if mount == nil {
+		return configerr.ErrAssembly
 	}
-	return local(ctx, profile, c, mount)
-}
-
-func local[C LocalSettings](ctx context.Context, profile Profile, c C, mount Mount[C]) error {
 	cfg := c.local()
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
-	base := Config{
-		Server:    web.LocalServer(cfg.LocalConfig),
-		Postgres:  cfg.Postgres,
-		Telemetry: cfg.Telemetry,
-	}
-	return serve(ctx, profile, base, c, mount.prepare(), nil)
-}
-
-func serve[C any](ctx context.Context, p Profile, cfg Config, c C, prepare Prepare[C], tls web.Option) error {
-	if prepare == nil {
-		return configerr.ErrAssembly
-	}
-	if err := p.validate(cfg.TimeoutMillis); err != nil {
+	if err := profile.validate(cfg.TimeoutMillis); err != nil {
 		return err
 	}
+	return serve(ctx, profile, serverSettings{
+		server:    web.LocalServer(cfg.LocalConfig),
+		postgres:  cfg.Postgres,
+		telemetry: cfg.Telemetry,
+	}, c, mount.prepare())
+}
+
+func serve[C any](ctx context.Context, p Profile, s serverSettings, c C, prepare Prepare[C]) error {
 	opts := Options{
 		Owner:          p.Owner,
 		ServiceName:    p.ServiceName,
 		StartupTimeout: p.StartupTimeout,
 		Role:           p.Role,
-		Postgres:       cfg.Postgres,
-		Telemetry:      cfg.Telemetry,
+		Postgres:       s.postgres,
+		Telemetry:      s.telemetry,
 	}
 	return runPrepared(ctx, opts, func(life *proc.Scope) (BuildServer, error) {
 		build, err := prepare(c, life)
@@ -288,16 +240,21 @@ func serve[C any](ctx context.Context, p Profile, cfg Config, c C, prepare Prepa
 			return nil, configerr.ErrAssembly
 		}
 		return func(startup context.Context, pool *pgxpool.Pool, _ *proc.Scope) (*web.Server, error) {
-			mux := http.NewServeMux()
-			product, err := build(mux, pool)
-			if err != nil {
-				return nil, err
-			}
-			checks := p.checks(pool, product)
-			if err := checks.Startup(startup); err != nil {
-				return nil, err
-			}
-			return web.New(cfg.Server, mux, tls, web.WithReady(checks.Ready))
+			return buildProfileServer(startup, p, s, pool, build)
 		}, nil
 	})
+}
+
+func buildProfileServer(startup context.Context, p Profile, s serverSettings, pool *pgxpool.Pool, build BuildAPI) (*web.Server, error) {
+	mux := http.NewServeMux()
+	product, err := build(mux, pool)
+	if err != nil {
+		return nil, err
+	}
+	checks := p.checks(pool, product)
+	if err := checks.Startup(startup); err != nil {
+		return nil, err
+	}
+	opts := slices.Concat(s.options, []web.Option{web.WithReady(checks.Ready)})
+	return web.New(s.server, mux, opts...)
 }
