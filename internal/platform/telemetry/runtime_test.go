@@ -79,11 +79,6 @@ func TestObserveRuntimeAndProducerMetrics(t *testing.T) {
 		}
 	}
 
-	limitSum, ok := metrics["go.memory.limit"].Data.(metricdata.Sum[int64])
-	if !ok || limitSum.IsMonotonic || len(limitSum.DataPoints) != 1 || limitSum.DataPoints[0].Value != testLimit {
-		t.Fatalf("unexpected go.memory.limit = %+v, want non-monotonic sum %d", metrics["go.memory.limit"].Data, testLimit)
-	}
-
 	usedSum, ok := metrics["go.memory.used"].Data.(metricdata.Sum[int64])
 	if !ok || usedSum.IsMonotonic {
 		t.Fatalf("unexpected go.memory.used data type: %T", metrics["go.memory.used"].Data)
@@ -141,45 +136,39 @@ func TestObserveRuntimeAndProducerMetrics(t *testing.T) {
 		t.Fatalf("invalid go.schedule.duration timestamps: start=%v time=%v", dp.StartTime, dp.Time)
 	}
 
-	procSum, ok := metrics["go.processor.limit"].Data.(metricdata.Sum[int64])
-	if !ok || len(procSum.DataPoints) != 1 || procSum.DataPoints[0].Value != int64(runtime.GOMAXPROCS(0)) {
-		t.Fatalf("go.processor.limit = %+v, want %d", metrics["go.processor.limit"].Data, runtime.GOMAXPROCS(0))
+	for _, tc := range []struct {
+		name      string
+		monotonic bool
+		check     func(int64) bool
+		want      string
+	}{
+		{"go.memory.limit", false, func(v int64) bool { return v == testLimit }, "testLimit"},
+		{"go.processor.limit", false, func(v int64) bool { return v == int64(runtime.GOMAXPROCS(0)) }, "GOMAXPROCS"},
+		{"go.config.gogc", false, func(v int64) bool { return v == 150 }, "150"},
+		{"go.goroutine.count", false, func(v int64) bool { return v > 0 }, "> 0"},
+		{"go.memory.gc.goal", false, func(v int64) bool { return v > 0 }, "> 0"},
+		{"go.memory.allocated", true, func(v int64) bool { return v > 0 }, "> 0"},
+		{"go.memory.gc.cycles", true, func(v int64) bool { return v >= 0 }, ">= 0"},
+	} {
+		sum, ok := metrics[tc.name].Data.(metricdata.Sum[int64])
+		if !ok || sum.IsMonotonic != tc.monotonic || len(sum.DataPoints) != 1 || !tc.check(sum.DataPoints[0].Value) {
+			t.Fatalf("%s = %+v, want monotonic=%t value %s", tc.name, metrics[tc.name].Data, tc.monotonic, tc.want)
+		}
 	}
-	gogcSum, ok := metrics["go.config.gogc"].Data.(metricdata.Sum[int64])
-	if !ok || gogcSum.IsMonotonic || len(gogcSum.DataPoints) != 1 || gogcSum.DataPoints[0].Value != 150 {
-		t.Fatalf("go.config.gogc = %+v, want non-monotonic sum 150", metrics["go.config.gogc"].Data)
-	}
-	goroutinesSum, ok := metrics["go.goroutine.count"].Data.(metricdata.Sum[int64])
-	if !ok || len(goroutinesSum.DataPoints) != 1 || goroutinesSum.DataPoints[0].Value <= 0 {
-		t.Fatalf("go.goroutine.count = %+v, want > 0", metrics["go.goroutine.count"].Data)
-	}
-	allocSum, ok := metrics["go.memory.allocated"].Data.(metricdata.Sum[int64])
-	if !ok || !allocSum.IsMonotonic || len(allocSum.DataPoints) != 1 || allocSum.DataPoints[0].Value <= 0 {
-		t.Fatalf("go.memory.allocated = %+v, want monotonic > 0", metrics["go.memory.allocated"].Data)
-	}
-	cyclesSum, ok := metrics["go.memory.gc.cycles"].Data.(metricdata.Sum[int64])
-	if !ok || !cyclesSum.IsMonotonic || len(cyclesSum.DataPoints) != 1 || cyclesSum.DataPoints[0].Value < 0 {
-		t.Fatalf("go.memory.gc.cycles = %+v, want monotonic >= 0", metrics["go.memory.gc.cycles"].Data)
-	}
-	threadsGauge, ok := metrics["go_threads"].Data.(metricdata.Gauge[int64])
-	if !ok || len(threadsGauge.DataPoints) != 1 || threadsGauge.DataPoints[0].Value <= 0 {
-		t.Fatalf("go_threads = %+v, want > 0", metrics["go_threads"].Data)
-	}
-	limiterGauge, ok := metrics["go_gc_limiter_last_enabled_cycle"].Data.(metricdata.Gauge[int64])
-	if !ok || len(limiterGauge.DataPoints) != 1 || limiterGauge.DataPoints[0].Value < 0 {
-		t.Fatalf("go_gc_limiter_last_enabled_cycle = %+v, want >= 0", metrics["go_gc_limiter_last_enabled_cycle"].Data)
-	}
-	runnableGauge, ok := metrics["go_goroutines_runnable"].Data.(metricdata.Gauge[int64])
-	if !ok || len(runnableGauge.DataPoints) != 1 || runnableGauge.DataPoints[0].Value < 0 {
-		t.Fatalf("go_goroutines_runnable = %+v, want >= 0", metrics["go_goroutines_runnable"].Data)
-	}
-	liveGauge, ok := metrics["go_memory_heap_live_bytes"].Data.(metricdata.Gauge[int64])
-	if !ok || len(liveGauge.DataPoints) != 1 || liveGauge.DataPoints[0].Value < 0 || liveGauge.DataPoints[0].Value > totalUsed {
-		t.Fatalf("go_memory_heap_live_bytes = %+v, want in [0, %d]", metrics["go_memory_heap_live_bytes"].Data, totalUsed)
-	}
-	goalSum, ok := metrics["go.memory.gc.goal"].Data.(metricdata.Sum[int64])
-	if !ok || goalSum.IsMonotonic || len(goalSum.DataPoints) != 1 || goalSum.DataPoints[0].Value <= 0 {
-		t.Fatalf("go.memory.gc.goal = %+v, want > 0", metrics["go.memory.gc.goal"].Data)
+	for _, tc := range []struct {
+		name  string
+		check func(int64) bool
+		want  string
+	}{
+		{"go_threads", func(v int64) bool { return v > 0 }, "> 0"},
+		{"go_gc_limiter_last_enabled_cycle", func(v int64) bool { return v >= 0 }, ">= 0"},
+		{"go_goroutines_runnable", func(v int64) bool { return v >= 0 }, ">= 0"},
+		{"go_memory_heap_live_bytes", func(v int64) bool { return v >= 0 && v <= totalUsed }, "in [0, totalUsed]"},
+	} {
+		gauge, ok := metrics[tc.name].Data.(metricdata.Gauge[int64])
+		if !ok || len(gauge.DataPoints) != 1 || !tc.check(gauge.DataPoints[0].Value) {
+			t.Fatalf("%s = %+v, want gauge value %s", tc.name, metrics[tc.name].Data, tc.want)
+		}
 	}
 
 	debug.SetGCPercent(-1)

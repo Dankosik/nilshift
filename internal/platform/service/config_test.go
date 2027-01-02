@@ -205,55 +205,42 @@ func TestLoadReportsFirstYAMLFailure(t *testing.T) {
 	}
 }
 
-func TestLoadKeepsYAMLCausePrivate(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "private-config.yaml")
-	for _, input := range []string{"Limit: [private", "Limit: 1\nprivate: 2"} {
-		if err := os.WriteFile(file, []byte(input), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		cfg, err := Load[limitConfig](file)
-		cause, ok := errors.AsType[*yaml.LoadError](err)
-		if !ok || cause.Mark.Line == 0 || !errors.Is(err, configerr.ErrInvalid) || cfg.Limit != 0 {
-			t.Errorf("missing YAML location or partial load: %+v, %v", cfg, err)
-		}
-		if strings.Contains(fmt.Sprintf("%+v %#v", err, err), "private") {
-			t.Error("configuration diagnostic exposed YAML input")
-		}
-	}
-}
-
 func TestLoadReportsYAMLFailureWithoutInput(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "private-config.yaml")
-	for _, tc := range []struct{ input, want string }{
-		{"Limit: [private", "invalid_document"},
-		{"Limit: 1\n---\nLimit: [private", "invalid_document"},
-		{"# private", "invalid_document"},
-		{"Limit: 1\n---\nprivate: 2", "invalid_document"},
-		{"{}", "expected_nonempty_mapping"},
-		{"private: 1\nprivate: 2", "duplicate_key line=2"},
-		{"&key private: 1\n*key: 2", "duplicate_key line=2"},
-		{"Keys: [ {1: private} ]", "non_string_key line=1"},
-		{"<<: {Limit: private}", "merge_key line=1"},
-		{"Limit: private", "schema"},
+	for _, tc := range []struct {
+		input     string
+		want      string
+		wantCause bool
+	}{
+		{"Limit: [private", "invalid_document", true},
+		{"Limit: 1\n---\nLimit: [private", "invalid_document", true},
+		{"# private", "invalid_document", false},
+		{"Limit: 1\n---\nprivate: 2", "invalid_document", false},
+		{"{}", "expected_nonempty_mapping", false},
+		{"private: 1\nprivate: 2", "duplicate_key line=2", false},
+		{"&key private: 1\n*key: 2", "duplicate_key line=2", false},
+		{"Keys: [ {1: private} ]", "non_string_key line=1", false},
+		{"<<: {Limit: private}", "merge_key line=1", false},
+		{"Limit: private", "schema", true},
+		{"Limit: 1\nprivate: 2", "schema", true},
 	} {
 		if err := os.WriteFile(file, []byte(tc.input), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		want := "configuration_invalid component=config reason=" + tc.want
-		if _, err := Load[limitConfig](file); !errors.Is(err, configerr.ErrInvalid) || err.Error() != want {
-			t.Errorf("Load(%q) = %v, want %q", tc.input, err, want)
+		cfg, err := Load[limitConfig](file)
+		if !errors.Is(err, configerr.ErrInvalid) || err.Error() != want || cfg.Limit != 0 {
+			t.Errorf("Load(%q) = (%+v, %v), want zero and %q", tc.input, cfg, err, want)
 		}
-	}
-}
-
-func TestLoadRejectsOversizeConfigWithoutPublishing(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "service.yaml")
-	if err := os.WriteFile(file, []byte("Limit: 10\n#"+strings.Repeat("x", 1<<20)), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := Load[limitConfig](file)
-	if err == nil || strings.Contains(err.Error(), file) || cfg.Limit != 0 {
-		t.Fatalf("oversized YAML returned %v, limit=%d", err, cfg.Limit)
+		if tc.wantCause {
+			cause, ok := errors.AsType[*yaml.LoadError](err)
+			if !ok || cause.Mark.Line == 0 {
+				t.Errorf("Load(%q) missing YAML line location: %v", tc.input, err)
+			}
+		}
+		if strings.Contains(fmt.Sprintf("%+v %#v", err, err), "private") {
+			t.Errorf("Load(%q) exposed YAML input: %#v", tc.input, err)
+		}
 	}
 }
 
@@ -267,7 +254,7 @@ func TestLoadRequiresRegularNonEmptyYAMLMapping(t *testing.T) {
 			t.Fatalf("Load(%s) = (%+v, %v), want Limit=10", ext, c, err)
 		}
 	}
-	for _, input := range []string{"", "# comment only\n", "null\n", "{}\n", "- item\n"} {
+	for _, input := range []string{"", "null\n", "- item\n"} {
 		file := filepath.Join(t.TempDir(), "service.yaml")
 		if err := os.WriteFile(file, []byte(input), 0o600); err != nil {
 			t.Fatal(err)
@@ -275,6 +262,13 @@ func TestLoadRequiresRegularNonEmptyYAMLMapping(t *testing.T) {
 		if _, err := Load[limitConfig](file); err == nil {
 			t.Errorf("accepted non-mapping or empty document %q", input)
 		}
+	}
+	oversized := filepath.Join(t.TempDir(), "oversized.yaml")
+	if err := os.WriteFile(oversized, []byte("Limit: 10\n#"+strings.Repeat("x", 1<<20)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err := Load[limitConfig](oversized); err == nil || strings.Contains(err.Error(), oversized) || cfg.Limit != 0 {
+		t.Fatalf("oversized YAML returned %v, limit=%d", err, cfg.Limit)
 	}
 	for _, ext := range []string{".json", ""} {
 		file := filepath.Join(t.TempDir(), "service"+ext)
